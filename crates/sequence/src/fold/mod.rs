@@ -1,0 +1,27 @@
+//! docs/spec/fields/merge.yaml, Fold
+
+mod field;
+mod keyed;
+mod list;
+mod positions;
+mod row;
+mod rows;
+mod seat;
+mod text;
+
+pub use field::Fold;
+pub use row::{Form, Frontier, Op, Row, Side};
+pub use rows::PENDING;
+pub use seat::{seat, Placed};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Work {
+    pub compares: u64,
+    pub steps: u64,
+    pub passed: u64,
+    pub walked: u64,
+    pub undone: u64,
+    pub redone: u64,
+    pub replayed: u64,
+    pub climbed: u64,
+}

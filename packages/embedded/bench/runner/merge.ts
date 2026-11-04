@@ -391,18 +391,28 @@ export class Kinds {
   readonly histories: readonly [string, readonly string[], readonly string[]][];
 
   constructor(rust: string, typescript: string) {
+    this.histories = Kinds.paired(rust, typescript);
+  }
+
+  /** Each path's lines from both ports, `<path> <line>` per line of their outputs. */
+  static paired(
+    rust: string,
+    typescript: string,
+  ): readonly [string, readonly string[], readonly string[]][] {
     const [rusts, scripts] = [rust, typescript].map((output) => {
       const found = new Map<string, string[]>();
       for (const line of output.split("\n")) {
         const space = line.indexOf(" ");
         if (space < 0 || space === line.length - 1) continue;
         const path = line.slice(0, space);
-        found.set(path, [...(found.get(path) ?? []), line.slice(space + 1)]);
+        const held = found.get(path);
+        if (held === undefined) found.set(path, [line.slice(space + 1)]);
+        else held.push(line.slice(space + 1));
       }
       return found;
     });
     const paths = [...new Set([...(rusts?.keys() ?? []), ...(scripts?.keys() ?? [])])].sort();
-    this.histories = paths.map((path) => [path, rusts?.get(path) ?? [], scripts?.get(path) ?? []]);
+    return paths.map((path) => [path, rusts?.get(path) ?? [], scripts?.get(path) ?? []]);
   }
 
   static fields(rust: readonly string[]): Map<string, string> {
@@ -461,6 +471,61 @@ export class Kinds {
       rows,
       "Kinds parity: Rust and TypeScript, model A on the v2 field, 2-8 writers",
       [1, 2, 3, 4, 5, 6, 7],
+    );
+  }
+}
+
+/**
+ * The order-independent fold ported twice (`crates/bench/src/merge/fold.rs replay`, `bench/walker.ts
+ * fold replay`), run over the same traces of rows, held rows, authored records, settlements,
+ * removals and filtered reads. A trace agrees when both ports printed the same lines through its
+ * `end` line: every outcome, value, shape and work counter.
+ */
+export class Folds {
+  /** Traces: (seed, steps, writers). */
+  static readonly TRACES = [
+    [3, 300, 2],
+    [4, 300, 3],
+    [5, 300, 10],
+    [6, 600, 10],
+  ] as const;
+
+  readonly traces: readonly [string, readonly string[], readonly string[]][];
+
+  constructor(rust: string, typescript: string) {
+    this.traces = Kinds.paired(rust, typescript);
+  }
+
+  static agrees(rust: readonly string[], typescript: readonly string[]): boolean {
+    return (
+      rust.length > 0 &&
+      rust.length === typescript.length &&
+      rust.every((line, index) => line === typescript[index]) &&
+      (rust.at(-1) ?? "").startsWith("end ")
+    );
+  }
+
+  get failures(): string[] {
+    return this.traces
+      .filter(([, rust, script]) => !Folds.agrees(rust, script))
+      .map(([path, rust, script]) => {
+        const at = rust.findIndex((line, index) => line !== script[index]);
+        return `${path}: line ${at < 0 ? rust.length : at}: ${rust[at] ?? "(none)"} | ${script[at] ?? "(none)"}`;
+      });
+  }
+
+  table(): Table {
+    const rows = this.traces.map(([path, rust, script]) => [
+      basename(path),
+      Folds.agrees(rust, script) ? "yes" : "no",
+      Table.number(rust.length),
+      Table.number(rust.filter((line) => line.endsWith(" refused")).length),
+    ]);
+    return new Table(
+      ["trace", "agree", "lines", "refused"],
+      rows,
+      "Fold parity: Rust and TypeScript, the order-independent fold, 2, 3 and 10 writers",
+      [2, 3],
     );
   }
 }

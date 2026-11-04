@@ -5,9 +5,40 @@
 Keyed:
   rule: >-
     A cell, map key or set member renders the last write placed on it (`Assign`, `Unset`, `Add`,
-    `Remove`, `Cell`, `Clear`), whoever wrote it; unset and cleared render absent. A count sums its
+    `Remove`, `Cell`, `Clear`), whoever wrote it, last by its push's stamp, then writer, counter and
+    op index, as the last commit wins in Convex; unset and cleared render absent. A count sums its
     differences, alike in any order while each sum is an integer within 2^53.
   from: []
+
+Exact:
+  rule: >-
+    A count is the exact integer sum of its differences, each within 2^53 - 1 of zero, made a float
+    once when read, so every order of its rows renders one number.
+  from: [Keyed]
+
+Origins:
+  rule: >-
+    A scalar or placement names both its origins and a side at its author's view: on its left the
+    visible item before it, on its right the first item after that one the view knows, and the side
+    left when that right origin stands within the left one's right subtree, the item then standing
+    under the right origin, else right, under the left one; items the view does not know are
+    passed, deleted ones count, and a position never reads a clock, seq or stamp.
+  from: [Positions]
+
+Seat:
+  rule: >-
+    An item lands strictly between its two origins: among the items between them, after the
+    siblings of smaller id under its anchor on its side and their subtrees, before the first
+    sibling of larger id and its subtree, else right before its anchor on the left side or after
+    the last sibling's subtree on the right, so it is placed from the pages between its origins
+    alone, whatever stands elsewhere.
+  from: [Origins, Siblings]
+
+Siblings:
+  rule: >-
+    Items on one side of one origin read in id order, writer bytes then clock, so concurrent inserts
+    at one place render alike in every fold, whatever their stamps.
+  from: [Origins]
 
 Positions:
   rule: >-

@@ -15,6 +15,7 @@ mod digest;
 mod dir;
 mod error;
 mod fits;
+pub mod fold;
 mod id;
 mod key;
 mod logged;

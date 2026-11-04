@@ -27,7 +27,7 @@ import { Backend } from "../../../tools/backend.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
-import { Engine, Kinds, Origin, TRACES, mergeTable, traces } from "./runner/merge.ts";
+import { Engine, Folds, Kinds, Origin, TRACES, mergeTable, traces } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
@@ -1133,6 +1133,43 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
 };
 
 /**
+ * Hold the order-independent fold to its laws and its two ports to one output: the Rust gate
+ * folds every causal order alike, filters to exactly a frontier's fold and refuses exactly the
+ * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, and every line of each trace
+ * both ports replay must match.
+ */
+const foldParity = async (runner: string, prefix: string): Promise<void> => {
+  const harness = join(workspace.target, "release/bench");
+  const gate = workspace.read(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
+  writeFileSync(at(prefix, "fold-gate.jsonl"), gate);
+  console.log(gate.trim());
+  const folder = join(workspace.scratch, "folds");
+  mkdirSync(folder, { recursive: true });
+  const paths = Folds.TRACES.map(([seed, steps, writers]) => {
+    const trace = join(folder, `fold-${seed}-${steps}-${writers}.json`);
+    if (!existsSync(trace))
+      workspace.read(harness, [
+        "merge",
+        "fold",
+        "trace",
+        String(seed),
+        String(steps),
+        String(writers),
+        trace,
+      ]);
+    return trace;
+  });
+  const [rust, typescript] = await Promise.all([
+    workspace.capture(harness, ["merge", "fold", "replay", ...paths], {}, false),
+    workspace.capture("node", [runner, "fold", "replay", ...paths], {}, false),
+  ]);
+  writeFileSync(at(prefix, "fold.txt"), rust);
+  const folds = new Folds(rust, typescript);
+  console.log(folds.table().text);
+  fail("the fold's ports part", folds.failures);
+};
+
+/**
  * Hold the deployment's path for fields of other kinds to its devices (`walker/composite.ts`) over
  * the histories that once parted them: every device must end on the head. A plain list's item a
  * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
@@ -1195,8 +1232,8 @@ const composites = async (runner: string): Promise<void> => {
 };
 
 /**
- * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine
- * and kinds parity between the Rust and TypeScript ports, the composite cases, then each browser
+ * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine,
+ * kinds and fold parity between the Rust and TypeScript ports, the composite cases, then each browser
  * (`bench/merge.ts`).
  */
 const mergeRace = async (prefix: string): Promise<void> => {
@@ -1217,6 +1254,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
   await workspace.cargo("-p", "bench", "--release", "--bin", "bench", "--target", "wasm32-wasip1");
   await engineParity(runner, named, prefix);
   await kindsParity(runner, prefix);
+  await foldParity(runner, prefix);
   await composites(runner);
   if (browsers.length > 0) {
     await workspace.build("bench");

@@ -1,0 +1,342 @@
+/** {@link RowLaw}: `crates/sequence/src/fold/row.rs` writes the same bytes. */ import type { Value } from "convex/values";
+
+import { Reader } from "../../lib/reader";
+import { Writer as Bytes } from "../../lib/writer";
+import { type Id, WRITER, Writer } from "../id";
+import { type Path, readPath, writePath } from "../op";
+import { Codec, Writers } from "../v2/codec";
+import type {
+  Frontier as FrontierLaw,
+  Merged,
+  Row as RowLaw,
+} from "../../../../../docs/spec/fields/merge.yaml";
+import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
+
+/** {@link Origins} */
+export type Side = "left" | "right";
+
+export type Form =
+  | {
+      readonly kind: "insert";
+      readonly left: Id | undefined;
+      readonly right: Id | undefined;
+      readonly side: Side;
+      readonly first: Id;
+      readonly text: string;
+    }
+  | { readonly kind: "delete"; readonly first: Id; readonly last: Id }
+  | {
+      readonly kind: "mark";
+      readonly first: Id;
+      readonly last: Id;
+      readonly key: string;
+      readonly value: Value | undefined;
+    }
+  | {
+      readonly kind: "place";
+      readonly parent: Id | undefined;
+      readonly left: Id | undefined;
+      readonly right: Id | undefined;
+      readonly side: Side;
+      readonly first: Id;
+      readonly values: readonly Value[];
+    }
+  | {
+      readonly kind: "move";
+      readonly item: Id;
+      readonly key: Id;
+      readonly parent: Id | undefined;
+      readonly left: Id | undefined;
+      readonly right: Id | undefined;
+      readonly side: Side;
+    }
+  | { readonly kind: "retract"; readonly items: readonly Id[] }
+  | { readonly kind: "assign"; readonly key: string; readonly value: Value }
+  | { readonly kind: "unset"; readonly key: string }
+  | { readonly kind: "add"; readonly value: Value }
+  | { readonly kind: "remove"; readonly value: Value }
+  | { readonly kind: "count"; readonly diff: number }
+  | { readonly kind: "cell"; readonly value: Value }
+  | { readonly kind: "clear" };
+
+export interface Op {
+  readonly path: Path;
+  readonly form: Form;
+}
+
+const TAGS = {
+  insert: 0x01,
+  delete: 0x02,
+  mark: 0x03,
+  place: 0x04,
+  move: 0x05,
+  retract: 0x06,
+  assign: 0x08,
+  unset: 0x09,
+  add: 0x0a,
+  remove: 0x0b,
+  count: 0x0c,
+  cell: 0x0d,
+  clear: 0x0e,
+} as const;
+
+/** {@link FrontierLaw}: each writer's highest counter known, in writer order. */
+export class Frontier {
+  readonly #known: [Writer, number][] = [];
+
+  constructor(known: readonly (readonly [Writer, number])[] = []) {
+    const sorted = [...known].sort(([a], [b]) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
+    for (const [writer, counter] of sorted) {
+      const last = this.#known.at(-1);
+      if (last !== undefined && last[0].hex === writer.hex) last[1] = Math.max(last[1], counter);
+      else this.#known.push([writer, counter]);
+    }
+    for (let at = this.#known.length - 1; at >= 0; at--)
+      if (this.#known[at]?.[1] === 0) this.#known.splice(at, 1);
+  }
+
+  #find(writer: Writer): number {
+    let [low, high] = [0, this.#known.length];
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const held = this.#known[middle]?.[0].hex ?? "";
+      if (held < writer.hex) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  get(writer: Writer): number {
+    const held = this.#known[this.#find(writer)];
+    return held !== undefined && held[0].hex === writer.hex ? held[1] : 0;
+  }
+
+  get entries(): readonly (readonly [Writer, number])[] {
+    return this.#known;
+  }
+
+  raise(writer: Writer, counter: number): void {
+    const at = this.#find(writer);
+    const held = this.#known[at];
+    if (held !== undefined && held[0].hex === writer.hex) held[1] = Math.max(held[1], counter);
+    else if (counter > 0) this.#known.splice(at, 0, [writer, counter]);
+  }
+}
+
+export class Ops {
+  static anchor(side: Side, left: Id | undefined, right: Id | undefined): Id | undefined {
+    return side === "left" ? right : left;
+  }
+
+  static minted(op: Op): number {
+    const form = op.form;
+    if (form.kind === "insert") return Array.from(form.text).length;
+    if (form.kind === "place") return form.values.length;
+    return form.kind === "move" ? 1 : 0;
+  }
+
+  static write(op: Op, out: Bytes, ids: Writers): void {
+    writePath(out, op.path, ids);
+    const form = op.form;
+    out.byte(TAGS[form.kind]);
+    const side = (side: Side): void => out.byte(side === "left" ? 0 : 1);
+    switch (form.kind) {
+      case "insert":
+        ids.optId(out, form.left);
+        ids.optId(out, form.right);
+        side(form.side);
+        ids.id(out, form.first);
+        out.str(form.text);
+        return;
+      case "delete":
+        ids.id(out, form.first);
+        ids.id(out, form.last);
+        return;
+      case "mark":
+        ids.id(out, form.first);
+        ids.id(out, form.last);
+        out.str(form.key);
+        Codec.optValue(out, form.value);
+        return;
+      case "place":
+        ids.optId(out, form.parent);
+        ids.optId(out, form.left);
+        ids.optId(out, form.right);
+        side(form.side);
+        ids.id(out, form.first);
+        out.count(form.values.length);
+        for (const value of form.values) out.value(value);
+        return;
+      case "move":
+        ids.id(out, form.item);
+        ids.id(out, form.key);
+        ids.optId(out, form.parent);
+        ids.optId(out, form.left);
+        ids.optId(out, form.right);
+        side(form.side);
+        return;
+      case "retract":
+        out.count(form.items.length);
+        for (const item of form.items) ids.id(out, item);
+        return;
+      case "assign":
+        out.str(form.key);
+        out.value(form.value);
+        return;
+      case "unset":
+        out.str(form.key);
+        return;
+      case "add":
+      case "remove":
+      case "cell":
+        out.value(form.value);
+        return;
+      case "count":
+        out.i64(form.diff);
+        return;
+      case "clear":
+        return;
+    }
+  }
+
+  static read(reader: Reader, ids: Writers): Op {
+    const path = readPath(reader, ids);
+    const side = (): Side => (reader.tag(2) === 0 ? "left" : "right");
+    const tag = reader.byte();
+    switch (tag) {
+      case TAGS.insert:
+        return {
+          path,
+          form: {
+            kind: "insert",
+            left: ids.readOptId(reader),
+            right: ids.readOptId(reader),
+            side: side(),
+            first: ids.readId(reader),
+            text: reader.str(),
+          },
+        };
+      case TAGS.delete:
+        return {
+          path,
+          form: { kind: "delete", first: ids.readId(reader), last: ids.readId(reader) },
+        };
+      case TAGS.mark:
+        return {
+          path,
+          form: {
+            kind: "mark",
+            first: ids.readId(reader),
+            last: ids.readId(reader),
+            key: reader.str(),
+            value: Codec.readOptValue(reader),
+          },
+        };
+      case TAGS.place: {
+        const parent = ids.readOptId(reader);
+        const left = ids.readOptId(reader);
+        const right = ids.readOptId(reader);
+        const placed = side();
+        const first = ids.readId(reader);
+        const count = reader.count();
+        const values: Value[] = [];
+        for (let at = 0; at < count; at++) values.push(reader.value());
+        return { path, form: { kind: "place", parent, left, right, side: placed, first, values } };
+      }
+      case TAGS.move:
+        return {
+          path,
+          form: {
+            kind: "move",
+            item: ids.readId(reader),
+            key: ids.readId(reader),
+            parent: ids.readOptId(reader),
+            left: ids.readOptId(reader),
+            right: ids.readOptId(reader),
+            side: side(),
+          },
+        };
+      case TAGS.retract: {
+        const count = reader.count();
+        const items: Id[] = [];
+        for (let at = 0; at < count; at++) items.push(ids.readId(reader));
+        return { path, form: { kind: "retract", items } };
+      }
+      case TAGS.assign:
+        return { path, form: { kind: "assign", key: reader.str(), value: reader.value() } };
+      case TAGS.unset:
+        return { path, form: { kind: "unset", key: reader.str() } };
+      case TAGS.add:
+        return { path, form: { kind: "add", value: reader.value() } };
+      case TAGS.remove:
+        return { path, form: { kind: "remove", value: reader.value() } };
+      case TAGS.count:
+        return { path, form: { kind: "count", diff: reader.i64() } };
+      case TAGS.cell:
+        return { path, form: { kind: "cell", value: reader.value() } };
+      case TAGS.clear:
+        return { path, form: { kind: "clear" } };
+      default:
+        return reader.refuse("an op");
+    }
+  }
+
+  /** {@link Merged} */
+  static bytes(ops: readonly Op[]): Uint8Array {
+    return Bytes.encode((out) => {
+      const ids = new Writers();
+      out.count(ops.length);
+      for (const op of ops) Ops.write(op, out, ids);
+    });
+  }
+}
+
+/** {@link RowLaw} */
+export class Row {
+  constructor(
+    readonly writer: Writer,
+    readonly counter: number,
+    readonly stamp: number,
+    readonly frontier: Frontier,
+    readonly ops: readonly Op[],
+  ) {}
+
+  encode(): Uint8Array {
+    return Bytes.encode((out) => {
+      const ids = new Writers();
+      out.raw(this.writer.bytes);
+      out.count(this.counter);
+      out.count(this.stamp);
+      out.count(this.frontier.entries.length);
+      for (const [writer, counter] of this.frontier.entries) {
+        ids.writer(out, writer);
+        out.count(counter);
+      }
+      out.count(this.ops.length);
+      for (const op of this.ops) Ops.write(op, out, ids);
+    });
+  }
+
+  static decode(bytes: Uint8Array): Row {
+    const reader = new Reader(bytes);
+    const ids = new Writers();
+    const writer = new Writer(reader.take(WRITER).slice());
+    const counter = Codec.number(reader, "a u64 within a safe integer");
+    const stamp = Codec.number(reader, "a u64 within a safe integer");
+    const count = reader.count();
+    const known: [Writer, number][] = [];
+    for (let at = 0; at < count; at++) {
+      const held = ids.readWriter(reader);
+      const highest = Codec.number(reader, "a u64 within a safe integer");
+      const last = known.at(-1);
+      if ((last !== undefined && last[0].hex >= held.hex) || highest === 0)
+        reader.refuse("a frontier in writer order");
+      known.push([held, highest]);
+    }
+    const ops: Op[] = [];
+    const length = reader.count();
+    for (let at = 0; at < length; at++) ops.push(Ops.read(reader, ids));
+    reader.finish();
+    return new Row(writer, counter, stamp, new Frontier(known), ops);
+  }
+}

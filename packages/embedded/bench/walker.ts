@@ -24,6 +24,8 @@
  *   `walker/chains.ts`);
  * - `kinds run <script.json>...` runs each kinds history through model A on the v2 field, as
  *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
+ * - `fold replay <trace.json>...` runs each trace through the order-independent fold, as
+ *   `crates/bench/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
  * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
  *   `walker/publish.ts` does (H1, H7, H8);
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
@@ -49,6 +51,7 @@ import { WASI } from "node:wasi";
 
 import { frames } from "./walker/frames";
 import { Kinds } from "./walker/kinds";
+import { FoldReplay } from "./walker/fold";
 import { Chains } from "./walker/chains";
 import { Simulation } from "./walker/component";
 import { HeadCost } from "./walker/heads";
@@ -155,6 +158,8 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     );
 } else if (command === "kinds" && rest[0] === "run") {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
+} else if (command === "fold" && rest[0] === "replay") {
+  FoldReplay.run(rest.slice(1));
 } else if (command === "publish") {
   const { lines, flat } = await PublishCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);

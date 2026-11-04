@@ -1,0 +1,223 @@
+/**
+ * The TypeScript half of the fold's parity (`crates/bench/src/merge/fold.rs replay` is the Rust
+ * half): `replay` runs each trace's events (apply, hold, author, settle, remove, value) through
+ * the TypeScript fold and prints the same line per event, then each fold's items, shape and work.
+ */
+import { readFileSync } from "node:fs";
+
+import { Hex } from "../../src/lib/digest";
+import { EmbeddedError, EmbeddedInvariantError } from "../../src/lib/error";
+import { Writer } from "../../src/sequence/id";
+import { decodeEdits } from "../../src/sequence/op";
+import type { Kind } from "../../src/sequence/schema";
+import { Values } from "../../src/sequence/values";
+import { Fold } from "../../src/sequence/fold/field";
+import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
+import { Seat } from "../../src/sequence/fold/seat";
+import type { Id, Writer as WriterId } from "../../src/sequence/id";
+import type { Path } from "../../src/sequence/op";
+import { short } from "./sim";
+
+type Event = readonly [string, number, ...unknown[]];
+
+interface Trace {
+  readonly folds: number;
+  readonly writers: readonly string[];
+  readonly rows: readonly string[];
+  readonly events: readonly Event[];
+}
+
+const SCHEMA: Kind = {
+  kind: "map",
+  fields: [
+    ["body", { kind: "rich" }],
+    ["ids", { kind: "list", item: { kind: "value" } }],
+    ["items", { kind: "list", item: { kind: "map", fields: [["n", { kind: "count" }]] } }],
+    ["likes", { kind: "count" }],
+    ["nodes", { kind: "tree", item: { kind: "map", fields: [] } }],
+    ["state", { kind: "cell" }],
+    ["tags", { kind: "set" }],
+  ],
+};
+
+const bytes = (text: unknown): Uint8Array =>
+  (typeof text === "string" ? Hex.decode(text) : undefined) ?? new Uint8Array();
+
+const invariant = (message: string): never => {
+  throw new EmbeddedInvariantError(message);
+};
+
+const number = (value: unknown): number => (typeof value === "number" ? value : -1);
+
+/** Whether `run` ends without a typed refusal. */
+const done = (run: () => void): string => {
+  try {
+    run();
+    return "ok";
+  } catch (error) {
+    if (error instanceof EmbeddedError) return "refused";
+    throw error;
+  }
+};
+
+interface Seating {
+  readonly path: Path;
+  readonly parent: Id | undefined;
+  readonly first: Id;
+  readonly seat: number | undefined;
+  readonly between: boolean;
+}
+
+type Waiting = [WriterId, [number, boolean][]][];
+
+/** Where `Seat.find` puts each placement of `row` in `fold`, and whether that is between its origins. */
+const seatings = (fold: Fold, row: Row): Seating[] =>
+  row.ops.flatMap((op: Op) => {
+    const form = op.form;
+    if (form.kind !== "insert" && form.kind !== "place" && form.kind !== "move") return [];
+    const parent = form.kind === "insert" ? undefined : form.parent;
+    const first = form.kind === "move" ? form.key : form.first;
+    const walk = fold.walk(op.path, parent);
+    const at = (id: Id): number => walk.findIndex((placed) => placed.id.equals(id));
+    const seat = Seat.find(walk, Ops.anchor(form.side, form.left, form.right), form.side, first);
+    const between =
+      seat !== undefined &&
+      (form.left === undefined || (at(form.left) >= 0 && at(form.left) < seat)) &&
+      (form.right === undefined || (at(form.right) >= 0 && seat <= at(form.right)));
+    return [{ path: op.path, parent, first, seat, between }];
+  });
+
+/** Applies each writer's first waiting row while it is ready, or spends a refused one's counter. */
+const drain = (fold: Fold, waiting: Waiting, rows: readonly Row[]): readonly [number, number] => {
+  let [count, errors] = [0, 0];
+  for (let progress = true; progress;) {
+    progress = false;
+    for (const [, queue] of waiting) {
+      for (let next = queue[0]; next !== undefined; next = queue[0]) {
+        const [at, applied] = next;
+        const row = rows[at] ?? invariant(`a trace's row ${at}`);
+        if (!applied) fold.spend(row.writer, row.counter);
+        else if (!fold.ready(row)) break;
+        else if (done(() => fold.apply(row)) !== "ok") errors += 1;
+        queue.shift();
+        count += 1;
+        progress = true;
+      }
+    }
+  }
+  return [count, errors];
+};
+
+export class FoldReplay {
+  static run(paths: readonly string[]): void {
+    for (const path of paths)
+      for (const line of FoldReplay.#replay(path)) process.stdout.write(`${path} ${line}\n`);
+  }
+
+  static #replay(path: string): string[] {
+    const trace = JSON.parse(readFileSync(path, "utf8")) as Trace;
+    const writers = trace.writers.map((text) => new Writer(bytes(text)));
+    const rows = trace.rows.map((text) => Row.decode(bytes(text)));
+    const folds = Array.from({ length: trace.folds }, () => new Fold(SCHEMA));
+    const writer = (at: unknown): Writer =>
+      writers[number(at)] ?? new Writer(new Uint8Array(writers[0]?.bytes.length ?? 0));
+    const frontier = (held: unknown): Frontier | undefined =>
+      Array.isArray(held)
+        ? new Frontier(
+            held.map((entry: unknown) =>
+              Array.isArray(entry)
+                ? ([writer(entry[0]), number(entry[1])] as const)
+                : ([writer(-1), 0] as const),
+            ),
+          )
+        : undefined;
+    const lines: string[] = [];
+    const waiting: Waiting[] = folds.map(() => []);
+    for (const event of trace.events) {
+      const [name, at] = event;
+      const fold = folds[at];
+      const row = rows[number(event[2])];
+      if (fold === undefined) return invariant(`a trace's fold ${at}`);
+      switch (name) {
+        case "apply": {
+          if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
+          const placements = seatings(fold, row);
+          const applied = done(() => fold.apply(row));
+          const seated = placements.filter(
+            (seating) =>
+              seating.between &&
+              fold
+                .walk(seating.path, seating.parent)
+                .findIndex((placed) => placed.id.equals(seating.first)) === seating.seat,
+          ).length;
+          lines.push(
+            applied === "ok" && placements.length > 0
+              ? `apply ok seated=${seated}/${placements.length}`
+              : `apply ${applied}`,
+          );
+          break;
+        }
+        case "hold":
+          if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
+          lines.push(`hold ${done(() => fold.hold(row))}`);
+          break;
+        case "spend":
+          fold.spend(writer(event[2]), number(event[3]));
+          lines.push("spend");
+          break;
+        case "arrive": {
+          if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
+          const queues = waiting[at] ?? invariant(`a trace's fold ${at}`);
+          const entry: [number, boolean] = [number(event[2]), event[3] === true];
+          const queue = queues.find(([held]) => held.hex === row.writer.hex);
+          if (queue === undefined) queues.push([row.writer, [entry]]);
+          else queue[1].push(entry);
+          const [applied, errors] = drain(fold, queues, rows);
+          lines.push(`arrive ${applied} errors=${errors}`);
+          break;
+        }
+        case "author": {
+          let authored = "refused";
+          done(() => {
+            authored = short(
+              Ops.bytes(
+                fold.author(
+                  frontier(event[2]),
+                  [writer(event[3]), number(event[4])],
+                  [writer(event[5]), number(event[6])],
+                  decodeEdits(bytes(event[7])),
+                ),
+              ),
+            );
+          });
+          lines.push(`author ${authored}`);
+          break;
+        }
+        case "settle":
+          lines.push(
+            `settle ${done(() => fold.settle(writer(event[2]), number(event[3]), number(event[4])))}`,
+          );
+          break;
+        case "remove":
+          lines.push(`remove ${done(() => fold.remove(writer(event[2]), number(event[3])))}`);
+          break;
+        case "value": {
+          let value = "refused";
+          done(() => {
+            value = short(Values.encode(fold.value(frontier(event[2]))));
+          });
+          lines.push(`value ${value}`);
+          break;
+        }
+        default:
+          return invariant(`an event ${name}`);
+      }
+    }
+    for (const [at, fold] of folds.entries())
+      lines.push(
+        `fold ${at} items=${fold.items} shape=${short(fold.shape())} work=${fold.work.counters.join(",")}`,
+      );
+    lines.push(`end events=${trace.events.length}`);
+    return lines;
+  }
+}

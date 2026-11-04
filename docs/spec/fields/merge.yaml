@@ -78,3 +78,58 @@ Failure:
     or `EMBEDDED_INADMISSIBLE` `limitExceeded` past a limit; data past Convex's document size in the
     log page is refused `limitExceeded` without it, so no data keeps a record queued.
   from: [Unplaceable, principles.Typed]
+
+Row:
+  rule: >-
+    A field's log is insert-only rows, each named by its writer's dot (writer, counter) and carrying
+    the stamp its push assigned, the frontier its author read and its resolved ops; a row is never
+    rewritten, and a refused row stays on its device as a revision and is never folded at the head.
+  from: [Resolved, principles.NoLoss]
+
+Frontier:
+  rule: >-
+    A frontier is each writer's highest counter its reader had folded, a writer's rows folded in
+    counter order; a row names what its author saw whatever order the rows reached it, never by one
+    known seq.
+  from: [Row]
+
+Fold:
+  rule: >-
+    The fold of a set of rows is one value in every causal order they arrive in: positions by
+    origin, side and id, keyed writes and tree placements by stamp, writer, counter and op index,
+    counts summed exactly. A row folds only after every row its frontier names, so a range it names
+    (a delete, a mark) is evaluated against the nodes its author saw, and a fold never holds a row
+    whose frontier names a row it lacks.
+  from: [Row, Frontier, fields/conflicts.Siblings, fields/conflicts.Keyed, fields/conflicts.Exact]
+
+Ready:
+  rule: >-
+    A row folds once every other writer's counter its frontier names is folded or spent, a counter
+    the head refused being spent without a row; a writer's rows fold in counter order, and a
+    counter at or below one its writer folded or spent is refused `EMBEDDED_INVARIANT`. A row that
+    is not ready waits with its caller until the rows it names arrive, so rows read from the log by
+    (writer, counter), each writer's in order and the writers in any order, fold alike.
+  from: [Fold, principles.Typed]
+
+Filter:
+  rule: >-
+    A view at frontier F is the fold filtered to the rows F names and the row being read or
+    authored: a scalar, placement, deletion, mark or keyed write counts only if its row does, and a
+    tree's moves replay in stamp order over those rows. It equals the fold of exactly those rows,
+    and a frontier naming every row held filters nothing.
+  from: [Fold]
+
+Pending:
+  rule: >-
+    A device holds its own unpushed and unanswered rows at the pending stamp 2^53 - 1, after every
+    pushed row, settles each at the stamp its push answer assigns, and removes a refused one, its
+    ops undone in reverse, which only a row no later held row stands on can be; it holds only rows
+    whose frontier its own frontier covers.
+  from: [Row, Fold]
+
+Answered:
+  rule: >-
+    A push answer carries each row's stamp and, where the committed ops differ from those its device
+    authored (a Head, or ids resolved again at the deployment's fold of the row's frontier), the
+    committed ops or the refusal, so the device folds the committed row before any row on it.
+  from: [Pending, Head, fields/ids.Mismatch]
