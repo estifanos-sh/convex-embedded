@@ -48,7 +48,7 @@ const TAKE_UP: usize = 6;
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
 /// typed the refusal with, or the `ConvexError` data the application threw, when it did.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Refused {
     message: String,
     code: Option<String>,
@@ -706,6 +706,8 @@ pub(crate) struct RowsLane {
     lulled: Vec<Arc<str>>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
     refusals: BTreeMap<Arc<str>, Option<Refused>>,
+    /// docs/spec/sync/pages.yaml, Owed: the reason each entry last reported of its handler.
+    said: BTreeMap<Arc<str>, Refused>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
     /// anew learns its retained result is the deployment's copy again, changed or not.
     stood: BTreeSet<Arc<str>>,
@@ -832,6 +834,7 @@ impl RowsLane {
                 match Span::fetched(value.clone(), page_id, &held.prints) {
                     Ok(Spanned::Rows(answer)) => held.holds(&answer),
                     Ok(Spanned::Holds) => held.stale.is_empty(),
+                    Ok(Spanned::Refused(_)) => held.owed,
                     _ => false,
                 }
             }
@@ -841,7 +844,8 @@ impl RowsLane {
         if !same {
             watch.printed = Some(lines.to_vec());
         }
-        !(stands && (same || (watch.opened && watch.taken.is_none())))
+        let opened = std::mem::take(&mut watch.opened) && watch.taken.is_none();
+        !(stands && (same || opened))
     }
 
     /// The application function and retained result of each open the read `query` names.
@@ -915,9 +919,10 @@ impl RowsLane {
             self.fresh.insert(Arc::clone(&page_id));
         }
         let dormant = !self.subscribed.contains(&page.scope);
+        let woke = !dormant && self.dormant.remove(&page_id);
         if dormant {
             self.dormant.insert(Arc::clone(&page_id));
-        } else if self.dormant.remove(&page_id) {
+        } else if woke {
             self.woken.push(Self::key(&page_id));
         }
         if !page.answered && !dormant {
@@ -951,7 +956,7 @@ impl RowsLane {
         // A pending page is re-run, never watched (docs/spec/sync/pages.yaml, Watch).
         if !dormant {
             let watch = self.watches.get(&page_id);
-            let moved = watch.is_some_and(|watch| !watch.names(&page));
+            let moved = watch.is_some_and(|watch| woke || !watch.names(&page));
             if moved || (watch.is_some() && !page.answered) {
                 self.unheld.insert(Arc::clone(&page_id));
             }
@@ -1103,6 +1108,7 @@ impl RowsLane {
         }
         self.count(Some(before), Some(after));
         if before.refuses() && !after.refuses() {
+            self.said.remove(key);
             self.refusals.insert(self.entry_key(key), None);
         }
         if matches!(mark, Mark::Failed | Mark::Withheld) && on {
@@ -1160,6 +1166,7 @@ impl RowsLane {
         for key in released.iter().chain(left) {
             let standing = self.standings.remove(key);
             self.count(standing, None);
+            self.said.remove(key);
             self.opening.remove(key);
             self.front.remove(key);
             self.orphans.remove(key);
@@ -1545,7 +1552,7 @@ impl RowsLane {
             session,
             pulls,
             page_id,
-            Self::empty(),
+            Self::empty(None),
             vec![part],
             (true, None),
         )?;
@@ -1603,7 +1610,7 @@ impl RowsLane {
             session,
             pulls,
             page_id,
-            Self::empty(),
+            Self::empty(None),
             vec![part],
             (true, None),
         )?;
@@ -1672,6 +1679,9 @@ impl RowsLane {
         {
             page.fresh = None;
             self.fresh.remove(page_id);
+        }
+        if self.dormant.contains(page_id) {
+            self.lulled.push(Arc::clone(page_id));
         }
         self.stood(page_id, read_at);
     }
@@ -1938,6 +1948,7 @@ impl RowsLane {
                 back: standing.back.filter(|back| *back == Mark::Invalid),
             };
             if before.refuses() && !standing.refuses() {
+                self.said.remove(key);
                 self.refusals.insert(Arc::clone(key), None);
             }
             if standing.opens() {
@@ -3102,6 +3113,13 @@ impl RowsLane {
             settled.push(subscriber_id);
             return Ok(());
         }
+        if self.refused_again(held, &answer) {
+            self.refusing.remove(&**page_id);
+            self.report_again(page_id, *answer);
+            self.held(session, page_id, latest);
+            settled.push(subscriber_id);
+            return Ok(());
+        }
         if held.holds(&answer) {
             self.held(session, page_id, latest);
             settled.push(subscriber_id);
@@ -3131,6 +3149,61 @@ impl RowsLane {
             self.applied(page_id);
         } else {
             self.stands(page_id, session.results_ts);
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Owed
+    fn refused_again(&self, held: &HeldPage, answer: &PageAnswer) -> bool {
+        matches!(answer, PageAnswer::Refused { code, .. }
+            if code.as_deref() != Some("EMBEDDED_PROTOCOL_MISMATCH"))
+            && held.owed
+            && (!held.primary() || self.back(&held.scope) == Some(Mark::Refused))
+    }
+
+    fn back(&self, key: &str) -> Option<Mark> {
+        self.standings.get(key).and_then(|standing| standing.back)
+    }
+
+    fn report_again(&mut self, page_id: &str, answer: PageAnswer) {
+        let Some(scope) = self
+            .pages
+            .get(page_id)
+            .filter(|held| held.primary())
+            .map(|held| Arc::clone(&held.scope))
+        else {
+            return;
+        };
+        if let PageAnswer::Refused {
+            refused,
+            code,
+            refusal,
+            data,
+            ..
+        } = answer
+        {
+            self.report_refused(scope, Refused::answered(&refused, code, refusal, data));
+        }
+    }
+
+    fn refuses(
+        &mut self,
+        scope: &Arc<str>,
+        refused: &str,
+        (code, refusal, data): (Option<String>, Option<String>, Option<Value>),
+    ) {
+        if self.mark(scope, Mark::Refused, true) {
+            self.said.remove(scope);
+        }
+        if self.back(scope) == Some(Mark::Refused) {
+            let why = Refused::answered(refused, code, refusal, data);
+            self.report_refused(Arc::clone(scope), why);
+        }
+    }
+
+    fn report_refused(&mut self, scope: Arc<str>, why: Refused) {
+        if self.said.get(&scope) != Some(&why) {
+            self.said.insert(Arc::clone(&scope), why.clone());
+            self.refusals.insert(scope, Some(why));
         }
     }
 
@@ -3282,7 +3355,7 @@ impl RowsLane {
         let Some(descriptor) = pulls.scope.get(scope) else {
             return;
         };
-        let page = Self::empty();
+        let page = Self::empty(None);
         let key = format!("{ORPHAN_KEY}{scope}");
         let part = PullLane::result_part(descriptor, String::new(), Self::nothing(), None);
         let (write, _, fields) = PullLane::prepare_page(session, page, &key, vec![part]);
@@ -3336,9 +3409,8 @@ impl RowsLane {
                         self.hold(self.page_key(&page_id), held);
                         continue;
                     }
-                    if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
-                        let why = Refused::answered(&refused, code, refusal, data);
-                        self.refusals.insert(Arc::clone(&held.scope), Some(why));
+                    if held.primary() {
+                        self.refuses(&held.scope, &refused, (code, refusal, data));
                     }
                     // The page stays held, its part holding no page, so its query loads while the
                     // rows, files and fields it held stay in the store. Nothing asks for it again:
@@ -3347,7 +3419,7 @@ impl RowsLane {
                     held.prints = Arc::from([]);
                     held.answer(Some(Self::nothing()));
                     held.owed = true;
-                    Some((page_id, Self::empty(), true))
+                    Some((page_id, Self::empty(session.results_ts), true))
                 }
                 PageAnswer::Withheld { .. } => None,
                 PageAnswer::Pending { page_id, seam } => {
@@ -3355,7 +3427,7 @@ impl RowsLane {
                         held.seam = Some(seam);
                     }
                     held.answer(None);
-                    Some((page_id, Self::empty(), false))
+                    Some((page_id, Self::empty(None), false))
                 }
             };
             if let Some((page_id, page, kept)) = page {
@@ -3420,7 +3492,7 @@ impl RowsLane {
         }
     }
 
-    fn empty() -> pull::PullPage {
+    fn empty(read_at: Option<Timestamp>) -> pull::PullPage {
         pull::PullPage {
             removed: None,
             prints: None,
@@ -3429,7 +3501,7 @@ impl RowsLane {
             merge: Vec::new(),
             files: Vec::new(),
             result: None,
-            read_at: None,
+            read_at,
             seam: None,
             opened: BTreeMap::new(),
         }

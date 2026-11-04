@@ -17,6 +17,9 @@
 //!   the open then names `c`, and the snapshot that holds `c` resolves it.
 //! - `released`: the note's page is released while `c` waits in its field. The field's feed stays
 //!   subscribed, and the field held, until the entry arrives; then both leave.
+//! - `left`: the note's page is left while `c` waits in its field. The feed stays subscribed until
+//!   the entry arrives, then stops, the field held for the page to follow on from
+//!   (docs/spec/sync/pages.yaml, Closing).
 //! - `early`: the feed brings the entry before the answer; it waits for the answer, then resolves
 //!   `c`.
 //! - `reopened`: the store reopens under a fresh driver while `c` waits; the entry still resolves it.
@@ -904,6 +907,52 @@ fn released(dir: &Path) -> Result<bool, String> {
     Ok(held && played.ended.is_none())
 }
 
+fn left(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-left", false)?;
+    let (writer, counter) = played.queue()?;
+    played.head(counter, &[HELD])?;
+    played.call(
+        3,
+        Command::Scope(RemoteScope {
+            leave: vec![subscription("notes:get")],
+            ..RemoteScope::default()
+        }),
+    );
+    played.call(4, pull());
+    played.drain()?;
+    let mut held = report(
+        "P4",
+        "head wait: left while the record waits",
+        "feeds kept",
+        i64::from(played.following()),
+        1,
+    );
+    played.entry(&headed(writer, counter)?)?;
+    held &= report(
+        "P4",
+        "head wait: left, its entry placed",
+        "feeds followed",
+        i64::from(played.following()),
+        0,
+    );
+    let kept = played.store.fields().held(&field()).unwrap_or(false);
+    held &= report(
+        "P4",
+        "head wait: left, its entry placed",
+        "fields held",
+        i64::from(kept),
+        1,
+    );
+    held &= report(
+        "P4",
+        "head wait: left, its entry placed",
+        "settlements",
+        count(played.settlements()?),
+        0,
+    );
+    Ok(held && played.ended.is_none())
+}
+
 fn early(dir: &Path) -> Result<bool, String> {
     let mut played = Played::open(dir, "headwait-early", false)?;
     let (writer, counter) = played.queue()?;
@@ -1240,6 +1289,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let unheld = unheld(dir)?;
     let snapshot = snapshot(dir)?;
     let released = released(dir)?;
+    let left = left(dir)?;
     let early = early(dir)?;
     let reopened = reopened(dir)?;
     let reclaimed = reclaimed(dir)?;
@@ -1251,6 +1301,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         && unheld
         && snapshot
         && released
+        && left
         && early
         && reopened
         && reclaimed

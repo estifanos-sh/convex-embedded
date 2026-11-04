@@ -104,6 +104,8 @@ struct Played {
     rows: Vec<ChangedRow>,
     ended: Ended,
     served: super::driver::Served,
+    /// The re-run last added, left unanswered.
+    rerun: Option<u64>,
     /// The fields each feed the driver holds subscribed follows, by its query.
     feeds: std::collections::BTreeMap<u64, usize>,
     snapshots: usize,
@@ -226,6 +228,9 @@ impl Played {
                                 answer?
                             ));
                         }
+                    }
+                    if add["type"] == "Add" && request["kind"] == "rerun" {
+                        self.rerun = Some(query);
                     }
                     if add["type"] != "Add" || request["kind"] != "open" {
                         continue;
@@ -459,6 +464,7 @@ impl Played {
             rows: Vec::new(),
             ended: None,
             served: super::driver::Served::default(),
+            rerun: None,
             feeds: std::collections::BTreeMap::new(),
             snapshots: 0,
         };
@@ -701,6 +707,136 @@ pub(super) fn lulled(dir: &Path, n: usize) -> Result<Lulled, String> {
     })
 }
 
+/// docs/spec/sync/pages.yaml, Closing
+fn lingered(dir: &Path) -> Result<(usize, usize), String> {
+    let setup = Setup {
+        seq: 3,
+        withholding: true,
+        ..Setup::default()
+    };
+    let (mut played, _store) = Played::open(dir, "lingered", setup, &["notes:get"])?;
+    if played.withheld.is_empty() {
+        return Err("no snapshot is on the wire".to_owned());
+    }
+    played.call(
+        3,
+        Command::Scope(RemoteScope {
+            leave: vec![subscription("notes:get")],
+            ..RemoteScope::default()
+        }),
+    );
+    played.call(4, pull());
+    played.drain()?;
+    played.release()?;
+    let left = played.followed();
+    played.call(
+        5,
+        Command::Scope(RemoteScope {
+            hold: vec![subscription("notes:get")],
+            ..RemoteScope::default()
+        }),
+    );
+    played.call(6, pull());
+    played.drain()?;
+    Ok((left, played.followed()))
+}
+
+/// docs/spec/sync/pages.yaml, Closing
+fn relanded(dir: &Path) -> Result<(usize, usize, usize), String> {
+    let setup = Setup {
+        seq: 1,
+        ..Setup::default()
+    };
+    let (mut played, _store) = Played::open(dir, "relanded", setup, &["notes:get"])?;
+    played.move_to(2)?;
+    let (query, _) = played
+        .served
+        .spans
+        .last()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let (set, ts) = played.version;
+    let text = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"split":true}},"logLines":[]}}]}}"#,
+        super::driver::timestamp(ts),
+        super::driver::timestamp(ts + 1),
+    );
+    played.version = (set, ts + 1);
+    played.feed(&text);
+    played.drain()?;
+    let on_wire = played.rerun.ok_or("no re-run is on the wire")?;
+    played.call(
+        3,
+        Command::Scope(RemoteScope {
+            leave: vec![subscription("notes:get")],
+            ..RemoteScope::default()
+        }),
+    );
+    played.call(4, pull());
+    played.drain()?;
+    let page = played.page("notes:get");
+    let value =
+        format!(r#"{{"pages":[{page}],"groups":[{{"pages":[{{"at":0,"query":"notes:get"}}]}}]}}"#);
+    let (set, ts) = played.version;
+    let text = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{on_wire},"value":{value},"logLines":[]}}]}}"#,
+        super::driver::timestamp(ts),
+        super::driver::timestamp(ts + 1),
+    );
+    played.version = (set, ts + 1);
+    played.feed(&text);
+    played.drain()?;
+    let left = played.followed();
+    let landed = played.rerun.map_or(0, |_| 1);
+    played.call(
+        5,
+        Command::Scope(RemoteScope {
+            hold: vec![subscription("notes:get")],
+            ..RemoteScope::default()
+        }),
+    );
+    played.call(6, pull());
+    played.drain()?;
+    Ok((left, played.followed(), landed))
+}
+
+fn left_gate(dir: &Path) -> Result<bool, String> {
+    let (left, woken) = lingered(dir)?;
+    let (relanded, rewoken, rerun) = relanded(dir)?;
+    let mut held = true;
+    for (name, followed, expected) in [
+        ("left under a snapshot: installed, feeds followed", left, 0),
+        (
+            "left under a snapshot: held again, feeds followed",
+            woken,
+            1,
+        ),
+        ("left under a re-run: landed, feeds followed", relanded, 0),
+        (
+            "left under a re-run: held again, feeds followed",
+            rewoken,
+            1,
+        ),
+        ("left under a re-run: re-runs on the wire", rerun, 1),
+    ] {
+        let pass = followed == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "fields a feed follows",
+                (1, 1),
+                (followed, followed),
+                &format!("= {expected}"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
 fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
     let (mut played, _store) = Played::open(dir, &format!("resident-{n}"), Setup::default(), &[])?;
     let held = (0..n)
@@ -766,7 +902,7 @@ fn residents(dir: &Path) -> Result<bool, String> {
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let resident = residents(dir)?;
     let ([opened, closed, reopened], named, whole) = reopen(dir)?;
-    let mut held = true;
+    let mut held = left_gate(dir)?;
     for (name, answer, expected) in [
         ("reopened field: opened", opened, "readable"),
         ("reopened field: closed", closed, "pending"),

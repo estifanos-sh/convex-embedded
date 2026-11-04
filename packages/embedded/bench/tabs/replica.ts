@@ -301,8 +301,11 @@ export class BrowserReplica implements ReplicaPort {
     if (leader === undefined || follower === undefined || leader === follower)
       throw new Error("a failover needs a leader tab and a tab following it");
     const how: Ending = ending === "crash" && this.browser !== "chromium" ? "close" : ending;
-    if (how === "suspend") await this.freeze(leader, true);
-    else {
+    let error: string | undefined;
+    if (how === "suspend") {
+      const departed = await this.freeze(leader, true);
+      if (!departed) error = "the suspended leader's worker did not depart";
+    } else {
       this.ending.add(leader);
       if (how === "crash") {
         const crashed = leader.waitForEvent("crash");
@@ -314,7 +317,6 @@ export class BrowserReplica implements ReplicaPort {
     }
     this.forget(leader);
     const from = performance.now();
-    let error: string | undefined;
     try {
       await probe();
     } catch (refused) {
@@ -339,15 +341,33 @@ export class BrowserReplica implements ReplicaPort {
     };
   }
 
-  private async freeze(page: Page, frozen: boolean): Promise<void> {
+  /** CDP's freeze fires neither lifecycle event: each is fired at the document, as a browser does. */
+  private async freeze(page: Page, frozen: boolean): Promise<boolean> {
+    const closing = frozen ? page.workers()[0]?.waitForEvent("close") : undefined;
     if (this.browser === "chromium") {
       const session = await (await this.launch()).newCDPSession(page);
-      await session.send("Page.setWebLifecycleState", { state: frozen ? "frozen" : "active" });
-      return;
+      if (frozen) {
+        await page.evaluate(() => document.dispatchEvent(new Event("freeze")));
+        const departed = await closing?.then(
+          () => true,
+          () => false,
+        );
+        await session.send("Page.setWebLifecycleState", { state: "frozen" });
+        return departed !== false;
+      }
+      await session.send("Page.setWebLifecycleState", { state: "active" });
+      await page.evaluate(() => document.dispatchEvent(new Event("resume")));
+      return true;
     }
     await page.evaluate((frozen) => {
       dispatchEvent(new Event(frozen ? "pagehide" : "pageshow"));
     }, frozen);
+    return (
+      (await closing?.then(
+        () => true,
+        () => false,
+      )) !== false
+    );
   }
 
   private async add(online: boolean, unreachable = false): Promise<void> {

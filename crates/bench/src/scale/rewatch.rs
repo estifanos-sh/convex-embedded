@@ -35,6 +35,12 @@
 //! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing);
 //! a leave costs what it leaves, whatever later pages wait orphaned.
 //!
+//! `rehold`: a query left and held again while a re-run of another page is on the wire, its watch
+//! never let go between: its page lands again by the watch's next answer.
+//!
+//! `reasked`: a handler's refusal of a held page, the watch held again naming it: the refusal
+//! writes once and prints once, and its page answers for an applied write's release.
+//!
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
 //! docs/spec/sync/pages.yaml, `CatchUp`
@@ -949,6 +955,296 @@ fn orphaned(dir: &Path, m: usize) -> Result<u64, String> {
     Ok(deployment.blocks - blocks)
 }
 
+fn rehold(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+    let mut deployment = watching(dir, &format!("rehold-{n}"), n, None)?;
+    let (query, _) = deployment
+        .watching
+        .last()
+        .cloned()
+        .ok_or("no page is watched")?;
+    deployment.transition(
+        deployment.version.0,
+        &[(query, r#"{"split":true}"#.to_owned())],
+    );
+    deployment.drain()?;
+    let asked = deployment.asked;
+    scoped(
+        &mut deployment,
+        3,
+        RemoteScope {
+            leave: vec![entry(0)],
+            ..RemoteScope::default()
+        },
+    )?;
+    scoped(
+        &mut deployment,
+        5,
+        RemoteScope {
+            hold: vec![entry(0)],
+            ..RemoteScope::default()
+        },
+    )?;
+    deployment.unpark()?;
+    let waiting = deployment
+        .pending
+        .as_ref()
+        .map_or(0, |pending| pending.scope);
+    Ok((waiting, deployment.asked - asked))
+}
+
+fn reasked(dir: &Path, n: usize) -> Result<(u64, usize, bool, usize, usize), String> {
+    let mut deployment = watching(dir, &format!("reasked-{n}"), n, None)?;
+    let store = Arc::clone(&deployment.store);
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    deployment.refuses.insert(id);
+    deployment.lines = vec!["[LOG] 'refusing'".to_owned()];
+    let before = commits(&store)?;
+    let printed = deployment.printed;
+    deployment.transition(
+        deployment.version.0,
+        &[(query, Deployment::REFUSED.to_owned())],
+    );
+    deployment.drain()?;
+    deployment.lines.clear();
+    let wrote = commits(&store)? - before;
+    let lines = deployment.printed - printed;
+    let reported = deployment.refusals;
+    let refused = deployment
+        .watching
+        .iter()
+        .find(|(_, watched)| deployment.refuses.contains(watched))
+        .map(|(query, _)| *query)
+        .ok_or("the refused page is not watched")?;
+    deployment.transition(
+        deployment.version.0,
+        &[(
+            refused,
+            r#"{"refused":"other","code":"EMBEDDED_INVALID_ARGUMENT"}"#.to_owned(),
+        )],
+    );
+    deployment.drain()?;
+    let reason = deployment.refusals - reported;
+    super::driver::queue(&store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    let hosted = super::store::convex_id(900_000);
+    deployment.commit(&format!(
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+    ));
+    deployment.drain()?;
+    let unchanged = deployment
+        .watching
+        .iter()
+        .filter(|(_, id)| !deployment.refuses.contains(id))
+        .map(|(query, id)| {
+            (
+                *query,
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#),
+            )
+        })
+        .collect::<Vec<_>>();
+    deployment.transition(deployment.version.0, &unchanged);
+    deployment.drain()?;
+    let released = !store
+        .remote()
+        .settled()
+        .holds("notes", &hosted)
+        .map_err(|error| error.to_string())?;
+    Ok((wrote, lines, released, reported, reason))
+}
+
+/// docs/spec/sync/hosted.yaml, Printed
+fn reprinted(dir: &Path) -> Result<usize, String> {
+    let mut deployment = watching(dir, "reprinted", 1, None)?;
+    let store = Arc::clone(&deployment.store);
+    let (query, id) = deployment
+        .watching
+        .last()
+        .cloned()
+        .ok_or("no page is watched")?;
+    deployment.silent = true;
+    let changed = Deployment::page(Some(&id), 0, "c", "changed");
+    deployment.transition(deployment.version.0, &[(query, changed)]);
+    deployment.drain()?;
+    let (replaced, _) = deployment
+        .watching
+        .last()
+        .cloned()
+        .ok_or("no page is watched")?;
+    if replaced == query {
+        return Err("the watch was not replaced".to_owned());
+    }
+    super::driver::queue(&store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    let at = deployment.version.1 + 100;
+    deployment.commit_at(
+        r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
+        at,
+    );
+    deployment.drain()?;
+    let holds = r#"{"holds":true}"#;
+    deployment.lines = vec!["[LOG] 'first'".to_owned()];
+    deployment.transition(deployment.version.0, &[(replaced, holds.to_owned())]);
+    deployment.drain()?;
+    let printed = deployment.printed;
+    deployment.lines = vec!["[LOG] 'next'".to_owned()];
+    deployment.transition(deployment.version.0, &[(replaced, holds.to_owned())]);
+    deployment.drain()?;
+    Ok(deployment.printed - printed)
+}
+
+/// docs/spec/sync/pages.yaml, Owed
+fn reopened_refused(dir: &Path, n: usize) -> Result<bool, String> {
+    let name = format!("refused-open-{n}");
+    let seeded = watching(dir, &name, n, None)?;
+    let (store, pages) = seeded.close();
+    let (driver, socket) = relaunch(&store, n)?;
+    let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
+    deployment.refuses.insert("pg0".to_owned());
+    deployment.input(Input::Connected {
+        socket,
+        result: Ok(()),
+    });
+    deployment.drain()?;
+    let unchanged = deployment
+        .watching
+        .iter()
+        .filter(|(_, id)| !deployment.refuses.contains(id))
+        .map(|(query, id)| {
+            (
+                *query,
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#),
+            )
+        })
+        .collect::<Vec<_>>();
+    deployment.transition(deployment.version.0, &unchanged);
+    deployment.drain()?;
+    super::driver::queue(&store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    let hosted = super::store::convex_id(900_000);
+    deployment.commit(&format!(
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+    ));
+    deployment.drain()?;
+    deployment.transition(deployment.version.0, &unchanged);
+    deployment.drain()?;
+    let released = !store
+        .remote()
+        .settled()
+        .holds("notes", &hosted)
+        .map_err(|error| error.to_string())?;
+    Ok(released)
+}
+
+fn rehold_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+    let ((waiting, asked), (waiting_m, asked_m)) = (rehold(dir, n)?, rehold(dir, 10 * n)?);
+    let mut held = super::driver::report(
+        "left: held again under a re-run, entries waiting",
+        "entries waiting once the re-run answers",
+        n,
+        count(waiting),
+        count(waiting_m),
+        "= 0",
+        waiting == 0 && waiting_m == 0,
+    );
+    held &= super::driver::report(
+        "left: held again under a re-run, watches run",
+        "rows watches run since: the query's, the re-run's page naming what it holds",
+        n,
+        count(asked),
+        count(asked_m),
+        "= 1",
+        asked == 1 && asked_m == 1,
+    );
+    Ok(held)
+}
+
+fn reasked_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+    let (small, large) = (reasked(dir, n)?, reasked(dir, 10 * n)?);
+    let reopened = (reopened_refused(dir, n)?, reopened_refused(dir, 10 * n)?);
+    let next = reprinted(dir)?;
+    let mut held = super::driver::report(
+        "printed: a watch's next answer under a fence",
+        "console lines of the run after its first",
+        1,
+        count(next),
+        count(next),
+        "= 1",
+        next == 1,
+    );
+    for (name, unit, at, at_m, holds) in [
+        (
+            "refused: store commits, the watch held again",
+            "commits of one page write: its attempt and the page",
+            usize::try_from(small.0).unwrap_or(usize::MAX),
+            usize::try_from(large.0).unwrap_or(usize::MAX),
+            small.0 == 2 && large.0 == 2,
+        ),
+        (
+            "refused: lines printed, the watch held again",
+            "console lines of one run",
+            small.1,
+            large.1,
+            small.1 == 1 && large.1 == 1,
+        ),
+        (
+            "refused: an applied write released beside it",
+            "writes released",
+            usize::from(small.2),
+            usize::from(large.2),
+            small.2 && large.2,
+        ),
+        (
+            "refused: reports of one reason, the watch held again",
+            "refusals reported",
+            small.3,
+            large.3,
+            small.3 == 1 && large.3 == 1,
+        ),
+        (
+            "refused: reports of the handler's next reason",
+            "refusals reported",
+            small.4,
+            large.4,
+            small.4 == 1 && large.4 == 1,
+        ),
+        (
+            "refused: a reopened store's page, an applied write released beside it",
+            "writes released",
+            usize::from(reopened.0),
+            usize::from(reopened.1),
+            reopened.0 && reopened.1,
+        ),
+    ] {
+        let bound = if holds && at == 2 { "= 2" } else { "= 1" };
+        held &= super::driver::report(name, unit, n, count(at), count(at_m), bound, holds);
+    }
+    Ok(held)
+}
+
 fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
     let (small, large) = (left(dir, n)?, left(dir, 10 * n)?);
     let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
@@ -1096,7 +1392,8 @@ fn lulled_gate(dir: &Path, n: usize) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let mut held = left_gate(dir, n)? & untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)?;
+    let mut held = left_gate(dir, n)? & rehold_gate(dir, n)? & reasked_gate(dir, n)?;
+    held &= untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()

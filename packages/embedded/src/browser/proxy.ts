@@ -18,6 +18,7 @@ import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
 import type { Written } from "../../../../docs/spec/storage/opfs.md";
+import type { Leave } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export interface WorkerRunnerInit {
@@ -44,11 +45,15 @@ type BrowserEvent =
   | "resume"
   | "visibilitychange";
 
+interface Listening {
+  readonly capture: boolean;
+}
+
 export interface BrowserGlobal {
-  addEventListener?: (type: BrowserEvent, callback: () => void) => void;
+  addEventListener?: (type: BrowserEvent, callback: () => void, options: Listening) => void;
   document?: { visibilityState?: string };
   navigator?: { onLine?: boolean; locks?: PageLockManager };
-  removeEventListener?: (type: BrowserEvent, callback: () => void) => void;
+  removeEventListener?: (type: BrowserEvent, callback: () => void, options: Listening) => void;
 }
 
 /**
@@ -147,7 +152,8 @@ export class WorkerRunner extends PortRunner<Link> {
   async open(): Promise<void> {
     this.ensureOpen();
     if (this.runtime === undefined) {
-      for (const [type, listener] of this.listeners) this.global.addEventListener?.(type, listener);
+      for (const [type, listener] of this.listeners)
+        this.global.addEventListener?.(type, listener, WorkerRunner.listening(type));
       if (this.init.remote !== undefined && this.global.navigator?.onLine === false) {
         queueMicrotask(() => this.listeners.get("offline")?.());
       }
@@ -236,7 +242,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.closing.run(() => {
       this.state = "closed";
       for (const [type, listener] of this.listeners)
-        this.global.removeEventListener?.(type, listener);
+        this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
       return this.end();
     });
   }
@@ -406,6 +412,11 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
+  /** {@link Leave} */
+  private static listening(type: BrowserEvent): Listening {
+    return { capture: type === "freeze" || type === "resume" };
+  }
+
   private static source(): EmbeddedWorker {
     if (typeof Worker === "undefined") {
       throw new EmbeddedError(

@@ -89,9 +89,10 @@ Printed:
     page an open of the session read, or that the watch it replaced last answered, prints nothing,
     since that open or watch printed that run and Convex runs a query once until a change (a
     split's remainder no run read, and a page re-run, stand on the lines their re-run printed); and
-    an answer that changes nothing of its page and repeats the lines its watch, or a re-run of its
-    page since, last printed prints nothing, as Convex sends no transition for a result and lines
-    that hash alike.
+    an answer that changes nothing of its page, a refusal of a page already refused among them, and
+    repeats the lines its watch, or a re-run of its page since, last printed prints nothing, as
+    Convex sends no transition for a result and lines that hash alike. Only a watch's first answer
+    is taken for that open's or watch's run, whether or not a fence leaves it untaken.
   from: [Logs, sync/pages.Watch, principles.Convex]
   source:
     - name: Convex sync worker

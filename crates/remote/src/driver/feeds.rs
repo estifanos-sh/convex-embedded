@@ -136,6 +136,10 @@ pub(crate) struct Feeds {
     /// deployment's record under this writer and counter is this store's only the answer tells.
     /// The answer stays unread until then, and the push lane sends meanwhile.
     waiting: BTreeSet<String>,
+    /// docs/spec/sync/pages.yaml, Closing: the fields followed past a leave until their wait ends.
+    lingering: BTreeSet<String>,
+    /// Those of `lingering` whose wait ended since the last lull.
+    lingered: BTreeSet<String>,
     /// The fields whose snapshot waits for every record this replica sent to be answered: a Head
     /// one names may place in the field before the open lands, which only the answer tells
     /// (docs/spec/fields/feeds.yaml, Snapshot). The push lane sends meanwhile.
@@ -447,38 +451,43 @@ impl Feeds {
         pages: &[String],
         awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<()> {
-        if pages.is_empty() || self.held.is_empty() {
+        let ended = std::mem::take(&mut self.lingered);
+        if (pages.is_empty() && ended.is_empty()) || self.held.is_empty() {
             return Ok(());
         }
         let followed = |reference: &str| {
             self.held.get(reference).is_some_and(|feed| feed.follows)
-                && !self.waiting.contains(reference)
-                && !self.draining.contains(reference)
+                || self.due.contains(reference)
         };
-        let lulled = session.store.read(|store| {
+        let found = session.store.read(|store| {
             let mut found = BTreeMap::new();
-            for page in pages {
-                for (_, references) in store.remote().held().disclosed(page)? {
-                    for reference in references {
-                        if !found.contains_key(&reference) && followed(&reference) {
-                            let disclosers = store.fields().disclosers(&reference)?;
-                            found.insert(reference, disclosers);
-                        }
+            let mut look = |reference: String| -> RemoteResult<()> {
+                if !found.contains_key(&reference) && followed(&reference) {
+                    let disclosers = store.fields().disclosers(&reference)?;
+                    if !disclosers.iter().any(|(_, page)| awake(page)) {
+                        found.insert(reference, disclosers);
                     }
                 }
+                Ok(())
+            };
+            for page in pages {
+                for (_, references) in store.remote().held().disclosed(page)? {
+                    references.into_iter().try_for_each(&mut look)?;
+                }
             }
+            ended.iter().cloned().try_for_each(&mut look)?;
             let names = found.keys().cloned().collect::<Vec<_>>();
-            let floors = store.fields().floors(&names)?;
-            Ok(found
-                .into_iter()
-                .zip(floors)
-                .filter(|((_, disclosers), floor)| {
-                    floor.is_none() && !disclosers.iter().any(|(_, page)| awake(page))
-                })
-                .map(|(lulled, _)| lulled)
-                .collect::<Vec<_>>())
+            let unresolved = store.fields().unresolved(&names)?;
+            Ok(found.into_iter().zip(unresolved).collect::<Vec<_>>())
         })?;
-        for (reference, disclosers) in lulled {
+        for ((reference, disclosers), unresolved) in found {
+            if self.draining.contains(&reference) {
+                continue;
+            }
+            if unresolved || self.waiting.contains(&reference) || self.due.contains(&reference) {
+                self.lingering.insert(reference);
+                continue;
+            }
             self.unsubscribe(&reference);
             for (page, _) in disclosers {
                 self.asleep
@@ -903,6 +912,8 @@ impl Feeds {
         self.redisclosing.remove(reference);
         self.reopening.remove(reference);
         self.waiting.remove(reference);
+        self.lingering.remove(reference);
+        self.lingered.remove(reference);
         if let Some(feed) = self.held.remove(reference) {
             self.pinning.insert(reference.to_owned());
             tick.row(feed.place.changed());
@@ -1080,10 +1091,17 @@ impl Feeds {
         tick: &mut RemoteTick,
         reference: &str,
     ) -> RemoteResult<()> {
+        self.settled(reference);
         if self.draining.contains(reference) {
             self.release(session, tick, reference)?;
         }
         Ok(())
+    }
+
+    fn settled(&mut self, reference: &str) {
+        if self.lingering.remove(reference) {
+            self.lingered.insert(reference.to_owned());
+        }
     }
 
     /// `reference` owes a snapshot.
@@ -1309,8 +1327,8 @@ impl Feeds {
             {
                 continue;
             }
-            if !self.due.contains(reference) {
-                self.waiting.remove(reference);
+            if !self.due.contains(reference) && self.waiting.remove(reference) {
+                self.settled(reference);
             }
             match slot {
                 FunctionResult::Value(Value::Null) => {}

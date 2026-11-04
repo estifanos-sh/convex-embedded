@@ -1139,6 +1139,30 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/fields/feeds.yaml, `HeldFields`
+    pub(crate) fn fields_unresolved(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
+            names
+                .iter()
+                .map(|name| {
+                    if keys.field_floor(&identity, name.as_bytes())?.is_some() {
+                        return Ok(true);
+                    }
+                    let Some(place) = keys.field_name_read(&identity, name)? else {
+                        return Ok(false);
+                    };
+                    let prefix = Self::prefix(keys, &identity, Self::borrowed(&place))?;
+                    let Some(bytes) = keys.read(&prefix.meta)? else {
+                        return Ok(false);
+                    };
+                    let meta = stored(&bytes)?;
+                    Ok(meta.tally.pending > 0 || !meta.heads.is_empty())
+                })
+                .collect()
+        })
+    }
+
     /// Whether a record of `counters` is held and its push has not answered it.
     pub(crate) fn fields_unanswered(&self, counters: &[u64]) -> Result<bool, StorageError> {
         let identity = self.identity();

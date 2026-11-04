@@ -1362,7 +1362,7 @@ pub(super) struct Deployment {
     /// The `rows` answers that carried a row.
     pub(super) fetches: usize,
     /// The `rows` reads the driver subscribed, each a page it watches anew.
-    asked: usize,
+    pub(super) asked: usize,
     /// The first pins each snapshot `open` asked for (docs/spec/fields/pins.yaml, Opened).
     opened_pins: Vec<usize>,
     /// The re-runs the driver asked for, and those naming no row the device holds.
@@ -1380,6 +1380,17 @@ pub(super) struct Deployment {
     pub(super) offset: usize,
     /// The re-runs answered before one goes unanswered, if any.
     pub(super) stall: Option<usize>,
+    /// The re-runs left unanswered while `rerunning` is off, each with its request.
+    parked: Vec<(u64, serde_json::Value)>,
+    /// The pages (by id) whose `rows` reads the handler refuses.
+    pub(super) refuses: std::collections::BTreeSet<String>,
+    /// The console lines every answer's run writes, and how many have been printed.
+    pub(super) lines: Vec<String>,
+    pub(super) printed: usize,
+    /// Whether a `rows` read waits, unanswered, for the transition a gate plays.
+    pub(super) silent: bool,
+    /// The refusals the driver reported, begun or ended.
+    pub(super) refusals: usize,
     /// A page whose next open its read refuses (docs/spec/sync/pages.yaml, Withheld).
     pub(super) withhold: Option<String>,
     /// The entry (by `n`) whose pages name a table the device's schema does not hold.
@@ -1427,6 +1438,12 @@ impl Deployment {
             pieces: 0,
             offset: 0,
             stall: None,
+            parked: Vec::new(),
+            refuses: std::collections::BTreeSet::new(),
+            lines: Vec::new(),
+            printed: 0,
+            silent: false,
+            refusals: 0,
             withhold: None,
             foreign: None,
             tampered: None,
@@ -1524,12 +1541,13 @@ impl Deployment {
     /// A transition ending at the deployment time `end`.
     pub(super) fn transition_to(&mut self, query_set: u32, updates: &[(u64, String)], end: u64) {
         let (set, ts) = self.version;
+        let lines = serde_json::to_string(&self.lines).unwrap_or_else(|_| "[]".to_owned());
         let modifications = updates
             .iter()
             .map(|(query, value)| {
                 let value = self.spanning(*query, value);
                 format!(
-                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":{lines}}}"#
                 )
             })
             .collect::<Vec<_>>()
@@ -1606,7 +1624,12 @@ impl Deployment {
             for effect in effects {
                 match effect {
                     Effect::Send { frame, .. } => frames.push(frame),
-                    Effect::Tick(tick) if tick.pending.is_some() => self.pending = tick.pending,
+                    Effect::Tick(tick) if tick.pending.is_some() => {
+                        self.refusals += Self::refusals(&tick);
+                        self.pending = tick.pending;
+                    }
+                    Effect::Log { logged, .. } => self.printed += logged.lines.len(),
+                    Effect::Tick(tick) => self.refusals += Self::refusals(&tick),
                     _ => {}
                 }
             }
@@ -1704,6 +1727,29 @@ impl Deployment {
         )
     }
 
+    fn refusals(tick: &remote::RemoteTick) -> usize {
+        tick.events
+            .iter()
+            .filter(|event| matches!(event, remote::TickEvent::Refusal(_)))
+            .count()
+    }
+
+    /// A handler's refusal of a page's run.
+    pub(super) const REFUSED: &'static str =
+        r#"{"refused":"no","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
+
+    /// Answers the re-runs left on the wire, from here on answering each.
+    pub(super) fn unpark(&mut self) -> Result<(), String> {
+        self.rerunning = true;
+        for (query, request) in std::mem::take(&mut self.parked) {
+            if let Some(answer) = self.rerun(&request) {
+                self.reasked.insert(query);
+                self.transition(self.version.0, &[(query, answer)]);
+            }
+        }
+        self.drain()
+    }
+
     /// A re-run counted, and its page whole when re-runs are answered.
     fn rerun(&mut self, request: &serde_json::Value) -> Option<String> {
         self.reruns += 1;
@@ -1769,7 +1815,10 @@ impl Deployment {
                         Some("rows") => {
                             let id = format!("pg{}", request["at"]);
                             self.fetched = request.to_string().len();
-                            if let Some(page) = self.pages.get(&id) {
+                            if self.silent {
+                            } else if self.refuses.contains(&id) {
+                                updates.push((query, Self::REFUSED.to_owned()));
+                            } else if let Some(page) = self.pages.get(&id) {
                                 let answer = fetched(page, request)?;
                                 self.fetches += usize::from(carries(&answer));
                                 updates.push((query, answer));
@@ -1786,6 +1835,8 @@ impl Deployment {
                             if let Some(answer) = self.rerun(request) {
                                 self.reasked.insert(query);
                                 updates.push((query, answer));
+                            } else {
+                                self.parked.push((query, request.clone()));
                             }
                         }
                         _ => {}

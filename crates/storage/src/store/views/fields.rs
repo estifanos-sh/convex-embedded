@@ -197,6 +197,11 @@ impl Fields<'_> {
         self.store.lock().fields_floors(names)
     }
 
+    /// Whether a device record or a queued mutation's read holds each field of `names`, in order.
+    pub fn unresolved(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
+        self.store.lock().fields_unresolved(names)
+    }
+
     /// Whether any record of `counters` is one the replica holds and its push has not answered.
     pub fn unanswered(&self, counters: &[u64]) -> Result<bool, StorageError> {
         self.store.lock().fields_unanswered(counters)
