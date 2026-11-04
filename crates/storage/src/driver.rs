@@ -123,39 +123,50 @@ impl Driver {
         Self::named(&io, STORE, outbox)
     }
 
-    /// The outbox's two files beside the store at `path`; they lie outside the pool, so nothing
+    /// The outbox's four files beside the store at `path`; they lie outside the pool, so nothing
     /// the engine writes can reach them. `proved` is whether the pool holds the store's manifest.
     fn outbox(path: &str, proved: bool) -> Result<Outbox, StorageError> {
-        let [first, second] = if path.starts_with(":memory:") {
+        let files = if path.starts_with(":memory:") {
             let memory = lsm::MemoryIo::new();
-            let [first, second] = crate::outbox::names(Self::name(path));
-            [
-                lsm::Io::open(&memory, &first).map_err(engine)?,
-                lsm::Io::open(&memory, &second).map_err(engine)?,
-            ]
+            let names = crate::outbox::names(Self::name(path));
+            let mut files = Vec::with_capacity(names.len());
+            for name in &names {
+                files.push(lsm::Io::open(&memory, name).map_err(engine)?);
+            }
+            Self::four(files)?
         } else {
             Self::outbox_files(path, proved)?
         };
-        Outbox::open([Self::counted(first), Self::counted(second)])
+        Outbox::open(files.map(Self::counted))
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn outbox_files(path: &str, _proved: bool) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
-        let [first, second] = crate::outbox::names(path);
-        Ok([crate::opfs::file(&first)?, crate::opfs::file(&second)?])
+    fn outbox_files(path: &str, _proved: bool) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+        let names = crate::outbox::names(path);
+        let mut files = Vec::with_capacity(names.len());
+        for name in &names {
+            files.push(crate::opfs::file(name)?);
+        }
+        Self::four(files)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn outbox_files(path: &str, proved: bool) -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+    fn outbox_files(path: &str, proved: bool) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
         let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
-        let [first, second] = crate::outbox::names(Self::name(path));
-        let outbox = files.files(&[&first, &second]).map_err(engine)?;
+        let names = crate::outbox::names(Self::name(path));
+        let outbox = files
+            .files(&names.each_ref().map(String::as_str))
+            .map_err(engine)?;
         if proved {
             files.named();
         }
-        outbox
+        Self::four(outbox)
+    }
+
+    fn four(files: Vec<Arc<dyn lsm::File>>) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+        files
             .try_into()
-            .map_err(|_| StorageError::Invariant("the outbox is two files".to_owned()))
+            .map_err(|_| StorageError::Invariant("the outbox is four files".to_owned()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -774,33 +785,53 @@ impl Driver {
         }
         match (open.frames.last_mut(), frame) {
             (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
-            (Some(Frame::Bound(pairs)), Frame::Bound(more))
-            | (Some(Frame::Restored(pairs)), Frame::Restored(more)) => pairs.extend(more),
+            (
+                Some(Frame::Bound { identity, pairs }),
+                Frame::Bound {
+                    identity: next,
+                    pairs: more,
+                },
+            ) if *identity == next => pairs.extend(more),
             (_, frame) => open.frames.push(frame),
         }
         Ok(())
     }
 
+    /// Runs a step of a keep on the outbox: what it writes the caller's [`Self::fence`] makes
+    /// durable.
+    pub(crate) fn outbox_keep(
+        &self,
+        work: &mut dyn FnMut(&mut Outbox) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        self.live()?;
+        work(&mut self.outbox.lock()).map_err(|error| self.outbox_failed(error))
+    }
+
+    /// docs/spec/storage/outbox.md, Kept: a keep that failed takes back the index it appended.
+    pub(crate) fn outbox_unkeep(&self) -> Result<(), StorageError> {
+        if self.outbox.lock().unkeep() {
+            self.outbox_write(&[], false)?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn outbox_name(&self, pairs: Vec<(String, String)>) -> Result<(), StorageError> {
-        if pairs.is_empty() {
+    pub(crate) fn outbox_shelve(
+        &self,
+        identity: &str,
+        restored: &[(u64, u64)],
+    ) -> Result<(), StorageError> {
+        if restored.is_empty() {
             return Ok(());
         }
-        self.outbox.lock().name(pairs);
+        self.outbox
+            .lock()
+            .shelve(identity, restored)
+            .map_err(|error| self.outbox_failed(error))?;
         self.outbox_write(&[], false)?;
         self.outbox
             .lock()
             .tidy()
-            .map_err(|error| self.outbox_failed(error))
-    }
-
-    /// Appends `frames` unsynced: the caller's [`Self::fence`] makes them durable.
-    pub(crate) fn outbox_append(&self, frames: &[Frame]) -> Result<(), StorageError> {
-        self.live()?;
-        self.outbox
-            .lock()
-            .append(frames)
-            .map(|_| ())
             .map_err(|error| self.outbox_failed(error))
     }
 
@@ -813,9 +844,9 @@ impl Driver {
     /// whose log frame's sync follows and makes them durable with it. Answers where they begin.
     fn outbox_write(&self, frames: &[Frame], logged: bool) -> Result<u64, StorageError> {
         #[cfg(feature = "bench")]
-        self.ahead(frames, logged);
+        self.ahead();
         let mut outbox = self.outbox.lock();
-        let naming = outbox.naming() > 0;
+        let naming = outbox.naming();
         let at = outbox
             .append(frames)
             .map_err(|error| self.outbox_failed(error))?;
@@ -833,22 +864,11 @@ impl Driver {
     }
 
     #[cfg(feature = "bench")]
-    fn ahead(&self, frames: &[Frame], logged: bool) {
-        let staged: usize = frames
-            .iter()
-            .map(|frame| match frame {
-                Frame::Restored(pairs) => pairs.len(),
-                _ => 0,
-            })
-            .sum();
-        let unsynced = self.unsynced.load(Ordering::Acquire);
-        let named = if logged || unsynced { staged } else { 0 }
-            + if unsynced {
-                self.outbox.lock().naming()
-            } else {
-                0
-            };
-        crate::AHEAD.fetch_add(named as u64, Ordering::Relaxed);
+    fn ahead(&self) {
+        if self.unsynced.load(Ordering::Acquire) {
+            let named = self.outbox.lock().naming_restored();
+            crate::AHEAD.fetch_add(named as u64, Ordering::Relaxed);
+        }
     }
 
     #[cold]
@@ -1111,10 +1131,12 @@ impl lsm::File for FailingFile {
 pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     let memory = lsm::MemoryIo::new();
     let names = crate::outbox::names("withdrawn");
-    let files = || -> Result<[Arc<dyn lsm::File>; 2], StorageError> {
+    let files = || -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
         Ok([
             lsm::Io::open(&memory, &names[0]).map_err(engine)?,
             lsm::Io::open(&memory, &names[1]).map_err(engine)?,
+            lsm::Io::open(&memory, &names[2]).map_err(engine)?,
+            lsm::Io::open(&memory, &names[3]).map_err(engine)?,
         ])
     };
     let failing = Arc::new(AtomicBool::new(false));
@@ -1187,6 +1209,8 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
         let files = [
             io.open(&names[0]).map_err(engine)?,
             io.open(&names[1]).map_err(engine)?,
+            io.open(&names[2]).map_err(engine)?,
+            io.open(&names[3]).map_err(engine)?,
         ];
         Driver::named(&io, "filled", Outbox::open(files)?)
     };

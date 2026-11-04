@@ -41,6 +41,7 @@ mod segment;
 mod version;
 
 pub use checksum::of as checksum;
+pub use checksum::Running;
 pub use engine::{
     Admit, Batch, Counters, Engine, Options, Order, Row, Step, Transaction, Visit, STEP,
 };

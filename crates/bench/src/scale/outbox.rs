@@ -22,11 +22,16 @@
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
+//! - F15: the bytes an open and a restore read with `n` and `10n` items kept in another
+//!   partition: none of them (`Shelved`).
+//! - F16: a file of 1 MiB and one of 10 MiB kept and restored whole, the larger's peak within a
+//!   chunk of the smaller's, its allocations flat, and the bytes and writes of each file class.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
-    cleared as probe_cleared, cut as probe_cut, emptied as probe_emptied, foreign as probe_foreign,
+    cleared as probe_cleared, cut as probe_cut, elsewhere as probe_elsewhere,
+    emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
     retyping as probe_retyping, stale as probe, unkept as probe_unkept, unplaced as probe_unplaced,
     unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
 };
@@ -506,6 +511,98 @@ fn carry(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/outbox.md, Shelved: what an open and a restore read with `n` and `10n` items
+/// kept in another partition.
+fn elsewhere(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_elsewhere(&dir, n).map_err(fail)?,
+        probe_elsewhere(&dir, 10 * n).map_err(fail)?,
+    );
+    let apart = large <= small;
+    println!(
+        "{}",
+        super::gate(
+            "F15",
+            "outbox open and restore in another partition: bytes read",
+            "bytes",
+            (n as u64, 10 * n as u64),
+            (small, large),
+            "<= at n",
+            apart
+        )
+    );
+    Ok(apart)
+}
+
+/// docs/spec/storage/outbox.md, Kept, Restored: a file of 1 MiB and one of 10 MiB kept and
+/// restored, each holding no more than a chunk more at the larger.
+fn filed() -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let chunk = 1 << 20;
+    let (small, large) = (
+        probe_filed(&dir, chunk).map_err(fail)?,
+        probe_filed(&dir, 10 * chunk).map_err(fail)?,
+    );
+    let sizes = (chunk as u64, 10 * chunk as u64);
+    let mut pass = each(
+        "F16",
+        "outbox file kept and restored whole",
+        (small.2, large.2),
+    );
+    for (step, at, at_m) in [
+        ("keep", &small.0, &large.0),
+        ("restore", &small.1, &large.1),
+    ] {
+        let held = at_m.peak <= at.peak + chunk as u64;
+        println!(
+            "{}",
+            super::gate(
+                "F16",
+                &format!("outbox file {step}: peak"),
+                "bytes",
+                sizes,
+                (at.peak, at_m.peak),
+                "< 1 MiB more",
+                held
+            )
+        );
+        pass &= held;
+        pass &= super::flat(
+            "F16",
+            &format!("outbox file {step}: allocations"),
+            "allocations",
+            sizes.0,
+            at.blocks,
+            at_m.blocks,
+        );
+        for (class, name) in lsm::counted::Class::ALL
+            .iter()
+            .zip(["log", "manifest", "segment", "arena", "outbox"])
+        {
+            let (one, ten) = (at.written[*class as usize], at_m.written[*class as usize]);
+            println!(
+                "{}",
+                super::gate(
+                    "F16",
+                    &format!("outbox file {step}: {name} bytes and writes"),
+                    "bytes/writes",
+                    sizes,
+                    (
+                        format!("\"{}/{}\"", one.bytes, one.writes),
+                        format!("\"{}/{}\"", ten.bytes, ten.writes)
+                    ),
+                    "printed",
+                    true
+                )
+            );
+        }
+    }
+    Ok(pass)
+}
+
 pub(crate) fn run() -> ExitCode {
     let n = 1;
     let revived = match (storage::torn(n), storage::torn(10 * n)) {
@@ -530,6 +627,8 @@ pub(crate) fn run() -> ExitCode {
         filled(n),
         store(n),
         carry(10),
+        elsewhere(10),
+        filed(),
         grown(1_000),
         fenced(),
         stale(n),

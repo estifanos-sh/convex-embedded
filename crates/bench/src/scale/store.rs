@@ -2571,7 +2571,7 @@ pub(super) fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageErr
     drop(store);
     let (name, bytes) = newer(&path)?;
     let mut later = bytes.clone();
-    later[8] = 5;
+    later[8] = 6;
     let sum = lsm::checksum(&later[..32]).to_be_bytes();
     later[32..36].copy_from_slice(&sum);
     std::fs::write(&name, &later).map_err(|error| io(&error))?;
@@ -2837,6 +2837,75 @@ pub(super) fn unkept(dir: &Path, held: usize) -> Result<(bool, u64), StorageErro
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     store.close()?;
     Ok((failed, rows))
+}
+
+/// docs/spec/storage/outbox.md, Kept, Restored: one file of `size` bytes awaiting upload, kept
+/// and then restored, each counted; and whether it came back whole.
+pub(super) fn filed(dir: &Path, size: usize) -> Result<(Carry, Carry, bool), StorageError> {
+    let path = fresh(dir, &format!("scale-filed-{size}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    let stage = store.stage().open()?;
+    let piece: Vec<u8> = b"a filed file "
+        .iter()
+        .copied()
+        .cycle()
+        .take(64 * 1024)
+        .collect();
+    let mut left = size;
+    while left > 0 {
+        let take = left.min(piece.len());
+        store.stage().append(stage.stage, &piece[..take])?;
+        left -= take;
+    }
+    let id = crate::fixture::minted("_storage", 0);
+    let metadata = store.file().write(
+        stage.stage,
+        FileStoreInput {
+            storage_id: id.clone(),
+            content_type: Some("text/plain".to_owned()),
+            source: None,
+            sha256: None,
+            created_time: 0,
+            updated_time: 0,
+        },
+    )?;
+    let (_, keep) = counted_carry(|| store.outbox().keep())?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    let (_, restore) = counted_carry(|| store.outbox().restore())?;
+    let whole = store
+        .file()
+        .read(&id)?
+        .is_some_and(|held| held.sha256 == metadata.sha256);
+    store.close()?;
+    Ok((keep, restore, whole))
+}
+
+/// docs/spec/storage/outbox.md, Kept: the outbox bytes an open and its restore read in a
+/// partition other than the one whose `held` rows, revisions and files are kept.
+pub(super) fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = keeper(dir, &format!("scale-elsewhere-{held}"), held)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store =
+        EmbeddedStore::open_emptied(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore()?;
+    store.close()?;
+    drop(store);
+    let before = outbox_fetched();
+    let store = EmbeddedStore::open(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore()?;
+    let read = outbox_fetched() - before;
+    store.close()?;
+    Ok(read)
 }
 
 /// docs/spec/storage/outbox.md, Restored

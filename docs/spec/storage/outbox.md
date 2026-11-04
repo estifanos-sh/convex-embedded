@@ -18,19 +18,21 @@ in each row it wrote.
 
 ## Files
 
-It is two files, the store's path plus `-outbox-0` and `-outbox-1`, beside the pool (in a browser,
-two OPFS files opened with it); `client.reset` deletes them with the store, and an open emptying an
-unreadable store leaves them.
+It is four files beside the pool, the store's path plus `-outbox-0` and `-outbox-1`, the files of
+calls, and `-outbox-kept-0` and `-outbox-kept-1`, the kept files (in a browser, four OPFS files
+opened with it); `client.reset` deletes them with the store, and an open emptying an unreadable
+store leaves them.
 
 ## Version
 
-This version reads and writes format 4 alone (1 to 3 were never released): big-endian integers,
-checksums the low 32 bits of XXH64 seed 0, a 36-byte header, then frames.
+This version reads and writes format 5 alone (1 to 4 were never released): big-endian integers,
+checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header, then frames; a kept
+file is frames alone, read in the format of the file of calls whose kept index names them.
 
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x04`                                                |
+| 8     | the version, `0x05`                                                |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
@@ -39,18 +41,36 @@ checksums the low 32 bits of XXH64 seed 0, a 36-byte header, then frames.
 
 ## Frame
 
-A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and one UTF-8 JSON
-object of one kind:
+A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and its payload.
+In a file of calls the payload is one UTF-8 JSON object of one kind:
 
-| Payload                                                                                        | Holds                                                                                    |
-| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}` | a committed write                                                                        |
-| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                   |
-| `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cut by a migration, or found settled by an open (Stale) |
-| `{"bound":[[FROM,TO],...]}`                                                                    | renames: a device id to its insert's hosted id, or a recorded insert id to its replay's  |
-| `{"kept":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                 |
-| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"bytes":BASE64}`                       | a kept file (Kept): its content type and source or `null`, its creation time, its bytes  |
-| `{"restored":[[KEY,ID],...]}`                                                                  | kept rows and files the store holds again                                                |
+| Payload                                                                                        | Holds                                                                                                        |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}` | a committed write                                                                                            |
+| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                                       |
+| `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cut by a migration, or found settled by an open (Stale)                     |
+| `{"bound":[[FROM,TO],...],"identity":KEY}`                                                     | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's |
+| `{"kept":[[KEY,AT,LENGTH],...],"in":F}`                                                        | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items                    |
+
+## Items
+
+A kept file holds items, each reached only through the kept index: a frame whose payload is one
+UTF-8 JSON object of one kind, a file's followed by its bytes.
+
+| Payload                                                            | Holds                                                                                                                        |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `{"row":[TABLE,ID,VALUE],"identity":KEY}`                          | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                     |
+| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"size":N}` | a kept file (Kept): its content type and source or `null`, its creation time, and its `N` bytes as the chunk frames after it |
+
+A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
+item hold its `N` bytes in order, each of any length, so a keep or a restore holds one chunk at a
+time, never the file.
+
+## Shelved
+
+The newest kept index a file of calls holds names, by partition, each run of bytes of one kept file
+that holds kept items whole: every item lies in one run, read from its start. An open reads no kept
+file, and a restore reads only its partition's runs.
 
 ## Args
 
@@ -71,13 +91,17 @@ removes nothing, so a write costs what it changed.
 
 ## Renames
 
-An id reads through every rename chaining from it.
+An id reads through every rename chaining from it. A rename is bound in the partition whose write
+minted the device id it renames, which only that partition's rows can name; a compaction writes
+each kept row of a partition that bound renames since the region again at the end of its kept file,
+read through them, and names those runs instead.
 
 ## Current
 
-The current file is the higher epoch whose header and region checksums hold; a header that does not
-hold is no file. An open reads both headers and then whole only the files from the newest down to the
-first whose region holds, so the file a compaction left behind costs no open.
+The current file is the file of calls of the higher epoch whose header and region checksums hold; a
+header that does not hold is no file. An open reads both headers and then, a window at a time, only
+the files from the newest down to the first whose region holds, so the file a compaction left behind
+costs no open.
 
 ## Tail
 
@@ -99,8 +123,8 @@ length ends the reading (Tail).
 ## Live
 
 A call is live from its frame until a `settled` names it, a second frame for it is dead, and a base
-lives while a live call stands on it. A kept row or file is live from its frame until a `restored`
-names it, and of two frames for one its newer is.
+lives while a live call stands on it. A kept row or file is live while the newest kept index names
+the run it lies in; the bytes of a kept file no run names are dead.
 
 ## Incompatible
 
@@ -115,13 +139,15 @@ d-byte row hold k·Δ + d.
 
 ## Compact
 
-Once dead bytes (settled calls, unused bases, restored kept items, `settled`, `bound` and `restored`
-frames) match live ones and a reserve's worth, the next append, or a restore once its names land,
-first writes the live calls, each after its bases, renames applied,
-as the other file's region under the next epoch, header last, then its own frames after them: at
-most about twice the live calls and the reserve, each byte copied a constant number of times. A
-compaction that fails leaves the other file empty, synced, since a write that failed may have
-landed whole.
+Once dead bytes of the current file of calls (settled calls, unused bases, older kept indexes,
+`settled` and `bound` frames) match live ones and a reserve's worth, the next append, or a restore
+once its index lands, first writes the live calls, each after its bases, renames applied, and the
+kept index, as the other file's region under the next epoch, a piece at a time, header last, then
+its own frames after them: at most about twice the live calls and the reserve, each byte copied a
+constant number of times. A compaction that fails leaves the other file empty, synced, since a write
+that failed may have landed whole. Once dead bytes of the kept file match its live ones and a
+reserve's worth, a restore copies its runs, each partition's together, to the other kept file, which
+the index it then writes names; a kept file is emptied once a synced index names none of its bytes.
 
 ## Withdrawn
 
@@ -178,18 +204,20 @@ store holds, in every partition: each row of a local table, each `rejected` revi
 (mutations/revisions.yaml, Kept), and each file stored on the device whose upload waits, with its
 bytes; one deleted while its upload waits is not kept. A store this build cannot read (another
 layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with nothing kept: its
-own bytes cannot be read, and only what the outbox already holds survives it. A keep that fails empties
-nothing, so it names `restored` everything it took, which the store still holds (Restored).
+own bytes cannot be read, and only what the outbox already holds survives it. A keep writes its items
+at the end of the kept file, orders them, then appends the kept index naming them with every run
+before; a keep that fails empties nothing, so its items are dead and an index it appended is
+written over, synced, by the one before it.
 
 ## Restored
 
 Once the store stands in a partition, after the calls it carries are queued again (Reconcile), each
 live kept row or file of the partition the store does not hold is written under its id, a row's
-values read through every rename and a file awaiting its upload as when it was stored. Only once a
-fence made those writes durable is each live one of the partition the store holds named
-`restored`, synced before any later write: a name a power cut kept ahead of its write would drop
-the item, and a write a power cut kept ahead of its name finds it held. A name the outbox cannot
-take goes ahead of the next frames it writes. A row whose table the schema no longer declares, or
+values read through every rename and a file awaiting its upload as when it was stored, streamed a
+chunk at a time. Only once a fence made those writes durable does a kept index without each live
+one of the partition the store holds land, synced before any later write: an index a power cut kept
+ahead of its write would drop the item, and a write a power cut kept ahead of its index finds it
+held. An index the outbox cannot take goes ahead of the next frames it writes. A row whose table the schema no longer declares, or
 declares replicated (the revisions table aside), or whose validator refuses it, stays kept, as
 Convex holds every stored document to its schema.
 

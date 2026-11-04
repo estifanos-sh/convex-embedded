@@ -572,8 +572,10 @@ impl Txn<'_> {
             RemoteSettlementOutcome::Rejected { .. } => None,
         };
         if !ids.is_empty() {
-            self.driver.outbox_stage(crate::outbox::Frame::Bound(
-                ids.iter()
+            self.driver.outbox_stage(crate::outbox::Frame::Bound {
+                identity: self.identity_key.read().as_ref().to_owned(),
+                pairs: ids
+                    .iter()
                     .map(|mapping| {
                         (
                             mapping.local_document_id.clone(),
@@ -581,7 +583,7 @@ impl Txn<'_> {
                         )
                     })
                     .collect(),
-            ))?;
+            })?;
         }
         for mapping in ids {
             self.projection_map_remote_id(

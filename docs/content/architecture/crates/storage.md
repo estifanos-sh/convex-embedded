@@ -40,20 +40,20 @@ queue's first sequence id. A pop steps 3 entries at 2k, 20k and 200k entries.
 
 ## Main types
 
-| Type                         | Role                                                                                                          |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `EmbeddedStore`              | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)        |
-| `Txn`                        | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                   |
-| `Driver`                     | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt          |
-| `Keys`                       | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`           |
-| `Key`, `Record`              | the order-preserving tuple key, and the fixed-order column codec                                              |
-| `Plan`, `PlanAnswer`         | the query executor's input (index, bounds, order, limits) and output                                          |
-| `query::Expression`          | Convex's filter expression, evaluated over stored rows                                                        |
-| `Field`, `Fields`            | the collaborative-field store over the `sequence` engine                                                      |
-| `Outbox`, `Frame`, `Carried` | the frozen outbox: `call`, `settled`, `bound`, `kept`, `file` and `restored` frames, and what a reset carries |
-| `Arenas`                     | file bytes in 1 MiB checksummed chunks                                                                        |
-| `Clock`                      | the store's creation clock, monotonic and durably floored                                                     |
-| `StorageError`               | the crate's error, with its lexicon `code()` and `refusal()`                                                  |
+| Type                         | Role                                                                                                                                            |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EmbeddedStore`              | the store: `open`, `close`, `job`, `delete`, and one view per receiver (`store.doc()`, `store.run()`…)                                          |
+| `Txn`                        | the held operation lock; `Txn::atomic` runs one engine transaction and nested calls join it                                                     |
+| `Driver`                     | owns the engine, the arenas, the open transaction, the staged outbox frames and the maintenance debt                                            |
+| `Keys`                       | typed keyspace work inside one engine transaction: `read`, `scan`, `visit`, `write`, `delete_range`                                             |
+| `Key`, `Record`              | the order-preserving tuple key, and the fixed-order column codec                                                                                |
+| `Plan`, `PlanAnswer`         | the query executor's input (index, bounds, order, limits) and output                                                                            |
+| `query::Expression`          | Convex's filter expression, evaluated over stored rows                                                                                          |
+| `Field`, `Fields`            | the collaborative-field store over the `sequence` engine                                                                                        |
+| `Outbox`, `Frame`, `Carried` | the frozen outbox: `call`, `base`, `settled`, `bound` and `kept` index frames, the kept files' rows and chunked files, and what a reset carries |
+| `Arenas`                     | file bytes in 1 MiB checksummed chunks                                                                                                          |
+| `Clock`                      | the store's creation clock, monotonic and durably floored                                                                                       |
+| `StorageError`               | the crate's error, with its lexicon `code()` and `refusal()`                                                                                    |
 
 ## Views
 

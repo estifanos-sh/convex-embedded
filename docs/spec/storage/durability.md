@@ -50,7 +50,7 @@ A file's name is ordered before its first byte, and the store's directory before
 a file, or the directory, syncs the directory that holds it (`F_BARRIERFSYNC` on Apple, which orders
 and does not flush; the next fence's full sync makes it durable). A file found at open owes that sync
 to its first write, one barrier for every file of the directory, unless the store's manifest is found
-in the pool: the manifest is written only after the pool's slots and the outbox's two files were
+in the pool: the manifest is written only after the pool's slots and the outbox's four files were
 created, each creation syncing its names, so a pool that holds it proves the names of its slots and of
 the outbox. Without it (a wipe or a cut run left files, or the pool was never opened) nothing proves
 them. A restore a host makes into the directory copies the manifest with the files and proves nothing

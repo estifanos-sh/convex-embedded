@@ -51,7 +51,7 @@ const PACK_SUFFIX = ".pack";
  * The files the store keeps beside its storage path, which the worker opens before it
  * instantiates the module: the engine's pool of manifest, both logs, a fold's segment, and four
  * segments and merge outputs per level, so the engine's file bound covers a store of ten levels
- * (3^9 folds of 8 MiB) before the pool caps it; and the outbox's two files
+ * (3^9 folds of 8 MiB) before the pool caps it; and the outbox's four files
  * ({@link Files}).
  */
 const DATABASE_SUFFIXES = [
@@ -59,6 +59,8 @@ const DATABASE_SUFFIXES = [
   ...Array.from({ length: 47 }, (_, at) => `-${at + 1}`),
   "-outbox-0",
   "-outbox-1",
+  "-outbox-kept-0",
+  "-outbox-kept-1",
 ] as const;
 
 /**

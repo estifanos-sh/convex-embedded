@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
-use crate::outbox::{rename, Carried, Frame, Keep};
+use crate::outbox::{rename, Carried, Filed, Frame, Items, Keep};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
@@ -38,10 +38,9 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
         self.store.read(|txn| {
-            let mut taken = Vec::new();
-            let kept = txn.keep_all(&mut taken);
+            let kept = txn.keep_all();
             if kept.is_err() {
-                txn.driver.outbox_name(taken).ok();
+                txn.driver.outbox_unkeep().ok();
             }
             kept
         })
@@ -51,19 +50,21 @@ impl Outbox<'_> {
     pub fn restore(&self) -> Result<usize, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read().as_ref().to_owned();
-            let ids = txn.driver.outbox_read(&mut |outbox| outbox.kept(&identity));
-            if ids.is_empty() {
+            let Some(mut items) = txn
+                .driver
+                .outbox_read(&mut |outbox| outbox.items(&identity))
+            else {
                 return Ok(0);
-            }
+            };
             let mut held = Vec::new();
-            let restored = txn.restore_all(&identity, ids, &mut held);
+            let restored = txn.restore_all(&mut items, &mut held);
             if held.is_empty() {
                 return restored;
             }
             let named = txn
                 .driver
                 .fence(false)
-                .and_then(|()| txn.driver.outbox_name(held));
+                .and_then(|()| txn.driver.outbox_shelve(&identity, &held));
             restored.and_then(|written| named.map(|()| written))
         })
     }
@@ -159,7 +160,10 @@ impl Outbox<'_> {
                 }
                 let after_images = txn.replayed_images(call.images, &minted)?;
                 if !minted.is_empty() {
-                    txn.driver.outbox_stage(Frame::Bound(minted))?;
+                    txn.driver.outbox_stage(Frame::Bound {
+                        identity: txn.identity_key.read().as_ref().to_owned(),
+                        pairs: minted,
+                    })?;
                 }
                 let time = txn.store().clock.lock().next();
                 let now_ms = crate::clock::millis(time);
@@ -269,53 +273,64 @@ impl Txn<'_> {
 struct Restoring<'a> {
     device: WriteBatch<'a>,
     remote: WriteBatch<'a>,
-    restored: Vec<(String, String)>,
+    restored: Vec<(u64, u64)>,
     bytes: usize,
 }
 
 impl Txn<'_> {
-    fn keep_all(&self, taken: &mut Vec<(String, String)>) -> Result<usize, StorageError> {
+    fn keep_all(&self) -> Result<usize, StorageError> {
+        self.driver.outbox_keep(&mut |outbox| outbox.keep_begin())?;
         let mut kept = 0;
         for table in self.store().tables() {
             let revisions = table.name == REVISIONS;
             if table.placement != TablePlacement::Device && !revisions {
                 continue;
             }
-            kept += self.keep_rows(&table.name, revisions, taken)?;
+            kept += self.keep_rows(&table.name, revisions)?;
         }
         let identities = self
             .driver
             .keys(&mut |keys| keys.names_of(Kind::Identity))?;
         for identity in identities {
-            kept += self.keep_files(&identity, taken)?;
+            kept += self.keep_files(&identity)?;
         }
+        self.driver.outbox_keep(&mut |outbox| outbox.keep_end())?;
         self.driver.fence(false)?;
         Ok(kept)
     }
 
     fn restore_all(
         &self,
-        identity: &str,
-        ids: Vec<String>,
-        held: &mut Vec<(String, String)>,
+        items: &mut Items,
+        held: &mut Vec<(u64, u64)>,
     ) -> Result<usize, StorageError> {
         let mut rows = Restoring::default();
         let mut written = 0;
-        for id in ids {
-            let keep = self
-                .driver
-                .outbox_read(&mut |outbox| outbox.keep_read(identity, &id))?;
+        while let Some(keep) = items.next()? {
             match keep {
-                Some(Keep::Row { table, id, value }) => {
-                    written += self.restore_row(&mut rows, held, identity, &table, &id, value)?;
+                Keep::Row {
+                    table,
+                    id,
+                    mut value,
+                } => {
+                    self.driver
+                        .outbox_read(&mut |outbox| outbox.rename(&mut value));
+                    let restored = self.restore_row(&mut rows, &table, &id, value)?;
+                    if let Some(row) = restored {
+                        written += row;
+                        rows.restored.push(items.done()?);
+                        if rows.bytes >= lsm::STEP {
+                            self.restore_flush(&mut rows, held)?;
+                        }
+                    }
                 }
-                Some(Keep::File {
+                Keep::File {
                     id,
                     content_type,
                     source,
                     created,
-                    bytes,
-                }) => {
+                    size,
+                } => {
                     let metadata = FileMetadata {
                         storage_id: id,
                         sha256: String::new(),
@@ -325,21 +340,16 @@ impl Txn<'_> {
                         created_time: created,
                         updated_time: created,
                     };
-                    written += self.restore_file(held, identity, metadata, &bytes)?;
+                    written += self.restore_file(items, metadata, size)?;
+                    held.push(items.done()?);
                 }
-                None => {}
             }
         }
         self.restore_flush(&mut rows, held)?;
         Ok(written)
     }
 
-    fn keep_rows(
-        &self,
-        table: &str,
-        revisions: bool,
-        taken: &mut Vec<(String, String)>,
-    ) -> Result<usize, StorageError> {
+    fn keep_rows(&self, table: &str, revisions: bool) -> Result<usize, StorageError> {
         let runtime = self.store().runtime(table)?;
         let generation = self.driver.generation();
         let mut after: Option<Vec<u8>> = None;
@@ -357,7 +367,7 @@ impl Txn<'_> {
             let Some((identity, rows)) = page else {
                 return Ok(kept);
             };
-            let mut frames = Vec::with_capacity(rows.len());
+            let mut items = Vec::with_capacity(rows.len());
             for row in &rows {
                 let mut fields = runtime.layout.data.decode(row.doc.data())?;
                 if revisions
@@ -369,28 +379,16 @@ impl Txn<'_> {
                     "_creationTime".to_owned(),
                     value::Value::Float64(row.doc.creation_time()),
                 );
-                frames.push(Frame::Kept {
-                    identity: identity.clone(),
-                    table: table.to_owned(),
-                    id: row.id.clone(),
-                    value: fields,
-                });
+                items.push((row.id.clone(), fields));
             }
-            kept += frames.len();
-            self.driver.outbox_append(&frames)?;
-            taken.extend(frames.into_iter().filter_map(|frame| match frame {
-                Frame::Kept { identity, id, .. } => Some((identity, id)),
-                _ => None,
-            }));
+            kept += items.len();
+            self.driver
+                .outbox_keep(&mut |outbox| outbox.keep_rows(&identity, table, &items))?;
             after = rows.last().map(|row| row.key.clone());
         }
     }
 
-    fn keep_files(
-        &self,
-        identity: &str,
-        taken: &mut Vec<(String, String)>,
-    ) -> Result<usize, StorageError> {
+    fn keep_files(&self, identity: &str) -> Result<usize, StorageError> {
         let mut after: Option<String> = None;
         let mut kept = 0;
         loop {
@@ -409,61 +407,58 @@ impl Txn<'_> {
                 else {
                     continue;
                 };
-                let Some(bytes) = self.content_bytes(&metadata.sha256)? else {
+                let Some(digest) = value::Hex::array::<32>(&metadata.sha256) else {
                     continue;
                 };
-                self.driver.outbox_append(&[Frame::File {
-                    identity: identity.to_owned(),
-                    id: id.clone(),
-                    content_type: metadata.content_type,
-                    source: metadata.source,
+                let Some(content) = self.driver.keys(&mut |keys| keys.content_read(&digest))?
+                else {
+                    continue;
+                };
+                let Some(body) = self.driver.keys(&mut |keys| keys.body_read(content.id))? else {
+                    continue;
+                };
+                let filed = Filed {
+                    id: &id,
+                    content_type: metadata.content_type.as_deref(),
+                    source: metadata.source.as_deref(),
                     created: metadata.created_time,
-                    bytes,
-                }])?;
-                taken.push((identity.to_owned(), id));
+                    size: body.size,
+                };
+                let mut index = 0;
+                self.driver.outbox_keep(&mut |outbox| {
+                    outbox.keep_file(identity, &filed, &mut |chunk| {
+                        let Some(at) = (index < body.runs.count())
+                            .then(|| body.runs.at(index))
+                            .flatten()
+                        else {
+                            return Ok(false);
+                        };
+                        self.driver
+                            .arenas()
+                            .read_into(body.arena, at, Arenas::chunk(body.size, index), chunk)
+                            .map_err(|error| self.driver.failed(error))?;
+                        index += 1;
+                        Ok(true)
+                    })
+                })?;
                 kept += 1;
             }
         }
     }
 
-    fn content_bytes(&self, sha256: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let Some(digest) = value::Hex::array::<32>(sha256) else {
-            return Ok(None);
-        };
-        let Some(content) = self.driver.keys(&mut |keys| keys.content_read(&digest))? else {
-            return Ok(None);
-        };
-        let Some(body) = self.driver.keys(&mut |keys| keys.body_read(content.id))? else {
-            return Ok(None);
-        };
-        let mut out = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
-        for index in 0..body.runs.count() {
-            let Some(at) = body.runs.at(index) else {
-                break;
-            };
-            self.driver
-                .arenas()
-                .read_into(body.arena, at, Arenas::chunk(body.size, index), &mut out)
-                .map_err(|error| self.driver.failed(error))?;
-        }
-        Ok(Some(out))
-    }
-
     fn restore_row(
         &self,
         rows: &mut Restoring<'_>,
-        held: &mut Vec<(String, String)>,
-        identity: &str,
         table: &str,
         id: &str,
         value: value::Value,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<Option<usize>, StorageError> {
         let Ok(def) = self.store().def(table) else {
-            return Ok(0);
+            return Ok(None);
         };
         let remote = table == REVISIONS;
         if def.placement != TablePlacement::Device && !remote {
-            return Ok(0);
+            return Ok(None);
         }
         let value::Value::Object(fields) = value else {
             return Err(StorageError::Outbox(
@@ -471,13 +466,11 @@ impl Txn<'_> {
             ));
         };
         if self.doc_has(table, id)? {
-            rows.restored.push((identity.to_owned(), id.to_owned()));
-            return Ok(0);
+            return Ok(Some(0));
         }
         let Some(fields) = self.schema_holds(table, fields)? else {
-            return Ok(0);
+            return Ok(None);
         };
-        rows.restored.push((identity.to_owned(), id.to_owned()));
         let now = self.store().clock.lock().reading.now_ms();
         let write = DocWrite::listed(&def, id, fields, now);
         rows.bytes += write.data.len();
@@ -486,10 +479,7 @@ impl Txn<'_> {
         } else {
             rows.device.doc_writes.push(write);
         }
-        if rows.bytes >= lsm::STEP {
-            self.restore_flush(rows, held)?;
-        }
-        Ok(1)
+        Ok(Some(1))
     }
 
     fn schema_holds(
@@ -518,7 +508,7 @@ impl Txn<'_> {
     fn restore_flush(
         &self,
         rows: &mut Restoring<'_>,
-        held: &mut Vec<(String, String)>,
+        held: &mut Vec<(u64, u64)>,
     ) -> Result<(), StorageError> {
         if rows.restored.is_empty() {
             return Ok(());
@@ -550,29 +540,26 @@ impl Txn<'_> {
 
     fn restore_file(
         &self,
-        held: &mut Vec<(String, String)>,
-        identity: &str,
+        items: &mut Items,
         mut metadata: FileMetadata,
-        bytes: &[u8],
+        size: u64,
     ) -> Result<usize, StorageError> {
-        let restored = (identity.to_owned(), metadata.storage_id.clone());
         if self.id_read("_storage", &metadata.storage_id)?.is_some() {
-            held.push(restored);
             return Ok(0);
         }
         let stage = self.stage_open()?;
-        let staged = self.stage_append(stage, bytes).and_then(|()| {
-            let (sha256, size) = self.stage_digest(stage)?;
-            metadata.sha256 = value::Hex::encode(&sha256);
-            metadata.size = i64::try_from(size).map_err(|_| {
-                StorageError::InvalidArgument("the file is too large to size".to_owned())
-            })?;
-            self.atomic(|| self.file_store(stage, &metadata))
-        });
+        let staged = self
+            .restore_stage(items, stage, size)
+            .and_then(|(sha256, size)| {
+                metadata.sha256 = value::Hex::encode(&sha256);
+                metadata.size = i64::try_from(size).map_err(|_| {
+                    StorageError::InvalidArgument("the file is too large to size".to_owned())
+                })?;
+                self.atomic(|| self.file_store(stage, &metadata))
+            });
         match staged {
             Ok(()) => {
                 self.stage_forget(stage);
-                held.push(restored);
                 Ok(1)
             }
             Err(error) => {
@@ -580,5 +567,23 @@ impl Txn<'_> {
                 Err(error)
             }
         }
+    }
+
+    fn restore_stage(
+        &self,
+        items: &mut Items,
+        stage: u64,
+        size: u64,
+    ) -> Result<([u8; 32], u64), StorageError> {
+        while let Some(chunk) = items.chunk()? {
+            self.stage_append(stage, chunk)?;
+        }
+        let (sha256, staged) = self.stage_digest(stage)?;
+        if staged != size {
+            return Err(StorageError::Outbox(
+                "a kept file's bytes are not its size".to_owned(),
+            ));
+        }
+        Ok((sha256, staged))
     }
 }
