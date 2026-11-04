@@ -119,7 +119,7 @@ stage.at = "held";
 const held =
   workload === "remote-edits-hidden"
     ? ({ page: [] } satisfies Listed)
-    : await replica.until<Listed>(
+    : await replica.hold<Listed>(
         list,
         listArgs,
         (answer) => answer.page.length === (single ? 1 : notes),

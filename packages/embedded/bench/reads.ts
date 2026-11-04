@@ -187,7 +187,6 @@ export class ReadsCheck {
     expect("the refused gated watch answers it", gates.latest?.value === "open", gates.latest);
 
     stage = "reload";
-    for (const answers of [views, lists, gates]) answers.stop();
     await device.close();
     device = new Replica(path, url, { down: true });
     await device.open(true);

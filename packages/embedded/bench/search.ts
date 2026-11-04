@@ -150,20 +150,11 @@ export class SearchCheck {
     );
     // Every title stays held, so one the writer moves out of the run's filter stays on the
     // device while it types into it.
-    const holding = replica.watch<Titled[]>(list, {}, () => {});
+    replica.watch<Titled[]>(list, {}, () => {});
     let held: { id: GenericId<"titles">; title: string }[] = [];
-    const watching = replica.watch<{ id: GenericId<"titles">; title: string }[]>(
-      ids,
-      { run },
-      (rows) => {
-        held = rows;
-      },
-    );
-    const stop = () => {
-      watching();
-      holding();
-    };
-    let unshow = () => {};
+    replica.watch<{ id: GenericId<"titles">; title: string }[]>(ids, { run }, (rows) => {
+      held = rows;
+    });
     let random = 11 + index * 7919;
     const pick = (bound: number) => {
       random = (random * 1103515245 + 12345) % 2147483648;
@@ -216,13 +207,11 @@ export class SearchCheck {
           await replica.idle();
           send({ done: "settled", idle: true, fault: undefined });
         } else if (order.go === "show") {
-          unshow = replica.watch<Titled[]>(list, {}, (rows) =>
+          replica.watch<Titled[]>(list, {}, (rows) =>
             send({ done: "shown", titles: SearchCheck.#titles(rows, run) }),
           );
         } else if (order.go === "search") {
           // From the store alone: the device's own index answers, never the deployment's.
-          stop();
-          unshow();
           await replica.close();
           await replica.open(false);
           const answers: string[] = [];

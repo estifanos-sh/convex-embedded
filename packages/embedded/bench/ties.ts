@@ -80,7 +80,7 @@ export class TiesCheck {
     const late = replica("late");
     await live.open(true);
     await author.open(true);
-    const held = [live, author].map((device) => device.watch(rows, { run }, () => {}));
+    for (const device of [live, author]) device.watch(rows, { run }, () => {});
 
     const texts = [...Array.from({ length: TIED }, () => "apple pie"), ...CLOSE];
     let random = 7_919;
@@ -105,7 +105,7 @@ export class TiesCheck {
 
     const target = TiesCheck.#sorted((await hosted.query(rows, { run })) as Held[]);
     await late.open(true);
-    held.push(late.watch(rows, { run }, () => {}));
+    late.watch(rows, { run }, () => {});
     const devices = [
       { name: "live", device: live },
       { name: "author", device: author },
@@ -121,8 +121,6 @@ export class TiesCheck {
         ]),
       ),
     );
-    for (const stop of held) stop();
-
     const expected: string[] = [];
     for (const asked of ASKED)
       expected.push(

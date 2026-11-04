@@ -208,7 +208,7 @@ export class InsertsCheck {
       await bounded("the device to come online", holder.idle());
       await bounded(
         "the outline to load",
-        holder.until(outline, { paper }, () => true),
+        holder.hold(outline, { paper }, () => true),
       );
       await holder.close();
       const cut = new Replica(path, away);

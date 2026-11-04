@@ -27,10 +27,11 @@ const LAG = 50;
 /**
  * The `reread` product check: {@link Settled} (no answer older than the device's settled
  * write replaces it) and Principle 4. One Node device, registered with the deployment, inserts
- * `ROWS` rows in one write and calls a query of its first: the call answers the device's own row
- * while the write is pending, and the open the call made reads the deployment before the write
- * reaches it. The device's network is cut once the call settles. Every later call must answer the
- * row: offline, in the store reopened offline, and once it is online again. Then a watch held from
+ * `ROWS` rows in one write and watches and calls a query of its first, holding it as an application
+ * showing it does ({@link Held}): the call answers the device's own row while the write is pending,
+ * and the open the watch made reads the deployment before the write reaches it. The device's
+ * network is cut once the call settles. Every later call must answer the row: offline, in the
+ * store reopened offline, and once it is online again. Then a watch held from
  * before a second such write must never drop the row once it showed it. Then `landed`: a store
  * closed as its open's read answered shows the rows offline and, online, reads no page again and
  * receives no row body twice.
@@ -96,6 +97,7 @@ export class RereadCheck {
     await bounded(device.idle(), "registered");
     order.writing = true;
     await device.mutation(seed, { run, count: ROWS, bytes: BODY });
+    device.watch(window, args, () => {});
     await read(device, "pending");
     await bounded(device.idle(), "the write settled");
     device.network.cut();
@@ -230,7 +232,7 @@ export class RereadCheck {
     });
     await device.open(true);
     const shown = await bounded(
-      device.until<unknown[]>(window, args, (answer) => answer.length === 1),
+      device.hold<unknown[]>(window, args, (answer) => answer.length === 1),
       "landed: the read's row",
     );
     await bounded(
@@ -296,8 +298,8 @@ export class RereadCheck {
 
   /**
    * {@link Scope}, {@link Held}: a watch released lets its page go on the device alone, sending no
-   * `embedded:page` call, and replication reads `online` and `idle` after it. Counted: the calls
-   * sent and the idle states handed after the release.
+   * `embedded:page` call and queueing nothing, so replication reads `online` and `idle` after it.
+   * Counted: the calls sent and the idle states read after the release.
    */
   private async released(
     path: string,
@@ -330,16 +332,10 @@ export class RereadCheck {
     await bounded(device.idle(), "released: the held page settled");
     released = true;
     stop();
-    // The state the client holds as the release is asked is the one before it: only states
-    // handed after it count.
-    let handed = false;
-    const idle = device.replication((state) => {
-      if (!handed || state.status !== "online" || state.sync !== "idle") return false;
-      counts.idles += 1;
-      return true;
-    });
-    handed = true;
-    await bounded(idle, "released: idle after the release");
+    await bounded(
+      device.idle().then(() => (counts.idles += 1)),
+      "released: idle after the release",
+    );
     await device.close();
     console.log(`reread released: ${JSON.stringify(counts)}`);
     return counts;

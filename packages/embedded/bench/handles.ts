@@ -129,12 +129,10 @@ export class HandlesCheck {
     const fenceA = await marks.fence(hosted);
     const first = new Replica(join(stores, `handles-first-${run}.db`), url);
     await first.open(true);
-    await first.until<Titled[]>(ids, { run: poisonRun }, (rows) => rows.length === 1);
-    // The watch holds the title on the device while it types offline.
-    const holding = first.watch(ids, { run: poisonRun }, () => {});
+    await first.hold<Titled[]>(ids, { run: poisonRun }, (rows) => rows.length === 1);
     const second = new Replica(join(stores, `handles-second-${run}.db`), url);
     await second.open(true);
-    await second.until<Titled[]>(ids, { run: `${run}:t` }, (rows) => rows.length === 1);
+    await second.hold<Titled[]>(ids, { run: `${run}:t` }, (rows) => rows.length === 1);
     const typedSeq = await seq(typedField);
     await second.online(false);
     for (let at = 0; at < TYPED; at += 1)
@@ -214,7 +212,6 @@ export class HandlesCheck {
     clearTimeout(guard);
     const finished = performance.now();
 
-    holding();
     await first.close();
     await second.close();
     await live.close();

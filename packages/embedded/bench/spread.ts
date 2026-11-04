@@ -12,6 +12,7 @@ import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
+import type { Held } from "../../../docs/spec/sync/pages.yaml";
 import type { Idle } from "../../../docs/spec/sync/status.yaml";
 import type { Kept } from "../../../docs/spec/sync/reset.md";
 
@@ -32,9 +33,10 @@ const FIELDS = ["children", "nested"] as const;
  * ({@link Plain}), so a handler that spreads it back into a patch, as the notes demo's `rewritten`
  * does, writes a value its own validator takes. Two devices on the addon against the private
  * backend `run.ts --venue backend` deployed the bench's application to (`linear/convex/spreads.ts`):
- * the first seeds a block with a child, places another child from a device action as the demo
- * places an image, and types into every row, online, settled and offline; the second, a store
- * opened afresh, types once it holds the rows, online and offline; both type a burst at once,
+ * each holding the rows as a screen showing them does ({@link Held}), the first seeds a block with
+ * a child, places another child from a device action as the demo places an image, and types into
+ * every row, online, settled and offline; the second, a store opened afresh, types once it holds
+ * the rows, online and offline; both type a burst at once,
  * each keystroke awaited and none settled; the first reopens its store and types again, and each
  * device's rows come to read the deployment's, which an idle device does not wait on ({@link Idle}).
  * Then the component's stamp names another wire contract (`ResetCheck.stamp`), and a third device,
@@ -128,6 +130,7 @@ export class SpreadCheck {
     };
 
     await first.open(true);
+    first.watch(rows, { run }, () => {});
     await bounded(first, "the first device to come online", first.idle());
     stage = "seeded";
     try {
@@ -156,7 +159,7 @@ export class SpreadCheck {
     await bounded(
       second,
       "the second device to hold every row",
-      second.until(rows, { run }, (answer) => Array.isArray(answer) && answer.length === ROWS),
+      second.hold(rows, { run }, (answer) => Array.isArray(answer) && answer.length === ROWS),
     );
     await type(second, "d");
     await bounded(second, "the second device to settle", second.idle());
@@ -225,7 +228,7 @@ export class SpreadCheck {
     await bounded(
       third,
       "the third device to hold every row's kept text",
-      third.until(rows, { run }, (answer) => texts(answer) === texts(there)),
+      third.hold(rows, { run }, (answer) => texts(answer) === texts(there)),
     );
     await type(third, "g");
     await bounded(third, "the third device to settle", third.idle());

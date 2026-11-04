@@ -152,6 +152,12 @@ export const outline = replicated.query({
   handler: async (ctx, { paper }) => (await ctx.db.get(paper))?.body.blocks ?? [],
 });
 
+/** The paper itself, as a screen showing its title holds it. */
+export const get = replicated.query({
+  args: { paper: v.id("papers") },
+  handler: async (ctx, { paper }) => await ctx.db.get(paper),
+});
+
 /** The paper's blocks a page at a time, as the notes demo's `documents:blocks`. */
 export const page = replicated.query({
   args: { paper: v.id("papers"), paginationOpts: paginationOptsValidator },

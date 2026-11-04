@@ -10,7 +10,7 @@ import { Marks } from "./marks";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Carried, Disclosed } from "../../../docs/spec/fields/pins.yaml";
+import type { Carried, Disclosed, Written } from "../../../docs/spec/fields/pins.yaml";
 import type { Seeded } from "../../../docs/spec/fields/sequencer.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -36,9 +36,10 @@ type Session = {
 /**
  * The `pushes` product check: `scale` notes, half typed into, so half the bodies a page discloses
  * stand at seq 0 ({@link Disclosed}). Device `rest` pages every note, goes idle and types once: its
- * pushes write nothing before the keystroke. Device `backlog` types as its last page lands: the
- * keystroke's call writes no more than `rest`'s ({@link Carried}), and the term `rest`'s keystroke
- * wakes starts its batch with no listing of its own ({@link Seeded}). Counted off the function log.
+ * pushes before the keystroke write one first pin for each typed body and none for the rest
+ * ({@link Written}). Device `backlog` types as its last page lands: the keystroke's call writes
+ * no more than `rest`'s ({@link Carried}), and the term `rest`'s keystroke wakes starts its batch
+ * with no listing of its own ({@link Seeded}). Counted off the function log.
  */
 export class PushesCheck {
   constructor(private readonly setting: Setting) {}
@@ -143,9 +144,9 @@ export class PushesCheck {
       };
       if (name === "rest") {
         const idle = before.reduce((sum, push) => sum + push.written, 0);
-        if (idle > 0)
+        if (idle !== typed.length)
           failures.push(
-            `rest: ${before.length} pushes wrote ${idle} documents before the device wrote anything`,
+            `rest: ${before.length} pushes wrote ${idle} documents before the device wrote anything, not the ${typed.length} first pins of the typed bodies`,
           );
       }
       if (edit === undefined) failures.push(`${name}: no push answered the keystroke`);

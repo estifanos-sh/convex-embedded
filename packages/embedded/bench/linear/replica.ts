@@ -10,6 +10,7 @@ import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
 import type { Breaks, Speaks } from "./tamper";
 import { Threaded, type Crossed, type Instruments, type Withholding } from "./threaded";
+import type { Closing, Held } from "../../../../docs/spec/sync/pages.yaml";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -157,31 +158,54 @@ export class Replica implements ReplicaPort {
   }
 
   /**
-   * Watches `reference` until an answer satisfies `settled`, which it then returns: the device
-   * holds what the query reads once it does.
+   * Watches `reference` until an answer satisfies `settled`, which it then returns, and stops the
+   * watch: a drop, so the query's rows leave unless another watch holds them ({@link Held}).
    */
   until<T>(
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
     settled: (answer: T) => boolean,
   ): Promise<T> {
+    return this.settle(reference, args, settled, true);
+  }
+
+  /**
+   * As {@link until}, but the watch stays until the client closes, as an application showing the
+   * query keeps it: the device holds what the query reads, across a reopen too ({@link Closing}).
+   */
+  hold<T>(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    settled: (answer: T) => boolean,
+  ): Promise<T> {
+    return this.settle(reference, args, settled, false);
+  }
+
+  private settle<T>(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    settled: (answer: T) => boolean,
+    drop: boolean,
+  ): Promise<T> {
     const watch: Watch<T> = this.client().watchQuery(reference, args);
     return new Promise<T>((resolve) => {
+      let done = false;
       const check = () => {
+        if (done) return;
         let answer: T | undefined;
         try {
           answer = watch.localQueryResult();
         } catch (error) {
           // A refused page is reported to its watch and asked again until it lands.
           this.refused = String(error).slice(0, 300);
-          return false;
+          return;
         }
-        if (answer === undefined || !settled(answer)) return false;
-        stop();
+        if (answer === undefined || !settled(answer)) return;
+        done = true;
+        if (drop) stop();
         resolve(answer);
-        return true;
       };
-      const stop = watch.onUpdate(() => void check());
+      const stop = watch.onUpdate(check);
       check();
     });
   }

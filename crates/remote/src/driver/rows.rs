@@ -3479,7 +3479,11 @@ impl RowsLane {
             };
             if let Some((page_id, page, kept)) = page {
                 let scope = Arc::clone(&held.scope);
-                self.hold(self.page_key(&page_id), held);
+                let key = self.page_key(&page_id);
+                if split.is_none() {
+                    self.printed.insert(Arc::clone(&key));
+                }
+                self.hold(key, held);
                 pages.push((page_id, scope, page, kept));
             }
         }

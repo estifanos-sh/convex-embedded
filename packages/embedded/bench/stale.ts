@@ -9,9 +9,11 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Call, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
+import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
+const get = makeFunctionReference<"query">("papers:get");
 const outline = makeFunctionReference<"query">("papers:outline");
 
 /** The blocks the device inserts into each paper. */
@@ -25,10 +27,10 @@ type Before = "released" | "unwatched" | "pending" | "offline";
  * {@link BLOCKS} blocks into each of four papers of the bench's `papers` and calls the paper's
  * outline. Before inserting it watched the outline until it answered `[]` and released the watch
  * (`released`), never watched it (`unwatched`), released it and calls before its inserts settle
- * (`pending`), or released it and inserts and calls offline (`offline`). Every call, and every
- * answer a watch opened after the calls hands, must list every block: online a query call
- * answers the deployment's copy or the device's own writes, never the result a released watch
- * retained from before them.
+ * (`pending`), or released it while a watch of the paper holds the paper ({@link Held}) and inserts
+ * and calls offline (`offline`). Every call, and every answer a watch opened after the calls hands,
+ * must list every block: online a query call answers the deployment's copy or the device's own
+ * writes, never the result a released watch retained from before them.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.stale.json` and exits 1 when red.
@@ -92,6 +94,11 @@ export class StaleCheck {
     for (const before of ["released", "unwatched", "pending", "offline"] as const) {
       stage = before;
       const paper = String(await hosted.mutation(create, { run: `${run}-${before}` }));
+      if (before === "offline")
+        await bounded(
+          "the paper's first answer",
+          device.hold(get, { paper }, () => true),
+        );
       if (before !== "unwatched")
         await bounded(
           "the outline's first answer",

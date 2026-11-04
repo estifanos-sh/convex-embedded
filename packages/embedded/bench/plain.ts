@@ -142,7 +142,6 @@ export class PlainCheck {
     await lands("n2");
 
     stage = "offline";
-    stopEditor();
     await editor.close();
     editor = new Replica(editorPath, url);
     await editor.open(false);

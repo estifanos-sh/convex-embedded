@@ -34,16 +34,36 @@ interface Edit {
   readonly answers: number;
 }
 
-/** The page answers a device's socket receives: each `QueryUpdated` of a `Transition`. */
+/**
+ * The page answers a device's socket receives: each `QueryUpdated` of a `Transition` but those of
+ * its identity read, which answers again when the first write stamps the deployment's epoch.
+ */
 class Answers {
   count = 0;
+  private readonly identities = new Set<unknown>();
+
+  sent(text: string): void {
+    const frame: unknown = JSON.parse(text);
+    const modifications = Answers.field(frame, "modifications");
+    if (Answers.field(frame, "type") !== "ModifyQuerySet" || !Array.isArray(modifications)) return;
+    for (const modification of modifications) {
+      const args = Answers.field(modification, "args");
+      const request = Answers.field(Array.isArray(args) ? args[0] : undefined, "request");
+      if (Answers.field(request, "kind") === "identity")
+        this.identities.add(Answers.field(modification, "queryId"));
+    }
+  }
 
   received(text: string): void {
     const frame: unknown = JSON.parse(text);
     const modifications = Answers.field(frame, "modifications");
     if (Answers.field(frame, "type") !== "Transition" || !Array.isArray(modifications)) return;
     for (const modification of modifications)
-      if (Answers.field(modification, "type") === "QueryUpdated") this.count += 1;
+      if (
+        Answers.field(modification, "type") === "QueryUpdated" &&
+        !this.identities.has(Answers.field(modification, "queryId"))
+      )
+        this.count += 1;
   }
 
   take(): number {
@@ -91,7 +111,10 @@ export class EditedCheck {
     const writer = new Replica(join(stores, `edited-${run}`, "writer.db"), url);
     const observer = new Replica(join(stores, `edited-${run}`, "observer.db"), url, {
       taps: {
-        sent: (text) => frames.sent(text),
+        sent: (text) => {
+          answers.sent(text);
+          frames.sent(text);
+        },
         received: (text) => {
           answers.received(text);
           frames.received(text);

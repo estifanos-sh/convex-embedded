@@ -171,7 +171,6 @@ export class StructuredCheck {
         new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
       ]);
     const reopen = async (device: number, replicating: boolean) => {
-      stops[device]?.();
       await devices[device]?.close();
       const replica = new Replica(paths[device] ?? "", url);
       await replica.open(replicating);
