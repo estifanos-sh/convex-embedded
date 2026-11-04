@@ -23,7 +23,7 @@ import { advance, scalars, type Text } from "./text/delta";
 import { Values } from "./values";
 import { Members } from "./v2/keyed";
 import type { Leaf } from "./v2/view";
-import type { Diff as DiffLaw } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Diff as DiffLaw, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
 export interface Prose {
   render(): string;
@@ -61,6 +61,8 @@ export interface Base {
   same(path: Path, written: Value): boolean;
   /** Whether item `item` of the list at `path` renders `written` but its `_id` and `children`. */
   sameItem(path: Path, item: Id, written: Value): boolean;
+  /** {@link Unwritten} */
+  unreached?(path: Path): boolean;
 }
 
 /** A count of present slots below each slot. */
@@ -918,16 +920,27 @@ export class Diff {
           changed.push([key, { kind: "assign", key, value: after }]);
       }
       for (const [key, before] of held)
-        if (before !== undefined && wrote(key) === undefined)
+        if (
+          before !== undefined &&
+          wrote(key) === undefined &&
+          (Schema.field(kind, key) === undefined || Values.get(written, key) === undefined)
+        )
           changed.push([key, { kind: "unset", key }]);
       changed.sort(([a], [b]) => Values.compare(a, b));
       for (const [, change] of changed) this.#push(path, change);
     }
-    for (const [key] of kind.fields) {
+    for (const [key, declared] of kind.fields) {
       const at = child(path, { key });
       const nested = Values.get(written, key);
       if (nested !== undefined) {
-        if (fresh || !base.same(at, nested)) this.#container(at, nested, fresh);
+        if (fresh || !base.same(at, nested)) {
+          const before = this.edits.length;
+          this.#container(at, nested, fresh);
+          if (this.edits.length === before && base.unreached?.(at) === true) {
+            const empty = Schema.empty(declared);
+            if (empty !== undefined) this.#push(path, { kind: "assign", key, value: empty });
+          }
+        }
       } else if (!fresh && base.cell(at) !== undefined) this.#push(at, { kind: "clear" });
     }
   }

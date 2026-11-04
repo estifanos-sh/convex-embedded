@@ -92,7 +92,11 @@ Frontier:
     A frontier is each writer's highest counter its reader had folded in this field's log, never a
     counter of another field, a writer's rows folded in counter order; a row names what its author
     saw whatever order the rows reached it, never by one known seq. A device raises it only for a
-    row it folded applied or wrote itself, and a Head row's names only rows the head folded.
+    row it folded applied, wrote itself or holds from an answer, and a Head row's names only rows
+    the head folded. A committed row's frontier is closed: a row resolved at the deployment after
+    a row of its writer it names resolves at, and names, the join of its own frontier and that
+    row's, for an order among rows that share a view holds only where each names what the rows it
+    names name.
   from: [Row]
 
 Fold:
@@ -127,17 +131,68 @@ Filter:
 Pending:
   rule: >-
     A device holds its own unpushed and unanswered rows at the pending stamp 2^53 - 1, after every
-    pushed row, settles each at the stamp its push answer assigns, and removes a refused one, its
-    ops undone in reverse, which only a row no later held row stands on can be; it holds only rows
-    whose frontier its own frontier covers.
+    pushed row, and settles each at the stamp its push answer assigns; a held row is folded once,
+    and an answer that re-resolves or refuses one replaces only it and what depends on it. Removing
+    a row undoes its ops in reverse, which only a row no later held row stands on can be; a device
+    holds only rows whose frontier its own frontier covers.
   from: [Row, Fold]
+
+Dependents:
+  rule: >-
+    What depends on a held row is, whole, each held row naming an id it minted (a path's item, an
+    origin, a range's end, a parent or a moved item) and, op by op, each delete or mark of a held
+    row whose frontier names it whose range spans a node it minted, or each such mark over a node
+    it deleted. A held row that only knows it depends on nothing of it.
+  from: [Pending, Filter, fields/conflicts.Seat]
+
+Replaced:
+  rule: >-
+    A held row is replaced in place: its dependents leave in reverse of the order they were held,
+    each after what stands on it, the row is swapped or dropped, and they return in that order, a
+    range-only op put again alone. A row that cannot return, naming what is gone, stays held out of
+    the fold until what it names returns or its answer arrives. Until a row re-resolved beneath it
+    is answered, a held row's origins stand on a view its answer corrects, so its seat among the
+    replaced row's scalars and a range its ends now invert, which covers nothing, are its device's
+    alone; the fold of what is committed is one value, and a device with no such row holds what it
+    would hold had it held its rows afresh.
+  from: [Dependents, Answered, Fold]
 
 Answered:
   rule: >-
-    A push answer carries each row's stamp and, where the committed ops differ from those its device
-    authored (a Head, or ids resolved again at the deployment's fold of the row's frontier), the
-    committed ops or the refusal, so the device folds the committed row before any row on it.
+    A push answer carries each row's stamp and, where the committed ops or frontier differ from those
+    its device authored (a Head, ids resolved again at the deployment's fold of the row's frontier, or
+    a frontier closed over its writer's last row), the committed ops and frontier or the refusal, so
+    the device folds the committed row before any row on it.
   from: [Pending, Head, fields/ids.Mismatch]
+
+Carried:
+  rule: >-
+    An answer whose row's frontier names rows still unsettled at the deployment carries those rows,
+    each with its writer, counter, stamp, frontier and ops, in log order and closed under their
+    frontiers, and of a named row its fold holds out, naming what it refused, the counter alone,
+    which the device spends. The device holds each row at its stamp and settles or drops it when
+    the log answers it, as it does its own, so a row an answer replaces never waits on a row the
+    answer named.
+  from: [Answered, Ready, Pending]
+
+Unheld:
+  rule: >-
+    A row a replacement leaves out of the deployment's fold is refused: a committed row naming one
+    has the deployment spend that counter before it holds the row, as a device does from the bare
+    counter it carries. A committed row the fold still cannot hold settles refused with the closure
+    of that refusal, never applied later, and a row settled applied that a device cannot hold or
+    fold is refused `EMBEDDED_INVARIANT`.
+  from: [Refused, Ready, Pending, Carried]
+
+Positioned:
+  rule: >-
+    An author at a frontier that excludes rows reads through a lens its writer keeps between rows:
+    per container, only where the view parts from the fold, every fold of a row keeping it current
+    and a new frontier moving it by the rows that enter or leave, so consecutive rows cost what
+    their frontiers differ by. An author whose frontier names every row held reads the fold, and a
+    lens never changes what an author resolves: its ops are those of the fold of exactly the rows
+    its frontier names (Filter).
+  from: [Filter, principles.Cost]
 
 Floor:
   rule: >-
@@ -152,5 +207,7 @@ Purged:
     A fold purges of settled rows at or below its floor what no view at a frontier covering the
     floor reads: keyed and count writes a later covered write supersedes, collapsed into one exact
     sum, mark and placement history a later covered one replaces, and the touched sets of covered
-    rows; positions and their tombstones stay, origins naming them.
+    rows; positions and their tombstones stay, origins naming them, so a purged history authors
+    the rows its unpurged twin does. A pending row is settled by nothing a floor says, and a purge
+    drops the fold's lenses.
   from: [Floor, Filter, fields/conflicts.Origins]

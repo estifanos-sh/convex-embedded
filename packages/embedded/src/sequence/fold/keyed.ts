@@ -91,8 +91,19 @@ export class Register {
   }
 }
 
+const reached = (registers: Iterable<Register>, rows: Rows, seen: Seen, work: Work): boolean => {
+  let reached = false;
+  for (const register of registers)
+    reached = register.best(rows, seen, work) !== undefined || reached;
+  return reached;
+};
+
 export class Mapping {
   readonly keys = new Map<string, Register>();
+
+  reached(rows: Rows, seen: Seen, work: Work): boolean {
+    return reached(this.keys.values(), rows, seen, work);
+  }
 
   register(key: string): Register {
     const held = this.keys.get(key);
@@ -123,6 +134,10 @@ export class Mapping {
 
 export class Members {
   readonly keys = new Map<string, Register>();
+
+  reached(rows: Rows, seen: Seen, work: Work): boolean {
+    return reached(this.keys.values(), rows, seen, work);
+  }
 
   member(value: Value): Register {
     const key = Key.text(value);
@@ -162,6 +177,7 @@ type Diff = readonly [number, number, number];
 export class Count {
   entries: Diff[] = [];
   #total = 0n;
+  #collapsed = false;
 
   push(rows: Rows, row: number, index: number, diff: number): void {
     const at = point(this.entries, ([by, on]) => rows.order(by, on, row, index) < 0);
@@ -200,7 +216,16 @@ export class Count {
   }
 
   get empty(): boolean {
-    return this.entries.length === 0 && this.#total === 0n;
+    return this.entries.length === 0 && !this.#collapsed;
+  }
+
+  reached(rows: Rows, seen: Seen, work: Work): boolean {
+    if (this.#collapsed) return true;
+    for (const [row] of this.entries) {
+      if (seen.knows(rows, row)) return true;
+      work.corrected += 1;
+    }
+    return false;
   }
 
   value(rows: Rows, seen: Seen, work: Work): number {
@@ -220,6 +245,8 @@ export class Count {
 
   /** {@link Purged} */
   purge(covered: Covered): void {
+    const held = this.entries.length;
     this.entries = this.entries.filter(([row]) => !covered(row));
+    if (this.entries.length !== held) this.#collapsed = true;
   }
 }

@@ -7,7 +7,7 @@ use crate::shared::Shared;
 use crate::tree::{At, Total, Tree, Unit, Write};
 
 use super::row::Side;
-use super::rows::NONE;
+use super::rows::{Rows, Seen, NONE};
 use super::seat::{seat, Placed};
 use super::Work;
 
@@ -102,11 +102,132 @@ impl Unit for Run {
     }
 }
 
-pub(super) struct Shift {
-    items: u64,
-    shown: u64,
-    visible: bool,
-    node: u32,
+pub(super) struct Shifts(Tree<Run>);
+
+impl Shifts {
+    pub(super) fn new() -> Self {
+        Self(Tree::new())
+    }
+
+    fn nth(&self, index: u64) -> Option<(u32, i64, bool, At)> {
+        let found = self.0.seek(&|sum| sum.items, index)?;
+        let run = self.0.span(found.at);
+        let item = i64::from(found.at.item);
+        let delta = Self::delta(&found.before) + if run.shown { item } else { -item };
+        Some((run.first + found.at.item, delta, run.shown, found.at))
+    }
+
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "a field's items stay far below 2^63"
+    )]
+    fn delta(sum: &Count) -> i64 {
+        2 * sum.shown as i64 - sum.items as i64
+    }
+
+    fn below(&self, pos: &Positions, node: u32, work: &mut Work) -> u64 {
+        let (target, _) = pos.before(node, work);
+        let (mut low, mut high) = (0, self.0.total().items);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let Some((held, ..)) = self.nth(middle) else {
+                break;
+            };
+            if pos.before(held, work).0 < target {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    pub(super) fn set(
+        &mut self,
+        pos: &Positions,
+        (node, len): (u32, u32),
+        wanted: Option<bool>,
+        work: &mut Work,
+    ) {
+        let held = self.0.find(node).map(|at| self.0.span(at).shown);
+        if held == wanted {
+            return;
+        }
+        if held.is_some() {
+            self.drop(node);
+        }
+        let Some(visible) = wanted else {
+            return;
+        };
+        let index = self.below(pos, node, work);
+        let place = match index.checked_sub(1) {
+            None => self.0.leftmost().map(|leaf| At {
+                leaf,
+                span: 0,
+                item: 0,
+            }),
+            Some(before) => self.nth(before).map(|(.., at)| self.0.after(at)),
+        };
+        if let Some(place) = place {
+            self.0.insert(
+                place,
+                Run {
+                    first: node,
+                    len,
+                    shown: visible,
+                },
+            );
+        }
+    }
+
+    pub(super) fn drop(&mut self, node: u32) {
+        let Some(at) = self.0.find(node) else {
+            return;
+        };
+        let (sum, ()) = self.0.prefix(at);
+        let index = sum.items + u64::from(at.item);
+        self.0.write(index, index + 1, &mut Write::Remove);
+    }
+
+    pub(super) fn rank(&self, pos: &Positions, node: u32, work: &mut Work) -> u64 {
+        let index = self.below(pos, node, work);
+        let delta = match self.nth(index) {
+            Some((_, delta, ..)) => delta,
+            None => Self::delta(&self.0.total()),
+        };
+        let (_, shown) = pos.before(node, work);
+        u64::try_from(i64::try_from(shown).unwrap_or(0) + delta).unwrap_or(0)
+    }
+
+    pub(super) fn seek(&self, pos: &Positions, rank: u64, work: &mut Work) -> Option<u32> {
+        let wanted = i64::try_from(rank).ok()?;
+        let lands = |index: u64, work: &mut Work| {
+            let (node, delta, visible, _) = self.nth(index)?;
+            let (_, shown) = pos.before(node, work);
+            Some((node, i64::try_from(shown).ok()? + delta, visible))
+        };
+        let (mut low, mut high) = (0, self.0.total().items);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let (_, before, _) = lands(middle, work)?;
+            if before <= wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if let Some(last) = low.checked_sub(1) {
+            let (node, before, visible) = lands(last, work)?;
+            if visible && before == wanted {
+                return Some(node);
+            }
+        }
+        let offset = match self.nth(low) {
+            Some((_, delta, ..)) => delta,
+            None => Self::delta(&self.0.total()),
+        };
+        pos.seek(u64::try_from(wanted - offset).ok()?, work)
+    }
 }
 
 /// docs/spec/fields/conflicts.yaml, Origins
@@ -180,6 +301,12 @@ impl Positions {
         self.ids.get(id).copied()
     }
 
+    pub(super) fn live(&self, node: u32) -> bool {
+        self.nodes
+            .get(node as usize)
+            .is_some_and(|held| self.ids.get(&held.id) == Some(&node))
+    }
+
     pub(super) fn len(&self) -> usize {
         self.ids.len()
     }
@@ -214,11 +341,6 @@ impl Positions {
         (sum.items + u64::from(at.item), sum.shown + shown)
     }
 
-    pub(super) fn shown(&self, node: u32, work: &mut Work) -> bool {
-        self.at(node, work)
-            .is_some_and(|at| self.order.span(at).shown)
-    }
-
     pub(super) fn show(&mut self, node: u32, shown: bool, work: &mut Work) {
         let Some(at) = self.at(node, work) else {
             return;
@@ -236,47 +358,6 @@ impl Positions {
         work.sought += 1;
         let found = self.order.seek(&|sum| sum.shown, rank)?;
         Some(self.handle(found.at))
-    }
-
-    pub(super) fn shift(&self, node: u32, visible: bool, work: &mut Work) -> Option<Shift> {
-        work.corrected += 1;
-        if self.shown(node, work) == visible {
-            return None;
-        }
-        let (items, shown) = self.before(node, work);
-        Some(Shift {
-            items,
-            shown,
-            visible,
-            node,
-        })
-    }
-
-    /// docs/spec/fields/merge.yaml, Filter
-    pub(super) fn seek_shifted(
-        &self,
-        mut shifts: Vec<Shift>,
-        rank: u64,
-        work: &mut Work,
-    ) -> Option<u32> {
-        shifts.sort_unstable_by_key(|shift| shift.items);
-        let mut offset: i64 = 0;
-        let rank = i64::try_from(rank).ok()?;
-        for shift in &shifts {
-            let before = i64::try_from(shift.shown).ok()? + offset;
-            if rank < before {
-                break;
-            }
-            if shift.visible {
-                if rank == before {
-                    return Some(shift.node);
-                }
-                offset += 1;
-            } else {
-                offset -= 1;
-            }
-        }
-        self.seek(u64::try_from(rank - offset).ok()?, work)
     }
 
     pub(super) fn next(&self, node: u32, work: &mut Work) -> u32 {
@@ -306,6 +387,15 @@ impl Positions {
         }
     }
 
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        let mut reached = false;
+        self.each(work, &mut |node, _, _| {
+            reached = seen.knows(rows, self.nodes[node as usize].row);
+            !reached
+        });
+        reached
+    }
+
     fn link(&mut self, parent: u32, side: Side, node: u32) {
         let head = match side {
             Side::Left => &mut self.nodes[parent as usize].left,
@@ -331,7 +421,7 @@ impl Positions {
         (first, len): (&Id, u32),
         (row, shown): (u32, bool),
         work: &mut Work,
-    ) -> u32 {
+    ) -> (u32, u32, u32) {
         let anchor = match side {
             Side::Left => right,
             Side::Right => left,
@@ -344,9 +434,9 @@ impl Positions {
         }
         let placed: Vec<Placed> = between.iter().map(|node| self.placed_at(*node)).collect();
         let anchored = (anchor != ROOT).then(|| self.nodes[anchor as usize].id);
-        let after = seat(&placed, anchored.as_ref(), side, first)
-            .checked_sub(1)
-            .map_or(left, |at| between[at]);
+        let seated = seat(&placed, anchored.as_ref(), side, first);
+        let after = seated.checked_sub(1).map_or(left, |at| between[at]);
+        let ahead = between.get(seated).copied().unwrap_or(right);
         let start = self.claim(len);
         let (mut parent, mut on) = (anchor, side);
         for offset in 0..len {
@@ -385,7 +475,7 @@ impl Positions {
                 },
             );
         }
-        start
+        (start, after, ahead)
     }
 
     pub(super) fn unlink(&mut self, node: u32, work: &mut Work) {
@@ -448,7 +538,11 @@ impl Positions {
         (left, right, side)
     }
 
+    /// docs/spec/fields/merge.yaml, Replaced
     pub(super) fn range(&self, from: u32, to: u32, work: &mut Work, each: &mut dyn FnMut(u32)) {
+        if self.before(from, work).0 > self.before(to, work).0 {
+            return;
+        }
         let mut at = from;
         while at != NONE {
             work.walked += 1;

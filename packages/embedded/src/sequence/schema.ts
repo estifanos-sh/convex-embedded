@@ -4,7 +4,10 @@
  * values (`e.list(v.id(...))`) holds `value` items, each its own identity.
  * `crates/sequence/src/schema.rs` is the same.
  */
+import type { Value } from "convex/values";
+
 import type { Step } from "./op";
+import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
 export type Kind =
   | { readonly kind: "text" }
@@ -37,6 +40,27 @@ export class Schema {
   }
 
   /** The kind a nested key of this map declares. */
+  /** {@link Unwritten} */
+  static empty(kind: Kind): Value | undefined {
+    switch (kind.kind) {
+      case "text":
+        return "";
+      case "rich":
+        return { marks: [], text: "" };
+      case "list":
+      case "tree":
+      case "set":
+        return [];
+      case "map":
+        return {};
+      case "count":
+        return 0;
+      case "cell":
+      case "value":
+        return undefined;
+    }
+  }
+
   static field(kind: Kind, key: string): Kind | undefined {
     return kind.kind === "map" ? kind.fields.find(([name]) => name === key)?.[1] : undefined;
   }

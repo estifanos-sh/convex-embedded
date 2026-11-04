@@ -1,6 +1,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Writer } from "../id";
 import { Frontier } from "./row";
+import type { Work } from "./work";
 import type { Filter, Pending, Purged } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const NONE = 0xffff_ffff;
@@ -13,7 +14,10 @@ interface Meta {
   readonly counter: number;
   stamp: number;
   sum: number;
+  pending: boolean;
 }
+
+export type Order = readonly [number, string, number, number];
 
 const missing = (): never => {
   throw new EmbeddedInvariantError("a fold's row it does not hold");
@@ -32,8 +36,8 @@ const past = (held: readonly number[], counter: number): number => {
 /** {@link Filter} */
 export class Seen {
   constructor(
-    readonly through: readonly number[] | undefined,
-    readonly own: number,
+    public through: readonly number[] | undefined,
+    public own: number,
     readonly unknown: readonly number[],
     readonly low: number,
   ) {}
@@ -54,6 +58,17 @@ export class Seen {
   }
 }
 
+export interface Lens {
+  readonly slot: number;
+  readonly seen: Seen;
+}
+
+export interface Scope {
+  readonly rows: Rows;
+  readonly lenses: readonly Lens[];
+  readonly work: Work;
+}
+
 export class Rows {
   readonly #writers: Writer[] = [];
   readonly #slots = new Map<string, number>();
@@ -65,6 +80,10 @@ export class Rows {
 
   meta(row: number): Meta {
     return this.#metas[row] ?? missing();
+  }
+
+  known(writer: Writer): number | undefined {
+    return this.#slots.get(writer.hex);
   }
 
   #slot(writer: Writer): number {
@@ -94,7 +113,7 @@ export class Rows {
 
   add(writer: Writer, counter: number, stamp: number): number {
     const slot = this.#slot(writer);
-    const meta = { writer: slot, counter, stamp, sum: 0 };
+    const meta = { writer: slot, counter, stamp, sum: 0, pending: false };
     const freed = this.#free.pop();
     const row = freed ?? this.#metas.length;
     this.#metas[row] = meta;
@@ -116,7 +135,7 @@ export class Rows {
   /** {@link Purged} */
   covered(row: number, floor: Frontier): boolean {
     const meta = this.meta(row);
-    return meta.stamp !== PENDING && meta.counter <= floor.get(this.writer(row));
+    return !meta.pending && meta.counter <= floor.get(this.writer(row));
   }
 
   get slots(): readonly [number, number] {
@@ -138,6 +157,52 @@ export class Rows {
 
   writer(row: number): Writer {
     return this.#writers[this.meta(row).writer] ?? missing();
+  }
+
+  named(slot: number): Writer {
+    return this.#writers[slot] ?? missing();
+  }
+
+  key(row: number, index: number): Order {
+    const meta = this.meta(row);
+    return [meta.stamp, this.writer(row).hex, meta.counter, index];
+  }
+
+  through(frontier: Frontier): number[] {
+    return this.#writers.map((writer) => frontier.get(writer));
+  }
+
+  lens(slot: number): Lens {
+    const through = this.#counters.map((held) => held.at(-1) ?? 0);
+    return { slot, seen: new Seen(through, NONE, [], NONE) };
+  }
+
+  moved(
+    old: readonly number[],
+    next: readonly number[],
+    entering: number[],
+    leaving: number[],
+  ): void {
+    for (const [slot, held] of this.#counters.entries()) {
+      const [from, to] = [old[slot] ?? 0, next[slot] ?? 0];
+      if (from === to) continue;
+      const [low, high, into] = from < to ? [from, to, entering] : [to, from, leaving];
+      for (let at = past(held, low); at < held.length && (held[at] ?? 0) <= high; at++) {
+        const row = this.#dots.get(`${slot}:${held[at]}`);
+        if (row !== undefined) into.push(row);
+      }
+    }
+  }
+
+  namesAll(frontier: Frontier, own: number): boolean {
+    for (const [slot, held] of this.#counters.entries()) {
+      const writer = this.#writers[slot];
+      if (writer === undefined) continue;
+      const at = past(held, frontier.get(writer));
+      if (at === held.length) continue;
+      if (at < held.length - 1 || this.#dots.get(`${slot}:${held[at]}`) !== own) return false;
+    }
+    return true;
   }
 
   dot(row: number): readonly [Writer, number] {
@@ -179,3 +244,10 @@ export class Rows {
     return new Seen(unknown.length === 0 ? undefined : through, own, unknown, low);
   }
 }
+
+export const compareOrder = (a: Order, b: Order): number => {
+  if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+  if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+  if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1;
+  return a[3] === b[3] ? 0 : a[3] < b[3] ? -1 : 1;
+};

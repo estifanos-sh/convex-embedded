@@ -232,6 +232,10 @@ pub trait Base {
     /// Whether item `item` of the list at `path` renders `written` but its `_id` and `children`,
     /// told as `same` is.
     fn same_item(&self, path: &[Step], item: &Id, written: &Value) -> bool;
+    /// docs/spec/fields/kinds.yaml, Unwritten
+    fn unreached(&self, _: &[Step]) -> bool {
+        false
+    }
 }
 
 pub struct Diff<'a> {
@@ -866,7 +870,10 @@ impl<'a> Diff<'a> {
                 .iter()
                 .filter(|(key, _)| *key != "_id" && *key != "children" && kind.field(key).is_none())
                 .peekable();
-            let mut held = held.iter().peekable();
+            let mut held = held
+                .iter()
+                .filter(|(key, _)| kind.field(key).is_none() || Values::get(written, key).is_none())
+                .peekable();
             loop {
                 let order = match (held.peek(), wrote.peek()) {
                     (None, None) => break,
@@ -900,11 +907,19 @@ impl<'a> Diff<'a> {
                 }
             }
         }
-        for (key, _) in fields {
+        for (key, declared) in fields {
             let at = Step::child(path, Step::Key(key.clone()));
             match Values::get(written, key) {
                 Some(nested) if !fresh && base.same(&at, nested) => {}
-                Some(nested) => self.container(&at, nested, fresh)?,
+                Some(nested) => {
+                    let before = self.edits.len();
+                    self.container(&at, nested, fresh)?;
+                    if self.edits.len() == before && base.unreached(&at) {
+                        if let Some(empty) = declared.empty() {
+                            self.assign(path, key, &empty);
+                        }
+                    }
+                }
                 None if !fresh && base.cell(&at).is_some() => {
                     self.push(&at, Change::Clear);
                 }

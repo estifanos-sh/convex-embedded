@@ -1,6 +1,6 @@
 /**
  * The TypeScript half of the fold's parity (`crates/bench/src/merge/fold.rs replay` is the Rust
- * half): `replay` runs each trace's events (apply, hold, author, settle, remove, value) through
+ * half): `replay` runs each trace's events (apply, hold, replace, author, settle, remove, value) through
  * the TypeScript fold and prints the same line per event, then each fold's items, shape and work.
  */
 import { readFileSync } from "node:fs";
@@ -34,6 +34,7 @@ const SCHEMA: Kind = {
     ["ids", { kind: "list", item: { kind: "value" } }],
     ["items", { kind: "list", item: { kind: "map", fields: [["n", { kind: "count" }]] } }],
     ["likes", { kind: "count" }],
+    ["meta", { kind: "map", fields: [["n", { kind: "count" }]] }],
     ["nodes", { kind: "tree", item: { kind: "map", fields: [] } }],
     ["state", { kind: "cell" }],
     ["tags", { kind: "set" }],
@@ -97,6 +98,21 @@ const seatings = (fold: Fold, row: Row): Seating[] =>
     return [{ path: op.path, parent, first, seat, between: true }];
   });
 
+/** Folds `row` in by `run` and says how many of its placements landed where `Seat.find` says. */
+const landed = (fold: Fold, row: Row, run: () => void): string => {
+  const placements = seatings(fold, row);
+  const folded = done(run);
+  if (folded !== "ok" || placements.length === 0) return folded;
+  const seated = placements.filter(
+    (seating) =>
+      seating.between &&
+      fold
+        .walk(seating.path, seating.parent)
+        .findIndex((placed) => placed.id.equals(seating.first)) === seating.seat,
+  ).length;
+  return `ok seated=${seated}/${placements.length}`;
+};
+
 /** Applies each writer's first waiting row while it is ready, or spends a refused one's counter. */
 const drain = (fold: Fold, waiting: Waiting, rows: readonly Row[]): readonly [number, number] => {
   let [count, errors] = [0, 0];
@@ -151,26 +167,18 @@ export class FoldReplay {
       switch (name) {
         case "apply": {
           if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
-          const placements = seatings(fold, row);
-          const applied = done(() => fold.apply(row));
-          const seated = placements.filter(
-            (seating) =>
-              seating.between &&
-              fold
-                .walk(seating.path, seating.parent)
-                .findIndex((placed) => placed.id.equals(seating.first)) === seating.seat,
-          ).length;
-          lines.push(
-            applied === "ok" && placements.length > 0
-              ? `apply ok seated=${seated}/${placements.length}`
-              : `apply ${applied}`,
-          );
+          lines.push(`apply ${landed(fold, row, () => fold.apply(row))}`);
           break;
         }
         case "hold":
           if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
-          lines.push(`hold ${done(() => fold.hold(row))}`);
+          lines.push(`hold ${landed(fold, row, () => fold.hold(row))}`);
           break;
+        case "replace": {
+          const by = typeof event[4] === "number" ? rows[event[4]] : undefined;
+          lines.push(`replace ${done(() => fold.replace(writer(event[2]), number(event[3]), by))}`);
+          break;
+        }
         case "spend":
           fold.spend(writer(event[2]), number(event[3]));
           lines.push("spend");

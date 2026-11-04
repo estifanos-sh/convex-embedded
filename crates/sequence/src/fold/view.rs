@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
@@ -47,8 +47,8 @@ pub(super) struct View<'a> {
     containers: &'a BTreeMap<Path, Container>,
     seen: &'a Seen,
     work: RefCell<&'a mut Work>,
-    texts: BTreeMap<Path, Shown>,
-    overlays: BTreeMap<Path, Overlay>,
+    texts: BTreeMap<&'a [Step], OnceCell<Shown>>,
+    overlays: BTreeMap<&'a [Step], OnceCell<Overlay>>,
 }
 
 impl<'a> View<'a> {
@@ -62,14 +62,11 @@ impl<'a> View<'a> {
         let (mut texts, mut overlays) = (BTreeMap::new(), BTreeMap::new());
         for (path, container) in containers {
             match container {
-                Container::Text(text) => {
-                    let rich = matches!(Kind::at(kind, path), Some(Kind::Rich));
-                    let (shown, marks) = text.rendered(rows, seen, rich, work);
-                    let scalars = shown.chars().count();
-                    texts.insert(path.clone(), Shown(shown, scalars, marks));
+                Container::Text(_) => {
+                    texts.insert(path.as_slice(), OnceCell::new());
                 }
-                Container::List(list) => {
-                    overlays.insert(path.clone(), list.overlay(rows, seen, work));
+                Container::List(_) => {
+                    overlays.insert(path.as_slice(), OnceCell::new());
                 }
                 _ => {}
             }
@@ -92,7 +89,18 @@ impl Base for View<'_> {
     }
 
     fn text(&self, path: &[Step]) -> Option<&dyn Prose> {
-        self.texts.get(path).map(|shown| shown as &dyn Prose)
+        let (cell, Some(Container::Text(text))) =
+            (self.texts.get(path)?, self.containers.get(path))
+        else {
+            return None;
+        };
+        Some(cell.get_or_init(|| {
+            let rich = matches!(Kind::at(self.kind, path), Some(Kind::Rich));
+            let (shown, marks) =
+                text.rendered(self.rows, self.seen, rich, &mut self.work.borrow_mut());
+            let scalars = shown.chars().count();
+            Shown(shown, scalars, marks)
+        }) as &dyn Prose)
     }
 
     fn count(&self, path: &[Step]) -> f64 {
@@ -139,11 +147,13 @@ impl Base for View<'_> {
     }
 
     fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id)) {
-        let (Some(Container::List(list)), Some(overlay)) =
+        let (Some(Container::List(list)), Some(cell)) =
             (self.containers.get(path), self.overlays.get(path))
         else {
             return;
         };
+        let overlay =
+            cell.get_or_init(|| list.overlay(self.rows, self.seen, &mut self.work.borrow_mut()));
         list.rendered(
             self.rows,
             self.seen,
@@ -174,6 +184,25 @@ impl Base for View<'_> {
 
     fn same(&self, _: &[Step], _: &Value) -> bool {
         false
+    }
+
+    fn unreached(&self, path: &[Step]) -> bool {
+        let Some((Step::Key(key), parent)) = path.split_last() else {
+            return false;
+        };
+        let mut work = self.work.borrow_mut();
+        let assigned = matches!(
+            self.containers.get(parent),
+            Some(Container::Map(map)) if map
+                .0
+                .get(key)
+                .is_some_and(|held| held.value(self.rows, self.seen, &mut work).is_some())
+        );
+        !assigned
+            && !self
+                .containers
+                .get(path)
+                .is_some_and(|held| held.reached(self.rows, self.seen, &mut work))
     }
 
     fn same_item(&self, _: &[Step], _: &Id, _: &Value) -> bool {

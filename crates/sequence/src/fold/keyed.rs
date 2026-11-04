@@ -95,6 +95,19 @@ impl Register {
 #[derive(Default)]
 pub(super) struct Map(pub BTreeMap<String, Register>);
 
+fn reached<'a>(
+    registers: impl Iterator<Item = &'a Register>,
+    rows: &Rows,
+    seen: &Seen,
+    work: &mut Work,
+) -> bool {
+    let mut reached = false;
+    for register in registers {
+        reached |= register.best(rows, seen, work).is_some();
+    }
+    reached
+}
+
 impl Map {
     pub(super) fn drop(&mut self, rows: &Rows, key: &str, row: u32, index: u32) {
         if let Some(register) = self.0.get_mut(key) {
@@ -103,6 +116,10 @@ impl Map {
                 self.0.remove(key);
             }
         }
+    }
+
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        reached(self.0.values(), rows, seen, work)
     }
 
     pub(super) fn plain(&self, rows: &Rows, seen: &Seen, work: &mut Work, out: &mut Object) {
@@ -132,6 +149,10 @@ impl Set {
         }
     }
 
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        reached(self.0.values(), rows, seen, work)
+    }
+
     pub(super) fn members(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Vec<Value> {
         self.0
             .values()
@@ -145,6 +166,7 @@ impl Set {
 pub(super) struct Count {
     entries: Vec<(u32, u32, i64)>,
     total: i128,
+    collapsed: bool,
 }
 
 impl Count {
@@ -179,7 +201,16 @@ impl Count {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.total == 0
+        self.entries.is_empty() && !self.collapsed
+    }
+
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        self.collapsed
+            || self.entries.iter().any(|(row, _, _)| {
+                let known = seen.knows(rows, *row);
+                work.corrected += u64::from(!known);
+                known
+            })
     }
 
     #[expect(
@@ -204,7 +235,9 @@ impl Count {
 
     /// docs/spec/fields/merge.yaml, Purged
     pub(super) fn purge(&mut self, covered: &dyn Fn(u32) -> bool) {
+        let held = self.entries.len();
         self.entries.retain(|(row, _, _)| !covered(*row));
+        self.collapsed |= self.entries.len() != held;
     }
 
     #[cfg(feature = "bench")]

@@ -13,3 +13,10 @@ Cursor:
     once: each field's cursor, of any kind, stands on the base of the call's last record that wrote the
     field and folds from that record's `since`, so it holds what that record's `B` holds.
   from: [fields/base.Deployment, fields/base.Flat, principles.Cost]
+
+Read:
+  rule: >-
+    A read of a field's value renders what it returns: it costs the value's size, counted in the
+    gate's `reads`, whose `rendered` per read tracks the field's items, so no per-operation bound
+    holds it; a fold renders nothing, and a write only the texts its value reaches.
+  from: [principles.Cost]

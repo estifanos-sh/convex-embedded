@@ -152,6 +152,53 @@ export class Ops {
     return form.kind === "move" ? 1 : 0;
   }
 
+  static mints(op: Op, each: (id: Id) => void): void {
+    const form = op.form;
+    const first =
+      form.kind === "move"
+        ? form.key
+        : form.kind === "insert" || form.kind === "place"
+          ? form.first
+          : undefined;
+    if (first === undefined) return;
+    const length = Ops.minted(op);
+    for (let offset = 0; offset < length; offset++) each(first.add(offset));
+  }
+
+  static names(op: Op, each: (id: Id) => void): void {
+    for (const step of op.path) if ("item" in step) each(step.item);
+    const form = op.form;
+    const some = (id: Id | undefined): void => {
+      if (id !== undefined) each(id);
+    };
+    switch (form.kind) {
+      case "insert":
+        some(form.left);
+        some(form.right);
+        return;
+      case "delete":
+      case "mark":
+        each(form.first);
+        each(form.last);
+        return;
+      case "place":
+        some(form.parent);
+        some(form.left);
+        some(form.right);
+        return;
+      case "move":
+        each(form.item);
+        some(form.parent);
+        some(form.left);
+        some(form.right);
+        return;
+      case "retract":
+        for (const item of form.items) each(item);
+        return;
+      default:
+    }
+  }
+
   static write(op: Op, out: Bytes, ids: Writers): void {
     writePath(out, op.path, ids);
     const form = op.form;

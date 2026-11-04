@@ -3,10 +3,10 @@ import { Id, WRITER, Writer } from "../id";
 import { Starts } from "../starts";
 import { type At, type Kind, Tree } from "../tree";
 import type { Side } from "./row";
-import { NONE } from "./rows";
+import { NONE, type Rows, type Seen } from "./rows";
 import { type Placed, Seat } from "./seat";
 import type { Work } from "./work";
-import type { Filter } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Replaced } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Origins, Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export const ROOT = 0;
@@ -73,19 +73,16 @@ const RUNS: Kind<Run, Count, undefined, number> = {
   index: () => new Starts(),
 };
 
-export interface Shift {
-  readonly items: number;
-  readonly shown: number;
-  readonly visible: boolean;
-  readonly node: number;
-}
-
 const missing = (): never => {
   throw new EmbeddedInvariantError("a position its sequence does not hold");
 };
 
 /** {@link Origins} */
 export class Positions {
+  static runs(): Tree<Run, Count, undefined, number> {
+    return new Tree(RUNS);
+  }
+
   readonly nodes: Node[] = [
     {
       id: new Id(new Writer(new Uint8Array(WRITER)), 0),
@@ -108,6 +105,11 @@ export class Positions {
 
   find(id: Id): number | undefined {
     return this.#ids.get(id.key);
+  }
+
+  live(node: number): boolean {
+    const held = this.nodes[node];
+    return held !== undefined && this.#ids.get(held.id.key) === node;
   }
 
   get length(): number {
@@ -166,11 +168,6 @@ export class Positions {
     return [before.items + at.item, before.shown + shown];
   }
 
-  shown(node: number, work: Work): boolean {
-    const at = this.#at(node, work);
-    return at !== undefined && this.#order.span(at).shown;
-  }
-
   show(node: number, shown: boolean, work: Work): void {
     const held = this.#at(node, work);
     if (held === undefined || this.#order.span(held).shown === shown) return;
@@ -190,28 +187,6 @@ export class Positions {
     return found === undefined ? undefined : this.#handle(found);
   }
 
-  shift(node: number, visible: boolean, work: Work): Shift | undefined {
-    work.corrected += 1;
-    if (this.shown(node, work) === visible) return undefined;
-    const [items, shown] = this.before(node, work);
-    return { items, shown, visible, node };
-  }
-
-  /** {@link Filter} */
-  seekShifted(shifts: Shift[], rank: number, work: Work): number | undefined {
-    shifts.sort((a, b) => a.items - b.items);
-    let offset = 0;
-    for (const shift of shifts) {
-      const before = shift.shown + offset;
-      if (rank < before) break;
-      if (shift.visible) {
-        if (rank === before) return shift.node;
-        offset += 1;
-      } else offset -= 1;
-    }
-    return rank - offset < 0 ? undefined : this.seek(rank - offset, work);
-  }
-
   next(node: number, work: Work): number {
     work.steps += 1;
     const held = node === ROOT ? this.#order.start() : this.#at(node, work);
@@ -219,6 +194,15 @@ export class Positions {
     const place = node === ROOT ? held : this.#order.after(held);
     const at = this.#order.item(place);
     return at === undefined ? NONE : this.#handle(at);
+  }
+
+  reached(rows: Rows, seen: Seen, work: Work): boolean {
+    let reached = false;
+    this.each(work, (node) => {
+      reached = seen.knows(rows, this.node(node).row);
+      return !reached;
+    });
+    return reached;
   }
 
   each(work: Work, visit: (node: number, shown: boolean) => boolean): void {
@@ -244,7 +228,7 @@ export class Positions {
     [first, len]: readonly [Id, number],
     [row, shown]: readonly [number, boolean],
     work: Work,
-  ): number {
+  ): readonly [number, number, number] {
     const anchor = side === "left" ? right : left;
     const between: number[] = [];
     let walked = this.next(left, work);
@@ -280,7 +264,7 @@ export class Positions {
         len,
         shown,
       });
-    return start;
+    return [start, after, between[seat] ?? right];
   }
 
   unlink(node: number, work: Work): void {
@@ -326,7 +310,9 @@ export class Positions {
     return [left, right, child === NONE ? "right" : "left"];
   }
 
+  /** {@link Replaced} */
   range(from: number, to: number, work: Work, each: (node: number) => void): void {
+    if ((this.before(from, work)[0] ?? 0) > (this.before(to, work)[0] ?? 0)) return;
     let at = from;
     while (at !== NONE) {
       work.walked += 1;

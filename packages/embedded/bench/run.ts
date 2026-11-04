@@ -1139,18 +1139,18 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * end and front costs one log factor at `n` and `10n`, and every line of each trace both ports
  * replay must match.
  */
-const foldParity = async (runner: string, prefix: string): Promise<void> => {
+const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const harness = join(workspace.target, "release/bench");
-  const gate = workspace.read(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
-  writeFileSync(at(prefix, "fold-gate.jsonl"), gate);
-  console.log(gate.trim());
+  const gate = workspace.outcome(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
+  writeFileSync(at(prefix, "fold-gate.jsonl"), gate.output);
+  console.log(gate.output.trim());
   const typing = workspace.read(harness, ["merge", "fold", "typing", "2000"]);
   writeFileSync(at(prefix, "fold-typing.jsonl"), typing);
   console.log(typing.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
-  const paths = Folds.TRACES.map(([seed, steps, writers]) => {
-    const trace = join(folder, `fold-${seed}-${steps}-${writers}.json`);
+  const paths = Folds.TRACES.map(([seed, steps, writers, purged]) => {
+    const trace = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
     if (!existsSync(trace))
       workspace.read(harness, [
         "merge",
@@ -1160,9 +1160,16 @@ const foldParity = async (runner: string, prefix: string): Promise<void> => {
         String(steps),
         String(writers),
         trace,
+        ...(purged ? ["purged"] : []),
       ]);
     return trace;
   });
+  const standing = join(folder, "fold-dependents.json");
+  workspace.read(harness, ["merge", "fold", "dependents", standing]);
+  paths.push(standing);
+  const unwritten = join(folder, "fold-unwritten.json");
+  workspace.read(harness, ["merge", "fold", "unwritten", unwritten]);
+  paths.push(unwritten);
   const [rust, typescript] = await Promise.all([
     workspace.capture(harness, ["merge", "fold", "replay", ...paths], {}, false),
     workspace.capture("node", [runner, "fold", "replay", ...paths], {}, false),
@@ -1171,6 +1178,7 @@ const foldParity = async (runner: string, prefix: string): Promise<void> => {
   const folds = new Folds(rust, typescript);
   console.log(folds.table().text);
   fail("the fold's ports part", folds.failures);
+  return gate.code;
 };
 
 /**
@@ -1258,7 +1266,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
   await workspace.cargo("-p", "bench", "--release", "--bin", "bench", "--target", "wasm32-wasip1");
   await engineParity(runner, named, prefix);
   await kindsParity(runner, prefix);
-  await foldParity(runner, prefix);
+  const gated = await foldParity(runner, prefix);
   await composites(runner);
   if (browsers.length > 0) {
     await workspace.build("bench");
@@ -1291,6 +1299,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
     console.log(table.text);
   }
   quiet(before);
+  fail("the fold's gate is red", gated === 0 ? [] : [at(prefix, "fold-gate.jsonl")]);
 };
 
 /**

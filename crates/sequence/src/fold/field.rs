@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 
 use rustc_hash::{FxHashMap, FxHasher};
@@ -11,23 +11,41 @@ use crate::key::Key;
 use crate::op::{Change, Edit, Path, Step};
 use crate::schema::Kind;
 use crate::v2::Mint;
+use crate::values::Values;
 
 use super::keyed::{Count, Entry, Map, Register, Set};
 use super::list::List;
 use super::row::{Form, Frontier, Op, Row, Side};
-use super::rows::{Rows, Seen, NONE, PENDING};
+use super::rows::{Lens, Rows, Scope, Seen, NONE, PENDING};
 use super::text::Lifted as Marks;
 use super::text::Text;
 use super::view::View;
 use super::Work;
 
 pub(super) enum Container {
-    Text(Text),
+    Text(Box<Text>),
     List(List),
     Map(Map),
     Set(Set),
     Count(Count),
     Cell(Register),
+}
+
+impl Container {
+    /// docs/spec/fields/kinds.yaml, Unwritten
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        if seen.whole() {
+            return true;
+        }
+        match self {
+            Self::Text(text) => text.pos.reached(rows, seen, work),
+            Self::List(list) => list.reached(rows, seen, work),
+            Self::Map(map) => map.reached(rows, seen, work),
+            Self::Set(set) => set.reached(rows, seen, work),
+            Self::Count(count) => count.reached(rows, seen, work),
+            Self::Cell(register) => register.best(rows, seen, work).is_some(),
+        }
+    }
 }
 
 enum Slot {
@@ -43,12 +61,34 @@ enum Lifted {
     Moves(Path, (usize, usize)),
 }
 
+type Dot = (u32, u64);
+
+type Standing = (u64, u32, u64);
+
+struct Held {
+    stamp: u64,
+    order: u64,
+    frontier: Frontier,
+    ops: Vec<Op>,
+    at: Option<u32>,
+}
+
+#[derive(Default)]
+struct Job {
+    whole: bool,
+    ops: BTreeSet<u32>,
+}
+
 /// docs/spec/fields/merge.yaml, Fold
 pub struct Fold {
     kind: Kind,
     rows: Rows,
     containers: BTreeMap<Path, Container>,
-    held: FxHashMap<u32, Vec<Op>>,
+    held: FxHashMap<Dot, Held>,
+    named: BTreeSet<(Id, u32, u64)>,
+    reach: FxHashMap<u32, Vec<Path>>,
+    lenses: Vec<Lens>,
+    order: u64,
     pub work: Work,
 }
 
@@ -71,6 +111,10 @@ impl Fold {
             rows: Rows::default(),
             containers: BTreeMap::new(),
             held: FxHashMap::default(),
+            named: BTreeSet::new(),
+            reach: FxHashMap::default(),
+            lenses: Vec::new(),
+            order: 0,
             work: Work::default(),
         }
     }
@@ -97,7 +141,6 @@ impl Fold {
         self.admit(row, false)
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
     pub fn hold(&mut self, row: &Row) -> Result<(), Error> {
         self.admit(row, true)
     }
@@ -122,23 +165,83 @@ impl Fold {
         if row.counter <= self.rows.highest(&row.writer) {
             return Err(Self::behind());
         }
-        let at = self.rows.add(&row.writer, row.counter, row.stamp);
-        self.rows.metas[at as usize].sum = Self::sum(&row.ops);
-        let seen = self.rows.knows(&row.frontier, at);
-        for (op_at, op) in row.ops.iter().enumerate() {
-            if let Err(error) = self.check(op) {
-                for (undo, op) in row.ops[..op_at].iter().enumerate().rev() {
-                    self.unput(op, at, ordinal(undo));
-                }
-                self.rows.forget(at);
-                return Err(error);
-            }
-            self.put(op, &seen, at, ordinal(op_at));
-        }
+        let at = self.fold(
+            row.writer,
+            row.counter,
+            row.stamp,
+            &row.frontier,
+            &row.ops,
+            removable,
+        )?;
         if removable {
-            self.held.insert(at, row.ops.clone());
+            let dot = (self.rows.metas[at as usize].writer, row.counter);
+            self.enroll(dot, &row.ops);
+            self.order += 1;
+            self.held.insert(
+                dot,
+                Held {
+                    stamp: row.stamp,
+                    order: self.order,
+                    frontier: row.frontier.clone(),
+                    ops: row.ops.clone(),
+                    at: Some(at),
+                },
+            );
         }
         Ok(())
+    }
+
+    fn fold(
+        &mut self,
+        writer: Writer,
+        counter: u64,
+        stamp: u64,
+        frontier: &Frontier,
+        ops: &[Op],
+        pending: bool,
+    ) -> Result<u32, Error> {
+        let at = self.rows.add(&writer, counter, stamp);
+        self.rows.metas[at as usize].sum = Self::sum(ops);
+        self.rows.metas[at as usize].pending = pending;
+        let seen = self.rows.knows(frontier, at);
+        for (op_at, op) in ops.iter().enumerate() {
+            if let Err(error) = self.check(op) {
+                for (undo, op) in ops[..op_at].iter().enumerate().rev() {
+                    self.unput(op, at, ordinal(undo));
+                }
+                self.forget(at);
+                return Err(error);
+            }
+            self.put(op, &seen, at, ordinal(op_at), pending);
+        }
+        Ok(at)
+    }
+
+    fn forget(&mut self, at: u32) {
+        for path in self.reach.remove(&at).into_iter().flatten() {
+            match self.containers.get_mut(&path) {
+                Some(Container::Text(text)) => text.forget(at),
+                Some(Container::List(list)) => list.forget(at),
+                _ => {}
+            }
+        }
+        self.rows.forget(at);
+    }
+
+    fn enroll(&mut self, (slot, counter): Dot, ops: &[Op]) {
+        for op in ops {
+            op.names(&mut |id| {
+                self.named.insert((id, slot, counter));
+            });
+        }
+    }
+
+    fn disenroll(&mut self, (slot, counter): Dot, ops: &[Op]) {
+        for op in ops {
+            op.names(&mut |id| {
+                self.named.remove(&(id, slot, counter));
+            });
+        }
     }
 
     /// docs/spec/fields/merge.yaml, Ready
@@ -175,31 +278,125 @@ impl Fold {
         if counter <= self.rows.highest(writer) {
             return Err(Self::behind());
         }
+        let named = frontier.cloned().unwrap_or_else(|| self.rows.frontier());
         let at = self.rows.add(writer, counter, PENDING);
+        self.rows.metas[at as usize].pending = true;
+        let (seen, lens) = self.position(frontier, at);
         let mut ops: Vec<Op> = Vec::with_capacity(edits.len());
-        let seen = self.rows.seen(frontier, at);
-        self.work.excluded += seen.unknown.len() as u64;
         for edit in edits {
             let resolved = self
-                .resolve(edit, &seen, minter, &mut clock)
+                .resolve(edit, (&seen, lens), minter, &mut clock)
                 .and_then(|op| self.check(&op).map(|()| op));
             match resolved {
                 Ok(op) => {
-                    self.put(&op, &seen, at, ordinal(ops.len()));
+                    self.put(&op, &seen, at, ordinal(ops.len()), true);
                     ops.push(op);
                 }
                 Err(error) => {
                     for (undo, op) in ops.iter().enumerate().rev() {
                         self.unput(op, at, ordinal(undo));
                     }
-                    self.rows.forget(at);
+                    self.unposition(lens, at);
+                    self.forget(at);
                     return Err(error);
                 }
             }
         }
+        self.unposition(lens, at);
         self.rows.metas[at as usize].sum = Self::sum(&ops);
-        self.held.insert(at, ops.clone());
+        let dot = (self.rows.metas[at as usize].writer, counter);
+        self.enroll(dot, &ops);
+        self.order += 1;
+        self.held.insert(
+            dot,
+            Held {
+                stamp: PENDING,
+                order: self.order,
+                frontier: named,
+                ops: ops.clone(),
+                at: Some(at),
+            },
+        );
         Ok(ops)
+    }
+
+    /// docs/spec/fields/merge.yaml, Positioned
+    fn position(&mut self, frontier: Option<&Frontier>, at: u32) -> (Seen, Option<usize>) {
+        let Some(frontier) = frontier else {
+            return (Seen::all(), None);
+        };
+        if self.rows.names_all(frontier, at) {
+            return (Seen::all(), None);
+        }
+        let slot = self.rows.metas[at as usize].writer;
+        let lens = self
+            .lenses
+            .iter()
+            .position(|lens| lens.slot == slot)
+            .unwrap_or_else(|| {
+                self.lenses.push(self.rows.lens(slot));
+                self.lenses.len() - 1
+            });
+        let through = self.rows.through(frontier);
+        let old = self.lenses[lens].seen.position(through).unwrap_or_default();
+        let (mut entering, mut leaving) = (Vec::new(), Vec::new());
+        self.rows.moved(
+            (&old, self.lenses[lens].seen.holds()),
+            &mut entering,
+            &mut leaving,
+        );
+        self.absorb(lens, &entering, &leaving);
+        self.lenses[lens].seen.own = at;
+        (self.rows.knows(frontier, at), Some(lens))
+    }
+
+    fn unposition(&mut self, lens: Option<usize>, at: u32) {
+        let Some(lens) = lens else {
+            return;
+        };
+        self.lenses[lens].seen.own = NONE;
+        if !self.lenses[lens].seen.knows(&self.rows, at) {
+            self.absorb(lens, &[], &[at]);
+        }
+    }
+
+    fn absorb(&mut self, lens: usize, entering: &[u32], leaving: &[u32]) {
+        self.work.excluded += (entering.len() + leaving.len()) as u64;
+        let mut lists: BTreeMap<&Path, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
+        let Self {
+            rows,
+            containers,
+            lenses,
+            reach,
+            work,
+            ..
+        } = self;
+        let held = &lenses[lens];
+        for (rows_at, joining) in [(entering, true), (leaving, false)] {
+            for row in rows_at {
+                for path in reach.get(row).into_iter().flatten() {
+                    let (into, out) = lists.entry(path).or_default();
+                    if joining {
+                        into.push(*row);
+                    } else {
+                        out.push(*row);
+                    }
+                }
+            }
+        }
+        for (path, (into, out)) in lists {
+            match containers.get_mut(path) {
+                Some(Container::Text(text)) => {
+                    for row in into.iter().chain(&out) {
+                        text.absorb(rows, lens, &held.seen, *row, work);
+                    }
+                }
+                Some(Container::List(list)) => {
+                    list.absorb(rows, (lens, held), (&into, &out), work);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// docs/spec/fields/kinds.yaml, Diff
@@ -228,23 +425,282 @@ impl Fold {
         let Some(at) = self.rows.find(writer, counter) else {
             return Err(Error::mismatch("a row settled that is not held"));
         };
-        let Some(ops) = self.held.remove(&at) else {
+        let dot = (self.rows.metas[at as usize].writer, counter);
+        let Some(held) = self.held.remove(&dot) else {
             return Err(Error::mismatch("a row settled that is not pending"));
         };
+        self.disenroll(dot, &held.ops);
+        for (index, op) in held.ops.iter().enumerate() {
+            if let (
+                Form::Delete { first, last } | Form::Mark { first, last, .. },
+                Some(Container::Text(text)),
+            ) = (&op.form, self.containers.get_mut(&op.path))
+            {
+                text.settled((first, last), (at, ordinal(index)), &mut self.work);
+            }
+        }
+        self.rows.metas[at as usize].pending = false;
+        if self.rows.metas[at as usize].stamp == stamp {
+            return Ok(());
+        }
         let mut lifted = Vec::new();
-        for op in &ops {
-            self.lift(op, at, &mut lifted);
+        for op in &held.ops {
+            self.lift(op, at, stamp, &mut lifted);
         }
         self.rows.metas[at as usize].stamp = stamp;
         self.land(at, lifted);
         Ok(())
     }
 
-    fn lift(&mut self, op: &Op, row: u32, lifted: &mut Vec<Lifted>) {
+    /// docs/spec/fields/merge.yaml, Pending
+    #[must_use]
+    pub fn pending(&self, writer: &Writer, counter: u64) -> bool {
+        self.rows
+            .known(writer)
+            .is_some_and(|slot| self.held.contains_key(&(slot, counter)))
+    }
+
+    fn standing(&self, dot: Dot) -> Option<Standing> {
+        self.held.get(&dot).map(|held| (held.order, dot.0, dot.1))
+    }
+
+    /// docs/spec/fields/merge.yaml, Dependents
+    fn dependents(&self, (slot, counter): Dot, jobs: &mut BTreeMap<Standing, Job>) {
+        let Some(held) = self.held.get(&(slot, counter)) else {
+            return;
+        };
+        let writer = *self.rows.named(slot);
+        let knows = |row: u32| {
+            let dot = (
+                self.rows.metas[row as usize].writer,
+                self.rows.metas[row as usize].counter,
+            );
+            self.held
+                .get(&dot)
+                .is_some_and(|by| by.frontier.get(&writer) >= counter)
+                .then_some(dot)
+        };
+        for op in &held.ops {
+            op.mints(&mut |id| {
+                for (_, by, on) in self.named.range((id, 0, 0)..=(id, u32::MAX, u64::MAX)) {
+                    if (*by, *on) != (slot, counter) {
+                        if let Some(standing) = self.standing((*by, *on)) {
+                            jobs.entry(standing).or_default().whole = true;
+                        }
+                    }
+                }
+            });
+            let Some(Container::Text(text)) = self.containers.get(&op.path) else {
+                continue;
+            };
+            let mut reach = |node: u32, marks: bool| {
+                for (row, index) in text.covering(node) {
+                    let Some(dot) = knows(*row) else {
+                        continue;
+                    };
+                    if dot == (slot, counter) {
+                        continue;
+                    }
+                    let Some(by) = self.held.get(&dot) else {
+                        continue;
+                    };
+                    let form = by.ops.get(*index as usize).map(|op| &op.form);
+                    if marks && !matches!(form, Some(Form::Mark { .. })) {
+                        continue;
+                    }
+                    if let Some(standing) = self.standing(dot) {
+                        jobs.entry(standing).or_default().ops.insert(*index);
+                    }
+                }
+            };
+            match &op.form {
+                Form::Insert { .. } => op.mints(&mut |id| {
+                    if let Some(node) = text.pos.find(&id) {
+                        reach(node, false);
+                    }
+                }),
+                Form::Delete { first, last } => {
+                    let mut unseen = Work::default();
+                    for node in text.range(first, last, &mut unseen) {
+                        reach(node, true);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced
+    pub fn replace(
+        &mut self,
+        writer: &Writer,
+        counter: u64,
+        row: Option<&Row>,
+    ) -> Result<(), Error> {
+        let slot = self.rows.known(writer).unwrap_or(NONE);
+        let replaced: Dot = (slot, counter);
+        let Some(first) = self.standing(replaced) else {
+            return Err(Error::mismatch("a row replaced that is not pending"));
+        };
+        let mut jobs: BTreeMap<Standing, Job> = BTreeMap::new();
+        jobs.entry(first).or_default().whole = true;
+        let mut walked: Option<Standing> = None;
+        loop {
+            let next = match walked {
+                Some(key) => jobs
+                    .range((std::ops::Bound::Excluded(key), std::ops::Bound::Unbounded))
+                    .find(|(_, job)| job.whole)
+                    .map(|(key, _)| *key),
+                None => Some(first),
+            };
+            let Some(key) = next else {
+                break;
+            };
+            walked = Some(key);
+            self.dependents((key.1, key.2), &mut jobs);
+        }
+        for (key, job) in jobs.iter().rev() {
+            self.take((key.1, key.2), job)?;
+        }
+        let dropped = self.held.remove(&replaced);
+        let stamp = dropped.as_ref().map_or(PENDING, |held| held.stamp);
+        if let Some(held) = dropped {
+            self.disenroll(replaced, &held.ops);
+        }
+        if let Some(row) = row {
+            self.enroll(replaced, &row.ops);
+            self.held.insert(
+                replaced,
+                Held {
+                    stamp,
+                    order: first.0,
+                    frontier: row.frontier.clone(),
+                    ops: row.ops.clone(),
+                    at: None,
+                },
+            );
+        }
+        while let Some((key, job)) = jobs.pop_first() {
+            if job.whole {
+                self.rehold((key.1, key.2), &mut jobs)?;
+            } else {
+                let ops: Vec<u32> = job.ops.into_iter().collect();
+                self.reput((key.1, key.2), &ops);
+            }
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, dot: Dot, job: &Job) -> Result<(), Error> {
+        let Some(held) = self.held.get(&dot) else {
+            return Ok(());
+        };
+        let Some(at) = held.at else {
+            return Ok(());
+        };
+        let ops = held.ops.clone();
+        if job.whole {
+            for (undo, op) in ops.iter().enumerate().rev() {
+                if !self.unput(op, at, ordinal(undo)) {
+                    return Err(Error::mismatch("a row removed under a row still held"));
+                }
+            }
+            self.forget(at);
+            if let Some(held) = self.held.get_mut(&dot) {
+                held.at = None;
+            }
+        } else {
+            for index in job.ops.iter().rev() {
+                if let Some(op) = ops.get(*index as usize) {
+                    self.unput(op, at, *index);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn reput(&mut self, dot: Dot, indexes: &[u32]) {
+        let Some(held) = self.held.get(&dot) else {
+            return;
+        };
+        let Some(at) = held.at else {
+            return;
+        };
+        let (frontier, ops) = (held.frontier.clone(), held.ops.clone());
+        let seen = self.rows.knows(&frontier, at);
+        for index in indexes {
+            if let Some(op) = ops.get(*index as usize) {
+                self.work.reput += 1;
+                self.put(op, &seen, at, *index, true);
+            }
+        }
+    }
+
+    fn rehold(&mut self, dot: Dot, jobs: &mut BTreeMap<Standing, Job>) -> Result<(), Error> {
+        let Some(held) = self.held.get(&dot) else {
+            return Ok(());
+        };
+        let (stamp, frontier, ops) = (held.stamp, held.frontier.clone(), held.ops.clone());
+        let writer = *self.rows.named(dot.0);
+        let ready = frontier
+            .entries()
+            .iter()
+            .all(|(named, counter)| *named == writer || self.rows.highest(named) >= *counter);
+        if !ready {
+            return Ok(());
+        }
+        let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true) else {
+            return Ok(());
+        };
+        self.work.reheld += 1;
+        self.order += 1;
+        if let Some(held) = self.held.get_mut(&dot) {
+            held.at = Some(at);
+            held.order = self.order;
+        }
+        let mut found = BTreeMap::new();
+        self.dependents(dot, &mut found);
+        for (key, job) in found {
+            let by = (key.1, key.2);
+            if jobs.get(&key).is_some_and(|known| known.whole) {
+                continue;
+            }
+            if job.whole {
+                let out = self.held.get(&by).is_some_and(|held| held.at.is_none());
+                if out {
+                    jobs.entry(key).or_default().whole = true;
+                } else {
+                    self.take(by, &job)?;
+                    jobs.entry(key).or_default().whole = true;
+                }
+                continue;
+            }
+            let fresh: Vec<u32> = job
+                .ops
+                .iter()
+                .copied()
+                .filter(|index| {
+                    !jobs
+                        .get(&key)
+                        .is_some_and(|known| known.ops.contains(index))
+                })
+                .collect();
+            let single = Job {
+                whole: false,
+                ops: fresh.iter().copied().collect(),
+            };
+            self.take(by, &single)?;
+            jobs.entry(key).or_default().ops.extend(fresh);
+        }
+        Ok(())
+    }
+
+    fn lift(&mut self, op: &Op, row: u32, stamp: u64, lifted: &mut Vec<Lifted>) {
         let Self {
             rows,
             containers,
             work,
+            lenses,
             ..
         } = self;
         if let Form::Place { first, values, .. } = &op.form {
@@ -301,6 +757,8 @@ impl Fold {
                     .iter()
                     .any(|held| matches!(held, Lifted::Moves(at, _) if at == path));
                 if !spanned {
+                    let mut scope = Scope { rows, lenses, work };
+                    list.unlog(row, stamp, &mut scope);
                     lifted.push(Lifted::Moves(path.clone(), list.span(rows, row)));
                 }
             }
@@ -313,6 +771,7 @@ impl Fold {
             rows,
             containers,
             work,
+            lenses,
             ..
         } = self;
         for held in lifted {
@@ -339,7 +798,8 @@ impl Fold {
                 }
                 Lifted::Moves(path, span) => {
                     if let Some(Container::List(list)) = containers.get_mut(&path) {
-                        list.restamp(rows, row, span, work);
+                        let mut scope = Scope { rows, lenses, work };
+                        list.restamp(row, span, &mut scope);
                     }
                 }
             }
@@ -354,12 +814,20 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Purged
     pub fn purge(&mut self, floor: &Frontier) {
+        self.lenses.clear();
         let rows = &self.rows;
         let covered = |row: u32| rows.covered(row, floor);
+        self.reach.retain(|row, _| !covered(*row));
         for container in self.containers.values_mut() {
             match container {
-                Container::Text(text) => text.purge(&covered),
-                Container::List(list) => list.purge(rows, &covered),
+                Container::Text(text) => {
+                    text.blur();
+                    text.purge(&covered);
+                }
+                Container::List(list) => {
+                    list.blur();
+                    list.purge(rows, &covered);
+                }
                 Container::Map(map) => {
                     for register in map.0.values_mut() {
                         register.purge(&covered);
@@ -378,18 +846,26 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Pending
     pub fn remove(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
-        let Some(at) = self.rows.find(writer, counter) else {
+        let Some(slot) = self.rows.known(writer) else {
             return Ok(());
         };
-        let Some(ops) = self.held.remove(&at) else {
+        let dot = (slot, counter);
+        let Some(at) = self.rows.find(writer, counter) else {
+            if let Some(held) = self.held.remove(&dot) {
+                self.disenroll(dot, &held.ops);
+            }
+            return Ok(());
+        };
+        let Some(held) = self.held.remove(&dot) else {
             return Err(Error::mismatch("a row removed that was applied for good"));
         };
-        for (undo, op) in ops.iter().enumerate().rev() {
+        self.disenroll(dot, &held.ops);
+        for (undo, op) in held.ops.iter().enumerate().rev() {
             if !self.unput(op, at, ordinal(undo)) {
                 return Err(Error::mismatch("a row removed under a row still held"));
             }
         }
-        self.rows.forget(at);
+        self.forget(at);
         Ok(())
     }
 
@@ -528,10 +1004,13 @@ impl Fold {
             (Form::Retract { items }, Kind::List(_) | Kind::Tree(_)) => {
                 !items.is_empty() && items.iter().all(item)
             }
-            (Form::Assign { key, .. } | Form::Unset { key }, Kind::Map(_)) => {
-                kind.field(key).is_none()
-            }
-            (Form::Add { .. } | Form::Remove { .. }, Kind::Set)
+            (Form::Assign { key, value }, Kind::Map(_)) => kind.field(key).is_none_or(|field| {
+                field
+                    .empty()
+                    .is_some_and(|empty| Values::same(&empty, value))
+            }),
+            (Form::Unset { .. }, Kind::Map(_))
+            | (Form::Add { .. } | Form::Remove { .. }, Kind::Set)
             | (Form::Cell { .. } | Form::Clear, Kind::Cell) => true,
             (Form::Count { diff }, Kind::Count) => diff.unsigned_abs() <= SAFE,
             _ => false,
@@ -554,7 +1033,7 @@ impl Fold {
         containers
             .entry(path.clone())
             .or_insert_with(|| match kind {
-                Some(Kind::Text | Kind::Rich) => Container::Text(Text::new()),
+                Some(Kind::Text | Kind::Rich) => Container::Text(Box::new(Text::new())),
                 Some(Kind::List(_)) => Container::List(List::new(false)),
                 Some(Kind::Tree(_)) => Container::List(List::new(true)),
                 Some(Kind::Set) => Container::Set(Set::default()),
@@ -565,7 +1044,7 @@ impl Fold {
     }
 
     #[expect(clippy::too_many_lines, reason = "one application per op form")]
-    fn put(&mut self, op: &Op, seen: &Seen, row: u32, index: u32) {
+    fn put(&mut self, op: &Op, seen: &Seen, row: u32, index: u32, pending: bool) {
         let plain = Kind::at(&self.kind, &op.path)
             .and_then(Kind::item)
             .is_some_and(|item| matches!(item, Kind::Value));
@@ -595,11 +1074,20 @@ impl Fold {
             rows,
             containers,
             work,
+            lenses,
+            reach,
             ..
         } = self;
         let Some(container) = containers.get_mut(&op.path) else {
             return;
         };
+        if matches!(container, Container::Text(_) | Container::List(_)) {
+            let paths = reach.entry(row).or_default();
+            if paths.last() != Some(&op.path) {
+                paths.push(op.path.clone());
+            }
+        }
+        let mut scope = Scope { rows, lenses, work };
         match (&op.form, container) {
             (
                 Form::Insert {
@@ -610,15 +1098,17 @@ impl Fold {
                     text,
                 },
                 Container::Text(held),
-            ) => held.insert(
-                (left.as_ref(), right.as_ref(), *side),
-                first,
-                text,
-                row,
-                work,
-            ),
+            ) => {
+                held.insert(
+                    (left.as_ref(), right.as_ref(), *side),
+                    first,
+                    text,
+                    row,
+                    &mut scope,
+                );
+            }
             (Form::Delete { first, last }, Container::Text(held)) => {
-                held.delete(rows, seen, (first, last), row, work);
+                held.delete(seen, (first, last), (row, index, pending), &mut scope);
             }
             (
                 Form::Mark {
@@ -629,12 +1119,11 @@ impl Fold {
                 },
                 Container::Text(held),
             ) => held.mark(
-                rows,
                 seen,
                 (first, last),
                 (key, value.as_ref()),
-                (row, index),
-                work,
+                (row, index, pending),
+                &mut scope,
             ),
             (
                 Form::Place {
@@ -652,12 +1141,11 @@ impl Fold {
                     .map(|(offset, value)| (first.add(offset), true, plain.then(|| value.clone())))
                     .collect();
                 held.place(
-                    rows,
                     (parent.as_ref(), left.as_ref(), right.as_ref(), *side),
                     first,
                     placing,
                     (row, index),
-                    work,
+                    &mut scope,
                 );
             }
             (
@@ -671,14 +1159,15 @@ impl Fold {
                 },
                 Container::List(held),
             ) => held.place(
-                rows,
                 (parent.as_ref(), left.as_ref(), right.as_ref(), *side),
                 key,
                 vec![(*item, false, None)],
                 (row, index),
-                work,
+                &mut scope,
             ),
-            (Form::Retract { items }, Container::List(held)) => held.retract(items, row, work),
+            (Form::Retract { items }, Container::List(held)) => {
+                held.retract(items, row, &mut scope);
+            }
             (Form::Assign { key, value }, Container::Map(held)) => held
                 .0
                 .entry(key.clone())
@@ -711,8 +1200,10 @@ impl Fold {
             rows,
             containers,
             work,
+            lenses,
             ..
         } = self;
+        let mut scope = Scope { rows, lenses, work };
         if let Form::Place { first, values, .. } = &op.form {
             for offset in 0..ordinal(values.len()) {
                 let path = Step::child(&op.path, Step::Item(first.add(offset)));
@@ -730,26 +1221,26 @@ impl Fold {
         };
         let undone = match (&op.form, container) {
             (Form::Insert { first, text, .. }, Container::Text(held)) => {
-                held.uninsert(first, ordinal(text.chars().count()), row, work)
+                held.uninsert(first, ordinal(text.chars().count()), scope.work)
             }
             (Form::Delete { first, last }, Container::Text(held)) => {
-                held.undelete((first, last), row, work);
+                held.undelete((first, last), (row, index), &mut scope);
                 true
             }
             (Form::Mark { first, last, .. }, Container::Text(held)) => {
-                held.unmark(rows, (first, last), (row, index), work);
+                held.unmark(rows, (first, last), (row, index), scope.work);
                 true
             }
             (Form::Place { first, values, .. }, Container::List(held)) => {
                 (0..ordinal(values.len()))
                     .rev()
-                    .all(|offset| held.unplace(rows, &first.add(offset), (row, index), true, work))
+                    .all(|offset| held.unplace(&first.add(offset), (row, index), true, &mut scope))
             }
             (Form::Move { key, .. }, Container::List(held)) => {
-                held.unplace(rows, key, (row, index), false, work)
+                held.unplace(key, (row, index), false, &mut scope)
             }
             (Form::Retract { items }, Container::List(held)) => {
-                held.unretract(items, row, work);
+                held.unretract(items, row, &mut scope);
                 true
             }
             (Form::Assign { key, .. } | Form::Unset { key }, Container::Map(held)) => {
@@ -793,7 +1284,7 @@ impl Fold {
     fn resolve(
         &mut self,
         edit: &Edit,
-        seen: &Seen,
+        (seen, lens): (&Seen, Option<usize>),
         minter: &Writer,
         clock: &mut u64,
     ) -> Result<Op, Error> {
@@ -813,7 +1304,7 @@ impl Fold {
         };
         let missing = || Error::mismatch("an edit past what its view holds");
         let scalar = |rank: u64, work: &mut Work| {
-            text.and_then(|text| text.at(rows, seen, rank, work).map(|node| text.id(node)))
+            text.and_then(|text| text.at(lens, rank, work).map(|node| text.id(node)))
                 .ok_or_else(missing)
         };
         let mut mint = |len: u64| {
@@ -828,7 +1319,7 @@ impl Fold {
             Change::Insert { rank, text: typed } => {
                 let (left, right, side) = match text {
                     Some(text) => text
-                        .origin(rows, seen, u64::from(*rank), work)
+                        .origin(rows, (seen, lens), u64::from(*rank), work)
                         .ok_or_else(missing)?,
                     None if *rank == 0 => (None, None, Side::Right),
                     None => return Err(missing()),
@@ -869,7 +1360,12 @@ impl Fold {
             } => {
                 let (left, right, side) = match list {
                     Some(list) => list
-                        .origin(rows, seen, (parent.as_ref(), u64::from(*rank), None), work)
+                        .origin(
+                            rows,
+                            (seen, lens),
+                            (parent.as_ref(), u64::from(*rank), None),
+                            work,
+                        )
                         .ok_or_else(missing)?,
                     None if *rank == 0 => (None, None, Side::Right),
                     None => return Err(missing()),
@@ -887,7 +1383,12 @@ impl Fold {
             Change::Move { to, rank, id, .. } => {
                 let (left, right, side) = list
                     .and_then(|list| {
-                        list.origin(rows, seen, (to.as_ref(), u64::from(*rank), Some(id)), work)
+                        list.origin(
+                            rows,
+                            (seen, lens),
+                            (to.as_ref(), u64::from(*rank), Some(id)),
+                            work,
+                        )
                     })
                     .ok_or_else(missing)?;
                 Form::Move {
@@ -1035,6 +1536,12 @@ impl Render<'_> {
         }
         let containers = self.containers;
         let held = containers.get(path.as_slice());
+        let field = matches!(path.last(), Some(Step::Key(_)));
+        let (rows, seen) = (self.rows, self.seen);
+        let reached = |work: &mut Work| held.is_some_and(|held| held.reached(rows, seen, work));
+        if field && !matches!(kind, Kind::Map(_)) && !reached(self.work) {
+            return Ok(None);
+        }
         Ok(Some(match kind {
             Kind::Text | Kind::Rich => {
                 let rich = matches!(kind, Kind::Rich);
@@ -1078,6 +1585,9 @@ impl Render<'_> {
                     if let Some(value) = value? {
                         out.insert(name.as_str(), value);
                     }
+                }
+                if field && out.is_empty() && !reached(self.work) {
+                    return Ok(None);
                 }
                 Value::Object(out)
             }

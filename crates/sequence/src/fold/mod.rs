@@ -29,4 +29,6 @@ pub struct Work {
     pub corrected: u64,
     pub rendered: u64,
     pub excluded: u64,
+    pub reheld: u64,
+    pub reput: u64,
 }

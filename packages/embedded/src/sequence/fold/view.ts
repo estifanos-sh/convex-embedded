@@ -7,11 +7,13 @@ import type { Kind } from "../schema";
 import { Schema } from "../schema";
 import { Members as Leaves } from "../v2/keyed";
 import type { Leaf } from "../v2/view";
-import type { Overlay } from "./list";
+import type { List } from "./list";
+import type { Overlay } from "./stance";
 import type { Rows, Seen } from "./rows";
 import type { Held } from "./field";
 import type { Work } from "./work";
 import type { Filter } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 class Shown implements Prose {
   readonly rich: { render(): readonly Rendered[] };
@@ -53,13 +55,6 @@ export class View implements Base {
     this.#work = work;
     this.#held = held;
     this.#slot = slot;
-    for (const [key, { path, container }] of held)
-      if (container.kind === "text") {
-        const rich = Schema.at(kind, path)?.kind === "rich";
-        const [text, marks] = container.text.rendered(rows, seen, rich, work);
-        this.#texts.set(key, new Shown(text, marks));
-      } else if (container.kind === "list")
-        this.#overlays.set(key, container.list.overlay(rows, seen, work));
   }
 
   #container(path: Path): Held["container"] | undefined {
@@ -67,7 +62,25 @@ export class View implements Base {
   }
 
   text(path: Path): Prose | undefined {
-    return this.#texts.get(this.#slot(path));
+    const key = this.#slot(path);
+    const known = this.#texts.get(key);
+    if (known !== undefined) return known;
+    const held = this.#held.get(key)?.container;
+    if (held?.kind !== "text") return undefined;
+    const rich = Schema.at(this.kind, path)?.kind === "rich";
+    const [text, marks] = held.text.rendered(this.#rows, this.#seen, rich, this.#work);
+    const shown = new Shown(text, marks);
+    this.#texts.set(key, shown);
+    return shown;
+  }
+
+  #overlay(key: string, list: List): Overlay {
+    let overlay = this.#overlays.get(key);
+    if (overlay === undefined) {
+      overlay = list.overlay(this.#rows, this.#seen, this.#work);
+      this.#overlays.set(key, overlay);
+    }
+    return overlay;
   }
 
   count(path: Path): number {
@@ -96,8 +109,8 @@ export class View implements Base {
 
   each(path: Path, parent: Id | undefined, visit: (item: Id) => void): void {
     const held = this.#container(path);
-    const overlay = this.#overlays.get(this.#slot(path));
-    if (held?.kind !== "list" || overlay === undefined) return;
+    if (held?.kind !== "list") return;
+    const overlay = this.#overlay(this.#slot(path), held.list);
     held.list.rendered(this.#rows, this.#seen, overlay, parent, new Map(), this.#work, (item) => {
       visit(item);
       return true;
@@ -112,6 +125,36 @@ export class View implements Base {
 
   same(): boolean {
     return false;
+  }
+
+  /** {@link Unwritten} */
+  static reached(held: Held["container"] | undefined, rows: Rows, seen: Seen, work: Work): boolean {
+    if (held === undefined) return false;
+    if (seen.whole) return true;
+    switch (held.kind) {
+      case "text":
+        return held.text.pos.reached(rows, seen, work);
+      case "list":
+        return held.list.reached(rows, seen, work);
+      case "map":
+        return held.map.reached(rows, seen, work);
+      case "set":
+        return held.set.reached(rows, seen, work);
+      case "count":
+        return held.count.reached(rows, seen, work);
+      case "cell":
+        return held.cell.best(rows, seen, work) !== undefined;
+    }
+  }
+
+  unreached(path: Path): boolean {
+    const last = path.at(-1);
+    if (last === undefined || !("key" in last)) return false;
+    const parent = this.#container(path.slice(0, -1));
+    const assigned =
+      parent?.kind === "map" &&
+      parent.map.keys.get(last.key)?.value(this.#rows, this.#seen, this.#work) !== undefined;
+    return !assigned && !View.reached(this.#container(path), this.#rows, this.#seen, this.#work);
   }
 
   sameItem(): boolean {

@@ -3,6 +3,8 @@
 //! plain values (`e.list(v.id(...))`) holds `Kind::Value` items, each its own identity.
 //! `packages/embedded/src/sequence/schema.ts` is the same.
 
+use value::{Object, Value};
+
 use crate::op::Step;
 
 /// A kind and its role tag in the digest.
@@ -35,6 +37,24 @@ impl Kind {
             Self::Count => 0x07,
             Self::Cell => 0x08,
             Self::Value => 0x00,
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Unwritten
+    #[must_use]
+    pub fn empty(&self) -> Option<Value> {
+        match self {
+            Self::Text => Some(Value::String(String::new())),
+            Self::Rich => {
+                let mut out = Object::with_capacity(2);
+                out.insert("marks", Value::Array(Vec::new()));
+                out.insert("text", Value::String(String::new()));
+                Some(Value::Object(out))
+            }
+            Self::List(_) | Self::Tree(_) | Self::Set => Some(Value::Array(Vec::new())),
+            Self::Map(_) => Some(Value::Object(Object::new())),
+            Self::Count => Some(Value::Float64(0.0)),
+            Self::Cell | Self::Value => None,
         }
     }
 

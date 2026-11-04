@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use crate::id::{Writer, SAFE};
 
 use super::row::Frontier;
+use super::Work;
 
 pub(super) const NONE: u32 = u32::MAX;
 
@@ -18,6 +19,7 @@ pub(super) struct Meta {
     pub(super) counter: u64,
     pub(super) stamp: u64,
     pub(super) sum: u64,
+    pub(super) pending: bool,
 }
 
 #[derive(Default)]
@@ -39,8 +41,21 @@ pub(super) struct Seen {
     pub(super) low: u32,
 }
 
+pub(super) struct Lens {
+    pub(super) slot: u32,
+    pub(super) seen: Seen,
+}
+
+pub(super) struct Scope<'a> {
+    pub(super) rows: &'a Rows,
+    pub(super) lenses: &'a [Lens],
+    pub(super) work: &'a mut Work,
+}
+
+pub(super) type Order = (u64, Writer, u64, u32);
+
 impl Rows {
-    fn slot(&mut self, writer: &Writer) -> u32 {
+    pub(super) fn slot(&mut self, writer: &Writer) -> u32 {
         if let Some(slot) = self.slots.get(writer) {
             return *slot;
         }
@@ -49,6 +64,10 @@ impl Rows {
         self.slots.insert(*writer, slot);
         self.counters.push(BTreeSet::new());
         slot
+    }
+
+    pub(super) fn known(&self, writer: &Writer) -> Option<u32> {
+        self.slots.get(writer).copied()
     }
 
     pub(super) fn find(&self, writer: &Writer, counter: u64) -> Option<u32> {
@@ -77,6 +96,7 @@ impl Rows {
             counter,
             stamp,
             sum: 0,
+            pending: false,
         };
         let row = if let Some(row) = self.free.pop() {
             self.metas[row as usize] = meta;
@@ -100,7 +120,7 @@ impl Rows {
     /// docs/spec/fields/merge.yaml, Purged
     pub(super) fn covered(&self, row: u32, floor: &Frontier) -> bool {
         let meta = &self.metas[row as usize];
-        meta.stamp != PENDING && meta.counter <= floor.get(&self.writers[meta.writer as usize])
+        !meta.pending && meta.counter <= floor.get(&self.writers[meta.writer as usize])
     }
 
     #[cfg(feature = "bench")]
@@ -128,6 +148,15 @@ impl Rows {
         (*self.writer(row), self.metas[row as usize].counter)
     }
 
+    pub(super) fn named(&self, slot: u32) -> &Writer {
+        &self.writers[slot as usize]
+    }
+
+    pub(super) fn key(&self, row: u32, index: u32) -> Order {
+        let meta = &self.metas[row as usize];
+        (meta.stamp, *self.writer(row), meta.counter, index)
+    }
+
     pub(super) fn order(&self, (a, at): (u32, u32), (b, bt): (u32, u32)) -> Ordering {
         let (left, right) = (&self.metas[a as usize], &self.metas[b as usize]);
         left.stamp
@@ -137,14 +166,72 @@ impl Rows {
             .then(at.cmp(&bt))
     }
 
+    pub(super) fn through(&self, frontier: &Frontier) -> Vec<u64> {
+        self.writers
+            .iter()
+            .map(|writer| frontier.get(writer))
+            .collect()
+    }
+
+    pub(super) fn lens(&self, slot: u32) -> Lens {
+        Lens {
+            slot,
+            seen: Seen {
+                through: Some(
+                    self.counters
+                        .iter()
+                        .map(|held| held.last().copied().unwrap_or(0))
+                        .collect(),
+                ),
+                own: NONE,
+                unknown: Vec::new(),
+                low: NONE,
+            },
+        }
+    }
+
+    pub(super) fn moved(
+        &self,
+        (old, new): (&[u64], &[u64]),
+        entering: &mut Vec<u32>,
+        leaving: &mut Vec<u32>,
+    ) {
+        for (slot, held) in self.counters.iter().enumerate() {
+            let (from, to) = (
+                old.get(slot).copied().unwrap_or(0),
+                new.get(slot).copied().unwrap_or(0),
+            );
+            if from == to {
+                continue;
+            }
+            let writer = u32::try_from(slot).unwrap_or(NONE);
+            let (low, high, into) = if from < to {
+                (from, to, &mut *entering)
+            } else {
+                (to, from, &mut *leaving)
+            };
+            for counter in held.range(low + 1..=high) {
+                if let Some(row) = self.dots.get(&(writer, *counter)) {
+                    into.push(*row);
+                }
+            }
+        }
+    }
+
+    pub(super) fn names_all(&self, frontier: &Frontier, own: u32) -> bool {
+        (0u32..)
+            .zip(self.counters.iter().zip(&self.writers))
+            .all(|(slot, (held, writer))| {
+                let mut above = held.range(frontier.get(writer) + 1..);
+                above.next().is_none_or(|counter| {
+                    self.dots.get(&(slot, *counter)) == Some(&own) && above.next().is_none()
+                })
+            })
+    }
+
     pub(super) fn knows(&self, frontier: &Frontier, own: u32) -> Seen {
         Seen {
-            through: Some(
-                self.writers
-                    .iter()
-                    .map(|writer| frontier.get(writer))
-                    .collect(),
-            ),
+            through: Some(self.through(frontier)),
             own,
             unknown: Vec::new(),
             low: NONE,
@@ -156,11 +243,7 @@ impl Rows {
         let Some(frontier) = frontier else {
             return Seen::all();
         };
-        let through: Vec<u64> = self
-            .writers
-            .iter()
-            .map(|writer| frontier.get(writer))
-            .collect();
+        let through = self.through(frontier);
         let mut unknown = Vec::new();
         let mut low = NONE;
         for (slot, (held, known)) in self.counters.iter().zip(&through).enumerate() {
@@ -188,6 +271,14 @@ impl Rows {
 }
 
 impl Seen {
+    pub(super) fn holds(&self) -> &[u64] {
+        self.through.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn position(&mut self, through: Vec<u64>) -> Option<Vec<u64>> {
+        self.through.replace(through)
+    }
+
     pub(super) const fn all() -> Self {
         Self {
             through: None,

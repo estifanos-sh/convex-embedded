@@ -207,6 +207,63 @@ impl Op {
         }
     }
 
+    pub(super) fn mints(&self, each: &mut dyn FnMut(Id)) {
+        let (first, len) = match &self.form {
+            Form::Insert { first, text, .. } => (first, text.chars().count()),
+            Form::Place { first, values, .. } => (first, values.len()),
+            Form::Move { key, .. } => (key, 1),
+            _ => return,
+        };
+        for offset in 0..u32::try_from(len).unwrap_or(u32::MAX) {
+            each(first.add(offset));
+        }
+    }
+
+    pub(super) fn names(&self, each: &mut dyn FnMut(Id)) {
+        for step in &self.path {
+            if let Step::Item(item) = step {
+                each(*item);
+            }
+        }
+        match &self.form {
+            Form::Insert { left, right, .. } => {
+                left.iter().chain(right).copied().for_each(each);
+            }
+            Form::Delete { first, last } | Form::Mark { first, last, .. } => {
+                each(*first);
+                each(*last);
+            }
+            Form::Place {
+                parent,
+                left,
+                right,
+                ..
+            } => parent
+                .iter()
+                .chain(left)
+                .chain(right)
+                .copied()
+                .for_each(each),
+            Form::Move {
+                item,
+                parent,
+                left,
+                right,
+                ..
+            } => {
+                each(*item);
+                parent
+                    .iter()
+                    .chain(left)
+                    .chain(right)
+                    .copied()
+                    .for_each(each);
+            }
+            Form::Retract { items } => items.iter().copied().for_each(each),
+            _ => {}
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "one encoding per op form")]
     pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
         Step::write(&self.path, out, ids);

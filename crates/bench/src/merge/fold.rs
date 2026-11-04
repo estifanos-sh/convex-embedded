@@ -5,15 +5,24 @@
 //!   devices author positional edits at their views and push them in overlapping batches, halved
 //!   past a batch's bound, some rejected and some written otherwise by the handler (Head); one
 //!   device is offline through the middle of the run, one mints from clock 1, and the field's
-//!   item bound refuses what would cross it. It prints one JSON line per history: whether every
+//!   item bound refuses what would cross it. Each history runs again with its folds purged at
+//!   three points, and must author the same rows and end on the same values. It prints one JSON
+//!   line per history: whether every
 //!   causal order of the applied rows folds to one structure, whether the filter at each sampled
 //!   frontier equals the fold of exactly that frontier, whether the refused set is the closure of
 //!   its roots, whether every device ends on the head, and the work counted per op;
 //! - `fold typing <n>` counts typing at a text's and a list's end and front at `n` and `10n`;
-//! - `fold trace <seed> <steps> <writers> <out.json>` writes a history's calls on every fold;
+//! - `fold write <bytes>...` counts one keystroke's `Fold::write` allocations in a text of `bytes`;
+//! - `fold dependents [out.json]` replaces a held row under each form of what stands on it, and
+//!   compares the device with a fold that held the replacement from the start;
+//! - `fold unwritten [out.json]` walks each nested field from unwritten through reached and emptied,
+//!   at older frontiers, purged, dropped and replaced;
+//! - `fold trace <seed> <steps> <writers> <out.json> [purged]` writes a history's calls on every
+//!   fold;
 //! - `fold replay <trace.json>...` replays them, one line per call; `bench/walker.ts fold replay`
 //!   prints the same lines from the TypeScript port.
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use sequence::fold::{seat, Fold, Form, Frontier, Op, Row, Side, Work, PENDING};
 use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
@@ -61,6 +70,10 @@ fn schema() -> Kind {
         ),
         ("likes".to_owned(), Kind::Count),
         (
+            "meta".to_owned(),
+            Kind::Map(vec![("n".to_owned(), Kind::Count)]),
+        ),
+        (
             "nodes".to_owned(),
             Kind::Tree(Box::new(Kind::Map(Vec::new()))),
         ),
@@ -74,6 +87,10 @@ const FIELDS: [&str; 8] = [
 ];
 
 const BATCH: u64 = 8;
+
+const SWEPT: u64 = 8;
+
+const SWEEP: u64 = 600;
 
 fn key(name: &str) -> Step {
     Step::Key(name.to_owned())
@@ -456,7 +473,7 @@ fn unhex(text: &str) -> Result<Vec<u8>, Fail> {
         .collect()
 }
 
-const COUNTERS: [&str; 12] = [
+const COUNTERS: [&str; 14] = [
     "compares",
     "steps",
     "passed",
@@ -469,9 +486,11 @@ const COUNTERS: [&str; 12] = [
     "corrected",
     "rendered",
     "excluded",
+    "reheld",
+    "reput",
 ];
 
-fn counters(work: &Work) -> [u64; 12] {
+fn counters(work: &Work) -> [u64; 14] {
     [
         work.compares,
         work.steps,
@@ -485,11 +504,13 @@ fn counters(work: &Work) -> [u64; 12] {
         work.corrected,
         work.rendered,
         work.excluded,
+        work.reheld,
+        work.reput,
     ]
 }
 
-fn work(counts: [u64; 12]) -> Work {
-    let [compares, steps, passed, walked, undone, redone, replayed, climbed, sought, corrected, rendered, excluded] =
+fn work(counts: [u64; 14]) -> Work {
+    let [compares, steps, passed, walked, undone, redone, replayed, climbed, sought, corrected, rendered, excluded, reheld, reput] =
         counts;
     Work {
         compares,
@@ -504,6 +525,8 @@ fn work(counts: [u64; 12]) -> Work {
         corrected,
         rendered,
         excluded,
+        reheld,
+        reput,
     }
 }
 
@@ -579,6 +602,9 @@ struct Folds {
     all: Vec<Fold>,
     trace: Option<Trace>,
     seats: Seats,
+    seated: bool,
+    reads: Work,
+    read: u64,
 }
 
 #[derive(Default)]
@@ -606,15 +632,14 @@ impl Folds {
         }
     }
 
-    fn apply(&mut self, fold: usize, row: &Row) -> bool {
-        self.record(&|trace| json!(["apply", fold, trace.row(row)]));
-        let seatings = if fold == 0 {
+    fn seated(&mut self, fold: usize, row: &Row, into: &mut dyn FnMut(&mut Fold) -> bool) -> bool {
+        let seatings = if fold == 0 && self.seated {
             seatings(&self.all[0], row)
         } else {
             Vec::new()
         };
-        let applied = self.all[fold].apply(row).is_ok();
-        if applied {
+        let done = into(&mut self.all[fold]);
+        if done {
             for seating in &seatings {
                 let walk = self.all[0].walk(&seating.path, seating.parent.as_ref());
                 let landed = walk.iter().position(|placed| placed.id == seating.first);
@@ -629,7 +654,12 @@ impl Folds {
                 }
             }
         }
-        applied
+        done
+    }
+
+    fn apply(&mut self, fold: usize, row: &Row) -> bool {
+        self.record(&|trace| json!(["apply", fold, trace.row(row)]));
+        self.seated(fold, row, &mut |held| held.apply(row).is_ok())
     }
 
     fn spend(&mut self, fold: usize, writer: &Writer, counter: u64) {
@@ -639,7 +669,15 @@ impl Folds {
 
     fn hold(&mut self, fold: usize, row: &Row) -> bool {
         self.record(&|trace| json!(["hold", fold, trace.row(row)]));
-        self.all[fold].hold(row).is_ok()
+        self.seated(fold, row, &mut |held| held.hold(row).is_ok())
+    }
+
+    fn replace(&mut self, fold: usize, writer: &Writer, counter: u64, row: Option<&Row>) -> bool {
+        self.record(&|trace| {
+            let held = row.map_or(Json::Null, |row| json!(trace.row(row)));
+            json!(["replace", fold, trace.writer(writer), counter, held])
+        });
+        self.all[fold].replace(writer, counter, row).is_ok()
     }
 
     fn author(
@@ -703,11 +741,19 @@ impl Folds {
         self.all[fold].remove(writer, counter).is_ok()
     }
 
+    /// docs/spec/fields/cost.yaml, Read
     fn value(&mut self, fold: usize, frontier: Option<&Frontier>) -> Value {
         self.record(&|trace| json!(["value", fold, trace.frontier(frontier)]));
-        self.all[fold].value(frontier).unwrap_or(Value::Null)
+        let before = self.all[fold].work;
+        let value = self.all[fold].value(frontier).unwrap_or(Value::Null);
+        plus(&mut self.reads, &less(&self.all[fold].work, &before));
+        self.all[fold].work = before;
+        self.read += 1;
+        value
     }
 }
+
+type Viewed = (Writer, u64, Option<Rc<[u8]>>);
 
 struct Own {
     counter: u64,
@@ -715,9 +761,9 @@ struct Own {
     frontier: Frontier,
     edits: Vec<Edit>,
     ops: Vec<Op>,
-    held: bool,
-    refused: bool,
-    view: Vec<(u64, Option<Vec<u8>>)>,
+    bytes: Rc<[u8]>,
+    view: Vec<Viewed>,
+    answered: bool,
 }
 
 struct Device {
@@ -725,10 +771,20 @@ struct Device {
     counter: u64,
     clock: u64,
     online: bool,
-    own: Vec<Own>,
+    own: VecDeque<Own>,
     pushed: usize,
     busy: bool,
     learned: usize,
+    carried: Vec<Committed>,
+    committed: Option<(u64, Frontier)>,
+}
+
+impl Device {
+    fn own(&self, counter: u64) -> Option<usize> {
+        self.own
+            .binary_search_by_key(&counter, |own| own.counter)
+            .ok()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -739,8 +795,10 @@ enum Root {
     Halve,
 }
 
+#[derive(Clone)]
 struct Committed {
     row: Row,
+    bytes: Rc<[u8]>,
     root: Option<Root>,
     applied: Option<bool>,
 }
@@ -758,11 +816,18 @@ struct Tally {
     untainted: u64,
     unheld: u64,
     waited: u64,
-    unwinds: u64,
-    reheld: u64,
+    replaced: u64,
+    carried: u64,
+    rebuilt: u64,
+    equal: u64,
+    stale: u64,
+    viewed: u64,
+    purges: u64,
     failures: Vec<String>,
     checked: u64,
     resolve: Work,
+    settle: Work,
+    settled: u64,
 }
 
 struct History {
@@ -776,10 +841,16 @@ struct History {
     bound: usize,
     stride: u64,
     tally: Tally,
+    purged: bool,
+    floor: Frontier,
+    items: usize,
+    index: HashMap<(Writer, u64), usize>,
+    unheld: HashSet<(Writer, u64)>,
+    quiet: bool,
 }
 
 impl History {
-    fn new(seed: u64, steps: u64, writers: usize, traced: bool) -> Self {
+    fn new(seed: u64, steps: u64, writers: usize, traced: bool, purged: bool) -> Self {
         let devices = (0..writers)
             .map(|at| Device {
                 writer: Writer::replica(&format!("fold replica-{at}")),
@@ -790,10 +861,12 @@ impl History {
                     1 + 1_000_003 * at as u64
                 },
                 online: true,
-                own: Vec::new(),
+                own: VecDeque::new(),
                 pushed: 0,
                 busy: false,
                 learned: 0,
+                carried: Vec::new(),
+                committed: None,
             })
             .collect();
         Self {
@@ -802,6 +875,9 @@ impl History {
                 all: (0..=writers).map(|_| Fold::new(schema())).collect(),
                 trace: traced.then(Trace::default),
                 seats: Seats::default(),
+                seated: !purged,
+                reads: Work::default(),
+                read: 0,
             },
             devices,
             log: Vec::new(),
@@ -811,6 +887,12 @@ impl History {
             bound: usize::try_from(steps * 3 / 8).unwrap_or(usize::MAX),
             stride: (steps / 400).max(1),
             tally: Tally::default(),
+            purged,
+            floor: Frontier::default(),
+            items: 0,
+            index: HashMap::new(),
+            unheld: HashSet::new(),
+            quiet: false,
         }
     }
 
@@ -818,13 +900,17 @@ impl History {
         let writers = self.devices.len();
         let offline = (writers > 1).then_some(writers - 1);
         for step in 0..steps {
+            if self.purged && [steps / 4, steps / 2, steps * 3 / 4].contains(&step) {
+                self.purge();
+            }
             if let Some(device) = offline {
                 self.devices[device].online = !(steps / 5..steps * 4 / 5).contains(&step);
             }
             let device = self.random.index(writers);
+            let (authors, pushes) = if self.quiet { (15, 58) } else { (40, 58) };
             match self.random.below(100) {
-                0..40 => self.author(device),
-                40..58 => self.begin(device),
+                roll if roll < authors => self.author(device),
+                roll if roll < pushes => self.begin(device),
                 58..72 => self.commit(),
                 72..86 => {
                     let slice = 1 + self.random.index(4);
@@ -840,6 +926,9 @@ impl History {
             || !self.flight.is_empty()
             || self.settled < self.log.len()
         {
+            while !self.flight.is_empty() {
+                self.commit();
+            }
             for device in 0..writers {
                 while self.devices[device].pushed < self.devices[device].own.len() {
                     self.begin(device);
@@ -861,6 +950,48 @@ impl History {
         }
     }
 
+    /// docs/spec/fields/merge.yaml, Purged
+    fn purge(&mut self) {
+        let mut views = vec![self.folds.all[0].frontier()];
+        for (at, device) in self.devices.iter().enumerate() {
+            views.push(self.folds.all[at + 1].frontier());
+            views.extend(device.own.iter().map(|own| own.frontier.clone()));
+        }
+        views.extend(
+            self.flight
+                .iter()
+                .flat_map(|(_, built)| built)
+                .chain(&self.log[self.settled..])
+                .map(|entry| entry.row.frontier.clone()),
+        );
+        let floor = Frontier::meet(&views);
+        let sampled: Vec<Frontier> = views
+            .iter()
+            .step_by((views.len() / 8).max(1))
+            .cloned()
+            .collect();
+        let read = |folds: &mut Folds| {
+            let mut out: Vec<Vec<u8>> = (0..folds.all.len())
+                .map(|fold| folds.value(fold, None).encode())
+                .collect();
+            out.extend(
+                sampled
+                    .iter()
+                    .map(|view| folds.value(0, Some(view)).encode()),
+            );
+            out
+        };
+        let before = read(&mut self.folds);
+        for fold in 0..self.folds.all.len() {
+            self.folds.purge(fold, &floor);
+        }
+        if before != read(&mut self.folds) {
+            self.fail("a purge changed what a fold reads above its floor".to_owned());
+        }
+        self.floor = floor;
+        self.tally.purges += 1;
+    }
+
     fn author(&mut self, at: usize) {
         let view = self.folds.value(at + 1, None);
         let edits = written(&mut self.random, &view);
@@ -868,11 +999,22 @@ impl History {
         let device = &mut self.devices[at];
         let counter = device.counter + 1 + skip;
         let (writer, clock) = (device.writer, device.clock);
-        let frontier = self.folds.all[at + 1].frontier();
-        let view: Vec<(u64, Option<Vec<u8>>)> = device
+        let fold = &self.folds.all[at + 1];
+        let frontier = fold.frontier();
+        let view: Vec<Viewed> = device
             .own
             .iter()
-            .map(|own| (own.counter, own.held.then(|| Op::bytes(&own.ops))))
+            .map(|own| {
+                let held = fold.holds(&writer, own.counter);
+                (writer, own.counter, held.then(|| Rc::clone(&own.bytes)))
+            })
+            .chain(device.carried.iter().map(|entry| {
+                (
+                    entry.row.writer,
+                    entry.row.counter,
+                    Some(Rc::clone(&entry.bytes)),
+                )
+            }))
             .collect();
         let Some(ops) = self.folds.author(
             at + 1,
@@ -887,15 +1029,16 @@ impl History {
         let device = &mut self.devices[at];
         device.counter = counter;
         device.clock += ops.iter().map(Op::minted).sum::<u64>();
-        device.own.push(Own {
+        let bytes = Rc::from(Op::bytes(&ops));
+        device.own.push_back(Own {
             counter,
             clock,
             frontier,
             edits,
             ops,
-            held: true,
-            refused: false,
+            bytes,
             view,
+            answered: false,
         });
     }
 
@@ -922,6 +1065,12 @@ impl History {
     }
 
     fn exactly(&self, frontier: &Frontier, built: &[Committed]) -> Value {
+        self.exact(frontier, built)
+            .value(None)
+            .unwrap_or(Value::Null)
+    }
+
+    fn exact(&self, frontier: &Frontier, built: &[Committed]) -> Fold {
         let mut fold = Fold::new(schema());
         let known = |row: &Row| row.counter <= frontier.get(&row.writer);
         for (at, entry) in self.log.iter().enumerate() {
@@ -943,7 +1092,23 @@ impl History {
                 fold.hold(&entry.row).ok();
             }
         }
-        fold.value(None).unwrap_or(Value::Null)
+        fold
+    }
+
+    /// docs/spec/fields/merge.yaml, Positioned
+    fn viewed(
+        &mut self,
+        frontier: &Frontier,
+        built: &[Committed],
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
+        edits: &[Edit],
+    ) -> Option<Vec<u8>> {
+        self.tally.viewed += 1;
+        self.exact(frontier, built)
+            .author(Some(frontier), dot, mint, edits)
+            .ok()
+            .map(|ops| Op::bytes(&ops))
     }
 
     #[expect(clippy::too_many_lines, reason = "one push, begun")]
@@ -954,8 +1119,11 @@ impl History {
         }
         let mut take = (1 + self.random.index(6)).min(device.own.len() - device.pushed);
         let minted = |take: usize| {
-            device.own[device.pushed..device.pushed + take]
+            device
+                .own
                 .iter()
+                .skip(device.pushed)
+                .take(take)
                 .flat_map(|own| &own.ops)
                 .map(Op::minted)
                 .sum::<u64>()
@@ -966,27 +1134,14 @@ impl History {
         }
         let writer = device.writer;
         let stamp = self.stamp + 1;
-        let mut holds = Vec::new();
-        let mut blocked: Vec<Writer> = Vec::new();
-        for index in self.settled..self.log.len() {
-            let entry = &self.log[index];
-            if entry.root.is_none() && !blocked.contains(&entry.row.writer) {
-                let row = entry.row.clone();
-                if self.folds.hold(0, &row) {
-                    holds.push((row.writer, row.counter));
-                } else {
-                    blocked.push(row.writer);
-                    self.tally.unheld += 1;
-                }
-            }
-        }
         let mut built: Vec<Committed> = Vec::new();
         for offset in 0..take {
             let own = &self.devices[at].own[self.devices[at].pushed + offset];
             let (counter, clock) = (own.counter, own.clock);
-            let (frontier, edits, device_ops) =
-                (own.frontier.clone(), own.edits.clone(), Op::bytes(&own.ops));
-            let view = own.view.clone();
+            let named = own.frontier.clone();
+            let (edits, device_ops) = (own.edits.clone(), Rc::clone(&own.bytes));
+            let frontier = self.closed(at, &named, &built);
+            let tainted = self.tainted(&own.view, &built) || frontier != named;
             let roll = self.random.below(100);
             if roll < 5 {
                 let frontier = self.folds.all[0].frontier();
@@ -1000,14 +1155,19 @@ impl History {
                     }
                 }
                 let edits = written(&mut self.random, &value);
+                let head = Writer::head(writer, counter);
+                let wanted = self.tally.heads.is_multiple_of(self.stride).then(|| {
+                    self.viewed(&frontier, &built, (&writer, counter), (&head, 0), &edits)
+                });
                 let before = self.folds.all[0].work;
-                let ops = self.folds.author(
-                    0,
-                    &frontier,
-                    (&writer, counter),
-                    (&Writer::head(writer, counter), 0),
-                    &edits,
-                );
+                let ops = self
+                    .folds
+                    .author(0, &frontier, (&writer, counter), (&head, 0), &edits);
+                if let Some(wanted) = wanted {
+                    if wanted != ops.as_deref().map(Op::bytes) {
+                        self.fail(format!("a Head of {at}/{counter} parts from the fold of F"));
+                    }
+                }
                 plus(
                     &mut self.tally.resolve,
                     &less(&self.folds.all[0].work, &before),
@@ -1020,6 +1180,7 @@ impl History {
                     continue;
                 };
                 self.tally.heads += 1;
+                let bytes = Rc::from(Op::bytes(&ops));
                 built.push(Committed {
                     row: Row {
                         writer,
@@ -1028,33 +1189,46 @@ impl History {
                         frontier,
                         ops,
                     },
+                    bytes,
                     root: None,
                     applied: None,
                 });
                 continue;
             }
-            let tainted = self.tainted(&writer, &view, &built);
             if !tainted {
                 self.tally.untainted += 1;
             }
+            let mut wanted = None;
             if !tainted && self.tally.untainted.is_multiple_of(self.stride) {
                 self.tally.checked += 1;
                 let filtered = self.folds.value(0, Some(&frontier)).encode();
                 if filtered != self.exactly(&frontier, &built).encode() {
                     self.fail(format!("B(F) of {at}/{counter} is not the fold of F"));
                 }
+                wanted = Some(self.viewed(
+                    &frontier,
+                    &built,
+                    (&writer, counter),
+                    (&writer, clock),
+                    &edits,
+                ));
             }
             let before = self.folds.all[0].work;
             let ops = self
                 .folds
                 .author(0, &frontier, (&writer, counter), (&writer, clock), &edits);
+            if let Some(wanted) = wanted {
+                if wanted != ops.as_deref().map(Op::bytes) {
+                    self.fail(format!("{at}/{counter} resolved apart from the fold of F"));
+                }
+            }
             plus(
                 &mut self.tally.resolve,
                 &less(&self.folds.all[0].work, &before),
             );
             self.tally.edits += edits.len() as u64;
             let (ops, root) = match ops {
-                Some(ops) if Op::bytes(&ops) == device_ops => {
+                Some(ops) if Op::bytes(&ops) == *device_ops => {
                     self.tally.matched += 1;
                     (ops, None)
                 }
@@ -1075,6 +1249,7 @@ impl History {
             if root == Some(Root::Reject) && !self.folds.remove(0, &writer, counter) {
                 self.fail("a rejected row would not leave the head's fold".to_owned());
             }
+            let bytes = Rc::from(Op::bytes(&ops));
             built.push(Committed {
                 row: Row {
                     writer,
@@ -1083,6 +1258,7 @@ impl History {
                     frontier,
                     ops,
                 },
+                bytes,
                 root,
                 applied: None,
             });
@@ -1094,11 +1270,6 @@ impl History {
                 self.fail("a push's row would not leave the head's fold".to_owned());
             }
         }
-        for (writer, counter) in holds.iter().rev() {
-            if !self.folds.remove(0, writer, *counter) {
-                self.fail("a held row would not leave the head's fold".to_owned());
-            }
-        }
         self.tally.pushes += 1;
         let device = &mut self.devices[at];
         device.pushed += take;
@@ -1106,24 +1277,45 @@ impl History {
         self.flight.push((at, built));
     }
 
-    fn tainted(
-        &self,
-        writer: &Writer,
-        view: &[(u64, Option<Vec<u8>>)],
-        built: &[Committed],
-    ) -> bool {
-        view.iter().any(|(counter, mine)| {
-            let head = self.folds.all[0]
-                .holds(writer, *counter)
-                .then(|| {
-                    self.log
-                        .iter()
-                        .chain(built)
-                        .find(|entry| entry.row.writer == *writer && entry.row.counter == *counter)
-                        .map(|entry| Op::bytes(&entry.row.ops))
-                })
-                .flatten();
-            head != *mine
+    /// docs/spec/fields/merge.yaml, Frontier
+    fn closed(&self, at: usize, named: &Frontier, built: &[Committed]) -> Frontier {
+        let device = &self.devices[at];
+        let last = built
+            .iter()
+            .rev()
+            .find(|entry| entry.root.is_none())
+            .map(|entry| (entry.row.counter, &entry.row.frontier))
+            .or_else(|| {
+                device
+                    .committed
+                    .as_ref()
+                    .map(|(counter, held)| (*counter, held))
+            });
+        let mut closed = named.clone();
+        if let Some((counter, frontier)) = last {
+            if counter <= named.get(&device.writer) {
+                for (writer, counter) in frontier.entries() {
+                    closed.raise(*writer, *counter);
+                }
+            }
+        }
+        closed
+    }
+
+    fn tainted(&self, view: &[Viewed], built: &[Committed]) -> bool {
+        view.iter().any(|(writer, counter, mine)| {
+            let head = self.folds.all[0].holds(writer, *counter).then(|| {
+                built
+                    .iter()
+                    .find(|entry| entry.row.writer == *writer && entry.row.counter == *counter)
+                    .or_else(|| {
+                        self.index
+                            .get(&(*writer, *counter))
+                            .map(|at| &self.log[*at])
+                    })
+                    .map(|entry| &entry.bytes)
+            });
+            head.flatten().map(|bytes| &**bytes) != mine.as_ref().map(|bytes| &**bytes)
         })
     }
 
@@ -1137,44 +1329,232 @@ impl History {
         self.reply(at, &built);
         for entry in built {
             self.stamp = self.stamp.max(entry.row.stamp);
+            if entry.root.is_none() {
+                self.devices[at].committed = Some((entry.row.counter, entry.row.frontier.clone()));
+            }
+            if entry.root.is_none() {
+                let head = self.folds.all[0].frontier();
+                for (writer, counter) in entry.row.frontier.entries() {
+                    if *writer != entry.row.writer
+                        && head.get(writer) < *counter
+                        && self.index.contains_key(&(*writer, *counter))
+                    {
+                        self.folds.spend(0, writer, *counter);
+                    }
+                }
+            }
+            if entry.root.is_none() && !self.folds.hold(0, &entry.row) {
+                self.tally.unheld += 1;
+                self.unheld.insert((entry.row.writer, entry.row.counter));
+            }
+            self.index
+                .insert((entry.row.writer, entry.row.counter), self.log.len());
             self.log.push(entry);
         }
         self.devices[at].busy = false;
     }
 
+    /// docs/spec/fields/merge.yaml, Answered
     fn reply(&mut self, at: usize, built: &[Committed]) {
-        let device = &self.devices[at];
+        let (device, fold) = (&self.devices[at], &self.folds.all[at + 1]);
+        let writer = device.writer;
         let differs = built.iter().any(|entry| {
-            device
-                .own
-                .iter()
-                .find(|own| own.counter == entry.row.counter)
-                .is_some_and(|own| match entry.root {
-                    Some(_) => own.held,
-                    None => !own.held || Op::bytes(&own.ops) != Op::bytes(&entry.row.ops),
-                })
+            let counter = entry.row.counter;
+            match entry.root {
+                Some(_) => fold.pending(&writer, counter),
+                None => {
+                    !fold.holds(&writer, counter)
+                        || device.own(counter).is_none_or(|own| {
+                            let own = &device.own[own];
+                            *own.bytes != *entry.bytes || own.frontier != entry.row.frontier
+                        })
+                }
+            }
         });
         if !differs {
             return;
         }
         self.catch(at);
-        self.unwind(at);
+        self.carry(at, built);
         for entry in built {
-            let Some(own) = self.devices[at]
-                .own
-                .iter_mut()
-                .find(|own| own.counter == entry.row.counter)
-            else {
-                continue;
-            };
-            if entry.root.is_some() {
-                own.refused = true;
-            } else {
-                own.ops.clone_from(&entry.row.ops);
-                own.frontier.clone_from(&entry.row.frontier);
+            self.answer(at, entry);
+        }
+        self.rebuild(at);
+    }
+
+    /// docs/spec/fields/merge.yaml, Carried
+    fn carry(&mut self, at: usize, built: &[Committed]) {
+        let writer = self.devices[at].writer;
+        let mut named = Frontier::default();
+        let raise = |named: &mut Frontier, frontier: &Frontier| {
+            for (writer, counter) in frontier.entries() {
+                named.raise(*writer, *counter);
+            }
+        };
+        for answered in built.iter().filter(|answered| answered.root.is_none()) {
+            raise(&mut named, &answered.row.frontier);
+        }
+        for entry in self.log[self.settled..].iter().rev() {
+            if entry.root.is_none() && entry.row.counter <= named.get(&entry.row.writer) {
+                raise(&mut named, &entry.row.frontier);
             }
         }
-        self.rehold(at);
+        for index in self.settled..self.log.len() {
+            let entry = &self.log[index];
+            let (held, counter) = (entry.row.writer, entry.row.counter);
+            if entry.root.is_some()
+                || held == writer
+                || counter > named.get(&held)
+                || self.folds.all[at + 1].holds(&held, counter)
+            {
+                continue;
+            }
+            if !self.folds.all[0].holds(&held, counter) {
+                self.folds.spend(at + 1, &held, counter);
+                continue;
+            }
+            let entry = entry.clone();
+            if !self.folds.hold(at + 1, &entry.row) {
+                self.fail(format!("device {at} could not hold a carried row"));
+                continue;
+            }
+            self.tally.carried += 1;
+            self.devices[at].carried.push(entry);
+        }
+    }
+
+    fn answer(&mut self, at: usize, entry: &Committed) {
+        let writer = self.devices[at].writer;
+        let counter = entry.row.counter;
+        let Some(index) = self.devices[at].own(counter) else {
+            return;
+        };
+        if entry.root.is_some() {
+            if self.folds.all[at + 1].pending(&writer, counter)
+                && !self.folds.replace(at + 1, &writer, counter, None)
+            {
+                self.fail(format!("device {at} could not drop its refused {counter}"));
+            }
+            self.tally.replaced += 1;
+            return;
+        }
+        self.devices[at].own[index].answered = true;
+        let own = &self.devices[at].own[index];
+        let same = *own.bytes == *entry.bytes && own.frontier == entry.row.frontier;
+        if same && self.folds.all[at + 1].holds(&writer, counter) {
+            return;
+        }
+        let row = Row {
+            writer,
+            counter,
+            stamp: PENDING,
+            frontier: entry.row.frontier.clone(),
+            ops: entry.row.ops.clone(),
+        };
+        if !self.folds.all[at + 1].ready(&row) {
+            self.tally.waited += 1;
+            self.fail(format!("device {at} waits on what {counter} names"));
+        }
+        if !self.folds.replace(at + 1, &writer, counter, Some(&row)) {
+            self.fail(format!("device {at} could not replace {counter}"));
+        }
+        self.tally.replaced += 1;
+        let own = &mut self.devices[at].own[index];
+        own.ops.clone_from(&entry.row.ops);
+        own.frontier.clone_from(&entry.row.frontier);
+        own.bytes = Rc::clone(&entry.bytes);
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced
+    fn rebuild(&mut self, at: usize) {
+        if self.purged {
+            return;
+        }
+        self.tally.rebuilt += 1;
+        if !self.tally.rebuilt.is_multiple_of(self.stride.div_ceil(4)) {
+            return;
+        }
+        let device = &self.devices[at];
+        let writer = device.writer;
+        let mut fold = Fold::new(schema());
+        for entry in &self.log[..device.learned] {
+            if entry.applied == Some(true) {
+                fold.apply(&entry.row).ok();
+            } else {
+                fold.spend(&entry.row.writer, entry.row.counter);
+            }
+        }
+        let mut waiting: Vec<(Row, Option<&Own>)> = device
+            .carried
+            .iter()
+            .filter(|entry| self.folds.all[at + 1].holds(&entry.row.writer, entry.row.counter))
+            .map(|entry| (entry.row.clone(), None))
+            .collect();
+        for own in &device.own {
+            if self.folds.all[at + 1].holds(&writer, own.counter) {
+                let row = Row {
+                    writer,
+                    counter: own.counter,
+                    stamp: PENDING,
+                    frontier: own.frontier.clone(),
+                    ops: own.ops.clone(),
+                };
+                waiting.push((row, (!own.answered).then_some(own)));
+            }
+        }
+        let (mut failed, mut stale) = (false, false);
+        while !waiting.is_empty() && !failed && !stale {
+            let before = waiting.len();
+            let mut later = Vec::new();
+            let mut stuck = HashSet::new();
+            for (row, own) in waiting {
+                if stuck.contains(&row.writer) || !fold.ready(&row) {
+                    stuck.insert(row.writer);
+                    later.push((row, own));
+                    continue;
+                }
+                match own {
+                    None => failed |= fold.hold(&row).is_err(),
+                    Some(own) => {
+                        let ops = fold.author(
+                            Some(&row.frontier),
+                            (&writer, row.counter),
+                            (&writer, own.clock),
+                            &own.edits,
+                        );
+                        stale |= ops.ok().as_deref().map(Op::bytes).as_deref() != Some(&*own.bytes);
+                    }
+                }
+                if stale {
+                    break;
+                }
+            }
+            if later.len() == before {
+                let mut spent = false;
+                for (row, _) in &later {
+                    for (named, counter) in row.frontier.entries() {
+                        if *named != row.writer
+                            && fold.frontier().get(named) < *counter
+                            && !self.folds.all[at + 1].holds(named, *counter)
+                        {
+                            fold.spend(named, *counter);
+                            spent = true;
+                        }
+                    }
+                }
+                failed = !spent;
+            }
+            waiting = later;
+        }
+        if stale {
+            self.tally.stale += 1;
+        } else if failed {
+            self.fail(format!("device {at} holds what it cannot rebuild"));
+        } else if fold.shape() != self.folds.all[at + 1].shape() {
+            self.fail(format!("device {at} parts from its rebuild"));
+        } else {
+            self.tally.equal += 1;
+        }
     }
 
     fn settle(&mut self, slice: usize) {
@@ -1182,67 +1562,61 @@ impl History {
         for at in self.settled..end {
             let row = self.log[at].row.clone();
             let minted = row.ops.iter().map(Op::minted).sum::<u64>();
-            let fits =
-                self.folds.all[0].items() + usize::try_from(minted).unwrap_or(0) <= self.bound;
+            let fits = self.items + usize::try_from(minted).unwrap_or(0) <= self.bound;
             if self.log[at].root.is_none() && !fits {
                 self.log[at].root = Some(Root::Bound);
             }
             if self.log[at].root.is_none() && self.random.below(100) == 0 {
                 self.log[at].root = Some(Root::Halve);
             }
-            let applied = self.log[at].root.is_none() && self.folds.apply(0, &row);
+            let before = self.folds.all[0].work;
+            let applied = self.finish(at, &row);
+            plus(
+                &mut self.tally.settle,
+                &less(&self.folds.all[0].work, &before),
+            );
+            self.tally.settled += 1;
             self.log[at].applied = Some(applied);
-            if !applied {
-                self.folds.spend(0, &row.writer, row.counter);
-            }
             if applied {
+                self.items += usize::try_from(minted).unwrap_or(0);
                 self.tally.rows += 1;
                 self.tally.ops += row.ops.len() as u64;
+            }
+            if applied && self.unheld.contains(&(row.writer, row.counter)) {
+                self.fail(format!(
+                    "{}/{} applied though refused a hold",
+                    self.index[&(row.writer, row.counter)],
+                    row.counter
+                ));
             }
         }
         self.settled = end;
     }
 
-    fn unwind(&mut self, at: usize) {
-        let writer = self.devices[at].writer;
-        let held: Vec<u64> = self.devices[at]
-            .own
-            .iter()
-            .filter(|own| own.held)
-            .map(|own| own.counter)
-            .collect();
-        for counter in held.iter().rev() {
-            if !self.folds.remove(at + 1, &writer, *counter) {
-                self.fail(format!("device {at} could not remove its row {counter}"));
+    fn finish(&mut self, at: usize, row: &Row) -> bool {
+        let (writer, counter) = (row.writer, row.counter);
+        let pending = self.folds.all[0].pending(&writer, counter);
+        if self.log[at].root.is_some() {
+            self.folds.spend(0, &writer, counter);
+            if pending && !self.folds.replace(0, &writer, counter, None) {
+                self.fail(format!("the head could not refuse {counter}"));
             }
+            return false;
         }
-    }
-
-    fn rehold(&mut self, at: usize) {
-        let writer = self.devices[at].writer;
-        self.tally.unwinds += 1;
-        self.tally.reheld += self.devices[at].own.len() as u64;
-        for index in 0..self.devices[at].own.len() {
-            let own = &self.devices[at].own[index];
-            if own.refused {
-                self.devices[at].own[index].held = false;
-                continue;
+        if pending && self.folds.all[0].holds(&writer, counter) {
+            if !self.folds.settle(0, &writer, counter, row.stamp) {
+                self.fail(format!("the head could not settle {counter}"));
             }
-            let row = Row {
-                writer,
-                counter: own.counter,
-                stamp: PENDING,
-                frontier: own.frontier.clone(),
-                ops: own.ops.clone(),
-            };
-            if !self.folds.all[at + 1].ready(&row) {
-                self.tally.waited += 1;
-                self.devices[at].own[index].held = false;
-                continue;
-            }
-            let held = self.folds.hold(at + 1, &row);
-            self.devices[at].own[index].held = held;
+            return true;
         }
+        if pending && !self.folds.remove(0, &writer, counter) {
+            self.fail(format!("the head could not drop an unheld {counter}"));
+        }
+        let applied = self.folds.apply(0, row);
+        if !applied {
+            self.folds.spend(0, &writer, counter);
+        }
+        applied
     }
 
     fn learn(&mut self, at: usize) {
@@ -1252,58 +1626,58 @@ impl History {
     }
 
     fn catch(&mut self, at: usize) {
-        if self.devices[at].learned == self.settled {
-            return;
-        }
+        let fold = at + 1;
         let writer = self.devices[at].writer;
-        let range = self.devices[at].learned..self.settled;
-        let mut own = self.devices[at].own.iter();
-        let unwound = self.log[range.clone()]
-            .iter()
-            .filter(|entry| entry.row.writer == writer)
-            .any(|entry| {
-                own.next().is_none_or(|held| {
-                    held.counter != entry.row.counter
-                        || if entry.applied == Some(true) {
-                            !held.held || Op::bytes(&held.ops) != Op::bytes(&entry.row.ops)
-                        } else {
-                            held.held
-                        }
-                })
-            });
-        if unwound {
-            self.unwind(at);
-        }
-        for index in range {
-            let (row, applied) = (
+        for index in self.devices[at].learned..self.settled {
+            let (row, bytes, applied) = (
                 self.log[index].row.clone(),
+                Rc::clone(&self.log[index].bytes),
                 self.log[index].applied == Some(true),
             );
-            if row.writer == writer {
-                if self.devices[at].own.first().map(|own| own.counter) != Some(row.counter) {
-                    self.fail(format!("device {at} learned {} out of order", row.counter));
+            let (held, counter) = (row.writer, row.counter);
+            let mut same = true;
+            if held == writer {
+                let Some(own) = self.devices[at].own.pop_front() else {
+                    self.fail(format!("device {at} learned {counter} it never wrote"));
                     continue;
+                };
+                if own.counter != counter {
+                    self.fail(format!("device {at} learned {counter} out of order"));
                 }
-                let device = &mut self.devices[at];
-                device.own.remove(0);
-                device.pushed -= 1;
-                if !unwound {
-                    if applied && !self.folds.settle(at + 1, &writer, row.counter, row.stamp) {
-                        self.fail(format!("device {at} could not settle {}", row.counter));
-                    }
-                    continue;
+                same = *own.bytes == *bytes && own.frontier == row.frontier;
+                self.devices[at].pushed -= 1;
+            } else {
+                self.devices[at]
+                    .carried
+                    .retain(|entry| entry.row.writer != held || entry.row.counter != counter);
+            }
+            let pending = self.folds.all[fold].pending(&held, counter);
+            if !pending {
+                if !applied {
+                    self.folds.spend(fold, &held, counter);
+                } else if !self.folds.apply(fold, &row) {
+                    self.fail(format!("device {at} could not apply a settled row"));
                 }
+                continue;
             }
             if !applied {
-                self.folds.spend(at + 1, &row.writer, row.counter);
-            } else if !self.folds.apply(at + 1, &row) {
-                self.fail(format!("device {at} could not apply a settled row"));
+                self.folds.spend(fold, &held, counter);
+                if !self.folds.replace(fold, &held, counter, None) {
+                    self.fail(format!("device {at} could not drop a refused row"));
+                }
+                self.tally.replaced += 1;
+                continue;
+            }
+            if (!same || !self.folds.all[fold].holds(&held, counter))
+                && !self.folds.replace(fold, &held, counter, Some(&row))
+            {
+                self.fail(format!("device {at} could not swap a settled row"));
+            }
+            if !self.folds.settle(fold, &held, counter, row.stamp) {
+                self.fail(format!("device {at} could not settle {counter}"));
             }
         }
         self.devices[at].learned = self.settled;
-        if unwound {
-            self.rehold(at);
-        }
     }
 
     fn order(&mut self, rows: &[Row]) -> Option<Vec<usize>> {
@@ -1403,6 +1777,12 @@ impl History {
             .iter()
             .step_by(stride)
             .map(|row| self.closure(&row.frontier))
+            .filter(|view| {
+                self.floor
+                    .entries()
+                    .iter()
+                    .all(|(writer, counter)| view.get(writer) >= *counter)
+            })
             .collect();
         views.push(self.folds.all[0].frontier());
         let floor = Frontier::meet(&views);
@@ -1468,9 +1848,17 @@ impl History {
         let head = self.folds.all[0].shape();
         let value = self.folds.value(0, None).encode();
         let mut converged = 0;
+        if !self.purged && self.folds.all[0].items() != self.items {
+            let items = self.folds.all[0].items();
+            self.fail(format!(
+                "the head holds {items} items, {} settled",
+                self.items
+            ));
+        }
         for at in 0..self.devices.len() {
+            let purged = self.purged;
             let fold = &mut self.folds.all[at + 1];
-            if fold.shape() == head
+            if (purged || fold.shape() == head)
                 && fold.value(None).ok().map(|value| value.encode()) == Some(value.clone())
             {
                 converged += 1;
@@ -1491,6 +1879,7 @@ impl History {
         let rows: Vec<Row> = settled.iter().map(|(row, _)| row.clone()).collect();
         let mut folded = 0;
         let mut apply = Work::default();
+        let orders = if self.purged { 1 } else { orders };
         for round in 0..orders {
             let Some(order) = self.order(&rows) else {
                 self.fail("the applied rows have no causal order".to_owned());
@@ -1511,13 +1900,17 @@ impl History {
             if round == 0 {
                 apply = fold.work;
             }
-            if errors == 0 && fold.shape() == head {
+            if errors == 0 && (self.purged || fold.shape() == head) {
                 folded += 1;
             } else {
                 self.fail(format!("a causal order folds apart ({errors} refused)"));
             }
         }
-        let (arrived, early) = self.arrive(&settled, &head);
+        let (arrived, early) = if self.purged {
+            (true, 0)
+        } else {
+            self.arrive(&settled, &head)
+        };
         if !arrived {
             self.fail("rows read in key order fold apart".to_owned());
         }
@@ -1529,6 +1922,9 @@ impl History {
         let mut closed = 0;
         let stride = (applied.len() / 40).max(1);
         for row in applied.iter().step_by(stride) {
+            if self.purged {
+                break;
+            }
             let frontier = self.closure(&row.frontier);
             let filtered = self.folds.value(0, Some(&frontier)).encode();
             if filtered == self.exactly(&frontier, &[]).encode() {
@@ -1590,6 +1986,7 @@ impl History {
             self.fail("the refused set is not the closure of its roots".to_owned());
         }
         let closing = self.closing(&applied);
+        let reads = per(&self.folds.reads, self.folds.read);
         let tally = &self.tally;
         let mut devices = Work::default();
         let mut slots = [0; 4];
@@ -1612,8 +2009,12 @@ impl History {
             "differed": tally.differed,
             "untainted": tally.untainted,
             "waited": tally.waited,
-            "unwinds": tally.unwinds,
-            "reheld": tally.reheld,
+            "replaced": tally.replaced,
+            "carried": tally.carried,
+            "rebuilt": { "replies": tally.rebuilt, "equal": tally.equal, "stale": tally.stale },
+            "viewed": tally.viewed,
+            "purged": self.purged,
+            "purges": tally.purges,
             "unheld": tally.unheld,
             "slots": { "nodes": slots[0], "live": slots[1], "rows": slots[2], "held": slots[3] },
             "closing": closing,
@@ -1628,11 +2029,414 @@ impl History {
             "converged": format!("{converged}/{}", self.devices.len()),
             "apply": per(&apply, tally.ops),
             "resolve": per(&tally.resolve, tally.edits),
-            "touched": per(&tally.resolve, tally.edits + tally.resolve.excluded),
+            "settle": per(&tally.settle, tally.settled),
             "devices": per(&devices, tally.ops * self.devices.len() as u64),
+            "reads": reads,
             "failures": tally.failures,
         })
     }
+}
+
+struct Standing {
+    name: &'static str,
+    held: Vec<Change>,
+    replaced: Vec<Change>,
+    on: Vec<Change>,
+    reheld: u64,
+    reput: u64,
+}
+
+fn typed(rank: u32, text: &str) -> Change {
+    Change::Insert {
+        rank,
+        text: text.to_owned(),
+    }
+}
+
+fn cut(rank: u32, len: u32) -> Change {
+    Change::Delete { rank, len }
+}
+
+fn marked(from: u32, to: u32) -> Change {
+    Change::Mark {
+        from,
+        to,
+        key: "b".to_owned(),
+        value: Some(Value::Boolean(true)),
+        covers: Vec::new(),
+    }
+}
+
+/// docs/spec/fields/merge.yaml, Dependents
+#[expect(clippy::too_many_lines, reason = "one table of what stands on a row")]
+fn dependents(out: Option<&String>) -> Result<bool, Fail> {
+    let standings = [
+        Standing {
+            name: "a delete across an insert",
+            held: vec![typed(2, "XX")],
+            replaced: vec![typed(2, "XYZ")],
+            on: vec![cut(1, 4)],
+            reheld: 1,
+            reput: 1,
+        },
+        Standing {
+            name: "a mark across an insert",
+            held: vec![typed(2, "XX")],
+            replaced: vec![typed(2, "XYZ")],
+            on: vec![marked(1, 5)],
+            reheld: 1,
+            reput: 1,
+        },
+        Standing {
+            name: "a mark across a delete",
+            held: vec![cut(2, 1)],
+            replaced: vec![cut(1, 1)],
+            on: vec![marked(0, 3)],
+            reheld: 1,
+            reput: 1,
+        },
+        Standing {
+            name: "a mark over what the answer deletes",
+            held: vec![cut(2, 1)],
+            replaced: vec![cut(1, 1)],
+            on: vec![marked(0, 2)],
+            reheld: 1,
+            reput: 1,
+        },
+        Standing {
+            name: "an insert on a minted scalar",
+            held: vec![typed(2, "XX")],
+            replaced: vec![typed(2, "XYZ")],
+            on: vec![typed(3, "q")],
+            reheld: 2,
+            reput: 0,
+        },
+        Standing {
+            name: "a row that only knows",
+            held: vec![typed(2, "XX")],
+            replaced: vec![typed(2, "XYZ")],
+            on: vec![typed(0, "q")],
+            reheld: 1,
+            reput: 0,
+        },
+    ];
+    let (other, writer) = (Writer::replica("fold other"), Writer::replica("fold own"));
+    let edits = |changes: &[Change]| -> Vec<Edit> {
+        changes
+            .iter()
+            .map(|change| Edit {
+                path: vec![key("body")],
+                change: change.clone(),
+            })
+            .collect()
+    };
+    let mut folds = Folds {
+        all: (0..standings.len() * 2)
+            .map(|_| Fold::new(schema()))
+            .collect(),
+        trace: out.map(|_| Trace::default()),
+        seats: Seats::default(),
+        seated: false,
+        reads: Work::default(),
+        read: 0,
+    };
+    let mut agreed = true;
+    for (at, standing) in standings.iter().enumerate() {
+        let (device, fresh) = (at * 2, at * 2 + 1);
+        let mut origin = Fold::new(schema());
+        let ops = origin
+            .author(
+                None,
+                (&other, 1),
+                (&other, 1000),
+                &edits(&[typed(0, "abcd")]),
+            )
+            .map_err(|error| format!("{error:?}"))?;
+        let base = Row {
+            writer: other,
+            counter: 1,
+            stamp: 1,
+            frontier: Frontier::default(),
+            ops,
+        };
+        let row =
+            |changes: &[Change], counter: u64, clock: u64, on: &[&Row]| -> Result<Row, Fail> {
+                let mut view = Fold::new(schema());
+                view.apply(&base).map_err(|error| format!("{error:?}"))?;
+                for held in on {
+                    view.hold(held).map_err(|error| format!("{error:?}"))?;
+                }
+                let frontier = view.frontier();
+                let ops = view
+                    .author(
+                        Some(&frontier),
+                        (&writer, counter),
+                        (&writer, clock),
+                        &edits(changes),
+                    )
+                    .map_err(|error| format!("{error:?}"))?;
+                Ok(Row {
+                    writer,
+                    counter,
+                    stamp: PENDING,
+                    frontier,
+                    ops,
+                })
+            };
+        let held = row(&standing.held, 1, 1, &[])?;
+        let replaced = row(&standing.replaced, 1, 1, &[])?;
+        let on = row(&standing.on, 2, 50, &[&held])?;
+        let mut ok = folds.apply(device, &base)
+            && folds.hold(device, &held)
+            && folds.hold(device, &on)
+            && folds.apply(fresh, &base)
+            && folds.hold(fresh, &replaced)
+            && folds.hold(fresh, &on);
+        let before = folds.all[device].work;
+        ok &= folds.replace(device, &writer, 1, Some(&replaced));
+        let work = less(&folds.all[device].work, &before);
+        let same = folds.value(device, None).encode() == folds.value(fresh, None).encode()
+            && folds.all[device].shape() == folds.all[fresh].shape();
+        let counted = work.reheld == standing.reheld && work.reput == standing.reput;
+        agreed &= ok && same && counted;
+        println!(
+            "{}",
+            json!({
+                "dependents": standing.name,
+                "replaced": ok,
+                "equal": same,
+                "reheld": work.reheld,
+                "reput": work.reput,
+                "counted": counted,
+            })
+        );
+    }
+    if let (Some(out), Some(trace)) = (out, folds.trace.take()) {
+        let json = json!({
+            "folds": standings.len() * 2,
+            "writers": trace.writers.iter().map(|writer| hex(&writer.0)).collect::<Vec<_>>(),
+            "rows": trace.rows,
+            "events": trace.events,
+        });
+        std::fs::write(out, json.to_string())?;
+    }
+    Ok(agreed)
+}
+
+fn object(fields: &[(&str, Value)]) -> Value {
+    let mut out = Object::new();
+    for (name, value) in fields {
+        out.insert(*name, value.clone());
+    }
+    Value::Object(out)
+}
+
+/// docs/spec/fields/kinds.yaml, Unwritten
+#[expect(clippy::too_many_lines, reason = "one table of what reaches a field")]
+fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
+    const FOLDS: usize = 6;
+    let text = |text: &str| {
+        object(&[
+            ("marks", Value::Array(Vec::new())),
+            ("text", Value::String(text.to_owned())),
+        ])
+    };
+    let table = [
+        ("body", text("hi"), Some(text(""))),
+        (
+            "ids",
+            Value::Array(vec![Value::String("a".to_owned())]),
+            Some(Value::Array(Vec::new())),
+        ),
+        (
+            "items",
+            Value::Array(vec![object(&[("n", Value::Float64(2.0))])]),
+            Some(Value::Array(Vec::new())),
+        ),
+        ("likes", Value::Float64(3.0), Some(Value::Float64(0.0))),
+        (
+            "meta",
+            object(&[("n", Value::Float64(2.0))]),
+            Some(object(&[("n", Value::Float64(0.0))])),
+        ),
+        (
+            "nodes",
+            Value::Array(vec![object(&[("children", Value::Array(Vec::new()))])]),
+            Some(Value::Array(Vec::new())),
+        ),
+        ("state", Value::String("s".to_owned()), None),
+        (
+            "tags",
+            Value::Array(vec![Value::String("x".to_owned())]),
+            Some(Value::Array(Vec::new())),
+        ),
+    ];
+    let mut folds = Folds {
+        all: (0..table.len() * FOLDS)
+            .map(|_| Fold::new(schema()))
+            .collect(),
+        trace: out.map(|_| Trace::default()),
+        seats: Seats::default(),
+        seated: false,
+        reads: Work::default(),
+        read: 0,
+    };
+    let writer = Writer::replica("fold unwritten");
+    let note = |other: &str| ("note", Value::String(other.to_owned()));
+    let mut agreed = true;
+    for (at, (field, written, empty)) in table.iter().enumerate() {
+        let (full, purged, dropped, replaced, fresh, wrote) = (
+            at * FOLDS,
+            at * FOLDS + 1,
+            at * FOLDS + 2,
+            at * FOLDS + 3,
+            at * FOLDS + 4,
+            at * FOLDS + 5,
+        );
+        let landed = |folds: &mut Folds,
+                      fold: usize,
+                      counter: u64,
+                      value: &Value|
+         -> Result<(Row, Frontier), Fail> {
+            let frontier = folds.all[fold].frontier();
+            let ops = folds
+                .write(fold, &frontier, (&writer, counter, 100 * counter), value)
+                .ok_or("a table's write refused")?;
+            let row = Row {
+                writer,
+                counter,
+                stamp: counter,
+                frontier,
+                ops,
+            };
+            if !folds.apply(fold, &row) {
+                return Err("a table's row refused".into());
+            }
+            Ok((row, folds.all[fold].frontier()))
+        };
+        let holds = |value: &Value| Values::get(value, field).cloned();
+        let nothing = holds(&folds.value(full, None)).is_none();
+        let (first, unreached) = landed(&mut folds, full, 1, &object(&[note("x")]))?;
+        let (second, reaching) = landed(
+            &mut folds,
+            full,
+            2,
+            &object(&[note("x"), (field, written.clone())]),
+        )?;
+        let mut fields = vec![note("x")];
+        if let Some(empty) = empty {
+            fields.push((field, empty.clone()));
+        }
+        let (third, emptying) = landed(&mut folds, full, 3, &object(&fields))?;
+        let after = folds.value(full, None).encode();
+        let before = holds(&folds.value(full, Some(&unreached))).is_none();
+        let reached = holds(&folds.value(full, Some(&reaching))).is_some();
+        let emptied = empty.as_ref().is_none_or(|empty| {
+            holds(&folds.value(full, Some(&emptying)))
+                .is_some_and(|held| held.encode() == empty.encode())
+        });
+
+        let mut applied = true;
+        for row in [&first, &second, &third] {
+            applied &= folds.apply(purged, row);
+        }
+        folds.purge(purged, &emptying);
+        let survives = folds.value(purged, None).encode() == after
+            && holds(&folds.value(purged, Some(&emptying))).is_some() == empty.is_some();
+
+        let spare = Row {
+            writer,
+            counter: 2,
+            stamp: PENDING,
+            frontier: unreached.clone(),
+            ops: second.ops.clone(),
+        };
+        let alone = {
+            applied &= folds.apply(dropped, &first) && folds.hold(dropped, &spare);
+            let held = holds(&folds.value(dropped, None)).is_some();
+            let older = holds(&folds.value(dropped, Some(&unreached))).is_none();
+            applied &= folds.remove(dropped, &writer, 2);
+            held && older && holds(&folds.value(dropped, None)).is_none()
+        };
+
+        let other = Row {
+            writer,
+            counter: 2,
+            stamp: PENDING,
+            frontier: unreached.clone(),
+            ops: Fold::new(schema())
+                .write(None, (&writer, 2), (&writer, 200), &object(&[note("y")]))
+                .map_err(|error| format!("{error:?}"))?,
+        };
+        applied &= folds.apply(replaced, &first)
+            && folds.hold(replaced, &spare)
+            && folds.replace(replaced, &writer, 2, Some(&other))
+            && folds.apply(fresh, &first)
+            && folds.hold(fresh, &other);
+        let swapped = folds.value(replaced, None).encode() == folds.value(fresh, None).encode()
+            && folds.all[replaced].shape() == folds.all[fresh].shape()
+            && holds(&folds.value(replaced, None)).is_none();
+
+        let mut ops = Vec::new();
+        let mut law = true;
+        if let (Some(bare), Some(empty)) = (schema().field(field).and_then(Kind::empty), empty) {
+            applied &= folds.apply(wrote, &first);
+            let with = |value: &Value| object(&[note("x"), (field, value.clone())]);
+            let steps: [(Value, Option<Value>); 6] = [
+                (with(&bare), Some(bare.clone())),
+                (with(&bare), Some(bare.clone())),
+                (object(&[note("x")]), None),
+                (with(&bare), Some(bare.clone())),
+                (with(written), Some(written.clone())),
+                (with(empty), Some(empty.clone())),
+            ];
+            for (step, (value, wanted)) in steps.iter().enumerate() {
+                let (row, _) = landed(&mut folds, wrote, step as u64 + 2, value)?;
+                ops.push(row.ops.len());
+                let shown = folds.value(wrote, None);
+                let held = holds(&shown).map(|held| plain(&held).encode());
+                law &= held == wanted.as_ref().map(|wanted| plain(wanted).encode());
+            }
+            law &= holds(&folds.value(wrote, Some(&unreached))).is_none();
+            law &= ops[0] == 1 && ops[1] == 0 && ops[2] == 1 && ops[3] == 1;
+        }
+        let ok = nothing
+            && before
+            && reached
+            && emptied
+            && applied
+            && survives
+            && alone
+            && swapped
+            && law;
+        agreed &= ok;
+        println!(
+            "{}",
+            json!({
+                "unwritten": field,
+                "nothing": nothing,
+                "before": before,
+                "reached": reached,
+                "emptied": emptied,
+                "purged": survives,
+                "dropped": alone,
+                "replaced": swapped,
+                "written": law,
+                "ops": ops,
+                "agreed": ok,
+            })
+        );
+    }
+    if let (Some(out), Some(trace)) = (out, folds.trace.take()) {
+        let json = json!({
+            "folds": table.len() * FOLDS,
+            "writers": trace.writers.iter().map(|writer| hex(&writer.0)).collect::<Vec<_>>(),
+            "rows": trace.rows,
+            "events": trace.events,
+        });
+        std::fs::write(out, json.to_string())?;
+    }
+    Ok(agreed)
 }
 
 fn gate(args: &[String]) -> Result<bool, Fail> {
@@ -1640,42 +2444,94 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
         .split_first()
         .ok_or("usage: fold gate <steps> <writers>...")?;
     let steps: u64 = steps.parse()?;
-    let mut agreed = true;
+    let mut agreed = dependents(None)?;
+    agreed &= unwritten(None)?;
     for writers in writers {
         let writers: usize = writers.parse()?;
-        let mut lines = Vec::new();
-        for scale in [1, 10] {
-            let mut history = History::new(7 + writers as u64, steps * scale, writers, false);
-            history.run(steps * scale);
-            let mut line = history.checks(10);
-            agreed &= history.tally.failures.is_empty();
-            if let Json::Object(fields) = &mut line {
-                fields.insert("steps".to_owned(), json!(steps * scale));
-                fields.insert("writers".to_owned(), json!(writers));
+        for purged in [false, true] {
+            let mut lines = Vec::new();
+            for scale in [1, 10] {
+                let seed = 7 + writers as u64;
+                let mut history = History::new(seed, steps * scale, writers, false, purged);
+                history.run(steps * scale);
+                if purged {
+                    agreed &= twin(&mut history, seed, steps * scale, writers);
+                }
+                let mut line = history.checks(10);
+                agreed &= history.tally.failures.is_empty();
+                if let Json::Object(fields) = &mut line {
+                    fields.insert("steps".to_owned(), json!(steps * scale));
+                    fields.insert("writers".to_owned(), json!(writers));
+                }
+                println!("{line}");
+                lines.push(line);
             }
-            println!("{line}");
-            lines.push(line);
+            let grown = grown(
+                &lines[0],
+                &lines[1],
+                &["apply", "resolve", "settle", "devices"],
+            );
+            println!(
+                "{}",
+                json!({ "writers": writers, "purged": purged, "grown": grown })
+            );
+            agreed &= grown.is_empty();
+            let (mut failed, mut equal, mut stale) = (Vec::new(), 0, 0);
+            for seed in 1..=SWEPT {
+                let mut history = History::new(seed, SWEEP, writers, false, purged);
+                history.quiet = seed.is_multiple_of(2);
+                history.run(SWEEP);
+                history.checks(10);
+                agreed &= history.tally.failures.is_empty();
+                failed.extend(
+                    history
+                        .tally
+                        .failures
+                        .iter()
+                        .map(|failure| format!("{seed}: {failure}")),
+                );
+                equal += history.tally.equal;
+                stale += history.tally.stale;
+            }
+            println!(
+                "{}",
+                json!({
+                    "writers": writers,
+                    "purged": purged,
+                    "seeds": SWEPT,
+                    "steps": SWEEP,
+                    "failed": failed,
+                    "rebuilt": { "equal": equal, "stale": stale },
+                })
+            );
         }
-        let held = grown(&lines[0], &lines[1], &["apply", "touched"]);
-        let missed = grown(&lines[0], &lines[1], &["devices"]);
-        println!(
-            "{}",
-            json!({ "writers": writers, "grown": held, "missed": missed })
-        );
-        agreed &= held.is_empty();
     }
     Ok(agreed)
 }
 
+/// docs/spec/fields/merge.yaml, Purged
+fn twin(purged: &mut History, seed: u64, steps: u64, writers: usize) -> bool {
+    let mut plain = History::new(seed, steps, writers, false, false);
+    plain.run(steps);
+    let rows = |history: &History| -> Vec<Vec<u8>> {
+        history.log.iter().map(|entry| entry.row.encode()).collect()
+    };
+    let same = rows(&plain) == rows(purged)
+        && (0..=writers).all(|fold| {
+            plain.folds.value(fold, None).encode() == purged.folds.value(fold, None).encode()
+        });
+    if !same {
+        purged.fail("a purged history parts from its twin".to_owned());
+    }
+    same
+}
+
 /// A log factor and a random history's spread stay under three times from n to 10n; a linear walk
-/// grows tenfold. `rendered` is the harness's own reads and `excluded` the unit `touched` divides by.
+/// grows tenfold.
 fn grown(small: &Json, large: &Json, groups: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for group in groups {
         for name in COUNTERS {
-            if matches!(name, "rendered" | "excluded") {
-                continue;
-            }
             let at = |line: &Json| line[group][name].as_f64().unwrap_or(0.0);
             let (from, to) = (at(small), at(large));
             if to > 3.0 * from.max(1.0) {
@@ -1747,13 +2603,125 @@ fn typing(args: &[String]) -> Result<bool, Fail> {
     Ok(agreed)
 }
 
+/// docs/spec/fields/kinds.yaml, Diff
+fn writes(args: &[String]) -> Result<bool, Fail> {
+    const KEYS: u32 = 16;
+    let writer = Writer::replica("fold write");
+    for bytes in args {
+        let bytes: u32 = bytes.parse()?;
+        for (name, kind, marks) in [
+            ("text", Kind::Text, 0),
+            ("rich", Kind::Rich, 0),
+            ("rich marked", Kind::Rich, 8),
+        ] {
+            let mut fold = Fold::new(kind.clone());
+            let rich = matches!(kind, Kind::Rich);
+            let mut edits = vec![Edit {
+                path: Vec::new(),
+                change: Change::Insert {
+                    rank: 0,
+                    text: "a".repeat(bytes as usize),
+                },
+            }];
+            edits.extend((0..marks).map(|at: u32| Edit {
+                path: Vec::new(),
+                change: Change::Mark {
+                    from: at * (bytes / 8),
+                    to: at * (bytes / 8) + 64,
+                    key: "b".to_owned(),
+                    value: Some(Value::Boolean(true)),
+                    covers: Vec::new(),
+                },
+            }));
+            let mut clock = 1;
+            fold.author(None, (&writer, 1), (&writer, clock), &edits)
+                .map_err(|error| format!("{error:?}"))?;
+            fold.settle(&writer, 1, 1)
+                .map_err(|error| format!("{error:?}"))?;
+            clock += u64::from(bytes);
+            let mut text: Vec<char> = "a".repeat(bytes as usize).chars().collect();
+            let mut held = fold.value(None).map_err(|error| format!("{error:?}"))?;
+            let mut total = heap::Usage::default();
+            let start = fold.work;
+            for key in 0..KEYS {
+                let at = (bytes / 2 + key) as usize;
+                text.insert(at, 'k');
+                let shown: String = text.iter().collect();
+                let target = if rich {
+                    let mut value = Object::with_capacity(2);
+                    let marks = held
+                        .get("marks")
+                        .cloned()
+                        .unwrap_or(Value::Array(Vec::new()));
+                    value.insert("marks", shifted(&marks, at));
+                    value.insert("text", Value::String(shown));
+                    Value::Object(value)
+                } else {
+                    Value::String(shown)
+                };
+                let counter = u64::from(key) + 2;
+                let (usage, ops) = crate::HEAP
+                    .measure(|| fold.write(None, (&writer, counter), (&writer, clock), &target));
+                let ops = ops.map_err(|error| format!("{error:?}"))?;
+                clock += ops.iter().map(Op::minted).sum::<u64>();
+                total.allocated += usage.allocated;
+                total.blocks += usage.blocks;
+                total.peak = total.peak.max(usage.peak);
+                fold.settle(&writer, counter, counter + 1)
+                    .map_err(|error| format!("{error:?}"))?;
+                held = target;
+            }
+            println!(
+                "{}",
+                json!({
+                    "write": name,
+                    "bytes": bytes,
+                    "blocks": total.blocks / u64::from(KEYS),
+                    "allocated": total.allocated / u64::from(KEYS),
+                    "peak": total.peak,
+                    "work": per(&less(&fold.work, &start), u64::from(KEYS)),
+                })
+            );
+        }
+    }
+    Ok(true)
+}
+
+fn shifted(marks: &Value, at: usize) -> Value {
+    let Value::Array(marks) = marks else {
+        return Value::Array(Vec::new());
+    };
+    let moved = |value: Option<&Value>| match value {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a text's ranks stay far below 2^52"
+        )]
+        Some(Value::Float64(rank)) if *rank > at as f64 => Value::Float64(*rank + 1.0),
+        Some(held) => held.clone(),
+        None => Value::Null,
+    };
+    Value::Array(
+        marks
+            .iter()
+            .map(|mark| {
+                let mut out = Object::with_capacity(4);
+                out.insert("from", moved(mark.get("from")));
+                out.insert("key", mark.get("key").cloned().unwrap_or(Value::Null));
+                out.insert("to", moved(mark.get("to")));
+                out.insert("value", mark.get("value").cloned().unwrap_or(Value::Null));
+                Value::Object(out)
+            })
+            .collect(),
+    )
+}
+
 fn trace(args: &[String]) -> Result<bool, Fail> {
-    let [seed, steps, writers, out] = args else {
-        return Err("usage: fold trace <seed> <steps> <writers> <out.json>".into());
+    let ([seed, steps, writers, out] | [seed, steps, writers, out, _]) = args else {
+        return Err("usage: fold trace <seed> <steps> <writers> <out.json> [purged]".into());
     };
     let (seed, steps, writers): (u64, u64, usize) =
         (seed.parse()?, steps.parse()?, writers.parse()?);
-    let mut history = History::new(seed, steps, writers, true);
+    let mut history = History::new(seed, steps, writers, true, args.len() == 5);
     history.run(steps);
     println!("{}", history.checks(1));
     let Some(trace) = history.folds.trace.take() else {
@@ -1888,6 +2856,27 @@ fn frontier(json: &Json, writers: &[Writer]) -> Result<Option<Frontier>, Fail> {
 
 type Waiting = Vec<(Writer, VecDeque<(usize, bool)>)>;
 
+fn landed(fold: &Fold, seatings: &[Seating], done: bool) -> String {
+    if !done {
+        return "refused".to_owned();
+    }
+    if seatings.is_empty() {
+        return "ok".to_owned();
+    }
+    let seated = seatings
+        .iter()
+        .filter(|seating| {
+            seating.between
+                && fold
+                    .walk(&seating.path, seating.parent.as_ref())
+                    .iter()
+                    .position(|placed| placed.id == seating.first)
+                    == seating.seat
+        })
+        .count();
+    format!("ok seated={seated}/{}", seatings.len())
+}
+
 #[expect(clippy::too_many_lines, reason = "one line per event kind")]
 fn replay(path: &str) -> Result<Vec<String>, Fail> {
     let json: Json = serde_json::from_str(&std::fs::read_to_string(path)?)?;
@@ -1925,21 +2914,7 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
                 let row = rows.get(number(&event[2])?).ok_or("an event's row")?;
                 let seatings = seatings(fold, row);
                 let applied = fold.apply(row).is_ok();
-                let seated = seatings
-                    .iter()
-                    .filter(|seating| {
-                        seating.between
-                            && fold
-                                .walk(&seating.path, seating.parent.as_ref())
-                                .iter()
-                                .position(|placed| placed.id == seating.first)
-                                == seating.seat
-                    })
-                    .count();
-                match (applied, seatings.len()) {
-                    (true, 0) | (false, _) => format!("apply {}", ok(applied)),
-                    (true, all) => format!("apply ok seated={seated}/{all}"),
-                }
+                format!("apply {}", landed(fold, &seatings, applied))
             }
             "arrive" => {
                 let row = number(&event[2])?;
@@ -1960,7 +2935,24 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
             }
             "hold" => {
                 let row = rows.get(number(&event[2])?).ok_or("an event's row")?;
-                format!("hold {}", ok(fold.hold(row).is_ok()))
+                let seatings = seatings(fold, row);
+                let held = fold.hold(row).is_ok();
+                format!("hold {}", landed(fold, &seatings, held))
+            }
+            "replace" => {
+                let row = match event[4].as_u64() {
+                    Some(at) => {
+                        let at = usize::try_from(at)?;
+                        Some(rows.get(at).ok_or("an event's row")?)
+                    }
+                    None => None,
+                };
+                let replaced = fold.replace(
+                    writer(&event[2])?,
+                    event[3].as_u64().ok_or("a counter")?,
+                    row,
+                );
+                format!("replace {}", ok(replaced.is_ok()))
             }
             "author" => {
                 let at = frontier(&event[2], &writers)?;
@@ -2041,6 +3033,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "gate" => gate(rest),
         Some((command, rest)) if command == "typing" => typing(rest),
+        Some((command, rest)) if command == "write" => writes(rest),
+        Some((command, rest)) if command == "dependents" => dependents(rest.first()),
+        Some((command, rest)) if command == "unwritten" => unwritten(rest.first()),
         Some((command, rest)) if command == "trace" => trace(rest),
         Some((command, rest)) if command == "replay" => rest.iter().try_fold(true, |agreed, path| {
             for line in replay(path)? {
@@ -2048,7 +3043,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | trace <seed> <steps> <writers> <out.json> | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | trace <seed> <steps> <writers> <out.json> [purged] | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

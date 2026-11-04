@@ -482,12 +482,15 @@ export class Kinds {
  * `end` line: every outcome, value, shape and work counter.
  */
 export class Folds {
-  /** Traces: (seed, steps, writers). */
+  /** Traces: (seed, steps, writers, purged at a quarter, a half and three quarters). */
   static readonly TRACES = [
-    [3, 300, 2],
-    [4, 300, 3],
-    [5, 300, 10],
-    [6, 600, 10],
+    [3, 300, 2, false],
+    [4, 300, 3, false],
+    [5, 300, 10, false],
+    [6, 600, 10, false],
+    [7, 300, 2, true],
+    [8, 300, 3, true],
+    [9, 600, 10, true],
   ] as const;
 
   readonly traces: readonly [string, readonly string[], readonly string[]][];
