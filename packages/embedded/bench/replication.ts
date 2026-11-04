@@ -157,7 +157,7 @@ if (workload === "remote-edits") {
   await replica.open(true);
   for (let restart = 1; restart <= restarts; restart++) {
     const shown = Math.floor((expected * restart) / (restarts + 1));
-    await replica.until<Listed>(list, listArgs, (answer) => {
+    await replica.hold<Listed>(list, listArgs, (answer) => {
       stage.at = `catch-up: ${typed(answer)} of ${shown} shown before restart ${restart}`;
       return typed(answer) >= shown;
     });
@@ -201,7 +201,7 @@ if (workload === "remote-edits") {
   // As `remote-edits`, but the device holds a list that reads no collaborative field: a remote
   // edit changes nothing it shows, and a note the second client then inserts ends the run.
   const listed = { run, paginationOpts: { numItems: notes + 1, cursor: null } };
-  await replica.until<{ page: string[] }>(idList, listed, (answer) => answer.page.length === notes);
+  await replica.hold<{ page: string[] }>(idList, listed, (answer) => answer.page.length === notes);
   begin();
   for (const id of hostedIds) await hosted.mutation(type, { id, text: "h" });
   await hosted.mutation(seed, { run, count: 1 });

@@ -27,19 +27,22 @@ const BATCH = 96;
 
 type Page = { page: { n: number; body: string }[] };
 
-/** One edit: the pushes it took, each push's component calls, and the observer's page answers. */
+/** One edit: its pushes, each push's component calls, the observer's page and identity answers. */
 interface Edit {
   readonly pushes: number;
   readonly calls: readonly number[];
   readonly answers: number;
+  readonly identities: number;
 }
 
 /**
- * The page answers a device's socket receives: each `QueryUpdated` of a `Transition` but those of
- * its identity read, which answers again when the first write stamps the deployment's epoch.
+ * The answers a device's socket receives: each `QueryUpdated` of a `Transition`, its identity
+ * read's apart from its pages', since the identity answers again once, when the first write stamps
+ * the deployment's epoch.
  */
 class Answers {
   count = 0;
+  identity = 0;
   private readonly identities = new Set<unknown>();
 
   sent(text: string): void {
@@ -58,17 +61,17 @@ class Answers {
     const frame: unknown = JSON.parse(text);
     const modifications = Answers.field(frame, "modifications");
     if (Answers.field(frame, "type") !== "Transition" || !Array.isArray(modifications)) return;
-    for (const modification of modifications)
-      if (
-        Answers.field(modification, "type") === "QueryUpdated" &&
-        !this.identities.has(Answers.field(modification, "queryId"))
-      )
-        this.count += 1;
+    for (const modification of modifications) {
+      if (Answers.field(modification, "type") !== "QueryUpdated") continue;
+      if (this.identities.has(Answers.field(modification, "queryId"))) this.identity += 1;
+      else this.count += 1;
+    }
   }
 
-  take(): number {
-    const taken = this.count;
+  take(): { answers: number; identities: number } {
+    const taken = { answers: this.count, identities: this.identity };
     this.count = 0;
+    this.identity = 0;
     return taken;
   }
 
@@ -81,8 +84,9 @@ class Answers {
  * The `edited` check ({@link Admitted}, {@link Watch}, {@link Cost}): two devices hold the first page of 64
  * plain rows; one rewrites a row's plain field `EDITS` times, each once the other shows the last.
  * Counted off the function log and the observer's socket: the component calls each push of a
- * record makes (`linear/convex/calls.ts`), within one, and the page answers the observer receives a
- * change, two, its first as any; then `BATCH` such edits made
+ * record makes (`linear/convex/calls.ts`), within one, the page answers the observer receives a
+ * change, two, its first as any, and its identity read's answers, one at most, in the first
+ * change; then `BATCH` such edits made
  * offline and sent at once make one component call a record, its settle.
  */
 export class EditedCheck {
@@ -144,7 +148,7 @@ export class EditedCheck {
         .lines(since)
         .filter((event) => event.componentPath == null && event.identifier === "embedded:push");
       const calls = pushes.map((push) => EditedCheck.calls(push));
-      edits.push({ pushes: pushes.length, calls, answers: answers.take() });
+      edits.push({ pushes: pushes.length, calls, ...answers.take() });
     }
     stage = "batch";
     await writer.online(false);
@@ -209,6 +213,11 @@ export class EditedCheck {
     if (!batch.pass)
       failures.push(
         `${BATCH} plain records made ${batched} component calls in ${sent.length} pushes, not one each`,
+      );
+    const identities = edits.map((edit) => edit.identities);
+    if (identities.slice(1).some((count) => count > 0) || (identities[0] ?? 0) > 1)
+      failures.push(
+        `the observer's identity read answered ${identities.join(",")} times a change, not at most once for the first`,
       );
     if (edits.some((edit) => edit.pushes !== 1))
       failures.push(`an edit took ${most((edit) => edit.pushes)} pushes, not 1`);

@@ -17,6 +17,7 @@ import type { Scope } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const window = makeFunctionReference<"query">("watch:window");
+const late = makeFunctionReference<"query">("local/lates:one");
 
 /** The rows the device's one write inserts: its push takes the deployment a while to run. */
 const ROWS = 2000;
@@ -148,8 +149,10 @@ export class RereadCheck {
       failures.push(
         `released: the device sent ${released.calls} embedded:page calls for the page its watch released`,
       );
+    if (released.held !== 0)
+      failures.push(`released: the store still held the page's row after the release's turn`);
     if (released.idles === 0)
-      failures.push("released: replication never read online and idle after the release");
+      failures.push("released: replication did not read online and idle after the release");
 
     stage = "landed";
     const landed = await this.landed(join(stores, `reread-${run}-landed`, "store.db"), {
@@ -297,9 +300,10 @@ export class RereadCheck {
   }
 
   /**
-   * {@link Scope}, {@link Held}: a watch released lets its page go on the device alone, sending no
-   * `embedded:page` call and queueing nothing, so replication reads `online` and `idle` after it.
-   * Counted: the calls sent and the idle states read after the release.
+   * {@link Scope}, {@link Held}: a watch released lets its page go on the device alone, in the
+   * release's own turn, sending no `embedded:page` call and queueing nothing, so replication reads
+   * `online` and `idle` after it. A device-only call asked after the release answers once that
+   * turn ran. Counted then: the calls sent, the page's row still held, and the idle states read.
    */
   private async released(
     path: string,
@@ -310,9 +314,9 @@ export class RereadCheck {
       args: { run: string; lo: number; hi: number };
       bounded: <T>(waited: Promise<T>, what: string) => Promise<T | undefined>;
     },
-  ): Promise<{ calls: number; idles: number }> {
+  ): Promise<{ calls: number; held: number; idles: number }> {
     const { url } = this.setting;
-    const counts = { calls: 0, idles: 0 };
+    const counts = { calls: 0, held: 0, idles: 0 };
     let released = false;
     const device = new Replica(path, url, {
       taps: {
@@ -325,17 +329,17 @@ export class RereadCheck {
     });
     await device.open(true);
     const stop = device.watch<unknown[]>(window, args, () => {});
-    await bounded(
-      device.until<unknown[]>(window, args, (answer) => answer.length === 1),
+    const shown = await bounded(
+      device.until<{ _id: string }[]>(window, args, (answer) => answer.length === 1),
       "released: the held page",
     );
     await bounded(device.idle(), "released: the held page settled");
     released = true;
     stop();
-    await bounded(
-      device.idle().then(() => (counts.idles += 1)),
-      "released: idle after the release",
-    );
+    await bounded(device.query(late, { n: -1 }), "released: a call behind the release");
+    for (const { _id } of shown ?? []) if (await device.holds("watch", _id)) counts.held += 1;
+    const { replication } = await device.reach(() => true);
+    if (replication.status === "online" && replication.sync === "idle") counts.idles += 1;
     await device.close();
     console.log(`reread released: ${JSON.stringify(counts)}`);
     return counts;

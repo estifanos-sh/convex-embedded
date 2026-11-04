@@ -3457,6 +3457,7 @@ impl RowsLane {
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
         for (answer, mut held) in answers {
+            let printed = split.is_none() && !matches!(answer, PageAnswer::Pending { .. });
             let page = match answer {
                 PageAnswer::Rows {
                     page_id, mut page, ..
@@ -3508,8 +3509,10 @@ impl RowsLane {
             if let Some((page_id, page, kept)) = page {
                 let scope = Arc::clone(&held.scope);
                 let key = self.page_key(&page_id);
-                if split.is_none() {
+                if printed {
                     self.printed.insert(Arc::clone(&key));
+                } else {
+                    self.printed.remove(&key);
                 }
                 self.hold(key, held);
                 pages.push((page_id, scope, page, kept));
