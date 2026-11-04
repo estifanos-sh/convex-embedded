@@ -36,6 +36,17 @@ export const embeddedManifest = {
   ceilings: {
     fill: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
+  controls: {
+    bump: { kind: "mutation", placement: "remote", visibility: "public" },
+    empty: { kind: "query", placement: "remote", visibility: "public" },
+    heads: { kind: "query", placement: "remote", visibility: "public" },
+    keyed: { kind: "mutation", placement: "remote", visibility: "public" },
+    noop: { kind: "mutation", placement: "remote", visibility: "public" },
+    point: { kind: "query", placement: "remote", visibility: "public" },
+    rows: { kind: "query", placement: "remote", visibility: "public" },
+    seed: { kind: "mutation", placement: "remote", visibility: "public" },
+    set: { kind: "mutation", placement: "remote", visibility: "public" },
+  },
   deferred: {
     cancel: { kind: "mutation", placement: "replicated", visibility: "public" },
     defer: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -305,7 +316,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "bcb6e656a857b48f7b27bc0f8f7c4aecbb1f164709740bbb82fe880685e0891e";
+export const moduleGraphHash = "2cdf5003fda4667aa6da55ff7aef9166fca49b6ed91870bc17cb513063541f0d";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

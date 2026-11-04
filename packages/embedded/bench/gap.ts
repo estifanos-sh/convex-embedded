@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { availableParallelism, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
@@ -18,50 +19,119 @@ import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { CatchUp, Cost, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Ahead, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
-const seed = makeFunctionReference<"mutation">("notes:seed");
-const titled = makeFunctionReference<"query">("notes:titled");
-const set = makeFunctionReference<"mutation">("notes:set");
-const ids = makeFunctionReference<"query">("notes:ids");
-const heads = makeFunctionReference<"query">("watch:heads");
-const paged = makeFunctionReference<"query">("watch:paged");
-const strings = makeFunctionReference<"mutation">("watch:seed");
-const keyed = makeFunctionReference<"mutation">("notes:keyed");
-
 const SMALL = 64;
 const LARGE = 640;
 const PAGE = 64;
 const ROUNDS = 20;
 
 type Page = {
-  page: { _id: string; plain: string }[];
+  page: { _id: string; plain?: string; body?: string; n?: number }[];
   isDone: boolean;
   continueCursor: string;
 };
 type Args = Record<string, Value>;
-type Side = "ours" | "plain";
+
+const SIDES = ["ours", "replicated", "plain"] as const;
+type Lane = (typeof SIDES)[number];
+type Side = Lane | "wrapped" | "bare";
+
+const LABELS: Record<Side, string> = {
+  ours: "ours (device)",
+  replicated: "Convex client on our replicated functions",
+  plain: "true plain Convex",
+  wrapped: "ConvexClient, counting socket",
+  bare: "ConvexClient, bare socket",
+};
+
+const query = (name: string) => makeFunctionReference<"query">(name);
+const mutation = (name: string) => makeFunctionReference<"mutation">(name);
+
+const API = {
+  ours: {
+    seed: mutation("notes:seed"),
+    titled: query("notes:titled"),
+    set: mutation("notes:set"),
+    strings: mutation("watch:seed"),
+    paged: query("watch:paged"),
+    bump: mutation("watch:bump"),
+    heads: query("watch:heads"),
+  },
+  plain: {
+    seed: mutation("controls:seed"),
+    titled: query("controls:rows"),
+    set: mutation("controls:set"),
+    strings: mutation("controls:seed"),
+    paged: query("controls:rows"),
+    bump: mutation("controls:bump"),
+    heads: query("controls:heads"),
+  },
+};
+const api = (side: Lane) => (side === "plain" ? API.plain : API.ours);
+const ids = query("notes:ids");
+const keyed = mutation("notes:keyed");
+const plainKeyed = mutation("controls:keyed");
+const noop = mutation("controls:noop");
+const empty = query("controls:empty");
+const point = query("controls:point");
+const titled = API.ours.titled;
+const set = API.ours.set;
+
+const EDITED = [
+  "collaborative text field (notes.plain, e.text())",
+  "string field (watch.body)",
+] as const;
+type Edited = (typeof EDITED)[number];
+
+const edits = (kind: Edited) =>
+  [
+    [`edit of a ${kind}: own edit shown on the writer`, "ms"],
+    [`edit of a ${kind}: bytes received before it shows`, "bytes"],
+    [`edit of a ${kind}: mutation call returns`, "ms"],
+    [`edit of a ${kind}: shown on a second device`, "ms"],
+    [`edit of a ${kind}: deployment runs (two devices hold the list)`, "runs"],
+    [`edit of a ${kind}: documents the deployment reads`, "documents"],
+  ] as const;
+
+const CACHES = ["list already answered (cached)", "list never answered (uncached)"] as const;
+type Cache = (typeof CACHES)[number];
+
+const pages = (cache: Cache) =>
+  [
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: store open`, "ms"],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: first page shown`, "ms"],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: each later page asked to shown`, "ms"],
+    [
+      `${LARGE} string-field rows, ${PAGE} a page, ${cache}: cold start to the last page shown`,
+      "ms",
+    ],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: store settled and closed`, "ms"],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: deployment runs`, "runs"],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: documents read`, "documents"],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: answers from Convex's cache`, "runs"],
+  ] as const;
 
 const MEASURES = [
-  ["own edit shown on the writer", "ms"],
-  ["own edit: bytes received before it shows", "bytes"],
-  ["mutation call returns", "ms"],
-  ["edit shown on a second device", "ms"],
-  ["edit: deployment runs (two devices hold the list)", "runs"],
-  ["edit: documents the deployment reads", "documents"],
+  ["floor: empty mutation round trip", "ms"],
+  ["floor: empty query round trip", "ms"],
+  ["floor: read of 1 row by index", "ms"],
+  ["floor: read of 1 row by index: documents read", "documents"],
+  ["floor: new client to its first answer (empty query)", "ms"],
+  ...edits(EDITED[0]),
+  ...edits(EDITED[1]),
+  [`reopen of ${SMALL} rows: store open`, "ms"],
   [`reopen of ${SMALL} rows: cold start to the rows shown`, "ms"],
   [`reopen of ${SMALL} rows: cold start to the changed row shown`, "ms"],
   [`reopen of ${SMALL} rows: bytes received before the rows show`, "bytes"],
   [`reopen of ${SMALL} rows: deployment runs until idle`, "runs"],
   [`reopen of ${SMALL} rows: documents read until idle`, "documents"],
+  [`reopen of ${LARGE} rows: store open`, "ms"],
   [`reopen of ${LARGE} rows: cold start to the rows shown`, "ms"],
   [`reopen of ${LARGE} rows: cold start to the changed row shown`, "ms"],
   [`reopen of ${LARGE} rows: bytes received before the rows show`, "bytes"],
   [`reopen of ${LARGE} rows: deployment runs until idle`, "runs"],
   [`reopen of ${LARGE} rows: documents read until idle`, "documents"],
-  [`later page of ${LARGE} plain-field rows, ${PAGE} a page: asked to shown`, "ms"],
-  [`whole ${LARGE} plain-field rows, ${PAGE} a page: cold start to the last page shown`, "ms"],
-  [`whole ${LARGE} plain-field rows, ${PAGE} a page: deployment runs`, "runs"],
-  [`whole ${LARGE} plain-field rows, ${PAGE} a page: documents read`, "documents"],
-  [`whole ${LARGE} plain-field rows, ${PAGE} a page: answers from Convex's cache`, "runs"],
+  ...pages(CACHES[0]),
+  ...pages(CACHES[1]),
   [`read while offline: ${SMALL} rows`, "ms"],
   [`one-row change to ${SMALL} held rows: bytes received`, "bytes"],
   [`one-row change to ${LARGE} held rows: bytes received`, "bytes"],
@@ -83,6 +153,12 @@ const MEASURES = [
   [`string-field keystroke beside ${SMALL} held rows: documents read`, "documents"],
 ] as const;
 
+const ONLY_OURS = /^read while offline|: store open$|: store settled and closed$/;
+const QUIET_LOAD = availableParallelism() / 2;
+
+const sidesOf = (measure: string): readonly Side[] =>
+  measure.startsWith("floor:") ? ["wrapped", "bare"] : ONLY_OURS.test(measure) ? ["ours"] : SIDES;
+
 type Measure = (typeof MEASURES)[number][0];
 
 /** What one function's runs over a measure cost the deployment, summed over the rounds. */
@@ -91,10 +167,16 @@ type Spent = { runs: number; documents: number; ms: number };
 class Samples {
   readonly #values = new Map<string, number[]>();
   readonly #by = new Map<string, Record<string, Spent>>();
+  readonly #loads = new Map<string, number[]>();
 
   add(measure: Measure, side: Side, value: number): void {
     const key = `${measure}|${side}`;
     this.#values.set(key, [...(this.#values.get(key) ?? []), value]);
+    this.#loads.set(key, [...(this.#loads.get(key) ?? []), loadavg()[0] ?? 0]);
+  }
+
+  load(measure: Measure, side: Side): number | undefined {
+    return Samples.middle(this.#loads.get(`${measure}|${side}`) ?? []);
   }
 
   count(measure: Measure, side: Side): number {
@@ -102,7 +184,11 @@ class Samples {
   }
 
   median(measure: Measure, side: Side): number | undefined {
-    const sorted = [...(this.#values.get(`${measure}|${side}`) ?? [])].sort((a, b) => a - b);
+    return Samples.middle(this.#values.get(`${measure}|${side}`) ?? []);
+  }
+
+  private static middle(values: number[]): number | undefined {
+    const sorted = [...values].sort((a, b) => a - b);
     const middle = Math.floor(sorted.length / 2);
     const high = sorted[middle];
     const low = sorted[middle - 1];
@@ -110,8 +196,16 @@ class Samples {
     return sorted.length % 2 === 1 || low === undefined ? high : (low + high) / 2;
   }
 
-  raw(): { values: Record<string, number[]>; by: Record<string, Record<string, Spent>> } {
-    return { values: Object.fromEntries(this.#values), by: Object.fromEntries(this.#by) };
+  raw(): {
+    values: Record<string, number[]>;
+    loads: Record<string, number[]>;
+    by: Record<string, Record<string, Spent>>;
+  } {
+    return {
+      values: Object.fromEntries(this.#values),
+      loads: Object.fromEntries(this.#loads),
+      by: Object.fromEntries(this.#by),
+    };
   }
 
   tally(measure: Measure, side: Side, by: Record<string, Spent>): void {
@@ -183,10 +277,11 @@ class Device {
     await this.frames.quiet();
   }
 
-  async shows(id: string, plain: string, from: number): Promise<{ ms: number; bytes: number }> {
-    await this.replica.until<Page>(titled, this.args, (page) =>
-      page.page.some((row) => row._id === id && row.plain === plain),
-    );
+  async shows(
+    reached: (page: Page) => boolean,
+    from: number,
+  ): Promise<{ ms: number; bytes: number }> {
+    await this.replica.until<Page>(this.query, this.args, reached);
     return { ms: performance.now() - from, bytes: this.wire.received };
   }
 
@@ -233,8 +328,11 @@ class Client {
     });
   }
 
-  async shows(id: string, plain: string, from: number): Promise<{ ms: number; bytes: number }> {
-    await this.until((page) => page.page.some((row) => row._id === id && row.plain === plain));
+  async shows(
+    reached: (page: Page) => boolean,
+    from: number,
+  ): Promise<{ ms: number; bytes: number }> {
+    await this.until(reached);
     return { ms: performance.now() - from, bytes: this.wire.received };
   }
 
@@ -254,6 +352,14 @@ class Client {
     return this.#client.close();
   }
 }
+
+const noted = (side: Lane, id: string, value: string) => (page: Page) =>
+  page.page.some(
+    (row) => row._id === id && (side === "plain" ? row.body === value : row.plain === value),
+  );
+
+const bodied = (n: number, body: string) => (page: Page) =>
+  page.page.some((row) => row.n === n && row.body === body);
 
 class Work {
   constructor(
@@ -322,10 +428,11 @@ class Work {
 
 /**
  * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}, {@link Ahead}, {@link Holds},
- * {@link Stateless}):
- * what a device does beside plain Convex's own client on the same backend, each measure in `ROUNDS`
- * interleaved rounds on the client's clock and in counted work, medians reported. The notes app has
- * no optimistic update, so plain Convex's own edit is its mutation's round trip.
+ * {@link Stateless}): what a device does beside Convex's own client on the same backend, each
+ * measure in `ROUNDS` interleaved rounds on the client's clock and in counted work, medians
+ * reported. Three lanes run each measure: the device on our replicated functions; Convex's client
+ * on those same functions; and Convex's client on ordinary functions (`linear/convex/controls.ts`)
+ * that import nothing from embedded. The floor rows time the harness and backend alone.
  */
 export class GapCheck {
   /** {@link Cost}: the mutation. */
@@ -381,120 +488,176 @@ export class GapCheck {
       }
     };
     const samples = new Samples();
-    const seeded = async (name: string, side: Side, rows: number) => {
+    const forSides = async <T>(make: (side: Lane) => Promise<T>): Promise<Record<Lane, T>> => ({
+      ours: await make("ours"),
+      replicated: await make("replicated"),
+      plain: await make("plain"),
+    });
+    const notes = async (name: string, side: Lane, rows: number) => {
       stage = `seed ${name} ${side}`;
       const of = `${run}:${name}:${side}`;
-      const made = await hosted.mutation(seed, { run: of, count: rows });
+      const made = await hosted.mutation(api(side).seed, { run: of, count: rows });
       return {
+        run: of,
         args: { run: of, paginationOpts: { numItems: rows, cursor: null } },
         ids: Array.isArray(made) ? made.map(String) : [],
       };
     };
-    const lists = async (name: string, rows: number) => ({
-      ours: await seeded(name, "ours", rows),
-      plain: await seeded(name, "plain", rows),
-    });
-    const small = await lists("small", SMALL);
-    const solo = await lists("solo", SMALL);
-    const typed = await seeded("typed", "ours", SMALL);
-    const text = async (side: Side) => {
-      const of = `${run}:strings:${side}`;
-      await hosted.mutation(strings, { run: of, count: SMALL, bytes: 40 });
-      return { run: of, args: { run: of, paginationOpts: { numItems: SMALL, cursor: null } } };
+    const texts = async (name: string, side: Lane, count: number, numItems: number) => {
+      stage = `seed ${name} ${side}`;
+      const of = `${run}:${name}:${side}`;
+      await hosted.mutation(api(side).strings, { run: of, count, bytes: 40 });
+      return { run: of, args: { run: of, paginationOpts: { numItems, cursor: null } } };
     };
-    const written = { ours: await text("ours"), plain: await text("plain") };
-    const listed = async (side: Side) => {
-      const of = `${run}:listed:${side}`;
-      await hosted.mutation(strings, { run: of, count: LARGE, bytes: 40 });
-      return { run: of, args: { run: of, paginationOpts: { numItems: PAGE, cursor: null } } };
-    };
-    const plainList = { ours: await listed("ours"), plain: await listed("plain") };
-    const large = await lists("large", LARGE);
+    const small = await forSides((side) => notes("small", side, SMALL));
+    const solo = await forSides((side) => notes("solo", side, SMALL));
+    const typed = await notes("typed", "ours", SMALL);
+    const written = await forSides((side) => texts("strings", side, SMALL, SMALL));
+    const edited = await forSides((side) => texts("edited", side, SMALL, SMALL));
+    const plainList = await forSides((side) => texts("listed", side, LARGE, PAGE));
+    const large = await forSides((side) => notes("large", side, LARGE));
+    stage = "seed floor";
+    const floorRun = `${run}:floor`;
+    await hosted.mutation(API.plain.seed, { run: floorRun, count: 1 });
     const path = (name: string) => join(stores, `gap-${run}`, `${name}.db`);
-    const writer = new Device(path("writer"), url, small.ours.args);
-    const observer = new Device(path("observer"), url, small.ours.args);
-    const narrow = new Device(path("narrow"), url, solo.ours.args);
-    const wide = new Device(path("wide"), url, large.ours.args);
-    const reopened = new Device(path("reopen"), url, small.ours.args);
-    const reopenedWide = new Device(path("reopen-wide"), url, large.ours.args);
-    const plainWriter = new Client(url, small.plain.args);
-    const plainObserver = new Client(url, small.plain.args);
-    const plainNarrow = new Client(url, solo.plain.args);
+    const viewer = (side: Lane, name: string, args: Args, query: typeof titled): Device | Client =>
+      side === "ours" ? new Device(path(name), url, args, query) : new Client(url, args, query);
+    const settle = (held: Device | Client) =>
+      held instanceof Device ? held.settle() : Promise.resolve();
+    const held = {
+      ours: {} as Record<string, Device | Client>,
+      replicated: {} as Record<string, Device | Client>,
+      plain: {} as Record<string, Device | Client>,
+    };
+    for (const side of SIDES) {
+      const { titled: list, paged: rows, heads: lean } = api(side);
+      held[side] = {
+        writer: viewer(side, "writer", small[side].args, list),
+        observer: viewer(side, "observer", small[side].args, list),
+        narrow: viewer(side, "narrow", solo[side].args, list),
+        wide: viewer(side, "wide", large[side].args, list),
+        stringWriter: viewer(side, "string-writer", edited[side].args, rows),
+        stringObserver: viewer(side, "string-observer", edited[side].args, rows),
+        stringTypist: viewer(side, "string", written[side].args, lean),
+      };
+    }
+    const at = (side: Lane, name: string): Device | Client => {
+      const found = held[side][name];
+      if (found === undefined) throw new Error(`gap: no ${name} viewer`);
+      return found;
+    };
     const typist = new Device(path("typist"), url, typed.args, ids);
-    const stringTypist = new Device(path("string"), url, written.ours.args, heads);
-    const plainTypist = new Client(url, written.plain.args, heads);
-    const plainWide = new Client(url, large.plain.args);
+    const floor = {
+      wrapped: new ConvexClient(url, { webSocketConstructor: new Wire().socket(() => {}) }),
+      bare: new ConvexClient(url),
+    };
     const row = (ids: string[], at: number) => {
-      const held = ids[at % ids.length];
-      if (held === undefined) throw new Error("gap: the list holds no row");
-      return held;
+      const found = ids[at % ids.length];
+      if (found === undefined) throw new Error("gap: the list holds no row");
+      return found;
     };
     const change = async (
-      viewer: Device | Client,
+      side: Lane,
+      viewing: Device | Client,
       id: string,
       value: string,
       scheduled: boolean,
     ) => {
       const since = await work.mark();
-      viewer.wire.clear();
+      viewing.wire.clear();
       const from = performance.now();
-      await hosted.mutation(set, { id, plain: value });
-      const { ms } = await bounded("the change to show", viewer.shows(id, value, from));
-      if (viewer instanceof Device) await bounded("the device to settle", viewer.settle());
-      const bytes = viewer.wire.received;
+      await hosted.mutation(
+        api(side).set,
+        side === "plain" ? { id, body: value } : { id, plain: value },
+      );
+      const { ms } = await bounded(
+        "the change to show",
+        viewing.shows(noted(side, id, value), from),
+      );
+      await bounded("the device to settle", settle(viewing));
+      const bytes = viewing.wire.received;
       return { ms, bytes, cost: await work.since(since, undefined, scheduled) };
     };
     const sizes = [
-      [SMALL, solo, { ours: narrow, plain: plainNarrow }],
-      [LARGE, large, { ours: wide, plain: plainWide }],
+      [SMALL, solo, "narrow"],
+      [LARGE, large, "wide"],
     ] as const;
+    let nonce = 0;
     try {
       stage = "open";
       await bounded(
         "the devices to hold their lists",
         Promise.all([
-          writer.hold(SMALL),
-          observer.hold(SMALL),
-          narrow.hold(SMALL),
+          ...SIDES.flatMap((side) => [
+            at(side, "writer").hold(SMALL),
+            at(side, "observer").hold(SMALL),
+            at(side, "narrow").hold(SMALL),
+            at(side, "wide").hold(LARGE),
+            at(side, "stringWriter").hold(SMALL),
+            at(side, "stringObserver").hold(SMALL),
+            at(side, "stringTypist").hold(SMALL),
+          ]),
           typist.hold(SMALL),
-          stringTypist.hold(SMALL),
-          wide.hold(LARGE),
+          floor.wrapped.mutation(noop, { nonce: -1 }),
+          floor.bare.mutation(noop, { nonce: -2 }),
+        ]),
+      );
+      const reopened = new Device(path("reopen"), url, small.ours.args);
+      await bounded(
+        "the reopened stores to hold their lists",
+        Promise.all([
           reopened.hold(SMALL).then(() => reopened.replica.close()),
-          reopenedWide.hold(LARGE).then(() => reopenedWide.replica.close()),
-          plainWriter.hold(SMALL),
-          plainObserver.hold(SMALL),
-          plainNarrow.hold(SMALL),
-          plainTypist.hold(SMALL),
-          plainWide.hold(LARGE),
+          (async () => {
+            const wide = new Device(path("reopen-wide"), url, large.ours.args);
+            await wide.hold(LARGE);
+            await wide.replica.close();
+          })(),
         ]),
       );
       stage = "start";
-      for (const [, lists, viewers] of sizes)
-        for (const side of ["ours", "plain"] as const)
-          await change(viewers[side], row(lists[side].ids, 0), `steady ${side} start`, false);
+      for (const [, lists, name] of sizes)
+        for (const side of SIDES)
+          await change(
+            side,
+            at(side, name),
+            row(lists[side].ids, 0),
+            `steady ${side} start`,
+            false,
+          );
       const keystroke = async (rich: boolean) => {
         stage = `keystroke ${rich ? "rich" : "string"}`;
         const since = await work.mark();
-        const targets = rich ? [written.plain] : [written.ours, written.plain];
-        if (!rich) stringTypist.frames.take();
+        const targets = rich ? [written.replicated] : [written.ours, written.replicated];
+        const stringTypist = at("ours", "stringTypist");
+        if (!rich && stringTypist instanceof Device) stringTypist.frames.take();
         await hosted.mutation(keyed, {
           ...(rich ? { body: row(typed.ids, SMALL - 1) } : {}),
           strings: targets.map(({ run }) => ({ run, n: SMALL - 1 })),
           text: "x",
         });
-        const at = await bounded(
-          "the plain list's rerun to be logged",
+        const sincePlain = await work.mark();
+        await hosted.mutation(plainKeyed, {
+          rows: [{ run: written.plain.run, n: SMALL - 1 }],
+          text: "x",
+        });
+        const when = await bounded(
+          "the replicated list's rerun to be logged",
           work.flushed(since, "notes:keyed", "watch:heads"),
         );
-        if (!rich)
+        const whenPlain = await bounded(
+          "the plain list's rerun to be logged",
+          work.flushed(sincePlain, "controls:keyed", "controls:heads"),
+        );
+        if (!rich && stringTypist instanceof Device)
           await bounded("the string typist's rows fetch to land", stringTypist.frames.settled());
         await bounded(
           "the typists to settle",
-          Promise.all([typist.settle(), stringTypist.settle()]),
+          Promise.all([typist.settle(), settle(stringTypist)]),
         );
         return {
-          ours: await work.since(at, ["embedded:pull"]),
-          plain: await work.since(at, ["watch:heads"]),
+          ours: await work.since(when, ["embedded:pull"]),
+          replicated: await work.since(when, ["watch:heads"]),
+          plain: await work.since(whenPlain, ["controls:heads"]),
         };
       };
       typist.frames.take();
@@ -503,35 +666,78 @@ export class GapCheck {
       await keystroke(false);
 
       for (let round = 0; round < ROUNDS; round += 1) {
-        for (const side of ["ours", "plain"] as const) {
-          stage = `edit ${side} ${round}`;
-          const [first, second] =
-            side === "ours" ? [writer, observer] : [plainWriter, plainObserver];
-          const id = row(small[side].ids, round);
-          const value = `${side} ${round}`;
+        stage = `floor ${round}`;
+        for (const side of ["wrapped", "bare"] as const) {
+          const client = floor[side];
+          let from = performance.now();
+          await bounded("the empty mutation", client.mutation(noop, { nonce: (nonce += 1) }));
+          samples.add("floor: empty mutation round trip", side, performance.now() - from);
+          from = performance.now();
+          await bounded("the empty query", client.query(empty, { nonce: (nonce += 1) }));
+          samples.add("floor: empty query round trip", side, performance.now() - from);
           const since = await work.mark();
-          first.wire.clear();
-          const from = performance.now();
-          const written = first
-            .mutation(set, { id, plain: value })
-            .then(() => performance.now() - from);
-          const [own, other] = await bounded(
-            "the edit to show on both devices",
-            Promise.all([first.shows(id, value, from), second.shows(id, value, from)]),
+          from = performance.now();
+          await bounded(
+            "the one-row read",
+            client.query(point, { run: floorRun, nonce: (nonce += 1) }),
           );
-          samples.add("mutation call returns", side, await bounded("the mutation", written));
-          samples.add("own edit shown on the writer", side, own.ms);
-          samples.add("own edit: bytes received before it shows", side, own.bytes);
-          samples.add("edit shown on a second device", side, other.ms);
-          if (side === "ours")
-            await bounded(
-              "the devices to settle",
-              Promise.all([writer.settle(), observer.settle()]),
-            );
+          samples.add("floor: read of 1 row by index", side, performance.now() - from);
           const cost = await work.since(since);
-          samples.add("edit: deployment runs (two devices hold the list)", side, cost.runs);
-          samples.tally("edit: deployment runs (two devices hold the list)", side, cost.by);
-          samples.add("edit: documents the deployment reads", side, cost.documents);
+          samples.add("floor: read of 1 row by index: documents read", side, cost.documents);
+          from = performance.now();
+          const fresh =
+            side === "wrapped"
+              ? new ConvexClient(url, { webSocketConstructor: new Wire().socket(() => {}) })
+              : new ConvexClient(url);
+          await bounded("the new client's answer", fresh.query(empty, { nonce: (nonce += 1) }));
+          samples.add(
+            "floor: new client to its first answer (empty query)",
+            side,
+            performance.now() - from,
+          );
+          await fresh.close();
+        }
+
+        for (const kind of EDITED) {
+          const text = kind === EDITED[0];
+          for (const side of SIDES) {
+            stage = `edit ${kind} ${side} ${round}`;
+            const first = at(side, text ? "writer" : "stringWriter");
+            const second = at(side, text ? "observer" : "stringObserver");
+            const value = `${side} ${round}`;
+            const n = round % SMALL;
+            const id = row(small[side].ids, round);
+            const reached = text ? noted(side, id, value) : bodied(n, value);
+            const api_ = api(side);
+            const since = await work.mark();
+            first.wire.clear();
+            const from = performance.now();
+            const sent = text
+              ? first.mutation(
+                  api_.set,
+                  side === "plain" ? { id, body: value } : { id, plain: value },
+                )
+              : first.mutation(api_.bump, { run: edited[side].run, n, body: value });
+            const written = sent.then(() => performance.now() - from);
+            const [own, other] = await bounded(
+              "the edit to show on both devices",
+              Promise.all([first.shows(reached, from), second.shows(reached, from)]),
+            );
+            samples.add(
+              `edit of a ${kind}: mutation call returns`,
+              side,
+              await bounded("the mutation", written),
+            );
+            samples.add(`edit of a ${kind}: own edit shown on the writer`, side, own.ms);
+            samples.add(`edit of a ${kind}: bytes received before it shows`, side, own.bytes);
+            samples.add(`edit of a ${kind}: shown on a second device`, side, other.ms);
+            await bounded("the devices to settle", Promise.all([settle(first), settle(second)]));
+            const cost = await work.since(since);
+            const runs = `edit of a ${kind}: deployment runs (two devices hold the list)` as const;
+            samples.add(runs, side, cost.runs);
+            samples.tally(runs, side, cost.by);
+            samples.add(`edit of a ${kind}: documents the deployment reads`, side, cost.documents);
+          }
         }
 
         for (const [rows, lists, store, changed] of [
@@ -539,13 +745,13 @@ export class GapCheck {
             SMALL,
             small,
             "reopen",
-            (side: Side) => [row(small[side].ids, round), `${side} ${round}`],
+            (side: Lane) => [row(small[side].ids, round), `${side} ${round}`],
           ],
           [
             LARGE,
             large,
             "reopen-wide",
-            (side: Side) =>
+            (side: Lane) =>
               round === 0
                 ? undefined
                 : [row(large[side].ids, round), `hosted ${side} ${round - 1}`],
@@ -554,31 +760,31 @@ export class GapCheck {
           stage = `reopen ${rows} ${round}`;
           const measure = (
             what:
+              | "store open"
               | "cold start to the rows shown"
               | "cold start to the changed row shown"
               | "bytes received before the rows show"
               | "deployment runs until idle"
               | "documents read until idle",
           ) => `reopen of ${rows} rows: ${what}` as const;
-          const shows = (side: Side) => {
+          const shows = (side: Lane) => {
             const last = changed(side);
             return (page: Page) =>
-              last === undefined ||
-              page.page.some((held) => held._id === last[0] && held.plain === last[1]);
+              last === undefined || noted(side, last[0] ?? "", last[1] ?? "")(page);
           };
           const reopenSince = await work.mark();
           const reopen = new Device(path(store), url, lists.ours.args);
           const cold = performance.now();
+          await bounded("the store to open", reopen.replica.open(true));
+          samples.add(measure("store open"), "ours", performance.now() - cold);
+          reopen.watch();
           await bounded(
-            "the store to open and show",
-            reopen.replica.open(true).then(() => {
-              reopen.watch();
-              return reopen.replica.until<Page>(
-                titled,
-                lists.ours.args,
-                (page) => page.page.length === rows,
-              );
-            }),
+            "the rows to show",
+            reopen.replica.until<Page>(
+              titled,
+              lists.ours.args,
+              (page) => page.page.length === rows,
+            ),
           );
           samples.add(measure("cold start to the rows shown"), "ours", performance.now() - cold);
           samples.add(measure("bytes received before the rows show"), "ours", reopen.wire.received);
@@ -603,35 +809,38 @@ export class GapCheck {
           samples.add(measure("deployment runs until idle"), "ours", reopenCost.runs);
           samples.tally(measure("deployment runs until idle"), "ours", reopenCost.by);
           samples.add(measure("documents read until idle"), "ours", reopenCost.documents);
-          const plainSince = await work.mark();
-          const fresh = new Client(url, lists.plain.args);
-          const plainCold = performance.now();
-          await bounded("plain Convex to answer", fresh.hold(rows));
-          samples.add(
-            measure("cold start to the rows shown"),
-            "plain",
-            performance.now() - plainCold,
-          );
-          samples.add(measure("bytes received before the rows show"), "plain", fresh.wire.received);
-          await bounded("plain Convex to show the changed row", fresh.until(shows("plain")));
-          samples.add(
-            measure("cold start to the changed row shown"),
-            "plain",
-            performance.now() - plainCold,
-          );
-          await fresh.close();
-          const plainCost = await work.since(plainSince);
-          samples.add(measure("deployment runs until idle"), "plain", plainCost.runs);
-          samples.tally(measure("deployment runs until idle"), "plain", plainCost.by);
-          samples.add(measure("documents read until idle"), "plain", plainCost.documents);
+          for (const side of ["replicated", "plain"] as const) {
+            const plainSince = await work.mark();
+            const fresh = new Client(url, lists[side].args, api(side).titled);
+            const plainCold = performance.now();
+            await bounded("Convex's client to answer", fresh.hold(rows));
+            samples.add(
+              measure("cold start to the rows shown"),
+              side,
+              performance.now() - plainCold,
+            );
+            samples.add(measure("bytes received before the rows show"), side, fresh.wire.received);
+            await bounded("Convex's client to show the changed row", fresh.until(shows(side)));
+            samples.add(
+              measure("cold start to the changed row shown"),
+              side,
+              performance.now() - plainCold,
+            );
+            await fresh.close();
+            const plainCost = await work.since(plainSince);
+            samples.add(measure("deployment runs until idle"), side, plainCost.runs);
+            samples.tally(measure("deployment runs until idle"), side, plainCost.by);
+            samples.add(measure("documents read until idle"), side, plainCost.documents);
+          }
         }
 
-        for (const [rows, lists, viewers] of sizes) {
-          for (const side of ["ours", "plain"] as const) {
+        for (const [rows, lists, name] of sizes) {
+          for (const side of SIDES) {
             stage = `change ${side} ${rows} ${round}`;
             const id = row(lists[side].ids, round + 1);
             const { bytes, cost } = await change(
-              viewers[side],
+              side,
+              at(side, name),
               id,
               `hosted ${side} ${round}`,
               false,
@@ -647,12 +856,18 @@ export class GapCheck {
           }
         }
 
-        for (const [rows, lists, viewers] of sizes) {
-          for (const side of ["ours", "plain"] as const) {
+        for (const [rows, lists, name] of sizes) {
+          for (const side of SIDES) {
             stage = `steady ${side} ${rows} ${round}`;
             const id = row(lists[side].ids, 0);
             const value = `steady ${side} ${round}`;
-            const { ms, bytes, cost } = await change(viewers[side], id, value, side === "ours");
+            const { ms, bytes, cost } = await change(
+              side,
+              at(side, name),
+              id,
+              value,
+              side === "ours",
+            );
             samples.add(`steady change to ${rows} held rows: shown`, side, ms);
             samples.add(`steady change to ${rows} held rows: bytes received`, side, bytes);
             samples.add(`steady change to ${rows} held rows: deployment runs`, side, cost.runs);
@@ -661,53 +876,66 @@ export class GapCheck {
           }
         }
 
-        for (const side of ["ours", "plain"] as const) {
-          stage = `pages ${side} ${round}`;
-          const whole = (
-            what:
-              | "cold start to the last page shown"
-              | "deployment runs"
-              | "documents read"
-              | "answers from Convex's cache",
-          ) => `whole ${LARGE} plain-field rows, ${PAGE} a page: ${what}` as const;
-          const since = await work.mark();
-          const from = performance.now();
-          const viewer =
-            side === "ours"
-              ? new Device(path(`pages-${round}`), url, plainList.ours.args, paged)
-              : new Client(url, plainList.plain.args, paged);
-          if (viewer instanceof Device)
-            await bounded("the store to open", viewer.replica.open(true));
-          let cursor: string | null = null;
-          for (let held = 0; held < LARGE;) {
-            const asked = performance.now();
-            const page: Page = await bounded(
-              "a page to show",
-              viewer.page(
-                { run: plainList[side].run, paginationOpts: { numItems: PAGE, cursor } },
-                (answer) => answer.page.length === PAGE || answer.isDone,
-              ),
-            );
-            if (cursor !== null)
+        for (const cache of CACHES) {
+          const listing =
+            cache === CACHES[0]
+              ? plainList
+              : await forSides((side) => texts(`listed-${round}`, side, LARGE, PAGE));
+          for (const side of SIDES) {
+            stage = `pages ${cache} ${side} ${round}`;
+            const whole = (
+              what:
+                | "store open"
+                | "first page shown"
+                | "each later page asked to shown"
+                | "cold start to the last page shown"
+                | "store settled and closed"
+                | "deployment runs"
+                | "documents read"
+                | "answers from Convex's cache",
+            ) => `${LARGE} string-field rows, ${PAGE} a page, ${cache}: ${what}` as const;
+            const since = await work.mark();
+            const from = performance.now();
+            const paging =
+              side === "ours"
+                ? new Device(path(`pages-${round}`), url, listing.ours.args, api(side).paged)
+                : new Client(url, listing[side].args, api(side).paged);
+            if (paging instanceof Device) {
+              await bounded("the store to open", paging.replica.open(true));
+              samples.add(whole("store open"), side, performance.now() - from);
+            }
+            let cursor: string | null = null;
+            for (let have = 0; have < LARGE;) {
+              const asked = performance.now();
+              const page: Page = await bounded(
+                "a page to show",
+                paging.page(
+                  { run: listing[side].run, paginationOpts: { numItems: PAGE, cursor } },
+                  (answer) => answer.page.length === PAGE || answer.isDone,
+                ),
+              );
               samples.add(
-                `later page of ${LARGE} plain-field rows, ${PAGE} a page: asked to shown`,
+                whole(cursor === null ? "first page shown" : "each later page asked to shown"),
                 side,
                 performance.now() - asked,
               );
-            held += page.page.length;
-            if (page.isDone) break;
-            cursor = page.continueCursor;
+              have += page.page.length;
+              if (page.isDone) break;
+              cursor = page.continueCursor;
+            }
+            samples.add(whole("cold start to the last page shown"), side, performance.now() - from);
+            if (paging instanceof Device) {
+              const closing = performance.now();
+              await bounded("the paging device to settle", paging.settle());
+              await paging.replica.close();
+              samples.add(whole("store settled and closed"), side, performance.now() - closing);
+            } else await paging.close();
+            const cost = await work.since(since);
+            samples.add(whole("deployment runs"), side, cost.runs);
+            samples.tally(whole("deployment runs"), side, cost.by);
+            samples.add(whole("documents read"), side, cost.documents);
+            samples.add(whole("answers from Convex's cache"), side, cost.cached);
           }
-          samples.add(whole("cold start to the last page shown"), side, performance.now() - from);
-          if (viewer instanceof Device) {
-            await bounded("the paging device to settle", viewer.settle());
-            await viewer.replica.close();
-          } else await viewer.close();
-          const cost = await work.since(since);
-          samples.add(whole("deployment runs"), side, cost.runs);
-          samples.tally(whole("deployment runs"), side, cost.by);
-          samples.add(whole("documents read"), side, cost.documents);
-          samples.add(whole("answers from Convex's cache"), side, cost.cached);
         }
 
         for (const [rich, label] of [
@@ -715,7 +943,7 @@ export class GapCheck {
           [false, "string-field"],
         ] as const) {
           const cost = await keystroke(rich);
-          for (const side of ["ours", "plain"] as const) {
+          for (const side of SIDES) {
             samples.add(
               `${label} keystroke beside ${SMALL} held rows: list reruns`,
               side,
@@ -730,18 +958,14 @@ export class GapCheck {
         }
       }
 
-      for (const [name, device] of Object.entries({
-        writer,
-        observer,
-        narrow,
-        wide,
-        typist,
-        stringTypist,
-      }))
-        if (device.flashes > 0)
-          failures.push(`${name}: the list loaded again ${device.flashes} times after answering`);
+      for (const side of SIDES)
+        for (const [name, device] of Object.entries(held[side]))
+          if (device instanceof Device && device.flashes > 0)
+            failures.push(`${name}: the list loaded again ${device.flashes} times after answering`);
 
       stage = "offline";
+      const writer = at("ours", "writer");
+      if (!(writer instanceof Device)) throw new Error("gap: the writer is not a device");
       await writer.replica.online(false);
       await bounded(
         "the writer to read offline",
@@ -763,9 +987,10 @@ export class GapCheck {
     }
     clearTimeout(guard);
     const table = MEASURES.map(([measure, unit]) => {
-      const ours = samples.median(measure, "ours");
-      const plain = samples.median(measure, "plain");
-      return { measure, unit, ours, plain, ratio: GapCheck.ratio(ours, plain) };
+      const sides = sidesOf(measure);
+      const values = sides.map((side) => samples.median(measure, side));
+      const loads = unit === "ms" ? sides.map((side) => samples.load(measure, side)) : undefined;
+      return { measure, unit, sides: [...sides], values, loads };
     });
     for (const rows of [SMALL, LARGE] as const) {
       const measure = `one-row change to ${rows} held rows: deployment runs` as const;
@@ -782,9 +1007,17 @@ export class GapCheck {
       const [ours, plain] = [samples.median(received, "ours"), samples.median(received, "plain")];
       if (ours === undefined || plain === undefined || ours >= plain)
         failures.push(`${received}: ${ours} bytes, not below plain Convex's ${plain}`);
+      const read = `reopen of ${rows} rows: documents read until idle` as const;
+      const documents = samples.median(read, "plain");
+      if (documents !== rows)
+        failures.push(`${read}: the plain control read ${documents} documents for ${rows} rows`);
     }
+    const oneRow = "floor: read of 1 row by index: documents read" as const;
+    for (const side of ["wrapped", "bare"] as const)
+      if (samples.median(oneRow, side) !== 1)
+        failures.push(`${oneRow}: ${side} read ${samples.median(oneRow, side)} documents`);
     const cached =
-      `whole ${LARGE} plain-field rows, ${PAGE} a page: answers from Convex's cache` as const;
+      `${LARGE} string-field rows, ${PAGE} a page, ${CACHES[0]}: answers from Convex's cache` as const;
     const shared = samples.median(cached, "ours") ?? 0;
     if (shared < GapCheck.LATER)
       failures.push(`${cached}: ${shared}, below the ${GapCheck.LATER} later pages it opens`);
@@ -793,15 +1026,15 @@ export class GapCheck {
     if (ours === undefined || plain === undefined || ours >= plain)
       failures.push(`${bytes}: ${ours} bytes, not below plain Convex's ${plain}`);
     for (const [measure] of MEASURES)
-      for (const side of ["ours", "plain"] as const)
-        if (
-          samples.count(measure, side) < ROUNDS &&
-          !(side === "plain" && measure.startsWith("read while offline"))
-        )
+      for (const side of sidesOf(measure))
+        if (samples.count(measure, side) < ROUNDS)
           failures.push(
             `${measure}: ${side} measured ${samples.count(measure, side)} of ${ROUNDS} rounds`,
           );
-    console.log(GapCheck.render(table));
+    console.log(await GapCheck.machine(url, started));
+    console.log(GapCheck.render(table.filter(({ measure }) => measure.startsWith("floor:"))));
+    console.log(GapCheck.render(table.filter(({ measure }) => !measure.startsWith("floor:"))));
+    console.log(GapCheck.legend());
     console.log(GapCheck.spent(samples.raw().by));
     for (const failure of failures) console.error(`gap: ${failure}`);
     const row0: Row = {
@@ -820,6 +1053,7 @@ export class GapCheck {
       rows: [row0],
       scale,
       rounds: ROUNDS,
+      machine: { cpus: availableParallelism(), quietLoad: QUIET_LOAD, loadAtEnd: loadavg() },
       table,
       samples: samples.raw(),
       check: { pass: failures.length === 0, failures },
@@ -830,10 +1064,10 @@ export class GapCheck {
     process.exit(failures.length === 0 ? 0 : 1);
   }
 
-  static ratio(ours: number | undefined, plain: number | undefined): string {
-    if (ours === undefined || plain === undefined) return "n/a";
-    if (plain === 0) return ours === 0 ? "-" : "inf";
-    return `${(ours / plain).toFixed(2)}x`;
+  static ratio(first: number | undefined, second: number | undefined): string {
+    if (first === undefined || second === undefined) return "n/a";
+    if (second === 0) return first === 0 ? "-" : "inf";
+    return `${(first / second).toFixed(2)}x`;
   }
 
   /** Each function's runs, documents and execution ms in a measure, per round. */
@@ -848,23 +1082,75 @@ export class GapCheck {
     return ["per round, by function:", ...lines].join("\n");
   }
 
+  static async machine(url: string, started: number): Promise<string> {
+    const [one, five, fifteen] = loadavg().map((load) => load.toFixed(2));
+    const version = await fetch(`${url}/version`)
+      .then((response) => response.text())
+      .catch(() => "unreachable");
+    return [
+      `backend: ${url}, /version ${version.trim()}`,
+      `machine: ${availableParallelism()} cpus, load average at the end of the run (1, 5, 15 min) ` +
+        `${one}, ${five}, ${fifteen} after ${((performance.now() - started) / 1000).toFixed(0)} s`,
+      `an ms row prints the 1-minute load average its samples ran under, one per column, and is ` +
+        `marked "not quiet" when any is above ${QUIET_LOAD} (half the cpus; the backend and this ` +
+        `run's own devices are part of every load shown)`,
+    ].join("\n");
+  }
+
+  static legend(): string {
+    return [
+      "what each column is:",
+      `  ${LABELS.ours}: the embedded store on its own thread, on our replicated functions`,
+      `  ${LABELS.replicated}: ConvexClient calling notes:* and watch:*, our replicated builders over replicatedTables`,
+      `  ${LABELS.plain}: ConvexClient calling controls:*, ordinary defineTable functions importing nothing from embedded`,
+      `  ${LABELS.wrapped} / ${LABELS.bare}: the floor, one empty function or one indexed row, with and without the bench's byte-counting WebSocket subclass`,
+      "what each row compares:",
+      "  edit of a collaborative text field: notes.plain is e.text(), written whole by notes:set (true plain: controls:set on a string)",
+      "  edit of a string field: watch.body is v.string(), written by watch:bump (true plain: controls:bump)",
+      "  store open: ours only; plain Convex opens no store, its socket connects inside its first page",
+      "  first page shown: from asking (ours: after the store opens; plain: from creating the client)",
+      "  cold start to the last page shown: from before the store opens (plain: its client's creation)",
+      "  store settled and closed: ours only; plain Convex persists nothing",
+      "  list already answered: the run every earlier round and the other lanes asked, so Convex's cache holds its pages",
+      "  list never answered: a run seeded for this round alone, on each lane",
+    ].join("\n");
+  }
+
   static render(
-    table: { measure: string; unit: string; ours?: number; plain?: number; ratio: string }[],
+    table: {
+      measure: string;
+      unit: string;
+      sides: Side[];
+      values: (number | undefined)[];
+      loads?: (number | undefined)[];
+    }[],
   ): string {
+    const sides = table[0]?.sides ?? [];
     const show = (value: number | undefined, unit: string) =>
       value === undefined
         ? "not available"
         : `${Number.isInteger(value) ? value : value.toFixed(1)} ${unit}`;
-    const rows = table.map(({ measure, unit, ours, plain, ratio }) => [
+    const loaded = (loads: (number | undefined)[] | undefined) => {
+      if (loads === undefined) return "";
+      const text = loads.map((value) => (value === undefined ? "-" : value.toFixed(1))).join(" / ");
+      const busy = loads.some((value) => value !== undefined && value > QUIET_LOAD);
+      return `${text}${busy ? " not quiet" : ""}`;
+    };
+    const first = sides[0];
+    const rows = table.map(({ measure, unit, values, loads }) => [
       measure,
-      show(ours, unit),
-      show(plain, unit),
-      ratio,
+      ...values.map((value) => show(value, unit)),
+      ...values.slice(1).map((value) => GapCheck.ratio(values[0], value)),
+      loaded(loads),
     ]);
-    const lines = [["measure", "ours", "plain Convex", "ratio"], ...rows];
-    const widths = [0, 1, 2, 3].map((at) =>
-      Math.max(...lines.map((line) => line[at]?.length ?? 0)),
-    );
+    const header = [
+      "measure",
+      ...sides.map((side) => LABELS[side]),
+      ...sides.slice(1).map((side) => `${first} / ${side}`),
+      "load, 1 min",
+    ];
+    const lines = [header, ...rows];
+    const widths = header.map((_, at) => Math.max(...lines.map((line) => line[at]?.length ?? 0)));
     return lines
       .map((line) =>
         line

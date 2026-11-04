@@ -1,0 +1,98 @@
+import {
+  mutationGeneric,
+  paginationOptsValidator,
+  queryGeneric,
+  type DataModelFromSchemaDefinition,
+  type MutationBuilder,
+  type QueryBuilder,
+} from "convex/server";
+import { v } from "convex/values";
+
+import type schema from "./schema";
+
+type Model = DataModelFromSchemaDefinition<typeof schema>;
+const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
+const query: QueryBuilder<Model, "public"> = queryGeneric;
+
+export const seed = mutation({
+  args: { run: v.string(), count: v.number(), bytes: v.optional(v.number()) },
+  handler: async (ctx, { run, count, bytes = 0 }) => {
+    const ids = [];
+    for (let n = 0; n < count; n += 1)
+      ids.push(await ctx.db.insert("controlRows", { run, n, body: `${n}:`.padEnd(bytes, "x") }));
+    return ids;
+  },
+});
+
+export const set = mutation({
+  args: { id: v.id("controlRows"), body: v.string() },
+  handler: async (ctx, { id, body }) => {
+    await ctx.db.patch(id, { body });
+    return null;
+  },
+});
+
+export const bump = mutation({
+  args: { run: v.string(), n: v.number(), body: v.string() },
+  handler: async (ctx, { run, n, body }) => {
+    const row = await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { body });
+    return null;
+  },
+});
+
+export const keyed = mutation({
+  args: { rows: v.array(v.object({ run: v.string(), n: v.number() })), text: v.string() },
+  handler: async (ctx, { rows, text }) => {
+    for (const { run, n } of rows) {
+      const row = await ctx.db
+        .query("controlRows")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .unique();
+      if (row !== null) await ctx.db.patch(row._id, { body: row.body + text });
+    }
+    return null;
+  },
+});
+
+export const noop = mutation({
+  args: { nonce: v.number() },
+  handler: () => null,
+});
+
+export const empty = query({
+  args: { nonce: v.number() },
+  handler: () => null,
+});
+
+export const rows = query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
+export const heads = query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map(({ _id, n }) => ({ _id, n })) };
+  },
+});
+
+export const point = query({
+  args: { run: v.string(), nonce: v.number() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique(),
+});

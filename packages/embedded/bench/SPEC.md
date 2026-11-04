@@ -561,28 +561,17 @@ wall and thread CPU time, instructions retired and cycles.
 ### The gap table
 
 `gap` prints one table, medians over 20 interleaved rounds, ratio ours over plain Convex (below 1x is
-the device ahead). A measure plain Convex cannot answer prints `not available`.
+the device ahead). A measure plain Convex cannot answer prints `not available`. An ms row also
+prints the 1-minute load average its samples ran under, ours / plain, and `not quiet` when either
+is above half the machine's cpus; the table is headed by the machine's cpus and load.
 
-| measure                                                                 | ours            | plain Convex    | ratio |
-| ----------------------------------------------------------------------- | --------------- | --------------- | ----- |
-| own edit shown on the writer                                            | ms              | ms              |       |
-| own edit: bytes received before it shows                                | bytes           | bytes           |       |
-| mutation call returns                                                   | ms              | ms              |       |
-| edit shown on a second device                                           | ms              | ms              |       |
-| edit: deployment runs (two devices hold the list)                       | runs            | runs            |       |
-| edit: documents the deployment reads                                    | documents       | documents       |       |
-| reopen of 64 and of 640 rows: cold start to the rows shown              | ms              | ms              |       |
-| reopen of 64 and of 640 rows: cold start to the changed row shown       | ms              | ms              |       |
-| reopen of 64 and of 640 rows: bytes received before the rows show       | bytes           | bytes           |       |
-| reopen of 64 and of 640 rows: deployment runs until idle                | runs            | runs            |       |
-| reopen of 64 and of 640 rows: documents read until idle                 | documents       | documents       |       |
-| read while offline: 64 rows                                             | ms              | not available   |       |
-| one-row change to 64 and to 640 held rows: bytes received               | bytes           | bytes           |       |
-| one-row change to 64 and to 640 held rows: deployment runs              | runs            | runs            |       |
-| one-row change to 64 and to 640 held rows: documents read               | documents       | documents       |       |
-| steady change to 64 and to 640 held rows: shown                         | ms              | ms              |       |
-| steady change to 64 and to 640 held rows: bytes received                | bytes           | bytes           |       |
-| steady change to 64 and to 640 held rows: deployment runs               | runs            | runs            |       |
-| steady change to 64 and to 640 held rows: documents read                | documents       | documents       |       |
-| rich-text keystroke beside 64 held rows: list reruns, documents read    | runs, documents | runs, documents |       |
-| string-field keystroke beside 64 held rows: list reruns, documents read | runs, documents | runs, documents |       |
+| measure                                                                                                                                                                                                                                                                                          | unit                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| edit of a collaborative text field (`notes.plain`, `e.text()`): own edit shown, bytes, mutation call, shown on a second device, deployment runs, documents read                                                                                                                                  | ms, bytes, runs, documents |
+| edit of a string field (`watch.body`, `v.string()`): the same six                                                                                                                                                                                                                                | ms, bytes, runs, documents |
+| reopen of 64 and of 640 rows: store open, cold start to the rows shown, to the changed row shown, bytes before the rows show, deployment runs, documents read                                                                                                                                    | ms, bytes, runs, documents |
+| 640 string-field rows, 64 a page, list already answered and list never answered: store open (ours only), first page shown, each later page asked to shown, cold start to the last page shown, store settled and closed (ours only), deployment runs, documents read, answers from Convex's cache | ms, runs, documents        |
+| read while offline: 64 rows                                                                                                                                                                                                                                                                      | ms                         |
+| one-row change to 64 and to 640 held rows: bytes, deployment runs, documents read                                                                                                                                                                                                                | bytes, runs, documents     |
+| steady change to 64 and to 640 held rows: shown, bytes, deployment runs, documents read                                                                                                                                                                                                          | ms, bytes, runs, documents |
+| rich-text and string-field keystroke beside 64 held rows: list reruns, documents read                                                                                                                                                                                                            | runs, documents            |
