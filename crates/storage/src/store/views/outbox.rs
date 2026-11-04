@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
-use crate::outbox::{rename, Carried, Filed, Frame, Items, Keep};
+use crate::outbox::{rename, Carried, Filed, Frame, Items, Keep, Latest, Restored};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
@@ -37,36 +37,18 @@ pub struct Replayed {
 impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
-        self.store.read(|txn| {
-            let kept = txn.keep_all();
-            if kept.is_err() {
-                txn.driver.outbox_unkeep().ok();
-            }
-            kept
-        })
+        self.store
+            .read(|txn| txn.driver.outbox_keeping(&mut || txn.keep_all()))
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub fn restore(&self) -> Result<usize, StorageError> {
+    pub fn restore(&self) -> Result<Restored, StorageError> {
         self.store.read(|txn| {
-            txn.driver.outbox_land()?;
             let identity = txn.identity_key.read().as_ref().to_owned();
-            let Some(mut items) = txn
-                .driver
-                .outbox_read(&mut |outbox| outbox.items(&identity))
-            else {
-                return Ok(0);
-            };
-            let mut held = Vec::new();
-            let restored = txn.restore_all(&mut items, &mut held);
-            if held.is_empty() {
-                return restored;
-            }
-            let named = txn
-                .driver
-                .fence(false)
-                .and_then(|()| txn.driver.outbox_shelve(&identity, &held));
-            restored.and_then(|written| named.map(|()| written))
+            txn.driver
+                .outbox_restoring(&identity, &mut |items, latest, held| {
+                    txn.restore_all(items, latest, held)
+                })
         })
     }
 
@@ -276,13 +258,10 @@ struct Restoring<'a> {
     remote: WriteBatch<'a>,
     restored: Vec<(u64, u64)>,
     bytes: usize,
-    /// docs/spec/storage/outbox.md, Restored
-    written: FxHashSet<(String, String)>,
 }
 
 impl Txn<'_> {
     fn keep_all(&self) -> Result<usize, StorageError> {
-        self.driver.outbox_keep(&mut |outbox| outbox.keep_begin())?;
         let mut kept = 0;
         for table in self.store().tables() {
             let revisions = table.name == REVISIONS;
@@ -297,14 +276,13 @@ impl Txn<'_> {
         for identity in identities {
             kept += self.keep_files(&identity)?;
         }
-        self.driver.outbox_keep(&mut |outbox| outbox.keep_end())?;
-        self.driver.fence(false)?;
         Ok(kept)
     }
 
     fn restore_all(
         &self,
         items: &mut Items,
+        latest: &Latest,
         held: &mut Vec<(u64, u64)>,
     ) -> Result<usize, StorageError> {
         let mut rows = Restoring::default();
@@ -316,12 +294,18 @@ impl Txn<'_> {
                     id,
                     mut value,
                 } => {
-                    self.driver
-                        .outbox_read(&mut |outbox| outbox.rename(&mut value));
-                    let restored = self.restore_row(&mut rows, &table, &id, value)?;
+                    let extent = items.done()?;
+                    let key = (table, id);
+                    let restored = if latest.get(&key) == Some(&extent.0) {
+                        self.driver
+                            .outbox_read(&mut |outbox| outbox.rename(&mut value));
+                        self.restore_row(&mut rows, &key.0, &key.1, value)?
+                    } else {
+                        Some(0)
+                    };
                     if let Some(row) = restored {
                         written += row;
-                        rows.restored.push(items.done()?);
+                        rows.restored.push(extent);
                         if rows.bytes >= lsm::STEP {
                             self.restore_flush(&mut rows, held)?;
                         }
@@ -343,8 +327,14 @@ impl Txn<'_> {
                         created_time: created,
                         updated_time: created,
                     };
-                    written += self.restore_file(items, metadata, size)?;
-                    held.push(items.done()?);
+                    match self.restore_file(items, metadata, size) {
+                        Ok(file) => {
+                            written += file;
+                            held.push(items.done()?);
+                        }
+                        Err(StorageError::Outbox(_)) => items.abandon()?,
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }
@@ -464,18 +454,14 @@ impl Txn<'_> {
             return Ok(None);
         }
         let value::Value::Object(fields) = value else {
-            return Err(StorageError::Outbox(
-                "a kept row's value is not an object".to_owned(),
-            ));
+            return Ok(None);
         };
-        let key = (table.to_owned(), id.to_owned());
-        if !rows.written.contains(&key) && self.doc_has(table, id)? {
+        if self.doc_has(table, id)? {
             return Ok(Some(0));
         }
         let Some(fields) = self.schema_holds(table, fields)? else {
             return Ok(None);
         };
-        rows.written.insert(key);
         let now = self.store().clock.lock().reading.now_ms();
         let write = DocWrite::listed(&def, id, fields, now);
         rows.bytes += write.data.len();

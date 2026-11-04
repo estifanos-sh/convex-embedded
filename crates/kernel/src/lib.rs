@@ -1395,8 +1395,18 @@ impl Core {
             return;
         };
         match handlers.carry(&self.store) {
-            Ok(true) => self.replication.owe(),
-            Ok(false) => {}
+            Ok((owed, restored)) => {
+                if owed {
+                    self.replication.owe();
+                }
+                if restored.damaged > 0 {
+                    let refusal = restored.refusal();
+                    self.outbox.effect(&binding::CoreEffect::Trace {
+                        span: "store.restore".to_owned(),
+                        error: format!("{}: {}", refusal.code(), refusal.message()),
+                    });
+                }
+            }
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
             }

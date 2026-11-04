@@ -105,8 +105,8 @@ after the replay.
   transaction (`docs/spec/sync/push.yaml`, Settles; `docs/engineering/shape.yaml`, Run).
 - **The outbox.** A call's frame is written ahead of its commit into zeros held past the last
   frame, every fence orders the outbox before the log's one sync, an open zeroes any tail past the
-  frames it read, compaction rewrites the live frames when dead bytes reach live bytes and a
-  reserve's worth, and the format never changes (`docs/spec/storage/outbox.md`, Frozen).
+  frames it read, compaction rewrites the live frames when dead bytes reach the live bytes, the
+  kept rows it must write again through renames and a reserve's worth, and the format never changes (`docs/spec/storage/outbox.md`, Frozen).
 - **A panic in a store job ends the instance**: later calls answer `Ended`, and the core reopens
   the store (`docs/spec/storage/end.md`, Panic).
 - **A field is decoded per operation**: no decoded field is cached, so a read costs what it

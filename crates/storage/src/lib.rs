@@ -45,9 +45,12 @@ pub use keyspace::documents::keyed;
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
-pub use outbox::Carried;
 #[cfg(feature = "bench")]
-pub use outbox::{grown, rebound, refused, reopened, torn, typed, unemptied, Appends, Typed};
+pub use outbox::{
+    appended, compacted, grown, moved, rebased, rebound, refused, reopened, rotted, torn, typed,
+    unemptied, unkept_moved, Appends, Rotted, Typed,
+};
+pub use outbox::{Carried, Restored};
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "bench")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -26,15 +26,17 @@
 //!   partition: none of them (`Shelved`).
 //! - F16: a file of 1 MiB and one of 10 MiB kept and restored whole, the larger's peak within a
 //!   chunk of the smaller's, its allocations flat, and the bytes and writes of each file class.
-//! - F17 to F21: `Kept`, `Restored`, `Renames`, `Compact`, `Withdrawn`, `Order`, `Append`.
+//! - F17 to F24: `Kept`, `Restored`, `Renames`, `Compact`, `Withdrawn`, `Order`, `Append`, `Damaged`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
     argued as probe_argued, cleared as probe_cleared, cut as probe_cut, doubled as probe_doubled,
-    elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
-    foreign as probe_foreign, retyping as probe_retyping, stale as probe, unkept as probe_unkept,
-    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
+    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
+    filed as probe_filed, foreign as probe_foreign, retyping as probe_retyping,
+    revived as probe_revived, rotted as probe_rotted, stale as probe, stranded as probe_stranded,
+    unkept as probe_unkept, unplaced as probe_unplaced, unsettled as probe_unsettled,
+    wiped as probe_wiped, Carry, Damage,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -319,6 +321,16 @@ fn store(n: usize) -> Result<bool, String> {
         (
             probe_wiped(&dir, n).map_err(fail)?,
             probe_wiped(&dir, 10 * n).map_err(fail)?,
+        ),
+    );
+    pass &= whole(
+        "F12",
+        "outbox settled frame lost, another partition waiting past an emptying: unsent calls queued again",
+        "calls",
+        n as u64,
+        (
+            probe_stranded(&dir, n).map_err(fail)?,
+            probe_stranded(&dir, 10 * n).map_err(fail)?,
         ),
     );
     pass &= super::none(
@@ -625,13 +637,25 @@ fn cuts(n: usize) -> Result<bool, String> {
     for (name, one, ten) in [
         ("bytes compactions laid", small.compacted, large.compacted),
         ("bytes moves laid", small.moved, large.moved),
+        ("cuts in a second life", small.second, large.second),
+        ("cuts under a damaged header", small.damaged, large.damaged),
+        (
+            "items a damaged header's fallback no longer reaches",
+            small.damaged_lost,
+            large.damaged_lost,
+        ),
+        (
+            "items a damaged header's fallback names that do not read",
+            small.damaged_items,
+            large.damaged_items,
+        ),
     ] {
         println!(
             "{}",
             super::gate(
                 "F17",
                 &format!("outbox cuts: {name}"),
-                "bytes",
+                "counts",
                 (n as u64, 10 * n as u64),
                 (one, ten),
                 "printed",
@@ -648,7 +672,7 @@ fn cuts(n: usize) -> Result<bool, String> {
             large.twice,
         ),
         (
-            "opens or reads refused: an index naming bytes gone",
+            "opens refused or items not reading, no header damaged",
             small.unreadable,
             large.unreadable,
         ),
@@ -656,6 +680,17 @@ fn cuts(n: usize) -> Result<bool, String> {
             "rows reading an id a durable rename replaced",
             small.stale,
             large.stale,
+        ),
+        ("calls a returned fence held lost", small.calls, large.calls),
+        (
+            "calls answered a failure live",
+            small.refused,
+            large.refused,
+        ),
+        (
+            "opens refused under a damaged header",
+            small.damaged_refused,
+            large.damaged_refused,
         ),
         (
             "bytes the kept files hold with nothing kept",
@@ -685,7 +720,232 @@ fn doubled(n: usize) -> Result<bool, String> {
         n as u64,
         probe_doubled(&dir, n).map_err(fail)?,
         probe_doubled(&dir, 10 * n).map_err(fail)?,
+    ) & super::none(
+        "F18",
+        "outbox kept twice, a full disk between the copies: rows left at the older copy",
+        "rows",
+        n as u64,
+        probe_doubled_full(&dir, n).map_err(fail)?,
+        probe_doubled_full(&dir, 10 * n).map_err(fail)?,
     ))
+}
+
+/// docs/spec/storage/outbox.md, Compact, Kept, Renames
+fn moves(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(super::none(
+        "F22",
+        "outbox two moves with no fence: items the durable index names unread",
+        "items",
+        n as u64,
+        storage::moved(n).map_err(fail)?,
+        storage::moved(10 * n).map_err(fail)?,
+    ) & super::none(
+        "F22",
+        "outbox a failed keep over its compaction's move: items its index names unread",
+        "items",
+        n as u64,
+        storage::unkept_moved(n).map_err(fail)?,
+        storage::unkept_moved(10 * n).map_err(fail)?,
+    ) & super::none(
+        "F22",
+        "outbox a rename's compaction: writes reading another base",
+        "calls",
+        n as u64,
+        storage::rebased(n).map_err(fail)?,
+        storage::rebased(10 * n).map_err(fail)?,
+    ))
+}
+
+fn damaged_store(
+    dir: &std::path::Path,
+    n: usize,
+    length: bool,
+    name: &str,
+) -> Result<bool, storage::StorageError> {
+    let (small, large) = (
+        probe_rotted(dir, n, length)?,
+        probe_rotted(dir, 10 * n, length)?,
+    );
+    let mut pass = super::none(
+        "F23",
+        &format!("store a kept item's {name} gone bad: restores refused"),
+        "restores",
+        n as u64,
+        small.refused + small.refused_later,
+        large.refused + large.refused_later,
+    );
+    if !length {
+        pass &= super::none(
+            "F23",
+            "store a kept item's payload gone bad: other items not written",
+            "items",
+            n as u64,
+            (3 * n as u64 - 1).saturating_sub(small.written),
+            (30 * n as u64 - 1).saturating_sub(large.written),
+        );
+    }
+    pass &= whole(
+        "F23",
+        &format!("store a kept item's {name} gone bad: reported on a restore"),
+        "reports",
+        1,
+        (small.damaged.min(1), 10 * large.damaged.min(1)),
+    );
+    println!(
+        "{}",
+        super::gate(
+            "F23",
+            &format!("store a kept item's {name} gone bad: of 3n items, written"),
+            "items",
+            (3 * n as u64, 30 * n as u64),
+            (small.written, large.written),
+            "printed",
+            true
+        )
+    );
+    pass &= whole(
+        "F23",
+        &format!("store a kept item's {name} gone bad: later writes that land"),
+        "writes",
+        1,
+        (small.later, 10 * large.later),
+    );
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Damaged
+fn damaged(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (length, name) in [(false, "payload"), (true, "length")] {
+        let (small, large) = (
+            storage::rotted(n, length).map_err(fail)?,
+            storage::rotted(10 * n, length).map_err(fail)?,
+        );
+        pass &= super::none(
+            "F23",
+            &format!("outbox a kept item's {name} gone bad: appends refused"),
+            "appends",
+            n as u64,
+            small.refused,
+            large.refused,
+        );
+        if !length {
+            pass &= super::none(
+                "F23",
+                "outbox a kept item's payload gone bad: other items not read through the rename",
+                "items",
+                n as u64,
+                (n as u64 - 1).saturating_sub(small.renamed),
+                (10 * n as u64 - 1).saturating_sub(large.renamed),
+            );
+        }
+        for (shown, one, ten) in [
+            ("items read at a reopen", small.read, large.read),
+            (
+                "items read through the rename",
+                small.renamed,
+                large.renamed,
+            ),
+            ("items a reopen reads as bad", small.damaged, large.damaged),
+        ] {
+            println!(
+                "{}",
+                super::gate(
+                    "F23",
+                    &format!("outbox a kept item's {name} gone bad: {shown}"),
+                    "items",
+                    (n as u64, 10 * n as u64),
+                    (one, ten),
+                    "printed",
+                    true
+                )
+            );
+        }
+        pass &= damaged_store(&dir, n, length, name).map_err(fail)?;
+    }
+    pass &= super::none(
+        "F23",
+        "store rows deleted after a restore met a bad item, back after the next",
+        "rows",
+        n as u64,
+        probe_revived(&dir, n).map_err(fail)?,
+        probe_revived(&dir, 10 * n).map_err(fail)?,
+    );
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Append
+fn appends() -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let calls = 64;
+    for size in [64, 1 << 10, (64 << 10) - 64, 64 << 10, 1 << 20, 10 << 20] {
+        let calls = if size > 1 << 16 { 4 } else { calls };
+        let (mut blocks, mut peak) = (0, 0);
+        let (writes, bytes) = storage::appended(size, calls, &mut |appends| {
+            let (usage, done) = crate::HEAP.measure(appends);
+            blocks = usage.blocks;
+            peak = usage.peak;
+            done
+        })
+        .map_err(fail)?;
+        let per = calls as u64;
+        println!(
+            "{}",
+            super::gate(
+                "F24",
+                &format!("outbox append of {size} bytes: writes/bytes/allocations/peak a commit"),
+                "counts",
+                (per, per),
+                (
+                    format!(
+                        "\"{}/{}/{}/{}\"",
+                        writes / per,
+                        bytes / per,
+                        blocks / per,
+                        peak
+                    ),
+                    format!(
+                        "\"{}/{}/{}/{}\"",
+                        writes / per,
+                        bytes / per,
+                        blocks / per,
+                        peak
+                    )
+                ),
+                "printed",
+                true
+            )
+        );
+    }
+    for (bound, name) in [(false, "as it lies"), (true, "through a rename")] {
+        let mut peaks = Vec::new();
+        for size in [1 << 20, 10 << 20] {
+            let mut peak = 0;
+            storage::compacted(size, bound, &mut |tidy| {
+                let (usage, done) = crate::HEAP.measure(tidy);
+                peak = usage.peak;
+                done
+            })
+            .map_err(fail)?;
+            peaks.push(peak);
+        }
+        println!(
+            "{}",
+            super::gate(
+                "F24",
+                &format!("outbox compaction of a long frame {name}: peak"),
+                "bytes",
+                (1 << 20, 10 << 20),
+                (peaks[0], peaks[1]),
+                "printed",
+                true
+            )
+        );
+    }
+    Ok(true)
 }
 
 fn rebound(n: usize) -> Result<bool, String> {
@@ -834,6 +1094,9 @@ pub(crate) fn run() -> ExitCode {
         filed(),
         cuts(10),
         doubled(1),
+        moves(10),
+        damaged(10),
+        appends(),
         rebound(1_000),
         unemptied(8),
         argued(),

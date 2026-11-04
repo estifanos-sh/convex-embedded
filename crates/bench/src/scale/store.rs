@@ -2426,6 +2426,29 @@ pub(super) fn unsettled(dir: &Path, held: usize) -> Result<u64, StorageError> {
     requeued(&reopen(&copy, false)?)
 }
 
+/// docs/spec/storage/outbox.md, Stale
+pub(super) fn stranded(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-stranded-{held}"), held)?;
+    store.close()?;
+    drop(store);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store =
+        EmbeddedStore::open_emptied(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&notes())?;
+    let seq = put(&store, "mine", held)?;
+    store.wal().fence_write()?;
+    let fenced = outboxes(&path)?;
+    applied(&store, "mine", seq)?;
+    let copy = fresh(dir, &format!("scale-stranded-{held}-cut"));
+    image(&path, &copy)?;
+    for (at, bytes) in fenced.iter().enumerate() {
+        std::fs::write(format!("{copy}-outbox-{at}"), bytes).map_err(|error| io(&error))?;
+    }
+    store.close()?;
+    drop(store);
+    requeued(&reopen(&copy, false)?)
+}
+
 /// docs/spec/sync/auth/partitions.yaml, Partition: the unsent writes a carry queues after a clear.
 pub(super) fn cleared(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let (_, store, _) = unanswered(dir, &format!("scale-cleared-{held}"), held)?;
@@ -2638,6 +2661,10 @@ pub(super) struct Carry {
     pub(super) peak: u64,
 }
 
+fn restoring(store: &EmbeddedStore) -> Result<usize, StorageError> {
+    store.outbox().restore().map(|restored| restored.written)
+}
+
 fn counted_carry(
     work: impl FnOnce() -> Result<usize, StorageError>,
 ) -> Result<(u64, Carry), StorageError> {
@@ -2732,9 +2759,9 @@ pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> 
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
     let ahead = storage::AHEAD.load(std::sync::atomic::Ordering::Relaxed);
-    let (restored, restore) = counted_carry(|| store.outbox().restore())?;
+    let (restored, restore) = counted_carry(|| restoring(&store))?;
     let ahead = storage::AHEAD.load(std::sync::atomic::Ordering::Relaxed) - ahead;
-    let again = store.outbox().restore()? as u64;
+    let again = restoring(&store)? as u64;
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     let revisions = u64::try_from(store.doc().count().read(REVISIONS)?).unwrap_or_default();
     let mut files = 0;
@@ -2838,7 +2865,7 @@ pub(super) fn filed(dir: &Path, size: usize) -> Result<(Carry, Carry, bool), Sto
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
-    let (_, restore) = counted_carry(|| store.outbox().restore())?;
+    let (_, restore) = counted_carry(|| restoring(&store))?;
     let whole = store
         .file()
         .read(&id)?
@@ -2874,55 +2901,48 @@ fn body(size: usize) -> Value {
     Value::String("x".repeat(size))
 }
 
-pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
-    let path = fresh(dir, &format!("scale-doubled-{held}"));
-    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
-    store.migration().prepare(&keeping())?;
-    let fill = storage::STEP;
-    let write = |insert: bool, rank: usize| -> Result<(), StorageError> {
-        start(&store)?;
-        for at in 0..held {
-            let id = crate::fixture::minted(DRAFTS, at);
-            let write = if insert {
-                RunWrite::Insert {
-                    table: DRAFTS.to_owned(),
-                    id,
-                    root: true,
-                }
-            } else {
-                RunWrite::Patch {
-                    table: DRAFTS.to_owned(),
-                    id,
-                    unset: Vec::new(),
-                    time: None,
-                    root: true,
-                }
-            };
-            let mut row = Object::new();
-            row.insert("rank", number(rank));
-            row.insert("body", body(fill));
-            store
-                .run()
-                .write(&write, ROOM, &Value::Object(row).encode())?;
-        }
-        store.run().finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })?;
-        Ok(())
-    };
-    write(true, 1)?;
-    store.outbox().keep()?;
-    write(false, 2)?;
-    store.outbox().keep()?;
-    store.close()?;
-    drop(store);
-    let store = reopen(&path, true)?;
-    store.migration().prepare(&keeping())?;
-    store.outbox().restore()?;
+fn drafted(
+    store: &EmbeddedStore,
+    held: usize,
+    insert: bool,
+    rank: usize,
+    fill: usize,
+) -> Result<(), StorageError> {
+    start(store)?;
+    for at in 0..held {
+        let id = crate::fixture::minted(DRAFTS, at);
+        let write = if insert {
+            RunWrite::Insert {
+                table: DRAFTS.to_owned(),
+                id,
+                root: true,
+            }
+        } else {
+            RunWrite::Patch {
+                table: DRAFTS.to_owned(),
+                id,
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            }
+        };
+        let mut row = Object::new();
+        row.insert("rank", number(rank));
+        row.insert("body", body(fill));
+        store
+            .run()
+            .write(&write, ROOM, &Value::Object(row).encode())?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+fn older(store: &EmbeddedStore, held: usize) -> Result<u64, StorageError> {
     let mut older = 0;
     for at in 0..held {
         let Some(image) = store
@@ -2935,8 +2955,154 @@ pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
             older += u64::from(fields.get("rank") == Some(&number(1)));
         }
     }
+    Ok(older)
+}
+
+pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-doubled-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    drafted(&store, held, true, 1, storage::STEP)?;
+    store.outbox().keep()?;
+    drafted(&store, held, false, 2, storage::STEP)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore()?;
+    let older = older(&store, held)?;
     store.close()?;
     Ok(older)
+}
+
+/// docs/spec/storage/outbox.md, Restored
+pub(super) fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-doubled-full-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    drafted(&store, held, true, 1, storage::STEP)?;
+    store.outbox().keep()?;
+    drafted(&store, held, false, 2, 2 * storage::STEP)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    storage::FILES.fill(3 * storage::STEP as u64 / 2);
+    let failed = store.outbox().restore().is_err();
+    storage::FILES.fill(0);
+    store.outbox().restore()?;
+    let left = older(&store, held)?;
+    store.close()?;
+    if !failed {
+        return Err(StorageError::Invariant(
+            "the probe's restore did not fail between its copies".to_owned(),
+        ));
+    }
+    Ok(left)
+}
+
+fn rot(path: &str, frame: usize, length: bool) -> Result<(), StorageError> {
+    for name in [
+        format!("{path}-outbox-kept-0"),
+        format!("{path}-outbox-kept-1"),
+    ] {
+        let Ok(mut bytes) = std::fs::read(&name) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let mut at = 0;
+        for _ in 0..frame {
+            let head: [u8; 4] = bytes[at..at + 4]
+                .try_into()
+                .map_err(|_| StorageError::Invariant("the probe's frame is short".to_owned()))?;
+            at += 8 + u32::from_be_bytes(head) as usize;
+        }
+        bytes[if length { at } else { at + 16 }] ^= 0x40;
+        std::fs::write(&name, bytes).map_err(|error| io(&error))?;
+        return Ok(());
+    }
+    Err(StorageError::Invariant(
+        "the probe's store kept nothing".to_owned(),
+    ))
+}
+
+pub(super) struct Rotted {
+    pub(super) refused: u64,
+    pub(super) written: u64,
+    pub(super) damaged: u64,
+    pub(super) later: u64,
+    pub(super) refused_later: u64,
+}
+
+/// docs/spec/storage/outbox.md, Damaged
+pub(super) fn rotted(dir: &Path, held: usize, length: bool) -> Result<Rotted, StorageError> {
+    let (path, store, _) = keeper(dir, &format!("scale-rotted-{held}-{length}"), held)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    rot(&path, held / 2, length)?;
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    let restored = store.outbox().restore();
+    let refused = u64::from(restored.is_err());
+    let (written, damaged) = restored.map_or((0, 0), |restored| {
+        (restored.written as u64, restored.damaged as u64)
+    });
+    let later = u64::from(mutate(&store, "later", 1, true).is_ok());
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&keeping())?;
+    let refused_later = u64::from(store.outbox().restore().is_err());
+    store.close()?;
+    Ok(Rotted {
+        refused,
+        written,
+        damaged,
+        later,
+        refused_later,
+    })
+}
+
+/// docs/spec/storage/outbox.md, Damaged
+pub(super) fn revived(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-revived-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    drafted(&store, held, true, 1, storage::STEP)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    rot(&path, held - 1, false)?;
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore().ok();
+    start(&store)?;
+    for at in 0..held {
+        let write = RunWrite::Delete {
+            table: DRAFTS.to_owned(),
+            id: crate::fixture::minted(DRAFTS, at),
+            root: true,
+        };
+        store.run().write(&write, ROOM, &[])?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    store.outbox().restore().ok();
+    let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
+    store.close()?;
+    Ok(rows)
 }
 
 pub(super) struct Argued {

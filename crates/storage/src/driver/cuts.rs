@@ -17,6 +17,8 @@ const TABLE: &str = "drafts";
 const ROWS: usize = 160 * 1024;
 const FILE: usize = 128 * 1024;
 const ARGS: usize = 16 * 1024;
+const LONG: usize = 128 * 1024;
+const SEEDS: u64 = 6;
 
 enum Op {
     Write {
@@ -44,9 +46,20 @@ struct Tape {
     to: AtomicUsize,
     follow: AtomicBool,
     log_fails: AtomicBool,
+    ends: AtomicUsize,
 }
 
 impl Tape {
+    fn new() -> Arc<Self> {
+        let tape = Arc::new(Self::default());
+        tape.ends.store(usize::MAX, Ordering::Relaxed);
+        tape
+    }
+
+    fn ended(&self) -> bool {
+        self.ops.lock().len() >= self.ends.load(Ordering::Relaxed)
+    }
+
     fn fails(&self) -> bool {
         let at = self.count.fetch_add(1, Ordering::Relaxed);
         let fails =
@@ -79,6 +92,9 @@ impl lsm::File for Taped {
     }
 
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        if self.tape.ended() {
+            return Err(failed());
+        }
         if self.index == LOG {
             if self.tape.log_fails.swap(false, Ordering::Relaxed) {
                 return Err(failed());
@@ -106,7 +122,7 @@ impl lsm::File for Taped {
     }
 
     fn sync(&self) -> Result<(), lsm::Error> {
-        if self.index != LOG && self.tape.fails() {
+        if self.tape.ended() || self.index != LOG && self.tape.fails() {
             return Err(failed());
         }
         self.file.sync()?;
@@ -115,7 +131,7 @@ impl lsm::File for Taped {
     }
 
     fn order(&self) -> Result<(), lsm::Error> {
-        if self.index != LOG && self.tape.fails() {
+        if self.tape.ended() || self.index != LOG && self.tape.fails() {
             return Err(failed());
         }
         self.file.order()?;
@@ -128,6 +144,9 @@ impl lsm::File for Taped {
     }
 
     fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        if self.tape.ended() {
+            return Err(failed());
+        }
         if self.index != LOG {
             if self.tape.fails() {
                 return Err(failed());
@@ -168,19 +187,25 @@ impl lsm::Io for TapedIo {
     }
 }
 
+#[derive(Clone)]
 enum Mark {
     Kept(Vec<String>),
     Restored(Vec<String>),
     Shelved(Vec<String>),
     Bound(String),
+    Called(String),
+    Settling(String),
+    Refused(String),
 }
 
 struct Play {
     driver: Driver,
+    memory: lsm::MemoryIo,
     tape: Arc<Tape>,
     marks: Vec<(usize, Mark)>,
     rows: usize,
     at: usize,
+    live: Vec<String>,
 }
 
 fn row_id(prefix: &str, at: usize) -> String {
@@ -219,39 +244,33 @@ impl Play {
             .collect();
         let mut ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
         let driver = &self.driver;
-        let kept = driver
-            .outbox_keep(&mut |outbox| outbox.keep_begin())
-            .and_then(|()| {
-                driver.outbox_keep(&mut |outbox| outbox.keep_rows(identity, TABLE, &rows))
-            })
-            .and_then(|()| {
-                if !file {
-                    return Ok(());
-                }
-                let id = format!("{prefix}file");
-                let filed = Filed {
-                    id: &id,
-                    content_type: None,
-                    source: None,
-                    created: 0,
-                    size: FILE as u64,
-                };
-                driver.outbox_keep(&mut |outbox| {
-                    let mut chunk = 0;
-                    outbox.keep_file(identity, &filed, &mut |into| {
-                        chunk += 1;
-                        if chunk > 2 {
-                            return Ok(false);
-                        }
-                        into.resize(into.len() + FILE / 2, 7);
-                        Ok(true)
-                    })
+        let kept = driver.outbox_keeping(&mut || {
+            driver.outbox_keep(&mut |outbox| outbox.keep_rows(identity, TABLE, &rows))?;
+            if !file {
+                return Ok(rows.len());
+            }
+            let id = format!("{prefix}file");
+            let filed = Filed {
+                id: &id,
+                content_type: None,
+                source: None,
+                created: 0,
+                size: FILE as u64,
+            };
+            driver.outbox_keep(&mut |outbox| {
+                let mut chunk = 0;
+                outbox.keep_file(identity, &filed, &mut |into| {
+                    chunk += 1;
+                    if chunk > 2 {
+                        return Ok(false);
+                    }
+                    into.resize(into.len() + FILE / 2, 7);
+                    Ok(true)
                 })
-            })
-            .and_then(|()| driver.outbox_keep(&mut |outbox| outbox.keep_end()))
-            .and_then(|()| driver.fence(false));
+            })?;
+            Ok(rows.len() + 1)
+        });
         if kept.is_err() {
-            driver.outbox_unkeep().ok();
             return;
         }
         if file {
@@ -261,60 +280,113 @@ impl Play {
     }
 
     fn restore(&mut self, identity: &str, even: bool) {
-        if self.driver.ended() || self.driver.outbox_land().is_err() {
+        if self.driver.ended() {
             return;
         }
-        let Some(mut items) = self
+        let mut ids = Vec::new();
+        let mut from = 0;
+        let restored = self
             .driver
-            .outbox_read(&mut |outbox| outbox.items(identity))
-        else {
+            .outbox_restoring(identity, &mut |items, _, held| {
+                let (mut extents, mut read, mut index) = (Vec::new(), Vec::new(), 0);
+                while let Some(keep) = items.next()? {
+                    let id = match keep {
+                        Keep::Row { id, .. } | Keep::File { id, .. } => id,
+                    };
+                    index += 1;
+                    if even && index % 2 == 1 {
+                        continue;
+                    }
+                    extents.push(items.done()?);
+                    read.push(id);
+                }
+                if !extents.is_empty() {
+                    self.commit(Vec::new())?;
+                }
+                from = self.tape.ops.lock().len();
+                held.append(&mut extents);
+                ids = read;
+                Ok(ids.len())
+            });
+        let synced = self.tape.ops.lock()[from..]
+            .iter()
+            .position(|op| matches!(op, Op::Sync { file: LOG }));
+        if let (false, Some(synced)) = (ids.is_empty(), synced) {
+            self.marks
+                .push((from + synced + 1, Mark::Restored(ids.clone())));
+            if restored.is_ok() {
+                self.mark(Mark::Shelved(ids));
+            }
+        }
+    }
+
+    fn call(&mut self, identity: &str, size: usize) -> Option<String> {
+        self.at += 1;
+        let id = format!("call{}", self.at);
+        let call = Frame::Call {
+            id: id.clone(),
+            identity: identity.to_owned(),
+            path: "probe:write".to_owned(),
+            args: format!("{{\"body\":\"{}\"}}", "y".repeat(size)),
+            inserts: Vec::new(),
+            images: Vec::new(),
+        };
+        if self.commit(vec![call]).is_ok() {
+            return Some(id);
+        }
+        if !self.driver.ended() {
+            self.mark(Mark::Refused(id));
+        }
+        None
+    }
+
+    fn stay(&mut self, identity: &str) {
+        if self.driver.ended() {
+            return;
+        }
+        let Some(id) = self.call(identity, LONG) else {
             return;
         };
-        let (mut held, mut ids) = (Vec::new(), Vec::new());
-        let mut index = 0;
-        while let Ok(Some(keep)) = items.next() {
-            let id = match keep {
-                Keep::Row { id, .. } | Keep::File { id, .. } => id,
-            };
-            index += 1;
-            if even && index % 2 == 1 {
-                continue;
-            }
-            let Ok(extent) = items.done() else {
-                break;
-            };
-            held.push(extent);
-            ids.push(id);
+        if self.driver.fence(false).is_ok() {
+            self.mark(Mark::Called(id.clone()));
         }
-        if held.is_empty() || self.commit(Vec::new()).is_err() || self.driver.fence(false).is_err()
-        {
+        self.live.push(id);
+    }
+
+    fn settle(&mut self) {
+        let live = std::mem::take(&mut self.live);
+        if self.driver.ended() || live.is_empty() {
             return;
         }
-        self.mark(Mark::Restored(ids.clone()));
-        if self.driver.outbox_shelve(identity, &held).is_ok() {
-            self.mark(Mark::Shelved(ids));
+        for id in &live {
+            self.mark(Mark::Settling(id.clone()));
+        }
+        self.commit(vec![Frame::Settled(live)]).ok();
+    }
+
+    fn due(&mut self, identity: &str) {
+        for _ in 0..64 {
+            if self.driver.ended() || self.driver.outbox_read(&mut Outbox::due) {
+                return;
+            }
+            let Some(id) = self.call(identity, ARGS) else {
+                return;
+            };
+            self.mark(Mark::Settling(id.clone()));
+            self.commit(vec![Frame::Settled(vec![id])]).ok();
         }
     }
 
     fn churn(&mut self, identity: &str, rounds: usize, from: &str, to: &str) {
-        let args = format!("{{\"body\":\"{}\"}}", "y".repeat(ARGS));
         for round in 0..rounds {
             if self.driver.ended() {
                 return;
             }
-            self.at += 1;
-            let id = format!("call{}", self.at);
-            let call = Frame::Call {
-                id: id.clone(),
-                identity: identity.to_owned(),
-                path: "probe:write".to_owned(),
-                args: args.clone(),
-                inserts: Vec::new(),
-                images: Vec::new(),
-            };
-            if self.commit(vec![call]).is_err() {
+            let size = if round % 8 == 7 { LONG } else { ARGS };
+            let Some(id) = self.call(identity, size) else {
                 continue;
-            }
+            };
+            self.mark(Mark::Settling(id.clone()));
             let mut frames = Vec::new();
             if round == 0 {
                 frames.push(Frame::Bound {
@@ -333,6 +405,7 @@ impl Play {
     fn script(&mut self) {
         self.keep("a", "a", "minted-a", true);
         self.keep("b", "b", "minted-b", true);
+        self.stay("a");
         self.churn("a", 48, "minted-a", "hosted-a");
         self.restore("a", true);
         self.churn("a", 48, "hosted-a", "hosted-a2");
@@ -341,26 +414,44 @@ impl Play {
         self.churn("a", 2, "hosted-a2", "hosted-a3");
         self.keep("d", "d", "minted-d", false);
         self.restore("b", false);
+        self.settle();
+        self.due("d");
         self.restore("d", false);
+    }
+
+    fn after(&mut self) {
+        if self.driver.ended() || self.driver.fence(false).is_err() {
+            return;
+        }
+        self.keep("e", "e", "minted-e", false);
+        self.restore("a", false);
+        self.restore("b", false);
+        self.restore("d", false);
+        self.churn("e", 2, "minted-e", "hosted-e");
+        self.restore("e", true);
+        self.due("e");
+        self.restore("e", false);
+    }
+
+    fn reborn(&mut self) -> Result<(), StorageError> {
+        self.driver = start(&self.memory, &self.tape)?;
+        self.after();
+        Ok(())
     }
 }
 
-fn play(rows: usize, from: usize, to: usize, follow: bool) -> Result<Play, StorageError> {
-    let tape = Arc::new(Tape::default());
-    tape.follow.store(follow, Ordering::Relaxed);
-    let memory = lsm::MemoryIo::new();
-    let names = names("cuts");
+fn start(memory: &lsm::MemoryIo, tape: &Arc<Tape>) -> Result<Driver, StorageError> {
     let mut files: Vec<Arc<dyn lsm::File>> = Vec::with_capacity(4);
-    for (index, name) in names.iter().enumerate() {
+    for (index, name) in names("cuts").iter().enumerate() {
         files.push(Arc::new(Taped {
-            file: lsm::Io::open(&memory, name).map_err(engine)?,
+            file: lsm::Io::open(memory, name).map_err(engine)?,
             index,
-            tape: Arc::clone(&tape),
+            tape: Arc::clone(tape),
         }));
     }
     let io: Arc<dyn lsm::Io> = Arc::new(TapedIo {
         io: lsm::MemoryIo::new(),
-        tape: Arc::clone(&tape),
+        tape: Arc::clone(tape),
     });
     let driver = Driver::named(&io, "cuts", Outbox::open(Driver::four(files)?)?)?;
     driver.begin_setup()?;
@@ -368,17 +459,61 @@ fn play(rows: usize, from: usize, to: usize, follow: bool) -> Result<Play, Stora
         txn.write(b"setup".to_vec(), vec![1]);
     }
     driver.commit()?;
+    Ok(driver)
+}
+
+fn play(
+    rows: usize,
+    from: usize,
+    to: usize,
+    follow: bool,
+    ends: usize,
+) -> Result<Play, StorageError> {
+    let tape = Tape::new();
+    tape.follow.store(follow, Ordering::Relaxed);
+    let memory = lsm::MemoryIo::new();
+    let driver = start(&memory, &tape)?;
     tape.count.store(0, Ordering::Relaxed);
     tape.from.store(from, Ordering::Relaxed);
     tape.to.store(to, Ordering::Relaxed);
+    tape.ends.store(ends, Ordering::Relaxed);
     let mut played = Play {
         driver,
+        memory,
         tape,
         marks: Vec::new(),
         rows,
         at: 0,
+        live: Vec::new(),
     };
     played.script();
+    Ok(played)
+}
+
+fn after_cut(
+    rows: usize,
+    images: &[Vec<u8>; 4],
+    marks: Vec<(usize, Mark)>,
+    at: usize,
+) -> Result<Play, StorageError> {
+    let tape = Tape::new();
+    let memory = lsm::MemoryIo::new();
+    for (image, name) in images.iter().zip(names("cuts")) {
+        lsm::Io::open(&memory, &name)
+            .and_then(|file| file.write(0, image))
+            .map_err(engine)?;
+    }
+    let driver = start(&memory, &tape)?;
+    let mut played = Play {
+        driver,
+        memory,
+        tape,
+        marks,
+        rows,
+        at,
+        live: Vec::new(),
+    };
+    played.after();
     Ok(played)
 }
 
@@ -444,8 +579,8 @@ fn landed(ops: &[Op], seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn image(ops: &[Op], fates: &[u8]) -> [Vec<u8>; 4] {
-    let mut images: [Vec<u8>; 4] = Default::default();
+fn image(base: &[Vec<u8>; 4], ops: &[Op], fates: &[u8]) -> [Vec<u8>; 4] {
+    let mut images = base.clone();
     for (op, &fate) in ops.iter().zip(fates) {
         match op {
             Op::Write { file, at, bytes } if fate > 0 && *file < LOG => {
@@ -480,12 +615,37 @@ pub struct Cuts {
     pub left: u64,
     pub compacted: u64,
     pub moved: u64,
+    pub calls: u64,
+    pub refused: u64,
+    pub second: u64,
+    pub damaged: u64,
+    pub damaged_refused: u64,
+    pub damaged_lost: u64,
+    pub damaged_items: u64,
+    items_damaged: u64,
 }
 
 fn check(images: &[Vec<u8>; 4], marks: &[(usize, Mark)], at: usize, tally: &mut Cuts) {
     tally.cuts += 1;
     if verify(images, marks, at, tally).is_err() {
         tally.unreadable += 1;
+    }
+    tally.unreadable += std::mem::take(&mut tally.items_damaged);
+}
+
+fn damaged(images: &[Vec<u8>; 4], marks: &[(usize, Mark)], at: usize, tally: &mut Cuts) {
+    for files in [&[0][..], &[1], &[0, 1]] {
+        let mut rotted = images.clone();
+        for &file in files {
+            if let Some(byte) = rotted[file].get_mut(20) {
+                *byte ^= 0x40;
+            }
+        }
+        let mut seen = Cuts::default();
+        tally.damaged += 1;
+        tally.damaged_refused += u64::from(verify(&rotted, marks, at, &mut seen).is_err());
+        tally.damaged_lost += seen.lost;
+        tally.damaged_items += seen.items_damaged;
     }
 }
 
@@ -509,6 +669,11 @@ fn verify(
         FxHashSet::default(),
         FxHashSet::default(),
     );
+    let (mut called, mut settling, mut refused) = (
+        FxHashSet::default(),
+        FxHashSet::default(),
+        FxHashSet::default(),
+    );
     for (_, mark) in marks.iter().filter(|(when, _)| *when <= at) {
         match mark {
             Mark::Kept(ids) => kept.extend(ids.iter().map(String::as_str)),
@@ -517,10 +682,24 @@ fn verify(
             Mark::Bound(from) => {
                 bound.insert(from.as_str());
             }
+            Mark::Called(id) => {
+                called.insert(id.as_str());
+            }
+            Mark::Settling(id) => {
+                settling.insert(id.as_str());
+            }
+            Mark::Refused(id) => {
+                refused.insert(id.as_str());
+            }
         }
     }
+    tally.calls += called
+        .iter()
+        .filter(|id| !settling.contains(*id) && !outbox.holds(id))
+        .count() as u64;
+    tally.refused += refused.iter().filter(|id| outbox.holds(id)).count() as u64;
     let mut named = FxHashSet::default();
-    for identity in ["a", "b", "d"] {
+    for identity in ["a", "b", "d", "e"] {
         let Some(mut items) = outbox.items(identity) else {
             continue;
         };
@@ -547,6 +726,7 @@ fn verify(
                 }
             }
         }
+        tally.items_damaged += items.damaged() as u64;
     }
     tally.lost += kept
         .iter()
@@ -556,18 +736,64 @@ fn verify(
     Ok(())
 }
 
+fn turning(ops: &[Op]) -> Vec<usize> {
+    let mut turns: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| match op {
+            Op::Sync { file } | Op::Order { file } => *file < LOG,
+            Op::Write { file, at, .. } => *file < 2 && *at == 0,
+            Op::Truncate { file, .. } => *file >= 2,
+        })
+        .flat_map(|(at, _)| [at, at + 1])
+        .collect();
+    turns.sort_unstable();
+    turns.dedup();
+    turns
+}
+
+fn second_cuts(
+    ops: &[Op],
+    from: usize,
+    base: &[Vec<u8>; 4],
+    marks: &[(usize, Mark)],
+    tally: &mut Cuts,
+) {
+    let mut cuts: Vec<usize> = turning(&ops[from..])
+        .into_iter()
+        .map(|at| at + from)
+        .collect();
+    cuts.push(ops.len());
+    for at in cuts {
+        for seed in 0..SEEDS {
+            let fates = landed(&ops[..at], seed);
+            let images = image(base, &ops[..at], &fates);
+            tally.second += 1;
+            check(&images, marks, at, tally);
+            damaged(&images, marks, at, tally);
+        }
+    }
+}
+
 pub fn cuts(rows: usize) -> Result<Cuts, StorageError> {
     let mut tally = Cuts::default();
-    let whole = play(rows, 0, 0, false)?;
+    let empty: [Vec<u8>; 4] = Default::default();
+    let whole = play(rows, 0, 0, false, usize::MAX)?;
+    let turns;
     {
         let ops = whole.tape.ops.lock();
         for at in 0..=ops.len() {
-            for seed in 0..6 {
+            for seed in 0..SEEDS {
                 let fates = landed(&ops[..at], seed);
-                check(&image(&ops[..at], &fates), &whole.marks, at, &mut tally);
+                check(
+                    &image(&empty, &ops[..at], &fates),
+                    &whole.marks,
+                    at,
+                    &mut tally,
+                );
             }
         }
-        let images = image(&ops, &landed(&ops, 1));
+        let images = image(&empty, &ops, &landed(&ops, 1));
         tally.left = (images[2].len() + images[3].len()) as u64;
         for op in ops.iter() {
             if let Op::Write { file, bytes, .. } = op {
@@ -578,16 +804,40 @@ pub fn cuts(rows: usize) -> Result<Cuts, StorageError> {
                 }
             }
         }
+        turns = turning(&ops);
     }
     let count = whole.tape.count.load(Ordering::Relaxed);
     for from in 0..count {
         for (to, follow) in [(from + 1, false), (usize::MAX, false), (from + 1, true)] {
-            let failing = play(rows, from, to, follow)?;
+            let failing = play(rows, from, to, follow, usize::MAX)?;
             let ops = failing.tape.ops.lock();
             for seed in 0..2 {
                 let fates = landed(&ops, seed);
-                check(&image(&ops, &fates), &failing.marks, ops.len(), &mut tally);
+                check(
+                    &image(&empty, &ops, &fates),
+                    &failing.marks,
+                    ops.len(),
+                    &mut tally,
+                );
             }
+        }
+    }
+    for &ends in &turns {
+        let mut ended = play(rows, 0, 0, false, ends)?;
+        let marks: Vec<(usize, Mark)> = ended
+            .marks
+            .iter()
+            .map(|(_, mark)| (0, mark.clone()))
+            .collect();
+        ended.tape.ends.store(usize::MAX, Ordering::Relaxed);
+        ended.reborn()?;
+        let ops = ended.tape.ops.lock();
+        second_cuts(&ops, ends, &empty, &ended.marks, &mut tally);
+        for seed in [0, 2] {
+            let cut = image(&empty, &ops[..ends], &landed(&ops[..ends], seed));
+            let settled = after_cut(rows, &cut, marks.clone(), ended.at)?;
+            let again = settled.tape.ops.lock();
+            second_cuts(&again, 0, &cut, &settled.marks, &mut tally);
         }
     }
     Ok(tally)

@@ -1,13 +1,15 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
+use rustc_hash::FxHashSet;
+
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::bootstrap::{Synced, OUTBOX_KEY};
-use crate::keyspace::names::Names;
+use crate::keyspace::names::{Kind, Names};
 use crate::keyspace::{engine, Keys, Pages};
-use crate::outbox::{Frame, Outbox, RESERVE};
+use crate::outbox::{Frame, Outbox, Restored, Restoring, RESERVE};
 use crate::types::OriginKind;
 
 #[cfg(feature = "bench")]
@@ -536,9 +538,16 @@ impl Driver {
         }
         let calls = self.outbox.lock().calls();
         let settled = self.keys(&mut |keys| {
+            let held: FxHashSet<String> = keys.names_of(Kind::Identity)?.into_iter().collect();
             let mut settled = Vec::new();
             for (id, identity) in &calls {
-                if !keys.origin_live(identity, OriginKind::PushEnvelope as i64, id.as_bytes())? {
+                if held.contains(identity)
+                    && !keys.origin_live(
+                        identity,
+                        OriginKind::PushEnvelope as i64,
+                        id.as_bytes(),
+                    )?
+                {
                     settled.push(id.clone());
                 }
             }
@@ -814,12 +823,47 @@ impl Driver {
         work(&mut self.outbox.lock()).map_err(|error| self.outbox_failed(error))
     }
 
-    /// docs/spec/storage/outbox.md, Kept: a keep that failed takes back the index it appended.
-    pub(crate) fn outbox_unkeep(&self) -> Result<(), StorageError> {
-        if self.outbox.lock().unkeep() {
-            self.outbox_write(&[], false)?;
+    /// docs/spec/storage/outbox.md, Kept
+    pub(crate) fn outbox_keeping(
+        &self,
+        items: &mut dyn FnMut() -> Result<usize, StorageError>,
+    ) -> Result<usize, StorageError> {
+        let kept = self
+            .outbox_keep(&mut Outbox::keep_begin)
+            .and_then(|()| items())
+            .and_then(|kept| {
+                self.outbox_keep(&mut Outbox::keep_end)?;
+                self.fence(false)?;
+                Ok(kept)
+            });
+        if kept.is_err() && self.outbox.lock().unkeep() {
+            self.outbox_write(&[], false).ok();
         }
-        Ok(())
+        kept
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn outbox_restoring(
+        &self,
+        identity: &str,
+        work: Restoring<'_>,
+    ) -> Result<Restored, StorageError> {
+        self.outbox_land()?;
+        let Some(mut items) = self.outbox_read(&mut |outbox| outbox.items(identity)) else {
+            return Ok(Restored::default());
+        };
+        let latest = self.outbox_read(&mut |outbox| outbox.latest(identity))?;
+        let mut held = Vec::new();
+        let written = work(&mut items, &latest, &mut held);
+        let damaged = items.damaged();
+        let shelved = if held.is_empty() {
+            Ok(())
+        } else {
+            self.fence(false)
+                .and_then(|()| self.outbox_shelve(identity, &held))
+        };
+        let written = written?;
+        shelved.map(|()| Restored { written, damaged })
     }
 
     /// docs/spec/storage/outbox.md, Restored

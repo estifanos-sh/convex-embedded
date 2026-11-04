@@ -1,7 +1,7 @@
 //! The calls the outbox carried past a store that was reset, or past a commit that did not reach
 //! it, queued again under this version (docs/spec/storage/outbox.md, Reconcile).
 
-use storage::{EmbeddedStore, Replayed, StorageError};
+use storage::{EmbeddedStore, Replayed, Restored, StorageError};
 
 use super::registry::canonical;
 use super::Handlers;
@@ -10,7 +10,10 @@ impl Handlers {
     /// Queues again, in the order they were written, the current partition's calls the outbox
     /// holds and the store does not, each under ids this partition mints for the rows it
     /// inserts, then the rows and files it kept (docs/spec/storage/outbox.md, Restored).
-    pub(crate) fn carry(&mut self, store: &EmbeddedStore) -> Result<bool, StorageError> {
+    pub(crate) fn carry(
+        &mut self,
+        store: &EmbeddedStore,
+    ) -> Result<(bool, Restored), StorageError> {
         let carried = store.outbox().carry()?;
         let queued = !carried.is_empty();
         for call in carried {
@@ -36,6 +39,6 @@ impl Handlers {
             })?;
         }
         let restored = store.outbox().restore()?;
-        Ok(queued || restored > 0)
+        Ok((queued || restored.written > 0, restored))
     }
 }

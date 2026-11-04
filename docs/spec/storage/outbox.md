@@ -72,6 +72,14 @@ The newest kept index a file of calls holds names, by partition, each run of byt
 that holds kept items whole: every item lies in one run, read from its start. An open reads no kept
 file, and a restore reads only its partition's runs.
 
+## Damaged
+
+A kept item that does not read (its length or checksum fails, its payload is no item of its
+partition, or a file's chunks fail or do not make its size) is passed by its length, or with the rest
+of its run when its length cannot be trusted, and never stops what reads: every other item restores,
+every later write lands. Its bytes stay named, a compaction and a copy carrying them as they lie, and
+each restore of the partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
+
 ## Args
 
 `ARGS` is `convexToJson` of the arguments, an argument already mapped written as its hosted id;
@@ -135,10 +143,11 @@ A holding header of another version, or a holding frame of another kind, refuses
 
 ## Append
 
-A commit appends its frames in one write, O(1) a call, never rewriting the file, so k writes of one
-d-byte row hold k·Δ + d; an argument of a piece (64 KiB) or more is written from where it lies, the
-frames around it in writes of their own, and a frame's checksum is taken over it there, so an append
-holds no copy of it, as the log writes a long value from its operation.
+A commit appends its frames forward, O(1) a call, never rewriting the file, so k writes of one d-byte
+row hold k·Δ + d. Every argument is copied from where it lies through one buffer of at most a piece
+(64 KiB), written whenever full, and a frame's checksum is taken over it there, so an append holds no
+copy of it and a commit shorter than a piece is one write; a write torn across pieces fails its
+frame's checksum (Tail).
 
 ## Compact
 
@@ -150,11 +159,12 @@ epoch, a piece at a time, header last, then its own frames after them: at most a
 calls and the reserve, each byte copied a constant number of times. A compaction that fails leaves
 the other file empty, synced, since a write that failed may have landed whole. Once dead bytes of the
 kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, each
-partition's together, to the other kept file, which the index it then writes names; a copy starts
-only from the kept file the current file's index names, once durable, so what it overwrites no index
-a power cut can read names, and a copy that fails leaves the runs where they lie. A kept file is
-emptied once a synced index names none of its bytes, and an open's first sync empties the one its
-index does not name.
+partition's together, to the other kept file, which the index it then writes names. A copy overwrites
+only a kept file no index a power cut can read may name: from an open until its first fence that is
+neither, and after a fence every kept file an index since names stays so until the next; a copy that
+cannot run, or fails, leaves the runs where they lie. A kept file is emptied once a synced index names
+none of its bytes, and an open's first sync, of all its current file holds, header too, empties the
+one its index does not name.
 
 ## Withdrawn
 
@@ -173,7 +183,7 @@ overwrites the file a power cut falls back to; the file it leaves keeps everythi
 A transaction's frames are written just before its commit (a call with its push, a `settled` with
 its settlement, a `bound` with the settlement mapping its rows), none on rollback, and every fence (a
 flush, a close, a FULL commit) orders the outbox before the log's sync, which makes both durable;
-an open treats frames already there as unsynced, so the first fence after it syncs them. A commit
+an open treats all its current file holds as unsynced, so the first fence after it syncs it. A commit
 whose log write fails after its frames were written zeroes them, synced, and ends the instance,
 answered `EMBEDDED_COMMIT_INDETERMINATE`: a reopen reads the outcome the log kept; a failed sync or
 order of the outbox ends it too. A kept index written ahead of those frames stays: its sync may
@@ -194,7 +204,7 @@ outlive the outbox frames written before it. An open that reads the outbox behin
 that position (an older file, the newer one's header or region damaged, or frames ending before
 the recorded end, one damaged in the middle) settles each live call whose push the store does not
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
-too; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
+too; a partition the store names no identity for holds none of its calls and is left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
 replays what the older file holds live (Twice). A clear, whose partition's live calls the store then
 holds none of until its carry replays them, fences first, so no recorded position lies past what
 the outbox holds durably while they wait (sync/auth/partitions.yaml, Partition).
@@ -212,8 +222,9 @@ store holds, in every partition: each row of a local table, each `rejected` revi
 (mutations/revisions.yaml, Kept), and each file stored on the device whose upload waits, with its
 bytes; one deleted while its upload waits is not kept. A store this build cannot read (another
 layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with nothing kept: its
-own bytes cannot be read, and only what the outbox already holds survives it. A keep writes its items
-at the end of the kept file, orders them, then appends the kept index naming them with every run
+own bytes cannot be read, and only what the outbox already holds survives it. A keep first lands any
+kept index waiting and runs any compaction due, so what it then appends moves nothing; it writes its
+items at the end of the kept file, orders them, then appends the kept index naming them with every run
 before; a keep that fails empties nothing, so its items are dead and an index it appended is
 written over, synced, by the one before it.
 
@@ -223,8 +234,10 @@ Once the store stands in a partition, after the calls it carries are queued agai
 any kept index waiting is written, so that nothing moves the runs under it, each live kept row or
 file of the partition the store does not hold is written under its id, a row's values read through
 every rename and a file awaiting its upload as when it was stored, streamed a chunk at a time. A row
-kept twice (a keep whose emptying a crash stopped, kept again before its partition restored) is held
-by its later copy, and a row the store held before the restore stands over every copy. Only once a
+kept twice (a keep whose emptying a crash stopped, kept again before its partition restored) is read
+first for where each row's last copy lies, so only that copy is ever written and an older one leaves
+with it, whatever a failure stops between them; a row the store holds stands over every copy, an
+earlier restore's write or the application's since. Only once a
 fence made those writes durable does a kept index without each live
 one of the partition the store holds land, synced before any later write: an index a power cut kept
 ahead of its write would drop the item, and a write a power cut kept ahead of its index finds it
