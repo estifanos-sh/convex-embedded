@@ -54,6 +54,26 @@ impl Frontier {
         &self.0
     }
 
+    /// docs/spec/fields/merge.yaml, Floor
+    #[must_use]
+    pub fn meet(frontiers: &[Self]) -> Self {
+        let Some((first, rest)) = frontiers.split_first() else {
+            return Self::default();
+        };
+        Self::new(
+            first
+                .0
+                .iter()
+                .map(|(writer, counter)| {
+                    let low = rest
+                        .iter()
+                        .fold(*counter, |low, frontier| low.min(frontier.get(writer)));
+                    (*writer, low)
+                })
+                .collect(),
+        )
+    }
+
     pub fn raise(&mut self, writer: Writer, counter: u64) {
         match self.0.binary_search_by(|(held, _)| held.cmp(&writer)) {
             Ok(at) => self.0[at].1 = self.0[at].1.max(counter),

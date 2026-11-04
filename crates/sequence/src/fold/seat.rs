@@ -13,15 +13,11 @@ pub struct Placed {
 
 /// docs/spec/fields/conflicts.yaml, Seat
 #[must_use]
-pub fn seat(between: &[Placed], anchor: Option<&Id>, side: Side, id: &Id) -> Option<usize> {
+pub fn seat(between: &[Placed], anchor: Option<&Id>, side: Side, id: &Id) -> usize {
     let index: FxHashMap<Id, usize> = (0..)
         .zip(between)
         .map(|(at, placed)| (placed.id, at))
         .collect();
-    let at = match anchor {
-        Some(anchor) => Some(*index.get(anchor)?),
-        None => None,
-    };
     let sibling = |placed: &Placed| placed.anchor.as_ref() == anchor && placed.side == side;
     let mut owner: Vec<Option<Option<usize>>> = vec![None; between.len()];
     let mut chain = Vec::new();
@@ -54,13 +50,12 @@ pub fn seat(between: &[Placed], anchor: Option<&Id>, side: Side, id: &Id) -> Opt
             continue;
         };
         if between[*top].id > *id {
-            return Some(at);
+            return at;
         }
         last = Some(at);
     }
-    Some(match (side, last) {
-        (_, Some(last)) if side == Side::Right => last + 1,
-        (Side::Left, _) => at?,
-        (Side::Right, _) => at.map_or(0, |at| at + 1),
-    })
+    match side {
+        Side::Right => last.map_or(0, |last| last + 1),
+        Side::Left => between.len(),
+    }
 }

@@ -1,11 +1,13 @@
-/** {@link RowLaw}: `crates/sequence/src/fold/row.rs` writes the same bytes. */ import type { Value } from "convex/values";
+import type { Value } from "convex/values";
 
+import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { type Id, WRITER, Writer } from "../id";
 import { type Path, readPath, writePath } from "../op";
 import { Codec, Writers } from "../v2/codec";
 import type {
+  Floor,
   Frontier as FrontierLaw,
   Merged,
   Row as RowLaw,
@@ -80,7 +82,7 @@ const TAGS = {
   clear: 0x0e,
 } as const;
 
-/** {@link FrontierLaw}: each writer's highest counter known, in writer order. */
+/** {@link FrontierLaw} */
 export class Frontier {
   readonly #known: [Writer, number][] = [];
 
@@ -113,6 +115,21 @@ export class Frontier {
 
   get entries(): readonly (readonly [Writer, number])[] {
     return this.#known;
+  }
+
+  /** {@link Floor} */
+  static meet(frontiers: readonly Frontier[]): Frontier {
+    const [first, ...rest] = frontiers;
+    if (first === undefined) return new Frontier();
+    return new Frontier(
+      first.entries.map(
+        ([writer, counter]) =>
+          [
+            writer,
+            rest.reduce((low, frontier) => Math.min(low, frontier.get(writer)), counter),
+          ] as const,
+      ),
+    );
   }
 
   raise(writer: Writer, counter: number): void {
@@ -270,8 +287,12 @@ export class Ops {
         return { path, form: { kind: "add", value: reader.value() } };
       case TAGS.remove:
         return { path, form: { kind: "remove", value: reader.value() } };
-      case TAGS.count:
-        return { path, form: { kind: "count", diff: reader.i64() } };
+      case TAGS.count: {
+        const diff = reader.i64();
+        return Number.isSafeInteger(diff)
+          ? { path, form: { kind: "count", diff } }
+          : reader.refuse("a count's difference within a safe integer");
+      }
       case TAGS.cell:
         return { path, form: { kind: "cell", value: reader.value() } };
       case TAGS.clear:
@@ -304,13 +325,18 @@ export class Row {
   encode(): Uint8Array {
     return Bytes.encode((out) => {
       const ids = new Writers();
+      const counter = (held: number): void => {
+        if (!Number.isSafeInteger(held) || held < 0)
+          throw new EmbeddedInvariantError("sequence: a row's counter outside a safe integer");
+        out.count(held);
+      };
       out.raw(this.writer.bytes);
-      out.count(this.counter);
-      out.count(this.stamp);
+      counter(this.counter);
+      counter(this.stamp);
       out.count(this.frontier.entries.length);
-      for (const [writer, counter] of this.frontier.entries) {
+      for (const [writer, highest] of this.frontier.entries) {
         ids.writer(out, writer);
-        out.count(counter);
+        counter(highest);
       }
       out.count(this.ops.length);
       for (const op of this.ops) Ops.write(op, out, ids);

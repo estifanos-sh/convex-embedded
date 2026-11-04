@@ -1,29 +1,36 @@
-/** {@link FoldLaw}: `crates/sequence/src/fold/field.rs` is the same, count for count. */ import type { Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
 import { Hex } from "../../lib/digest";
+import { Diff } from "../diff";
 import { Id, type Writer } from "../id";
+import { Key } from "../key";
 import { type Edit, type Path, type Step, child, writePath } from "../op";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Writers } from "../v2/codec";
+import { Mint } from "../v2/mint";
 import { Count, Mapping, Members, Register } from "./keyed";
-import { List, type Place } from "./list";
+import { List, type Overlay } from "./list";
 import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
 import type { Placed } from "./seat";
 import { NONE, PENDING, Rows, Seen } from "./rows";
 import { Text } from "./text";
+import { View } from "./view";
 import { Work } from "./work";
 import type {
   Filter,
   Fold as FoldLaw,
+  Frontier as FrontierLaw,
   Pending,
+  Purged,
   Ready,
   Resolved,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
+import type { Diff as DiffLaw } from "../../../../../docs/spec/fields/kinds.yaml";
 
 type Container =
   | { readonly kind: "text"; readonly text: Text }
@@ -33,7 +40,7 @@ type Container =
   | { readonly kind: "count"; readonly count: Count }
   | { readonly kind: "cell"; readonly cell: Register };
 
-interface Held {
+export interface Held {
   readonly path: Path;
   readonly container: Container;
 }
@@ -43,6 +50,13 @@ const mismatch = (what: string): never => {
 };
 
 const BEHIND = "a counter at or below its writer's last";
+
+/** 32-bit FNV-1a: only ever compared with a sum this fold took, never written. */
+const sum = (ops: readonly Op[]): number => {
+  let hash = 0x811c9dc5;
+  for (const byte of Ops.bytes(ops)) hash = Math.imul(hash ^ byte, 0x01000193);
+  return hash >>> 0;
+};
 
 const deep = (): never => {
   throw new EmbeddedInadmissibleError("limitExceeded", {
@@ -69,7 +83,6 @@ const order = (a: Path, b: Path): number => {
   return a.length - b.length;
 };
 
-/** Arrays and objects on the deepest path, as `value::Value::nesting` counts them. */
 const nesting = (value: Value): number => {
   let deepest = 0;
   const stack: [Value, number][] = [[value, 0]];
@@ -123,7 +136,6 @@ export class Fold {
     return this.#rows.find(writer, counter) !== undefined;
   }
 
-  /** Scalars and placements held, tombstones included. */
   get items(): number {
     let items = 0;
     for (const { container } of this.#containers.values()) {
@@ -144,11 +156,16 @@ export class Fold {
   }
 
   #admit(row: Row, removable: boolean): void {
-    if (this.holds(row.writer, row.counter)) return;
+    const held = this.#rows.find(row.writer, row.counter);
+    if (held !== undefined) {
+      if (this.#rows.meta(held).sum !== sum(row.ops)) mismatch("a row held under other ops");
+      return;
+    }
     if (!this.ready(row)) mismatch("a row before a row its frontier names");
     if (row.counter <= this.#rows.highest(row.writer)) mismatch(BEHIND);
     const at = this.#rows.add(row.writer, row.counter, row.stamp);
-    const seen = this.#rows.seen(row.frontier, at);
+    this.#rows.meta(at).sum = sum(row.ops);
+    const seen = this.#rows.knows(row.frontier, at);
     for (const [index, op] of row.ops.entries()) {
       try {
         this.#check(op);
@@ -189,8 +206,9 @@ export class Fold {
     const at = this.#rows.add(writer, counter, PENDING);
     const ops: Op[] = [];
     const mint = { clock };
+    const seen = this.#rows.seen(frontier, at);
+    this.work.excluded += seen.unknown.length;
     for (const edit of edits) {
-      const seen = this.#rows.seen(frontier, at);
       let op: Op;
       try {
         op = this.#resolve(edit, seen, minter, mint);
@@ -206,19 +224,128 @@ export class Fold {
       this.#put(op, seen, at, ops.length);
       ops.push(op);
     }
+    this.#rows.meta(at).sum = sum(ops);
     this.#held.set(at, ops);
     return ops;
+  }
+
+  /** {@link DiffLaw} */
+  write(
+    frontier: Frontier | undefined,
+    dot: readonly [Writer, number],
+    mint: readonly [Writer, number],
+    written: Value,
+  ): Op[] {
+    const seen = this.#rows.seen(frontier, NONE);
+    const view = new View(this.kind, this.#rows, this.#containers, slot, seen, this.work);
+    const edits = Mint.renumber(Diff.edits(view, written, mint[0], mint[1]), mint[0], mint[1]);
+    return this.author(frontier, dot, mint, edits);
   }
 
   /** {@link Pending} */
   settle(writer: Writer, counter: number, stamp: number): void {
     const at = this.#rows.find(writer, counter);
     if (at === undefined) return mismatch("a row settled that is not held");
-    this.#rows.restamp(at, stamp);
+    const ops = this.#held.get(at);
+    if (ops === undefined) return mismatch("a row settled that is not pending");
     this.#held.delete(at);
+    const landing: (() => void)[] = [];
+    const listed = new Set<string>();
+    for (const op of ops) this.#lift(op, at, landing, listed);
+    this.#rows.restamp(at, stamp);
+    for (const land of landing) land();
+  }
+
+  #lift(op: Op, row: number, landing: (() => void)[], listed: Set<string>): void {
+    const rows = this.#rows;
+    const work = this.work;
+    const form = op.form;
+    const entries = (register: Register | undefined): void => {
+      if (register === undefined) return;
+      const taken = register.take(rows, row);
+      landing.push(() => register.put(rows, taken));
+    };
+    if (form.kind === "place")
+      for (const [offset, value] of form.values.entries()) {
+        const fields = Values.object(value);
+        if (fields === undefined) continue;
+        const held = this.#containers.get(slot(child(op.path, { item: form.first.add(offset) })));
+        if (held?.container.kind === "map")
+          for (const key of Object.keys(fields)) entries(held.container.map.keys.get(key));
+      }
+    const key = slot(op.path);
+    const container = this.#containers.get(key)?.container;
+    if (container === undefined) return;
+    switch (form.kind) {
+      case "assign":
+      case "unset":
+        if (container.kind === "map") entries(container.map.keys.get(form.key));
+        return;
+      case "add":
+      case "remove":
+        if (container.kind === "set") entries(container.set.keys.get(Key.text(form.value)));
+        return;
+      case "cell":
+      case "clear":
+        if (container.kind === "cell") entries(container.cell);
+        return;
+      case "count":
+        if (container.kind === "count") {
+          const { count } = container;
+          const taken = count.take(rows, row);
+          landing.push(() => count.put(rows, taken));
+        }
+        return;
+      case "mark":
+        if (container.kind === "text") {
+          const { text } = container;
+          const taken = text.lift(rows, row, form.first, form.last, work);
+          landing.push(() => text.land(rows, taken));
+        }
+        return;
+      case "place":
+      case "move":
+        if (container.kind === "list" && !listed.has(key)) {
+          listed.add(key);
+          const { list } = container;
+          const span = list.span(rows, row);
+          landing.push(() => list.restamp(rows, row, span, work));
+        }
+        return;
+      default:
+    }
+  }
+
+  /** {@link FrontierLaw} */
+  frontier(): Frontier {
+    return this.#rows.frontier();
+  }
+
+  /** {@link Purged} */
+  purge(floor: Frontier): void {
+    const rows = this.#rows;
+    const covered = (row: number): boolean => rows.covered(row, floor);
     for (const { container } of this.#containers.values())
-      if (container.kind === "list")
-        container.list.restamp(this.#rows, (row) => row === at, this.work);
+      switch (container.kind) {
+        case "text":
+          container.text.purge(covered);
+          break;
+        case "list":
+          container.list.purge(rows, covered);
+          break;
+        case "map":
+          for (const register of container.map.keys.values()) register.purge(covered);
+          break;
+        case "set":
+          for (const register of container.set.keys.values()) register.purge(covered);
+          break;
+        case "count":
+          container.count.purge(covered);
+          break;
+        case "cell":
+          container.cell.purge(covered);
+          break;
+      }
   }
 
   /** {@link Pending} */
@@ -331,7 +458,7 @@ export class Fold {
         fits = kind.kind === "set";
         break;
       case "count":
-        fits = kind.kind === "count";
+        fits = kind.kind === "count" && Number.isSafeInteger(form.diff);
         break;
       case "cell":
       case "clear":
@@ -373,7 +500,7 @@ export class Fold {
         const held = this.#container(child(op.path, { item: form.first.add(offset) }));
         if (held.kind !== "map") continue;
         for (const [key, field] of Object.entries(fields))
-          if (field !== undefined) held.map.register(key).push(row, index, field);
+          if (field !== undefined) held.map.register(key).push(this.#rows, row, index, field);
       }
     const container = this.#container(op.path);
     const work = this.work;
@@ -382,8 +509,7 @@ export class Fold {
       case "insert":
         if (container.kind === "text")
           container.text.insert(
-            Ops.anchor(form.side, form.left, form.right),
-            form.side,
+            [form.left, form.right, form.side],
             form.first,
             form.text,
             row,
@@ -406,76 +532,71 @@ export class Fold {
             work,
           );
         return;
-      case "place": {
-        if (container.kind !== "list") return;
-        let [before, side]: [Id | undefined, Side] = [
-          Ops.anchor(form.side, form.left, form.right),
-          form.side,
-        ];
-        for (const [offset, value] of form.values.entries()) {
-          const key = form.first.add(offset);
+      case "place":
+        if (container.kind === "list")
           container.list.place(
             rows,
-            [form.parent, before, side],
-            key,
-            key,
-            [true, plain ? value : undefined],
+            [form.parent, form.left, form.right, form.side],
+            form.first,
+            form.values.map(
+              (value, offset) => [form.first.add(offset), true, plain ? value : undefined] as const,
+            ),
             [row, index],
             work,
           );
-          [before, side] = [key, "right"];
-        }
         return;
-      }
       case "move":
         if (container.kind === "list")
           container.list.place(
             rows,
-            [form.parent, Ops.anchor(form.side, form.left, form.right), form.side],
+            [form.parent, form.left, form.right, form.side],
             form.key,
-            form.item,
-            [false, undefined],
+            [[form.item, false, undefined]],
             [row, index],
             work,
           );
         return;
       case "retract":
-        if (container.kind === "list") container.list.retract(form.items, row);
+        if (container.kind === "list") container.list.retract(form.items, row, work);
         return;
       case "assign":
-        if (container.kind === "map") container.map.register(form.key).push(row, index, form.value);
+        if (container.kind === "map")
+          container.map.register(form.key).push(rows, row, index, form.value);
         return;
       case "unset":
-        if (container.kind === "map") container.map.register(form.key).push(row, index, undefined);
+        if (container.kind === "map")
+          container.map.register(form.key).push(rows, row, index, undefined);
         return;
       case "add":
-        if (container.kind === "set") container.set.member(form.value).push(row, index, form.value);
+        if (container.kind === "set")
+          container.set.member(form.value).push(rows, row, index, form.value);
         return;
       case "remove":
-        if (container.kind === "set") container.set.member(form.value).push(row, index, undefined);
+        if (container.kind === "set")
+          container.set.member(form.value).push(rows, row, index, undefined);
         return;
       case "count":
-        if (container.kind === "count") container.count.entries.push([row, index, form.diff]);
+        if (container.kind === "count") container.count.push(rows, row, index, form.diff);
         return;
       case "cell":
-        if (container.kind === "cell") container.cell.push(row, index, form.value);
+        if (container.kind === "cell") container.cell.push(rows, row, index, form.value);
         return;
       case "clear":
-        if (container.kind === "cell") container.cell.push(row, index, undefined);
+        if (container.kind === "cell") container.cell.push(rows, row, index, undefined);
         return;
     }
   }
 
-  /** Undoes `put`, leaving no register or container it alone created. */
   #unput(op: Op, row: number, index: number): boolean {
     const form = op.form;
+    const rows = this.#rows;
     if (form.kind === "place")
       for (let offset = 0; offset < form.values.length; offset++) {
         const path = child(op.path, { item: form.first.add(offset) });
         const held = this.#containers.get(slot(path))?.container;
         if (held?.kind === "map")
           for (const [key, register] of held.map.keys) {
-            register.drop(row, index);
+            register.drop(rows, row, index);
             if (register.empty) held.map.keys.delete(key);
           }
         this.#vacate(path);
@@ -487,14 +608,14 @@ export class Fold {
     switch (form.kind) {
       case "insert":
         if (container.kind === "text")
-          undone = container.text.uninsert(form.first, Array.from(form.text).length);
+          undone = container.text.uninsert(form.first, Array.from(form.text).length, row, work);
         break;
       case "delete":
         if (container.kind === "text") container.text.undelete(form.first, form.last, row, work);
         break;
       case "mark":
         if (container.kind === "text")
-          container.text.unmark(form.first, form.last, row, index, work);
+          container.text.unmark(rows, form.first, form.last, [row, index], work);
         break;
       case "place":
         if (container.kind === "list")
@@ -512,25 +633,22 @@ export class Fold {
           undone = container.list.unplace(this.#rows, form.key, [row, index], false, work);
         break;
       case "retract":
-        if (container.kind === "list") container.list.unretract(form.items, row);
+        if (container.kind === "list") container.list.unretract(form.items, row, work);
         break;
       case "assign":
       case "unset":
-        if (container.kind === "map") container.map.drop(form.key, row, index);
+        if (container.kind === "map") container.map.drop(rows, form.key, row, index);
         break;
       case "add":
       case "remove":
-        if (container.kind === "set") container.set.drop(form.value, row, index);
+        if (container.kind === "set") container.set.drop(rows, form.value, row, index);
         break;
       case "count":
-        if (container.kind === "count")
-          container.count.entries = container.count.entries.filter(
-            ([by, at]) => by !== row || at !== index,
-          );
+        if (container.kind === "count") container.count.drop(rows, row, index);
         break;
       case "cell":
       case "clear":
-        if (container.kind === "cell") container.cell.drop(row, index);
+        if (container.kind === "cell") container.cell.drop(rows, row, index);
         break;
     }
     this.#vacate(op.path);
@@ -551,7 +669,7 @@ export class Fold {
             : held.kind === "set"
               ? held.set.keys.size === 0
               : held.kind === "count"
-                ? held.count.entries.length === 0
+                ? held.count.empty
                 : held.cell.empty;
     if (empty) this.#containers.delete(key);
   }
@@ -615,7 +733,7 @@ export class Fold {
             ? change.rank === 0
               ? ([undefined, undefined, "right"] as const)
               : missing()
-            : (list.origin(rows, seen, [change.parent, undefined], change.rank, work) ?? missing());
+            : (list.origin(rows, seen, [change.parent, change.rank, undefined], work) ?? missing());
         form = {
           kind: "place",
           parent: change.parent,
@@ -632,7 +750,7 @@ export class Fold {
         break;
       case "move": {
         const [left, right, side] =
-          list?.origin(rows, seen, [change.to, change.id], change.rank, work) ?? missing();
+          list?.origin(rows, seen, [change.to, change.rank, change.id], work) ?? missing();
         form = {
           kind: "move",
           item: change.id,
@@ -675,13 +793,28 @@ export class Fold {
     return held?.kind === "list" ? held.list.placed(parent) : [];
   }
 
+  get slots(): readonly [number, number, number, number] {
+    const [rows, live] = this.#rows.slots;
+    let [nodes, held] = [0, 0];
+    for (const { container } of this.#containers.values()) {
+      const [all, used] =
+        container.kind === "text"
+          ? container.text.pos.slots
+          : container.kind === "list"
+            ? container.list.slots
+            : [0, 0];
+      nodes += all;
+      held += used;
+    }
+    return [nodes, held, rows, live];
+  }
+
   #sorted(): Held[] {
     return [...this.#containers.values()].sort((a, b) => order(a.path, b.path));
   }
 
   shape(): Uint8Array {
     const rows = this.#rows;
-    const work = this.work;
     const dot = (out: Bytes, row: number): void => {
       const [writer, counter] = rows.dot(row);
       out.raw(writer.bytes);
@@ -694,10 +827,10 @@ export class Fold {
           Bytes.encode((piece) => {
             switch (container.kind) {
               case "text":
-                container.text.shape(rows, piece, work, dot);
+                container.text.shape(rows, piece, dot);
                 return;
               case "list":
-                container.list.shape(rows, piece, work, dot);
+                container.list.shape(rows, piece, dot);
                 return;
               case "map":
                 for (const [key, register] of container.map.sorted) {
@@ -749,16 +882,16 @@ export class Fold {
           this.work,
         );
       case "count":
-        return held?.kind === "count" ? held.count.value(rows, seen) : 0;
+        return held?.kind === "count" ? held.count.value(rows, seen, this.work) : 0;
       case "cell": {
-        const value = held?.kind === "cell" ? held.cell.value(rows, seen) : undefined;
+        const value = held?.kind === "cell" ? held.cell.value(rows, seen, this.work) : undefined;
         return value ?? (path.length === 0 ? null : undefined);
       }
       case "set":
-        return held?.kind === "set" ? held.set.members(rows, seen) : [];
+        return held?.kind === "set" ? held.set.members(rows, seen, this.work) : [];
       case "map": {
         const out: { [key: string]: Value } = {};
-        if (held?.kind === "map") held.map.plain(rows, seen, out);
+        if (held?.kind === "map") held.map.plain(rows, seen, this.work, out);
         for (const [name, nested] of kind.fields) {
           path.push({ key: name });
           const value = this.#render(seen, nested, path, depth + 1);
@@ -770,11 +903,11 @@ export class Fold {
       case "list":
       case "tree": {
         if (held?.kind !== "list") return [];
-        const current = held.list.places(rows, seen, this.work);
+        const overlay = held.list.overlay(rows, seen, this.work);
         return this.#items(
           seen,
           [held.list, kind.item],
-          current,
+          overlay,
           new Map(),
           path,
           undefined,
@@ -789,7 +922,7 @@ export class Fold {
   #items(
     seen: Seen,
     [list, each]: readonly [List, Kind],
-    current: ReadonlyMap<string, Place>,
+    overlay: Overlay,
     memo: Map<string, boolean>,
     path: Step[],
     parent: Id | undefined,
@@ -797,7 +930,7 @@ export class Fold {
   ): Value[] {
     if (depth > LIMITS.valueNesting) deep();
     const ids: Id[] = [];
-    list.rendered(this.#rows, seen, current, [parent, undefined], memo, this.work, (_, item) => {
+    list.rendered(this.#rows, seen, overlay, parent, memo, this.work, (item) => {
       ids.push(item);
       return true;
     });
@@ -812,7 +945,7 @@ export class Fold {
       path.pop();
       const value = rendered ?? null;
       const children = list.tree
-        ? this.#items(seen, [list, each], current, memo, path, id, depth + 2)
+        ? this.#items(seen, [list, each], overlay, memo, path, id, depth + 2)
         : undefined;
       const fields = Values.object(value);
       if (fields === undefined) {

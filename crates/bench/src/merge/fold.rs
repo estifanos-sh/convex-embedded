@@ -9,19 +9,22 @@
 //!   causal order of the applied rows folds to one structure, whether the filter at each sampled
 //!   frontier equals the fold of exactly that frontier, whether the refused set is the closure of
 //!   its roots, whether every device ends on the head, and the work counted per op;
+//! - `fold typing <n>` counts typing at a text's and a list's end and front at `n` and `10n`;
 //! - `fold trace <seed> <steps> <writers> <out.json>` writes a history's calls on every fold;
 //! - `fold replay <trace.json>...` replays them, one line per call; `bench/walker.ts fold replay`
 //!   prints the same lines from the TypeScript port.
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use sequence::fold::{seat, Fold, Form, Frontier, Op, Row, Side, Work, PENDING};
-use sequence::{Change, Edit, Id, Kind, Step, Writer};
+use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
 use serde_json::{json, Value as Json};
 use value::{Object, Value};
 
 use super::sim::short;
 
 type Fail = Box<dyn std::error::Error>;
+
+const WRITES: u64 = 64;
 
 struct Random(u64);
 
@@ -289,6 +292,140 @@ fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
     Some(Edit { path, change })
 }
 
+fn rearranged(random: &mut Random, items: &mut Vec<Value>, fresh: Value) {
+    match random.below(3) {
+        0 if !items.is_empty() => {
+            items.remove(random.index(items.len()));
+        }
+        1 if items.len() > 1 => {
+            let (a, b) = (random.index(items.len()), random.index(items.len()));
+            items.swap(a, b);
+        }
+        _ => {
+            let at = random.index(items.len() + 1);
+            items.insert(at, fresh);
+        }
+    }
+}
+
+fn rewritten(random: &mut Random, view: &Value) -> Value {
+    let Value::Object(fields) = view else {
+        return view.clone();
+    };
+    let mut out = fields.clone();
+    for _ in 0..=random.below(3) {
+        match random.below(8) {
+            0 => {
+                let held = out.get("body").map_or("", |body| {
+                    body.get("text").and_then(Value::as_str).unwrap_or_default()
+                });
+                let scalars: Vec<char> = held.chars().collect();
+                let from = random.index(scalars.len() + 1);
+                let to = from + random.index(scalars.len() - from + 1).min(4);
+                let text: String = scalars[..from]
+                    .iter()
+                    .copied()
+                    .chain(word(random).chars())
+                    .chain(scalars[to..].iter().copied())
+                    .collect();
+                let mut body = Object::with_capacity(2);
+                let mut marks = Vec::new();
+                if random.below(2) == 0 {
+                    let mut mark = Object::with_capacity(4);
+                    mark.insert("from", Value::Float64(0.0));
+                    mark.insert("key", Value::String("b".to_owned()));
+                    mark.insert("to", Value::Float64(1.0));
+                    mark.insert("value", Value::Boolean(true));
+                    marks.push(Value::Object(mark));
+                }
+                body.insert("marks", Value::Array(marks));
+                body.insert("text", Value::String(text));
+                out.insert("body", Value::Object(body));
+            }
+            1 => {
+                if let Some(Value::Array(items)) = out.get_mut("ids") {
+                    let fresh = Value::Float64(f64::from(random.rank(5)));
+                    rearranged(random, items, fresh);
+                }
+            }
+            2 => {
+                if let Some(Value::Array(items)) = out.get_mut("items") {
+                    let mut fresh = Object::with_capacity(1);
+                    fresh.insert("n", Value::Float64(f64::from(random.rank(5))));
+                    rearranged(random, items, Value::Object(fresh));
+                }
+            }
+            3 => {
+                let held = out.get("likes").map_or(0.0, |likes| match likes {
+                    Value::Float64(held) => *held,
+                    _ => 0.0,
+                });
+                if held.abs() < 1e15 {
+                    out.insert(
+                        "likes",
+                        Value::Float64(held + f64::from(random.rank(5)) - 2.0),
+                    );
+                }
+            }
+            4 => {
+                if let Some(Value::Array(items)) = out.get_mut("nodes") {
+                    let mut fresh = Object::with_capacity(1);
+                    fresh.insert("children", Value::Array(Vec::new()));
+                    if random.below(2) == 0 && items.len() > 1 {
+                        let moved = items.remove(random.index(items.len()));
+                        let to = random.index(items.len());
+                        if let Some(Value::Array(children)) = items[to].get_mut("children") {
+                            children.push(moved);
+                        }
+                    } else {
+                        rearranged(random, items, Value::Object(fresh));
+                    }
+                }
+            }
+            5 if random.below(4) == 0 => {
+                out.remove("state");
+            }
+            5 => {
+                out.insert("state", Value::Float64(f64::from(random.rank(1000))));
+            }
+            6 => {
+                if let Some(Value::Array(tags)) = out.get_mut("tags") {
+                    let tag = Value::String(["x", "y", "z", "w"][random.index(4)].to_owned());
+                    if let Some(at) = tags.iter().position(|held| Values::same(held, &tag)) {
+                        tags.remove(at);
+                    } else {
+                        tags.push(tag);
+                    }
+                    tags.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                }
+            }
+            _ if random.below(4) == 0 => {
+                out.remove("title");
+            }
+            _ => {
+                out.insert("title", Value::String(word(random)));
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn plain(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(plain).collect()),
+        Value::Object(fields) => {
+            let mut out = Object::with_capacity(fields.len());
+            for (key, field) in fields.iter() {
+                if key != "_id" {
+                    out.insert(key, plain(field));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
 fn written(random: &mut Random, view: &Value) -> Vec<Edit> {
     let mut fields: Vec<&str> = FIELDS.to_vec();
     let mut out = Vec::new();
@@ -319,31 +456,22 @@ fn unhex(text: &str) -> Result<Vec<u8>, Fail> {
         .collect()
 }
 
-fn plus(total: &mut Work, by: &Work) {
-    total.compares += by.compares;
-    total.steps += by.steps;
-    total.passed += by.passed;
-    total.walked += by.walked;
-    total.undone += by.undone;
-    total.redone += by.redone;
-    total.replayed += by.replayed;
-    total.climbed += by.climbed;
-}
+const COUNTERS: [&str; 12] = [
+    "compares",
+    "steps",
+    "passed",
+    "walked",
+    "undone",
+    "redone",
+    "replayed",
+    "climbed",
+    "sought",
+    "corrected",
+    "rendered",
+    "excluded",
+];
 
-fn less(after: &Work, before: &Work) -> Work {
-    Work {
-        compares: after.compares - before.compares,
-        steps: after.steps - before.steps,
-        passed: after.passed - before.passed,
-        walked: after.walked - before.walked,
-        undone: after.undone - before.undone,
-        redone: after.redone - before.redone,
-        replayed: after.replayed - before.replayed,
-        climbed: after.climbed - before.climbed,
-    }
-}
-
-fn counters(work: &Work) -> [u64; 8] {
+fn counters(work: &Work) -> [u64; 12] {
     [
         work.compares,
         work.steps,
@@ -353,22 +481,58 @@ fn counters(work: &Work) -> [u64; 8] {
         work.redone,
         work.replayed,
         work.climbed,
+        work.sought,
+        work.corrected,
+        work.rendered,
+        work.excluded,
     ]
+}
+
+fn work(counts: [u64; 12]) -> Work {
+    let [compares, steps, passed, walked, undone, redone, replayed, climbed, sought, corrected, rendered, excluded] =
+        counts;
+    Work {
+        compares,
+        steps,
+        passed,
+        walked,
+        undone,
+        redone,
+        replayed,
+        climbed,
+        sought,
+        corrected,
+        rendered,
+        excluded,
+    }
+}
+
+fn plus(total: &mut Work, by: &Work) {
+    let (mut sum, by) = (counters(total), counters(by));
+    for (held, more) in sum.iter_mut().zip(by) {
+        *held += more;
+    }
+    *total = work(sum);
+}
+
+fn less(after: &Work, before: &Work) -> Work {
+    let (mut sum, by) = (counters(after), counters(before));
+    for (held, less) in sum.iter_mut().zip(by) {
+        *held -= less;
+    }
+    work(sum)
 }
 
 fn per(work: &Work, ops: u64) -> Json {
     #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
     let ratio = |count: u64| (count as f64 / ops.max(1) as f64 * 100.0).round() / 100.0;
-    json!({
-        "compares": ratio(work.compares),
-        "steps": ratio(work.steps),
-        "passed": ratio(work.passed),
-        "walked": ratio(work.walked),
-        "undone": ratio(work.undone),
-        "redone": ratio(work.redone),
-        "replayed": ratio(work.replayed),
-        "climbed": ratio(work.climbed),
-    })
+    Json::Object(
+        COUNTERS
+            .iter()
+            .zip(counters(work))
+            .map(|(name, count)| ((*name).to_owned(), json!(ratio(count))))
+            .collect(),
+    )
 }
 
 #[derive(Default)]
@@ -501,6 +665,34 @@ impl Folds {
         self.all[fold].author(Some(frontier), dot, mint, edits).ok()
     }
 
+    fn write(
+        &mut self,
+        fold: usize,
+        frontier: &Frontier,
+        (writer, counter, clock): (&Writer, u64, u64),
+        written: &Value,
+    ) -> Option<Vec<Op>> {
+        self.record(&|trace| {
+            json!([
+                "write",
+                fold,
+                trace.frontier(Some(frontier)),
+                trace.writer(writer),
+                counter,
+                clock,
+                hex(&written.encode())
+            ])
+        });
+        self.all[fold]
+            .write(Some(frontier), (writer, counter), (writer, clock), written)
+            .ok()
+    }
+
+    fn purge(&mut self, fold: usize, floor: &Frontier) {
+        self.record(&|trace| json!(["purge", fold, trace.frontier(Some(floor))]));
+        self.all[fold].purge(floor);
+    }
+
     fn settle(&mut self, fold: usize, writer: &Writer, counter: u64, stamp: u64) -> bool {
         self.record(&|trace| json!(["settle", fold, trace.writer(writer), counter, stamp]));
         self.all[fold].settle(writer, counter, stamp).is_ok()
@@ -530,7 +722,6 @@ struct Own {
 
 struct Device {
     writer: Writer,
-    frontier: Frontier,
     counter: u64,
     clock: u64,
     online: bool,
@@ -545,6 +736,7 @@ enum Root {
     Reject,
     Unresolved,
     Bound,
+    Halve,
 }
 
 struct Committed {
@@ -564,6 +756,10 @@ struct Tally {
     matched: u64,
     differed: u64,
     untainted: u64,
+    unheld: u64,
+    waited: u64,
+    unwinds: u64,
+    reheld: u64,
     failures: Vec<String>,
     checked: u64,
     resolve: Work,
@@ -587,7 +783,6 @@ impl History {
         let devices = (0..writers)
             .map(|at| Device {
                 writer: Writer::replica(&format!("fold replica-{at}")),
-                frontier: Frontier::default(),
                 counter: 0,
                 clock: if at == 0 {
                     1
@@ -672,7 +867,8 @@ impl History {
         let skip = u64::from(self.random.below(8) == 0);
         let device = &mut self.devices[at];
         let counter = device.counter + 1 + skip;
-        let (writer, clock, frontier) = (device.writer, device.clock, device.frontier.clone());
+        let (writer, clock) = (device.writer, device.clock);
+        let frontier = self.folds.all[at + 1].frontier();
         let view: Vec<(u64, Option<Vec<u8>>)> = device
             .own
             .iter()
@@ -691,7 +887,6 @@ impl History {
         let device = &mut self.devices[at];
         device.counter = counter;
         device.clock += ops.iter().map(Op::minted).sum::<u64>();
-        device.frontier.raise(writer, counter);
         device.own.push(Own {
             counter,
             clock,
@@ -704,18 +899,6 @@ impl History {
         });
     }
 
-    /// The head's frontier: every committed row, and the rows of the push being built.
-    fn head(&self, built: &[Committed]) -> Frontier {
-        let mut frontier = Frontier::default();
-        for entry in self.log.iter().chain(built) {
-            if entry.root.is_none() && entry.applied != Some(false) {
-                frontier.raise(entry.row.writer, entry.row.counter);
-            }
-        }
-        frontier
-    }
-
-    /// The least frontier holding `frontier` that names every row its applied rows know.
     fn closure(&self, frontier: &Frontier) -> Frontier {
         let mut closed = frontier.clone();
         loop {
@@ -742,15 +925,15 @@ impl History {
         let mut fold = Fold::new(schema());
         let known = |row: &Row| row.counter <= frontier.get(&row.writer);
         for (at, entry) in self.log.iter().enumerate() {
+            if at < self.settled && entry.applied != Some(true) {
+                fold.spend(&entry.row.writer, entry.row.counter);
+                continue;
+            }
             if !known(&entry.row) {
                 continue;
             }
             if at < self.settled {
-                if entry.applied == Some(true) {
-                    fold.apply(&entry.row).ok();
-                } else {
-                    fold.spend(&entry.row.writer, entry.row.counter);
-                }
+                fold.apply(&entry.row).ok();
             } else if entry.root.is_none() {
                 fold.hold(&entry.row).ok();
             }
@@ -784,11 +967,16 @@ impl History {
         let writer = device.writer;
         let stamp = self.stamp + 1;
         let mut holds = Vec::new();
-        for entry in &self.log[self.settled..] {
-            if entry.root.is_none() {
+        let mut blocked: Vec<Writer> = Vec::new();
+        for index in self.settled..self.log.len() {
+            let entry = &self.log[index];
+            if entry.root.is_none() && !blocked.contains(&entry.row.writer) {
                 let row = entry.row.clone();
                 if self.folds.hold(0, &row) {
                     holds.push((row.writer, row.counter));
+                } else {
+                    blocked.push(row.writer);
+                    self.tally.unheld += 1;
                 }
             }
         }
@@ -801,8 +989,16 @@ impl History {
             let view = own.view.clone();
             let roll = self.random.below(100);
             if roll < 5 {
-                let frontier = self.head(&built);
+                let frontier = self.folds.all[0].frontier();
                 let value = self.folds.value(0, Some(&frontier));
+                if self.tally.heads.is_multiple_of(self.stride) {
+                    self.tally.checked += 1;
+                    if value.encode() != self.exactly(&frontier, &built).encode() {
+                        self.fail(format!(
+                            "B(F) of a Head of {at}/{counter} is not the fold of F"
+                        ));
+                    }
+                }
                 let edits = written(&mut self.random, &value);
                 let before = self.folds.all[0].work;
                 let ops = self.folds.author(
@@ -910,8 +1106,6 @@ impl History {
         self.flight.push((at, built));
     }
 
-    /// Whether a row's view held its writer's own pending rows otherwise than the head's fold
-    /// holds them now.
     fn tainted(
         &self,
         writer: &Writer,
@@ -948,8 +1142,6 @@ impl History {
         self.devices[at].busy = false;
     }
 
-    /// A push's answer: the rows it committed otherwise than its device holds them, and the ones
-    /// it refused, which the device holds as answered.
     fn reply(&mut self, at: usize, built: &[Committed]) {
         let device = &self.devices[at];
         let differs = built.iter().any(|entry| {
@@ -965,6 +1157,7 @@ impl History {
         if !differs {
             return;
         }
+        self.catch(at);
         self.unwind(at);
         for entry in built {
             let Some(own) = self.devices[at]
@@ -993,6 +1186,9 @@ impl History {
                 self.folds.all[0].items() + usize::try_from(minted).unwrap_or(0) <= self.bound;
             if self.log[at].root.is_none() && !fits {
                 self.log[at].root = Some(Root::Bound);
+            }
+            if self.log[at].root.is_none() && self.random.below(100) == 0 {
+                self.log[at].root = Some(Root::Halve);
             }
             let applied = self.log[at].root.is_none() && self.folds.apply(0, &row);
             self.log[at].applied = Some(applied);
@@ -1024,14 +1220,11 @@ impl History {
 
     fn rehold(&mut self, at: usize) {
         let writer = self.devices[at].writer;
+        self.tally.unwinds += 1;
+        self.tally.reheld += self.devices[at].own.len() as u64;
         for index in 0..self.devices[at].own.len() {
             let own = &self.devices[at].own[index];
-            let device = &self.devices[at];
-            let unknown =
-                own.frontier.entries().iter().any(|(other, counter)| {
-                    *other != writer && device.frontier.get(other) < *counter
-                });
-            if own.refused || unknown {
+            if own.refused {
                 self.devices[at].own[index].held = false;
                 continue;
             }
@@ -1042,16 +1235,24 @@ impl History {
                 frontier: own.frontier.clone(),
                 ops: own.ops.clone(),
             };
+            if !self.folds.all[at + 1].ready(&row) {
+                self.tally.waited += 1;
+                self.devices[at].own[index].held = false;
+                continue;
+            }
             let held = self.folds.hold(at + 1, &row);
             self.devices[at].own[index].held = held;
         }
     }
 
-    /// Learns every row settled since the device last did; a delivery that settles one of its
-    /// own rows otherwise than it holds it, or refuses one, takes its pending rows out once and
-    /// holds them again after.
     fn learn(&mut self, at: usize) {
-        if !self.devices[at].online || self.devices[at].learned == self.settled {
+        if self.devices[at].online {
+            self.catch(at);
+        }
+    }
+
+    fn catch(&mut self, at: usize) {
+        if self.devices[at].learned == self.settled {
             return;
         }
         let writer = self.devices[at].writer;
@@ -1078,9 +1279,6 @@ impl History {
                 self.log[index].row.clone(),
                 self.log[index].applied == Some(true),
             );
-            if applied || row.writer == writer {
-                self.devices[at].frontier.raise(row.writer, row.counter);
-            }
             if row.writer == writer {
                 if self.devices[at].own.first().map(|own| own.counter) != Some(row.counter) {
                     self.fail(format!("device {at} learned {} out of order", row.counter));
@@ -1148,9 +1346,6 @@ impl History {
         Some(out)
     }
 
-    /// Folds `rows` as a log read by key delivers them: each writer's rows in counter order, the
-    /// writers interleaved at random, so a row may come before rows its frontier names, and waits
-    /// for them. Answers whether the fold ends on `head` and how many rows waited.
     fn arrive(&mut self, settled: &[(Row, bool)], head: &[u8]) -> (bool, usize) {
         let rows: Vec<Row> = settled.iter().map(|(row, _)| row.clone()).collect();
         let mut queues: BTreeMap<Writer, Vec<usize>> = BTreeMap::new();
@@ -1162,6 +1357,16 @@ impl History {
         }
         let index = self.folds.all.len();
         let mut fold = Fold::new(schema());
+        let pending = Writer::replica("fold pending");
+        let edits = written(&mut self.random, &Value::Null);
+        let authored = fold
+            .author(
+                Some(&Frontier::default()),
+                (&pending, 1),
+                (&pending, 1),
+                &edits,
+            )
+            .is_ok();
         let mut waiting: Vec<(Writer, VecDeque<(usize, bool)>)> = Vec::new();
         let (mut early, mut errors) = (0, 0);
         while !queues.is_empty() {
@@ -1184,10 +1389,75 @@ impl History {
                 early += 1;
             }
         }
+        let removed = !authored || fold.remove(&pending, 1).is_ok();
         let done = waiting.iter().all(|(_, queue)| queue.is_empty())
             && errors == 0
+            && removed
             && fold.shape() == head;
         (done, early)
+    }
+
+    fn closing(&mut self, applied: &[Row]) -> Json {
+        let stride = (applied.len() / 16).max(1);
+        let mut views: Vec<Frontier> = applied[applied.len() / 2..]
+            .iter()
+            .step_by(stride)
+            .map(|row| self.closure(&row.frontier))
+            .collect();
+        views.push(self.folds.all[0].frontier());
+        let floor = Frontier::meet(&views);
+        let before: Vec<Vec<u8>> = views
+            .iter()
+            .map(|view| self.folds.value(0, Some(view)).encode())
+            .collect();
+        self.folds.purge(0, &floor);
+        let after: Vec<Vec<u8>> = views
+            .iter()
+            .map(|view| self.folds.value(0, Some(view)).encode())
+            .collect();
+        if before != after {
+            self.fail("a purge changed what a view above its floor reads".to_owned());
+        }
+        let writer = Writer::replica("fold write");
+        let (mut clock, mut wrote) = (1, 0);
+        for counter in 1..=WRITES {
+            let mut view = views[self.random.index(views.len())].clone();
+            view.raise(writer, counter - 1);
+            let held = self.folds.value(0, Some(&view));
+            let target = rewritten(&mut self.random, &held);
+            let Some(ops) = self
+                .folds
+                .write(0, &view, (&writer, counter, clock), &target)
+            else {
+                self.fail(format!("a written value refused at write {counter}"));
+                continue;
+            };
+            clock += ops.iter().map(Op::minted).sum::<u64>();
+            self.folds
+                .settle(0, &writer, counter, PENDING - 1 - WRITES + counter);
+            view.raise(writer, counter);
+            let shown = self.folds.value(0, Some(&view));
+            if plain(&shown).encode() == plain(&target).encode() {
+                wrote += 1;
+            } else {
+                let parted: Vec<String> = [
+                    "body", "ids", "items", "likes", "nodes", "state", "tags", "title",
+                ]
+                .iter()
+                .filter_map(|field| {
+                    let (held, wanted) =
+                        (shown.get(field).map(plain), target.get(field).map(plain));
+                    (held != wanted).then(|| format!("{field}: {held:?} is not {wanted:?}"))
+                })
+                .collect();
+                self.fail(format!("write {counter} parts at {}", parted.join("; ")));
+            }
+        }
+        json!({
+            "floor": floor.entries().iter().map(|(_, counter)| *counter).sum::<u64>(),
+            "views": views.len(),
+            "writes": format!("{wrote}/{WRITES}"),
+        })
     }
 
     #[expect(
@@ -1289,6 +1559,7 @@ impl History {
             "rejected": roots(Root::Reject),
             "unresolved": roots(Root::Unresolved),
             "bound": roots(Root::Bound),
+            "halve": roots(Root::Halve),
         });
         let closure = self.order(&logged).is_some_and(|order| {
             let mut fold = Fold::new(schema());
@@ -1318,10 +1589,15 @@ impl History {
         if !closure {
             self.fail("the refused set is not the closure of its roots".to_owned());
         }
+        let closing = self.closing(&applied);
         let tally = &self.tally;
         let mut devices = Work::default();
+        let mut slots = [0; 4];
         for fold in &self.folds.all[1..] {
             plus(&mut devices, &fold.work);
+            for (total, held) in slots.iter_mut().zip(fold.slots()) {
+                *total += held;
+            }
         }
         json!({
             "rows": tally.rows,
@@ -1335,6 +1611,12 @@ impl History {
             "matched": tally.matched,
             "differed": tally.differed,
             "untainted": tally.untainted,
+            "waited": tally.waited,
+            "unwinds": tally.unwinds,
+            "reheld": tally.reheld,
+            "unheld": tally.unheld,
+            "slots": { "nodes": slots[0], "live": slots[1], "rows": slots[2], "held": slots[3] },
+            "closing": closing,
             "filters": tally.checked,
             "closed": format!("{closed}/{}", applied.len().div_ceil(stride)),
             "orders": format!("{folded}/{orders}"),
@@ -1346,6 +1628,7 @@ impl History {
             "converged": format!("{converged}/{}", self.devices.len()),
             "apply": per(&apply, tally.ops),
             "resolve": per(&tally.resolve, tally.edits),
+            "touched": per(&tally.resolve, tally.edits + tally.resolve.excluded),
             "devices": per(&devices, tally.ops * self.devices.len() as u64),
             "failures": tally.failures,
         })
@@ -1360,6 +1643,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     let mut agreed = true;
     for writers in writers {
         let writers: usize = writers.parse()?;
+        let mut lines = Vec::new();
         for scale in [1, 10] {
             let mut history = History::new(7 + writers as u64, steps * scale, writers, false);
             history.run(steps * scale);
@@ -1370,7 +1654,95 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                 fields.insert("writers".to_owned(), json!(writers));
             }
             println!("{line}");
+            lines.push(line);
         }
+        let held = grown(&lines[0], &lines[1], &["apply", "touched"]);
+        let missed = grown(&lines[0], &lines[1], &["devices"]);
+        println!(
+            "{}",
+            json!({ "writers": writers, "grown": held, "missed": missed })
+        );
+        agreed &= held.is_empty();
+    }
+    Ok(agreed)
+}
+
+/// A log factor and a random history's spread stay under three times from n to 10n; a linear walk
+/// grows tenfold. `rendered` is the harness's own reads and `excluded` the unit `touched` divides by.
+fn grown(small: &Json, large: &Json, groups: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for group in groups {
+        for name in COUNTERS {
+            if matches!(name, "rendered" | "excluded") {
+                continue;
+            }
+            let at = |line: &Json| line[group][name].as_f64().unwrap_or(0.0);
+            let (from, to) = (at(small), at(large));
+            if to > 3.0 * from.max(1.0) {
+                out.push(format!("{group}.{name} {from} -> {to}"));
+            }
+        }
+    }
+    out
+}
+
+fn typing(args: &[String]) -> Result<bool, Fail> {
+    let n: u64 = args.first().ok_or("usage: fold typing <n>")?.parse()?;
+    let writer = Writer::replica("fold typing");
+    let mut agreed = true;
+    for (name, kind, front) in [
+        ("text end", Kind::Text, false),
+        ("text front", Kind::Text, true),
+        ("list end", Kind::List(Box::new(Kind::Value)), false),
+        ("list front", Kind::List(Box::new(Kind::Value)), true),
+    ] {
+        let mut lines = Vec::new();
+        for count in [n, n * 10] {
+            let mut fold = Fold::new(kind.clone());
+            let (mut author, mut settle) = (Work::default(), Work::default());
+            for counter in 1..=count {
+                let rank = if front {
+                    0
+                } else {
+                    u32::try_from(counter - 1)?
+                };
+                let change = if matches!(kind, Kind::Text) {
+                    Change::Insert {
+                        rank,
+                        text: "a".to_owned(),
+                    }
+                } else {
+                    Change::Place {
+                        parent: None,
+                        rank,
+                        values: vec![Value::Float64(1.0)],
+                    }
+                };
+                let edits = [Edit {
+                    path: Vec::new(),
+                    change,
+                }];
+                let before = fold.work;
+                fold.author(None, (&writer, counter), (&writer, counter), &edits)
+                    .map_err(|error| format!("{error:?}"))?;
+                plus(&mut author, &less(&fold.work, &before));
+                let before = fold.work;
+                fold.settle(&writer, counter, counter)
+                    .map_err(|error| format!("{error:?}"))?;
+                plus(&mut settle, &less(&fold.work, &before));
+            }
+            let line = json!({
+                "case": name,
+                "n": count,
+                "author": per(&author, count),
+                "settle": per(&settle, count),
+            });
+            println!("{line}");
+            lines.push(line);
+        }
+        let grown = grown(&lines[0], &lines[1], &["author", "settle"]);
+        println!("{}", json!({ "case": name, "grown": grown }));
+        agreed &= grown.is_empty();
     }
     Ok(agreed)
 }
@@ -1399,8 +1771,6 @@ fn trace(args: &[String]) -> Result<bool, Fail> {
     Ok(history.tally.failures.is_empty())
 }
 
-/// Applies each writer's first waiting row while its frontier is folded, or spends its counter
-/// when the head refused it, until none can.
 fn drain(
     fold: &mut Fold,
     waiting: &mut [(Writer, VecDeque<(usize, bool)>)],
@@ -1471,11 +1841,24 @@ fn seatings(fold: &Fold, row: &Row) -> Vec<Seating> {
             };
             let walk = fold.walk(&op.path, parent.as_ref());
             let at = |id: Option<Id>| id.map(|id| walk.iter().position(|placed| placed.id == id));
-            let seat = seat(&walk, side.anchor(left, right).as_ref(), side, &first);
-            let between = seat.is_some_and(|seat| {
-                at(left).is_none_or(|left| left.is_some_and(|left| left < seat))
-                    && at(right).is_none_or(|right| right.is_some_and(|right| seat <= right))
-            });
+            let start = match at(left) {
+                None => Some(0),
+                Some(found) => found.map(|left| left + 1),
+            };
+            let end = match at(right) {
+                None => Some(walk.len()),
+                Some(found) => found,
+            };
+            let (seat, between) = match (start, end) {
+                (Some(start), Some(end)) if start <= end => {
+                    let slice = &walk[start..end];
+                    (
+                        Some(start + seat(slice, side.anchor(left, right).as_ref(), side, &first)),
+                        true,
+                    )
+                }
+                _ => (None, false),
+            };
             Some(Seating {
                 path: op.path.clone(),
                 parent,
@@ -1593,6 +1976,26 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
                     Err(_) => "author refused".to_owned(),
                 }
             }
+            "write" => {
+                let at = frontier(&event[2], &writers)?;
+                let minter = writer(&event[3])?;
+                let written = Value::decode(&unhex(event[6].as_str().unwrap_or_default())?)?;
+                let wrote = fold.write(
+                    at.as_ref(),
+                    (minter, event[4].as_u64().ok_or("a counter")?),
+                    (minter, event[5].as_u64().ok_or("a clock")?),
+                    &written,
+                );
+                match wrote {
+                    Ok(ops) => format!("write {}", short(&Op::bytes(&ops))),
+                    Err(_) => "write refused".to_owned(),
+                }
+            }
+            "purge" => {
+                let floor = frontier(&event[2], &writers)?.unwrap_or_default();
+                fold.purge(&floor);
+                "purge".to_owned()
+            }
             "settle" => {
                 let settled = fold.settle(
                     writer(&event[2])?,
@@ -1637,6 +2040,7 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "gate" => gate(rest),
+        Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "trace" => trace(rest),
         Some((command, rest)) if command == "replay" => rest.iter().try_fold(true, |agreed, path| {
             for line in replay(path)? {
@@ -1644,7 +2048,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | trace <seed> <steps> <writers> <out.json> | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | trace <seed> <steps> <writers> <out.json> | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

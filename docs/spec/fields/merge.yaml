@@ -83,14 +83,16 @@ Row:
   rule: >-
     A field's log is insert-only rows, each named by its writer's dot (writer, counter) and carrying
     the stamp its push assigned, the frontier its author read and its resolved ops; a row is never
-    rewritten, and a refused row stays on its device as a revision and is never folded at the head.
+    rewritten, and a refused row stays on its device as a revision and is never folded at the head,
+    while the log keeps its dot as a refusal readable by (writer, counter) until the floor passes it.
   from: [Resolved, principles.NoLoss]
 
 Frontier:
   rule: >-
-    A frontier is each writer's highest counter its reader had folded, a writer's rows folded in
-    counter order; a row names what its author saw whatever order the rows reached it, never by one
-    known seq.
+    A frontier is each writer's highest counter its reader had folded in this field's log, never a
+    counter of another field, a writer's rows folded in counter order; a row names what its author
+    saw whatever order the rows reached it, never by one known seq. A device raises it only for a
+    row it folded applied or wrote itself, and a Head row's names only rows the head folded.
   from: [Row]
 
 Fold:
@@ -108,7 +110,10 @@ Ready:
     the head refused being spent without a row; a writer's rows fold in counter order, and a
     counter at or below one its writer folded or spent is refused `EMBEDDED_INVARIANT`. A row that
     is not ready waits with its caller until the rows it names arrive, so rows read from the log by
-    (writer, counter), each writer's in order and the writers in any order, fold alike.
+    (writer, counter), each writer's in order and the writers in any order, fold alike. Every path
+    that hands a reader rows hands each writer's in counter order, a later one before an earlier
+    being a divergence no wait repairs; a held dot whose ops differ, and a committed row its reader
+    cannot fold, are refused `EMBEDDED_INVARIANT`, never queued behind.
   from: [Fold, principles.Typed]
 
 Filter:
@@ -133,3 +138,19 @@ Answered:
     authored (a Head, or ids resolved again at the deployment's fold of the row's frontier), the
     committed ops or the refusal, so the device folds the committed row before any row on it.
   from: [Pending, Head, fields/ids.Mismatch]
+
+Floor:
+  rule: >-
+    A field's floor is the frontier every writer's frontier covers: each writer's least counter
+    across the latest frontiers of the field's writers. A row at or below it is seen by every later
+    row, so a reader starting from a snapshot at the floor spends every counter it names before
+    folding a row above it.
+  from: [Frontier, Ready]
+
+Purged:
+  rule: >-
+    A fold purges of settled rows at or below its floor what no view at a frontier covering the
+    floor reads: keyed and count writes a later covered write supersedes, collapsed into one exact
+    sum, mark and placement history a later covered one replaces, and the touched sets of covered
+    rows; positions and their tombstones stay, origins naming them.
+  from: [Floor, Filter, fields/conflicts.Origins]

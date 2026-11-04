@@ -508,7 +508,7 @@ impl Set {
     }
 
     /// The leaf member `value` stands as, its key written into the leaf where it is searched by.
-    fn added(value: &Value, claim: u64) -> Result<Leaf, value::Refusal> {
+    pub(crate) fn added(value: &Value, claim: u64) -> Result<Leaf, value::Refusal> {
         let len = Key::len(value);
         let [a, b, c, d] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();
         Leaf::filled(

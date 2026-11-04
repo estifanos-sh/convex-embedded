@@ -1,7 +1,7 @@
-/** `crates/sequence/src/fold/rows.rs` is the same. */ import { EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInvariantError } from "../../lib/error";
 import type { Writer } from "../id";
-import type { Frontier } from "./row";
-import type { Filter, Pending } from "../../../../../docs/spec/fields/merge.yaml";
+import { Frontier } from "./row";
+import type { Filter, Pending, Purged } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const NONE = 0xffff_ffff;
 
@@ -12,6 +12,7 @@ interface Meta {
   readonly writer: number;
   readonly counter: number;
   stamp: number;
+  sum: number;
 }
 
 const missing = (): never => {
@@ -33,10 +34,12 @@ export class Seen {
   constructor(
     readonly through: readonly number[] | undefined,
     readonly own: number,
+    readonly unknown: readonly number[],
+    readonly low: number,
   ) {}
 
   static all(): Seen {
-    return new Seen(undefined, NONE);
+    return new Seen(undefined, NONE, [], NONE);
   }
 
   get whole(): boolean {
@@ -58,6 +61,7 @@ export class Rows {
   readonly #dots = new Map<string, number>();
   readonly #counters: number[][] = [];
   readonly #spent = new Map<string, number>();
+  readonly #free: number[] = [];
 
   meta(row: number): Meta {
     return this.#metas[row] ?? missing();
@@ -90,8 +94,10 @@ export class Rows {
 
   add(writer: Writer, counter: number, stamp: number): number {
     const slot = this.#slot(writer);
-    const row = this.#metas.length;
-    this.#metas.push({ writer: slot, counter, stamp });
+    const meta = { writer: slot, counter, stamp, sum: 0 };
+    const freed = this.#free.pop();
+    const row = freed ?? this.#metas.length;
+    this.#metas[row] = meta;
     this.#dots.set(`${slot}:${counter}`, row);
     const held = this.#counters[slot] ?? missing();
     held.splice(past(held, counter), 0, counter);
@@ -104,7 +110,26 @@ export class Rows {
     const held = this.#counters[meta.writer] ?? missing();
     const at = past(held, meta.counter) - 1;
     if (held[at] === meta.counter) held.splice(at, 1);
-    if (row + 1 === this.#metas.length) this.#metas.pop();
+    this.#free.push(row);
+  }
+
+  /** {@link Purged} */
+  covered(row: number, floor: Frontier): boolean {
+    const meta = this.meta(row);
+    return meta.stamp !== PENDING && meta.counter <= floor.get(this.writer(row));
+  }
+
+  get slots(): readonly [number, number] {
+    return [this.#metas.length, this.#metas.length - this.#free.length];
+  }
+
+  frontier(): Frontier {
+    const known: (readonly [Writer, number])[] = [];
+    for (const [slot, writer] of this.#writers.entries()) {
+      const last = this.#counters[slot]?.at(-1);
+      if (last !== undefined) known.push([writer, last]);
+    }
+    return new Frontier(known);
   }
 
   restamp(row: number, stamp: number): void {
@@ -128,17 +153,29 @@ export class Rows {
     return at === bt ? 0 : at < bt ? -1 : 1;
   }
 
-  /** {@link Filter}: a frontier that knows every row held filters nothing. */
+  knows(frontier: Frontier, own: number): Seen {
+    return new Seen(
+      this.#writers.map((writer) => frontier.get(writer)),
+      own,
+      [],
+      NONE,
+    );
+  }
+
+  /** {@link Filter} */
   seen(frontier: Frontier | undefined, own: number): Seen {
-    if (frontier === undefined) return new Seen(undefined, own);
+    if (frontier === undefined) return Seen.all();
     const through = this.#writers.map((writer) => frontier.get(writer));
-    const mine = this.#metas[own];
-    const whole = this.#counters.every((held, slot) => {
-      const known = through[slot] ?? 0;
-      for (let at = past(held, known); at < held.length; at++)
-        if (mine === undefined || mine.writer !== slot || mine.counter !== held[at]) return false;
-      return true;
-    });
-    return new Seen(whole ? undefined : through, own);
+    const unknown: number[] = [];
+    let low = NONE;
+    for (const [slot, held] of this.#counters.entries()) {
+      for (let at = past(held, through[slot] ?? 0); at < held.length; at++) {
+        const row = this.#dots.get(`${slot}:${held[at]}`);
+        if (row === undefined || row === own) continue;
+        if (low === NONE || this.order(row, 0, low, 0) < 0) low = row;
+        unknown.push(row);
+      }
+    }
+    return new Seen(unknown.length === 0 ? undefined : through, own, unknown, low);
   }
 }

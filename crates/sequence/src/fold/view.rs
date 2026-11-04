@@ -1,0 +1,182 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashMap;
+use value::{Object, Value};
+
+use crate::diff::{Base, Prose};
+use crate::error::Error;
+use crate::id::Id;
+use crate::op::{Path, Step};
+use crate::schema::Kind;
+use crate::v2::{Leaf, Rendered, Set};
+
+use super::field::Container;
+use super::list::Overlay;
+use super::rows::{Rows, Seen};
+use super::Work;
+
+struct Shown(String, usize, Vec<Rendered>);
+
+impl Prose for Shown {
+    fn scalars(&self) -> usize {
+        self.1
+    }
+
+    fn ahead(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        Box::new(std::iter::once(self.0.as_str()))
+    }
+
+    fn behind(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        Box::new(std::iter::once(self.0.as_str()))
+    }
+
+    fn marks(&self) -> Result<Vec<Rendered>, Error> {
+        Ok(self.2.clone())
+    }
+
+    /// A fold's mark names its first and last scalars, never covers.
+    fn pieces(&self, _: u64, _: u64, _: &mut dyn FnMut(Id, u32)) {}
+}
+
+/// docs/spec/fields/merge.yaml, Filter
+pub(super) struct View<'a> {
+    kind: &'a Kind,
+    rows: &'a Rows,
+    containers: &'a BTreeMap<Path, Container>,
+    seen: &'a Seen,
+    work: RefCell<&'a mut Work>,
+    texts: BTreeMap<Path, Shown>,
+    overlays: BTreeMap<Path, Overlay>,
+}
+
+impl<'a> View<'a> {
+    pub(super) fn new(
+        kind: &'a Kind,
+        rows: &'a Rows,
+        containers: &'a BTreeMap<Path, Container>,
+        seen: &'a Seen,
+        work: &'a mut Work,
+    ) -> Self {
+        let (mut texts, mut overlays) = (BTreeMap::new(), BTreeMap::new());
+        for (path, container) in containers {
+            match container {
+                Container::Text(text) => {
+                    let rich = matches!(Kind::at(kind, path), Some(Kind::Rich));
+                    let (shown, marks) = text.rendered(rows, seen, rich, work);
+                    let scalars = shown.chars().count();
+                    texts.insert(path.clone(), Shown(shown, scalars, marks));
+                }
+                Container::List(list) => {
+                    overlays.insert(path.clone(), list.overlay(rows, seen, work));
+                }
+                _ => {}
+            }
+        }
+        Self {
+            kind,
+            rows,
+            containers,
+            seen,
+            work: RefCell::new(work),
+            texts,
+            overlays,
+        }
+    }
+}
+
+impl Base for View<'_> {
+    fn kind(&self) -> &Kind {
+        self.kind
+    }
+
+    fn text(&self, path: &[Step]) -> Option<&dyn Prose> {
+        self.texts.get(path).map(|shown| shown as &dyn Prose)
+    }
+
+    fn count(&self, path: &[Step]) -> f64 {
+        match self.containers.get(path) {
+            Some(Container::Count(count)) => {
+                count.value(self.rows, self.seen, &mut self.work.borrow_mut())
+            }
+            _ => 0.0,
+        }
+    }
+
+    fn cell(&self, path: &[Step]) -> Option<&Value> {
+        match self.containers.get(path) {
+            Some(Container::Cell(register)) => {
+                register.value(self.rows, self.seen, &mut self.work.borrow_mut())
+            }
+            _ => None,
+        }
+    }
+
+    fn set(&self, path: &[Step]) -> Result<Vec<Leaf>, Error> {
+        let Some(Container::Set(set)) = self.containers.get(path) else {
+            return Ok(Vec::new());
+        };
+        let members = set.members(self.rows, self.seen, &mut self.work.borrow_mut());
+        let mut leaves = Vec::with_capacity(members.len());
+        for member in &members {
+            leaves.push(Set::added(member, 0)?);
+        }
+        Ok(leaves)
+    }
+
+    fn map(&self, path: &[Step]) -> Cow<'_, Object> {
+        let mut plain = Object::new();
+        if let Some(Container::Map(map)) = self.containers.get(path) {
+            map.plain(
+                self.rows,
+                self.seen,
+                &mut self.work.borrow_mut(),
+                &mut plain,
+            );
+        }
+        Cow::Owned(plain)
+    }
+
+    fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id)) {
+        let (Some(Container::List(list)), Some(overlay)) =
+            (self.containers.get(path), self.overlays.get(path))
+        else {
+            return;
+        };
+        list.rendered(
+            self.rows,
+            self.seen,
+            overlay,
+            parent,
+            &mut FxHashMap::default(),
+            &mut self.work.borrow_mut(),
+            &mut |item| {
+                each(*item);
+                true
+            },
+        );
+    }
+
+    fn values(&self, path: &[Step], each: &mut dyn FnMut(Value)) {
+        let Some(Container::List(list)) = self.containers.get(path) else {
+            return;
+        };
+        self.list(path, None, &mut |id| {
+            each(
+                list.items
+                    .get(&id)
+                    .and_then(|item| item.value.clone())
+                    .unwrap_or(Value::Null),
+            );
+        });
+    }
+
+    fn same(&self, _: &[Step], _: &Value) -> bool {
+        false
+    }
+
+    fn same_item(&self, _: &[Step], _: &Id, _: &Value) -> bool {
+        false
+    }
+}

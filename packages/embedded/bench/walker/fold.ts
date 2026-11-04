@@ -64,7 +64,7 @@ interface Seating {
   readonly path: Path;
   readonly parent: Id | undefined;
   readonly first: Id;
-  readonly seat: number | undefined;
+  readonly seat: number;
   readonly between: boolean;
 }
 
@@ -72,19 +72,29 @@ type Waiting = [WriterId, [number, boolean][]][];
 
 /** Where `Seat.find` puts each placement of `row` in `fold`, and whether that is between its origins. */
 const seatings = (fold: Fold, row: Row): Seating[] =>
-  row.ops.flatMap((op: Op) => {
+  row.ops.flatMap((op: Op): Seating[] => {
     const form = op.form;
     if (form.kind !== "insert" && form.kind !== "place" && form.kind !== "move") return [];
     const parent = form.kind === "insert" ? undefined : form.parent;
     const first = form.kind === "move" ? form.key : form.first;
     const walk = fold.walk(op.path, parent);
     const at = (id: Id): number => walk.findIndex((placed) => placed.id.equals(id));
-    const seat = Seat.find(walk, Ops.anchor(form.side, form.left, form.right), form.side, first);
-    const between =
-      seat !== undefined &&
-      (form.left === undefined || (at(form.left) >= 0 && at(form.left) < seat)) &&
-      (form.right === undefined || (at(form.right) >= 0 && seat <= at(form.right)));
-    return [{ path: op.path, parent, first, seat, between }];
+    const left = form.left === undefined ? -1 : at(form.left);
+    const right = form.right === undefined ? walk.length : at(form.right);
+    const known =
+      (form.left === undefined || left >= 0) && (form.right === undefined || right >= 0);
+    const start = left + 1;
+    if (!known || start > right)
+      return [{ path: op.path, parent, first, seat: -1, between: false }];
+    const seat =
+      start +
+      Seat.find(
+        walk.slice(start, right),
+        Ops.anchor(form.side, form.left, form.right),
+        form.side,
+        first,
+      );
+    return [{ path: op.path, parent, first, seat, between: true }];
   });
 
 /** Applies each writer's first waiting row while it is ready, or spends a refused one's counter. */
@@ -193,6 +203,28 @@ export class FoldReplay {
           lines.push(`author ${authored}`);
           break;
         }
+        case "write": {
+          let wrote = "refused";
+          const minter = writer(event[3]);
+          done(() => {
+            wrote = short(
+              Ops.bytes(
+                fold.write(
+                  frontier(event[2]),
+                  [minter, number(event[4])],
+                  [minter, number(event[5])],
+                  Values.decode(bytes(event[6])),
+                ),
+              ),
+            );
+          });
+          lines.push(`write ${wrote}`);
+          break;
+        }
+        case "purge":
+          fold.purge(frontier(event[2]) ?? new Frontier());
+          lines.push("purge");
+          break;
         case "settle":
           lines.push(
             `settle ${done(() => fold.settle(writer(event[2]), number(event[3]), number(event[4])))}`,

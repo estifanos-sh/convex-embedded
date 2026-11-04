@@ -8,6 +8,7 @@ mod row;
 mod rows;
 mod seat;
 mod text;
+mod view;
 
 pub use field::Fold;
 pub use row::{Form, Frontier, Op, Row, Side};
@@ -24,4 +25,8 @@ pub struct Work {
     pub redone: u64,
     pub replayed: u64,
     pub climbed: u64,
+    pub sought: u64,
+    pub corrected: u64,
+    pub rendered: u64,
+    pub excluded: u64,
 }

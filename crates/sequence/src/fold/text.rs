@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -6,26 +5,24 @@ use rustc_hash::FxHashMap;
 use value::{Object, Value};
 
 use crate::id::Id;
+use crate::v2::Rendered;
 use crate::values::Values;
 
+use super::keyed::{Entry, Register};
 use super::positions::{Positions, ROOT};
 use super::row::Side;
 use super::rows::{Rows, Seen, NONE};
 use super::Work;
 
-struct Mark {
-    key: Arc<str>,
-    row: u32,
-    index: u32,
-    value: Option<Value>,
-}
+pub(super) type Lifted = Vec<(u32, Arc<str>, Vec<Entry>)>;
 
 /// docs/spec/fields/conflicts.yaml, Marks
 pub(super) struct Text {
     pub(super) pos: Positions,
     scalars: Vec<char>,
     deleters: FxHashMap<u32, Vec<u32>>,
-    marks: FxHashMap<u32, Vec<Mark>>,
+    marks: FxHashMap<u32, BTreeMap<Arc<str>, Register>>,
+    touched: FxHashMap<u32, Vec<(u32, u32)>>,
 }
 
 impl Text {
@@ -35,6 +32,7 @@ impl Text {
             scalars: vec!['\0'],
             deleters: FxHashMap::default(),
             marks: FxHashMap::default(),
+            touched: FxHashMap::default(),
         }
     }
 
@@ -52,30 +50,36 @@ impl Text {
         self.pos.find(id).is_some()
     }
 
+    fn touch(&mut self, row: u32, node: u32, len: u32) {
+        let spans = self.touched.entry(row).or_default();
+        match spans.last_mut() {
+            Some((first, held)) if *first + *held == node => *held += len,
+            _ => spans.push((node, len)),
+        }
+    }
+
     pub(super) fn insert(
         &mut self,
-        parent: Option<&Id>,
-        side: Side,
+        (left, right, side): (Option<&Id>, Option<&Id>, Side),
         first: &Id,
         text: &str,
         row: u32,
         work: &mut Work,
     ) {
-        let (mut at, mut side) = (
-            parent.and_then(|id| self.pos.find(id)).unwrap_or(ROOT),
-            side,
-        );
+        let len = u32::try_from(text.chars().count()).unwrap_or(NONE);
+        let left = left.and_then(|id| self.pos.find(id)).unwrap_or(ROOT);
+        let right = right.and_then(|id| self.pos.find(id)).unwrap_or(NONE);
+        let start = self
+            .pos
+            .insert((left, right, side), (first, len), (row, true), work);
+        self.scalars.resize(self.pos.nodes.len(), '\0');
         for (offset, scalar) in (0u32..).zip(text.chars()) {
-            at = self.pos.insert(at, side, first.add(offset), row, work);
-            side = Side::Right;
-            if self.scalars.len() <= at as usize {
-                self.scalars.resize(at as usize + 1, '\0');
-            }
-            self.scalars[at as usize] = scalar;
+            self.scalars[(start + offset) as usize] = scalar;
         }
+        self.touch(row, start, len);
     }
 
-    pub(super) fn uninsert(&mut self, first: &Id, len: u32) -> bool {
+    pub(super) fn uninsert(&mut self, first: &Id, len: u32, row: u32, work: &mut Work) -> bool {
         for offset in (0..len).rev() {
             let Some(node) = self.pos.find(&first.add(offset)) else {
                 continue;
@@ -83,11 +87,11 @@ impl Text {
             if !self.pos.leaf(node) {
                 return false;
             }
-            self.pos.unlink(node);
+            self.pos.unlink(node, work);
             self.deleters.remove(&node);
             self.marks.remove(&node);
-            self.scalars.truncate(self.pos.nodes.len());
         }
+        self.touched.remove(&row);
         true
     }
 
@@ -110,7 +114,12 @@ impl Text {
     ) {
         for node in self.range(first, last, work) {
             if seen.knows(rows, self.pos.nodes[node as usize].row) {
-                self.deleters.entry(node).or_default().push(row);
+                let deleters = self.deleters.entry(node).or_default();
+                deleters.push(row);
+                if deleters.len() == 1 {
+                    self.pos.show(node, false, work);
+                }
+                self.touch(row, node, 1);
             }
         }
     }
@@ -121,9 +130,11 @@ impl Text {
                 held.retain(|by| *by != row);
                 if held.is_empty() {
                     self.deleters.remove(&node);
+                    self.pos.show(node, true, work);
                 }
             }
         }
+        self.touched.remove(&row);
     }
 
     pub(super) fn mark(
@@ -138,25 +149,29 @@ impl Text {
         let key: Arc<str> = Arc::from(key);
         for node in self.range(first, last, work) {
             if self.visible(rows, seen, node) {
-                self.marks.entry(node).or_default().push(Mark {
-                    key: Arc::clone(&key),
-                    row,
-                    index,
-                    value: value.cloned(),
-                });
+                self.marks
+                    .entry(node)
+                    .or_default()
+                    .entry(Arc::clone(&key))
+                    .or_default()
+                    .push(rows, row, index, value.cloned());
             }
         }
     }
 
     pub(super) fn unmark(
         &mut self,
+        rows: &Rows,
         (first, last): (&Id, &Id),
         (row, index): (u32, u32),
         work: &mut Work,
     ) {
         for node in self.range(first, last, work) {
             if let Some(held) = self.marks.get_mut(&node) {
-                held.retain(|mark| mark.row != row || mark.index != index);
+                held.retain(|_, register| {
+                    register.drop(rows, row, index);
+                    !register.is_empty()
+                });
                 if held.is_empty() {
                     self.marks.remove(&node);
                 }
@@ -164,18 +179,58 @@ impl Text {
         }
     }
 
-    pub(super) fn at(&self, rows: &Rows, seen: &Seen, rank: u64, work: &mut Work) -> Option<u32> {
-        let (mut at, mut seen_rank) = (self.pos.after(ROOT, work), 0);
-        while at != NONE {
-            if self.visible(rows, seen, at) {
-                if seen_rank == rank {
-                    return Some(at);
+    pub(super) fn lift(
+        &mut self,
+        rows: &Rows,
+        row: u32,
+        (first, last): (&Id, &Id),
+        work: &mut Work,
+    ) -> Lifted {
+        let mut lifted = Vec::new();
+        for node in self.range(first, last, work) {
+            for (key, register) in self.marks.get_mut(&node).into_iter().flatten() {
+                let taken = register.take(rows, row);
+                if !taken.is_empty() {
+                    lifted.push((node, Arc::clone(key), taken));
                 }
-                seen_rank += 1;
             }
-            at = self.pos.after(at, work);
         }
-        None
+        lifted
+    }
+
+    pub(super) fn land(&mut self, rows: &Rows, lifted: Lifted) {
+        for (node, key, entries) in lifted {
+            self.marks
+                .entry(node)
+                .or_default()
+                .entry(key)
+                .or_default()
+                .put(rows, entries);
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Filter
+    pub(super) fn at(&self, rows: &Rows, seen: &Seen, rank: u64, work: &mut Work) -> Option<u32> {
+        if seen.whole() {
+            return self.pos.seek(rank, work);
+        }
+        let mut nodes: Vec<u32> = seen
+            .unknown
+            .iter()
+            .filter_map(|row| self.touched.get(row))
+            .flatten()
+            .flat_map(|(first, len)| *first..*first + *len)
+            .collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let shifts = nodes
+            .into_iter()
+            .filter_map(|node| {
+                let visible = self.visible(rows, seen, node);
+                self.pos.shift(node, visible, work)
+            })
+            .collect();
+        self.pos.seek_shifted(shifts, rank, work)
     }
 
     /// docs/spec/fields/conflicts.yaml, Origins
@@ -190,8 +245,8 @@ impl Text {
             0 => ROOT,
             _ => self.at(rows, seen, rank - 1, work)?,
         };
-        let present = |node: u32| seen.knows(rows, self.pos.nodes[node as usize].row);
-        let (left, right, side) = self.pos.origin(left, &present, work);
+        let known = |node: u32| seen.knows(rows, self.pos.nodes[node as usize].row);
+        let (left, right, side) = self.pos.origin(left, &known, work);
         let id =
             |node: u32| (node != ROOT && node != NONE).then(|| self.pos.nodes[node as usize].id);
         Some((id(left), id(right), side))
@@ -201,44 +256,61 @@ impl Text {
         self.pos.nodes[node as usize].id
     }
 
-    pub(super) fn value(&self, rows: &Rows, seen: &Seen, rich: bool, work: &mut Work) -> Value {
+    pub(super) fn rendered(
+        &self,
+        rows: &Rows,
+        seen: &Seen,
+        rich: bool,
+        work: &mut Work,
+    ) -> (String, Vec<Rendered>) {
         let mut text = String::new();
-        let mut stretches: Vec<(u64, u64, Arc<str>, Value)> = Vec::new();
+        let mut stretches: Vec<Rendered> = Vec::new();
         let mut open: BTreeMap<Arc<str>, (u64, Value)> = BTreeMap::new();
         let mut rank = 0u64;
-        let mut at = self.pos.after(ROOT, work);
-        while at != NONE {
-            if self.visible(rows, seen, at) {
-                text.push(self.scalars[at as usize]);
-                if rich {
-                    let winners = self.winners(rows, seen, at);
-                    let keys: Vec<Arc<str>> = open.keys().cloned().collect();
-                    for key in keys {
-                        let same = match (winners.get(&key), open.get(&key)) {
-                            (Some(value), Some((_, held))) => Values::same(value, held),
-                            _ => false,
-                        };
-                        if !same {
-                            if let Some((from, held)) = open.remove(&key) {
-                                stretches.push((from, rank, key, held));
-                            }
+        let whole = seen.whole();
+        self.pos.each(work, &mut |at, shown, work| {
+            let visible = if whole {
+                shown
+            } else {
+                self.visible(rows, seen, at)
+            };
+            if !visible {
+                return true;
+            }
+            text.push(self.scalars[at as usize]);
+            if rich {
+                let winners = self.winners(rows, seen, at, work);
+                let keys: Vec<Arc<str>> = open.keys().cloned().collect();
+                for key in keys {
+                    let same = match (winners.get(&key), open.get(&key)) {
+                        (Some(value), Some((_, held))) => Values::same(value, held),
+                        _ => false,
+                    };
+                    if !same {
+                        if let Some((from, held)) = open.remove(&key) {
+                            stretches.push((from, rank, key.to_string(), held));
                         }
                     }
-                    for (key, value) in winners {
-                        open.entry(key).or_insert_with(|| (rank, value.clone()));
-                    }
                 }
-                rank += 1;
+                for (key, value) in winners {
+                    open.entry(key).or_insert_with(|| (rank, value.clone()));
+                }
             }
-            at = self.pos.after(at, work);
+            rank += 1;
+            true
+        });
+        for (key, (from, held)) in open {
+            stretches.push((from, rank, key.to_string(), held));
         }
+        stretches.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+        (text, stretches)
+    }
+
+    pub(super) fn value(&self, rows: &Rows, seen: &Seen, rich: bool, work: &mut Work) -> Value {
+        let (text, stretches) = self.rendered(rows, seen, rich, work);
         if !rich {
             return Value::String(text);
         }
-        for (key, (from, held)) in open {
-            stretches.push((from, rank, key, held));
-        }
-        stretches.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
         #[expect(
             clippy::cast_precision_loss,
             reason = "a text's ranks stay far below 2^52"
@@ -248,7 +320,7 @@ impl Text {
             .map(|(from, to, key, value)| {
                 let mut mark = Object::with_capacity(4);
                 mark.insert("from", Value::Float64(from as f64));
-                mark.insert("key", Value::String(key.to_string()));
+                mark.insert("key", Value::String(key));
                 mark.insert("to", Value::Float64(to as f64));
                 mark.insert("value", value);
                 Value::Object(mark)
@@ -260,24 +332,35 @@ impl Text {
         Value::Object(out)
     }
 
-    fn winners(&self, rows: &Rows, seen: &Seen, node: u32) -> BTreeMap<Arc<str>, &Value> {
-        let mut best: BTreeMap<Arc<str>, &Mark> = BTreeMap::new();
-        for mark in self.marks.get(&node).map_or(&[][..], Vec::as_slice) {
-            if !seen.knows(rows, mark.row) {
-                continue;
-            }
-            match best.get(&mark.key) {
-                Some(held)
-                    if rows.order((mark.row, mark.index), (held.row, held.index))
-                        != Ordering::Greater => {}
-                _ => {
-                    best.insert(Arc::clone(&mark.key), mark);
-                }
+    fn winners(
+        &self,
+        rows: &Rows,
+        seen: &Seen,
+        node: u32,
+        work: &mut Work,
+    ) -> BTreeMap<Arc<str>, &Value> {
+        let mut best = BTreeMap::new();
+        for (key, register) in self.marks.get(&node).into_iter().flatten() {
+            if let Some(value) = register.value(rows, seen, work) {
+                best.insert(Arc::clone(key), value);
             }
         }
-        best.into_iter()
-            .filter_map(|(key, mark)| mark.value.as_ref().map(|value| (key, value)))
-            .collect()
+        best
+    }
+
+    /// docs/spec/fields/merge.yaml, Purged
+    pub(super) fn purge(&mut self, covered: &dyn Fn(u32) -> bool) {
+        self.touched.retain(|row, _| !covered(*row));
+        for deleters in self.deleters.values_mut() {
+            if let Some(kept) = deleters.iter().copied().find(|row| covered(*row)) {
+                deleters.retain(|row| *row == kept || !covered(*row));
+            }
+        }
+        for marks in self.marks.values_mut() {
+            for register in marks.values_mut() {
+                register.purge(covered);
+            }
+        }
     }
 }
 
@@ -287,11 +370,9 @@ impl Text {
         &self,
         rows: &Rows,
         out: &mut value::Writer,
-        work: &mut Work,
         dot: &dyn Fn(&mut value::Writer, u32),
     ) {
-        let mut at = self.pos.after(ROOT, work);
-        while at != NONE {
+        for at in self.pos.ordered() {
             let node = &self.pos.nodes[at as usize];
             out.raw(&node.id.bytes());
             out.raw(&self.pos.nodes[node.parent as usize].id.bytes());
@@ -307,19 +388,17 @@ impl Text {
                 out.raw(&writer.0);
                 out.u64(counter);
             }
-            let mut marks: Vec<_> = self.marks.get(&at).map_or_else(Vec::new, |marks| {
-                marks
-                    .iter()
-                    .map(|mark| {
-                        (
-                            rows.dot(mark.row),
-                            mark.index,
-                            &mark.key,
-                            mark.value.as_ref(),
-                        )
+            let mut marks: Vec<_> = self
+                .marks
+                .get(&at)
+                .into_iter()
+                .flatten()
+                .flat_map(|(key, register)| {
+                    register.entries().iter().map(move |entry| {
+                        (rows.dot(entry.row), entry.index, key, entry.value.as_ref())
                     })
-                    .collect()
-            });
+                })
+                .collect();
             marks.sort_by_key(|mark| (mark.0, mark.1));
             out.count(marks.len());
             for ((writer, counter), index, key, value) in marks {
@@ -329,7 +408,6 @@ impl Text {
                 out.str(key);
                 out.option(value, &mut |out, value| value.write(out));
             }
-            at = self.pos.after(at, work);
         }
     }
 }

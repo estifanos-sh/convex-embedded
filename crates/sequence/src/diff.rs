@@ -173,6 +173,36 @@ impl Paint {
     }
 }
 
+pub trait Prose {
+    fn scalars(&self) -> usize;
+    fn ahead(&self) -> Box<dyn Iterator<Item = &str> + '_>;
+    fn behind(&self) -> Box<dyn Iterator<Item = &str> + '_>;
+    fn marks(&self) -> Result<Vec<crate::v2::Rendered>, Error>;
+    fn pieces(&self, from: u64, to: u64, each: &mut dyn FnMut(Id, u32));
+}
+
+impl Prose for crate::v2::Text {
+    fn scalars(&self) -> usize {
+        Self::scalars(self)
+    }
+
+    fn ahead(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        Box::new(self.chunks())
+    }
+
+    fn behind(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        Box::new(self.chunks_rev())
+    }
+
+    fn marks(&self) -> Result<Vec<crate::v2::Rendered>, Error> {
+        Self::marks(self)
+    }
+
+    fn pieces(&self, from: u64, to: u64, each: &mut dyn FnMut(Id, u32)) {
+        self.order.pieces(from, to, each);
+    }
+}
+
 /// What the write law reads of the base a write stands on, a container at a time by its path:
 /// a field's own containers, or the old engine's projection (`State`). An absent container reads
 /// as its kind's empty value.
@@ -184,7 +214,7 @@ pub trait Base {
     }
     /// A text: its chunks, its marks as they render and the ids of its visible scalars, read
     /// where the write touches them; none when the base holds no text there.
-    fn text(&self, path: &[Step]) -> Option<&crate::v2::Text>;
+    fn text(&self, path: &[Step]) -> Option<&dyn Prose>;
     fn count(&self, path: &[Step]) -> f64;
     /// A cell's value, once one is assigned.
     fn cell(&self, path: &[Step]) -> Option<&Value>;
@@ -885,9 +915,9 @@ impl<'a> Diff<'a> {
     }
 
     /// The base text's window against `written`: read off its chunks, or an empty base's.
-    fn trim(text: Option<&crate::v2::Text>, written: &str) -> Trim {
+    fn trim(text: Option<&dyn Prose>, written: &str) -> Trim {
         match text {
-            Some(text) => Trim::of((text.scalars(), text.chunks(), text.chunks_rev()), written),
+            Some(text) => Trim::of((text.scalars(), text.ahead(), text.behind()), written),
             None => Trim::of((0, std::iter::empty(), std::iter::empty()), written),
         }
     }
@@ -895,7 +925,7 @@ impl<'a> Diff<'a> {
     fn rich(
         &mut self,
         path: &[Step],
-        text: Option<&crate::v2::Text>,
+        text: Option<&dyn Prose>,
         written: &Value,
     ) -> Result<(), Error> {
         if !matches!(written, Value::Object(_)) {
@@ -920,10 +950,9 @@ impl<'a> Diff<'a> {
             let rank = |at: usize| u64::try_from(at).unwrap_or(u64::MAX);
             if from < trim.prefix {
                 if let Some(text) = text {
-                    text.order
-                        .pieces(rank(from), rank(to.min(trim.prefix)), &mut |id, len| {
-                            covers.push(id, len);
-                        });
+                    text.pieces(rank(from), rank(to.min(trim.prefix)), &mut |id, len| {
+                        covers.push(id, len);
+                    });
                 }
             }
             let (low, high) = (from.max(trim.prefix), to.min(trim.prefix + inserted));
@@ -941,10 +970,9 @@ impl<'a> Diff<'a> {
             if to > kept {
                 if let Some(text) = text {
                     let back = |at: usize| rank(at + trim.old - trim.new);
-                    text.order
-                        .pieces(back(from.max(kept)), back(to), &mut |id, len| {
-                            covers.push(id, len);
-                        });
+                    text.pieces(back(from.max(kept)), back(to), &mut |id, len| {
+                        covers.push(id, len);
+                    });
                 }
             }
             self.push(

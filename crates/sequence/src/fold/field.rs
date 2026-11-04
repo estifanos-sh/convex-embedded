@@ -1,27 +1,46 @@
 use std::collections::BTreeMap;
+use std::hash::Hasher;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use value::{Limits, Object, Value};
 
+use crate::diff::Diff;
 use crate::error::Error;
 use crate::id::{Id, Writer, SAFE};
+use crate::key::Key;
 use crate::op::{Change, Edit, Path, Step};
 use crate::schema::Kind;
+use crate::v2::Mint;
 
-use super::keyed::{Count, Map, Register, Set};
+use super::keyed::{Count, Entry, Map, Register, Set};
 use super::list::List;
 use super::row::{Form, Frontier, Op, Row, Side};
 use super::rows::{Rows, Seen, NONE, PENDING};
+use super::text::Lifted as Marks;
 use super::text::Text;
+use super::view::View;
 use super::Work;
 
-enum Container {
+pub(super) enum Container {
     Text(Text),
     List(List),
     Map(Map),
     Set(Set),
     Count(Count),
     Cell(Register),
+}
+
+enum Slot {
+    Key(String),
+    Member(Vec<u8>),
+    Cell,
+}
+
+enum Lifted {
+    Entries(Path, Slot, Vec<Entry>),
+    Counts(Path, Vec<(u32, u32, i64)>),
+    Marks(Path, Marks),
+    Moves(Path, (usize, usize)),
 }
 
 /// docs/spec/fields/merge.yaml, Fold
@@ -61,7 +80,6 @@ impl Fold {
         self.rows.find(writer, counter).is_some()
     }
 
-    /// Scalars and placements held, tombstones included.
     #[must_use]
     pub fn items(&self) -> usize {
         self.containers
@@ -84,9 +102,19 @@ impl Fold {
         self.admit(row, true)
     }
 
+    fn sum(ops: &[Op]) -> u64 {
+        let mut hasher = FxHasher::default();
+        hasher.write(&Op::bytes(ops));
+        hasher.finish()
+    }
+
     fn admit(&mut self, row: &Row, removable: bool) -> Result<(), Error> {
-        if self.holds(&row.writer, row.counter) {
-            return Ok(());
+        if let Some(at) = self.rows.find(&row.writer, row.counter) {
+            return if self.rows.metas[at as usize].sum == Self::sum(&row.ops) {
+                Ok(())
+            } else {
+                Err(Error::mismatch("a row held under other ops"))
+            };
         }
         if !self.ready(row) {
             return Err(Error::missing("a row before a row its frontier names"));
@@ -95,7 +123,8 @@ impl Fold {
             return Err(Self::behind());
         }
         let at = self.rows.add(&row.writer, row.counter, row.stamp);
-        let seen = self.rows.seen(Some(&row.frontier), at);
+        self.rows.metas[at as usize].sum = Self::sum(&row.ops);
+        let seen = self.rows.knows(&row.frontier, at);
         for (op_at, op) in row.ops.iter().enumerate() {
             if let Err(error) = self.check(op) {
                 for (undo, op) in row.ops[..op_at].iter().enumerate().rev() {
@@ -148,8 +177,9 @@ impl Fold {
         }
         let at = self.rows.add(writer, counter, PENDING);
         let mut ops: Vec<Op> = Vec::with_capacity(edits.len());
+        let seen = self.rows.seen(frontier, at);
+        self.work.excluded += seen.unknown.len() as u64;
         for edit in edits {
-            let seen = self.rows.seen(frontier, at);
             let resolved = self
                 .resolve(edit, &seen, minter, &mut clock)
                 .and_then(|op| self.check(&op).map(|()| op));
@@ -167,8 +197,30 @@ impl Fold {
                 }
             }
         }
+        self.rows.metas[at as usize].sum = Self::sum(&ops);
         self.held.insert(at, ops.clone());
         Ok(ops)
+    }
+
+    /// docs/spec/fields/kinds.yaml, Diff
+    pub fn write(
+        &mut self,
+        frontier: Option<&Frontier>,
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
+        written: &Value,
+    ) -> Result<Vec<Op>, Error> {
+        let seen = self.rows.seen(frontier, NONE);
+        let view = View::new(
+            &self.kind,
+            &self.rows,
+            &self.containers,
+            &seen,
+            &mut self.work,
+        );
+        let mut edits = Diff::edits(&view, written, *mint.0, mint.1)?;
+        Mint::renumber(&mut edits, *mint.0, mint.1);
+        self.author(frontier, dot, mint, &edits)
     }
 
     /// docs/spec/fields/merge.yaml, Pending
@@ -176,14 +228,152 @@ impl Fold {
         let Some(at) = self.rows.find(writer, counter) else {
             return Err(Error::mismatch("a row settled that is not held"));
         };
+        let Some(ops) = self.held.remove(&at) else {
+            return Err(Error::mismatch("a row settled that is not pending"));
+        };
+        let mut lifted = Vec::new();
+        for op in &ops {
+            self.lift(op, at, &mut lifted);
+        }
         self.rows.metas[at as usize].stamp = stamp;
-        self.held.remove(&at);
-        for container in self.containers.values_mut() {
-            if let Container::List(list) = container {
-                list.restamp(&self.rows, &|row| row == at, &mut self.work);
+        self.land(at, lifted);
+        Ok(())
+    }
+
+    fn lift(&mut self, op: &Op, row: u32, lifted: &mut Vec<Lifted>) {
+        let Self {
+            rows,
+            containers,
+            work,
+            ..
+        } = self;
+        if let Form::Place { first, values, .. } = &op.form {
+            for (offset, value) in (0u32..).zip(values) {
+                let Value::Object(fields) = value else {
+                    continue;
+                };
+                let path = Step::child(&op.path, Step::Item(first.add(offset)));
+                if let Some(Container::Map(map)) = containers.get_mut(&path) {
+                    for (key, _) in fields.iter() {
+                        if let Some(register) = map.0.get_mut(key) {
+                            let taken = register.take(rows, row);
+                            lifted.push(Lifted::Entries(
+                                path.clone(),
+                                Slot::Key(key.to_owned()),
+                                taken,
+                            ));
+                        }
+                    }
+                }
             }
         }
-        Ok(())
+        let path = &op.path;
+        let Some(container) = containers.get_mut(path) else {
+            return;
+        };
+        match (&op.form, container) {
+            (Form::Assign { key, .. } | Form::Unset { key }, Container::Map(map)) => {
+                if let Some(register) = map.0.get_mut(key) {
+                    let taken = register.take(rows, row);
+                    lifted.push(Lifted::Entries(path.clone(), Slot::Key(key.clone()), taken));
+                }
+            }
+            (Form::Add { value } | Form::Remove { value }, Container::Set(set)) => {
+                let key = Key::of(value);
+                if let Some(register) = set.0.get_mut(&key) {
+                    let taken = register.take(rows, row);
+                    lifted.push(Lifted::Entries(path.clone(), Slot::Member(key), taken));
+                }
+            }
+            (Form::Cell { .. } | Form::Clear, Container::Cell(register)) => {
+                let taken = register.take(rows, row);
+                lifted.push(Lifted::Entries(path.clone(), Slot::Cell, taken));
+            }
+            (Form::Count { .. }, Container::Count(count)) => {
+                lifted.push(Lifted::Counts(path.clone(), count.take(rows, row)));
+            }
+            (Form::Mark { first, last, .. }, Container::Text(text)) => {
+                let taken = text.lift(rows, row, (first, last), work);
+                lifted.push(Lifted::Marks(path.clone(), taken));
+            }
+            (Form::Place { .. } | Form::Move { .. }, Container::List(list)) => {
+                let spanned = lifted
+                    .iter()
+                    .any(|held| matches!(held, Lifted::Moves(at, _) if at == path));
+                if !spanned {
+                    lifted.push(Lifted::Moves(path.clone(), list.span(rows, row)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn land(&mut self, row: u32, lifted: Vec<Lifted>) {
+        let Self {
+            rows,
+            containers,
+            work,
+            ..
+        } = self;
+        for held in lifted {
+            match held {
+                Lifted::Entries(path, slot, entries) => match (slot, containers.get_mut(&path)) {
+                    (Slot::Key(key), Some(Container::Map(map))) => {
+                        map.0.entry(key).or_default().put(rows, entries);
+                    }
+                    (Slot::Member(key), Some(Container::Set(set))) => {
+                        set.0.entry(key).or_default().put(rows, entries);
+                    }
+                    (Slot::Cell, Some(Container::Cell(register))) => register.put(rows, entries),
+                    _ => {}
+                },
+                Lifted::Counts(path, entries) => {
+                    if let Some(Container::Count(count)) = containers.get_mut(&path) {
+                        count.put(rows, entries);
+                    }
+                }
+                Lifted::Marks(path, marks) => {
+                    if let Some(Container::Text(text)) = containers.get_mut(&path) {
+                        text.land(rows, marks);
+                    }
+                }
+                Lifted::Moves(path, span) => {
+                    if let Some(Container::List(list)) = containers.get_mut(&path) {
+                        list.restamp(rows, row, span, work);
+                    }
+                }
+            }
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Frontier
+    #[must_use]
+    pub fn frontier(&self) -> Frontier {
+        self.rows.frontier()
+    }
+
+    /// docs/spec/fields/merge.yaml, Purged
+    pub fn purge(&mut self, floor: &Frontier) {
+        let rows = &self.rows;
+        let covered = |row: u32| rows.covered(row, floor);
+        for container in self.containers.values_mut() {
+            match container {
+                Container::Text(text) => text.purge(&covered),
+                Container::List(list) => list.purge(rows, &covered),
+                Container::Map(map) => {
+                    for register in map.0.values_mut() {
+                        register.purge(&covered);
+                    }
+                }
+                Container::Set(set) => {
+                    for register in set.0.values_mut() {
+                        register.purge(&covered);
+                    }
+                }
+                Container::Count(count) => count.purge(&covered),
+                Container::Cell(register) => register.purge(&covered),
+            }
+        }
     }
 
     /// docs/spec/fields/merge.yaml, Pending
@@ -342,8 +532,8 @@ impl Fold {
                 kind.field(key).is_none()
             }
             (Form::Add { .. } | Form::Remove { .. }, Kind::Set)
-            | (Form::Count { .. }, Kind::Count)
             | (Form::Cell { .. } | Form::Clear, Kind::Cell) => true,
+            (Form::Count { diff }, Kind::Count) => diff.unsigned_abs() <= SAFE,
             _ => false,
         };
         if fits {
@@ -355,9 +545,13 @@ impl Fold {
         }
     }
 
-    fn container(&mut self, path: &Path) -> &mut Container {
-        let kind = Kind::at(&self.kind, path);
-        self.containers
+    fn made<'a>(
+        containers: &'a mut BTreeMap<Path, Container>,
+        kind: &Kind,
+        path: &Path,
+    ) -> &'a mut Container {
+        let kind = Kind::at(kind, path);
+        containers
             .entry(path.clone())
             .or_insert_with(|| match kind {
                 Some(Kind::Text | Kind::Rich) => Container::Text(Text::new()),
@@ -382,9 +576,11 @@ impl Fold {
                         continue;
                     };
                     let path = Step::child(&op.path, Step::Item(first.add(offset)));
-                    if let Container::Map(map) = self.container(&path) {
+                    if let Container::Map(map) = Self::made(&mut self.containers, &self.kind, &path)
+                    {
                         for (key, value) in fields.iter() {
                             map.0.entry(key.to_owned()).or_default().push(
+                                &self.rows,
                                 row,
                                 index,
                                 Some(value.clone()),
@@ -394,7 +590,7 @@ impl Fold {
                 }
             }
         }
-        self.container(&op.path);
+        Self::made(&mut self.containers, &self.kind, &op.path);
         let Self {
             rows,
             containers,
@@ -415,8 +611,7 @@ impl Fold {
                 },
                 Container::Text(held),
             ) => held.insert(
-                side.anchor(*left, *right).as_ref(),
-                *side,
+                (left.as_ref(), right.as_ref(), *side),
                 first,
                 text,
                 row,
@@ -452,22 +647,18 @@ impl Fold {
                 },
                 Container::List(held),
             ) => {
-                let mut before = side.anchor(*left, *right);
-                let mut side = *side;
-                for (offset, value) in (0u32..).zip(values) {
-                    let key = first.add(offset);
-                    held.place(
-                        rows,
-                        (parent.as_ref(), before.as_ref(), side),
-                        &key,
-                        &key,
-                        (true, plain.then(|| value.clone())),
-                        (row, index),
-                        work,
-                    );
-                    before = Some(key);
-                    side = Side::Right;
-                }
+                let placing = (0u32..)
+                    .zip(values)
+                    .map(|(offset, value)| (first.add(offset), true, plain.then(|| value.clone())))
+                    .collect();
+                held.place(
+                    rows,
+                    (parent.as_ref(), left.as_ref(), right.as_ref(), *side),
+                    first,
+                    placing,
+                    (row, index),
+                    work,
+                );
             }
             (
                 Form::Move {
@@ -481,41 +672,40 @@ impl Fold {
                 Container::List(held),
             ) => held.place(
                 rows,
-                (parent.as_ref(), side.anchor(*left, *right).as_ref(), *side),
+                (parent.as_ref(), left.as_ref(), right.as_ref(), *side),
                 key,
-                item,
-                (false, None),
+                vec![(*item, false, None)],
                 (row, index),
                 work,
             ),
-            (Form::Retract { items }, Container::List(held)) => held.retract(items, row),
+            (Form::Retract { items }, Container::List(held)) => held.retract(items, row, work),
             (Form::Assign { key, value }, Container::Map(held)) => held
                 .0
                 .entry(key.clone())
                 .or_default()
-                .push(row, index, Some(value.clone())),
+                .push(rows, row, index, Some(value.clone())),
             (Form::Unset { key }, Container::Map(held)) => {
                 held.0
                     .entry(key.clone())
                     .or_default()
-                    .push(row, index, None);
+                    .push(rows, row, index, None);
             }
             (Form::Add { value }, Container::Set(held)) => {
-                held.member(value).push(row, index, Some(value.clone()));
+                held.member(value)
+                    .push(rows, row, index, Some(value.clone()));
             }
             (Form::Remove { value }, Container::Set(held)) => {
-                held.member(value).push(row, index, None);
+                held.member(value).push(rows, row, index, None);
             }
-            (Form::Count { diff }, Container::Count(held)) => held.0.push((row, index, *diff)),
+            (Form::Count { diff }, Container::Count(held)) => held.push(rows, row, index, *diff),
             (Form::Cell { value }, Container::Cell(held)) => {
-                held.push(row, index, Some(value.clone()));
+                held.push(rows, row, index, Some(value.clone()));
             }
-            (Form::Clear, Container::Cell(held)) => held.push(row, index, None),
+            (Form::Clear, Container::Cell(held)) => held.push(rows, row, index, None),
             _ => {}
         }
     }
 
-    /// Undoes `put`, leaving no register or container it alone created.
     fn unput(&mut self, op: &Op, row: u32, index: u32) -> bool {
         let Self {
             rows,
@@ -528,7 +718,7 @@ impl Fold {
                 let path = Step::child(&op.path, Step::Item(first.add(offset)));
                 if let Some(Container::Map(map)) = containers.get_mut(&path) {
                     map.0.retain(|_, register| {
-                        register.drop(row, index);
+                        register.drop(rows, row, index);
                         !register.is_empty()
                     });
                 }
@@ -540,14 +730,14 @@ impl Fold {
         };
         let undone = match (&op.form, container) {
             (Form::Insert { first, text, .. }, Container::Text(held)) => {
-                held.uninsert(first, ordinal(text.chars().count()))
+                held.uninsert(first, ordinal(text.chars().count()), row, work)
             }
             (Form::Delete { first, last }, Container::Text(held)) => {
                 held.undelete((first, last), row, work);
                 true
             }
             (Form::Mark { first, last, .. }, Container::Text(held)) => {
-                held.unmark((first, last), (row, index), work);
+                held.unmark(rows, (first, last), (row, index), work);
                 true
             }
             (Form::Place { first, values, .. }, Container::List(held)) => {
@@ -559,23 +749,23 @@ impl Fold {
                 held.unplace(rows, key, (row, index), false, work)
             }
             (Form::Retract { items }, Container::List(held)) => {
-                held.unretract(items, row);
+                held.unretract(items, row, work);
                 true
             }
             (Form::Assign { key, .. } | Form::Unset { key }, Container::Map(held)) => {
-                held.drop(key, row, index);
+                held.drop(rows, key, row, index);
                 true
             }
             (Form::Add { value } | Form::Remove { value }, Container::Set(held)) => {
-                held.drop(value, row, index);
+                held.drop(rows, value, row, index);
                 true
             }
             (Form::Count { .. }, Container::Count(held)) => {
-                held.0.retain(|(by, at, _)| *by != row || *at != index);
+                held.drop(rows, row, index);
                 true
             }
             (Form::Cell { .. } | Form::Clear, Container::Cell(held)) => {
-                held.drop(row, index);
+                held.drop(rows, row, index);
                 true
             }
             _ => true,
@@ -590,7 +780,7 @@ impl Fold {
             Some(Container::List(list)) => list.len() == 0 && list.items.is_empty(),
             Some(Container::Map(map)) => map.0.is_empty(),
             Some(Container::Set(set)) => set.0.is_empty(),
-            Some(Container::Count(count)) => count.0.is_empty(),
+            Some(Container::Count(count)) => count.is_empty(),
             Some(Container::Cell(register)) => register.is_empty(),
             None => false,
         };
@@ -679,7 +869,7 @@ impl Fold {
             } => {
                 let (left, right, side) = match list {
                     Some(list) => list
-                        .origin(rows, seen, parent.as_ref(), u64::from(*rank), None, work)
+                        .origin(rows, seen, (parent.as_ref(), u64::from(*rank), None), work)
                         .ok_or_else(missing)?,
                     None if *rank == 0 => (None, None, Side::Right),
                     None => return Err(missing()),
@@ -697,7 +887,7 @@ impl Fold {
             Change::Move { to, rank, id, .. } => {
                 let (left, right, side) = list
                     .and_then(|list| {
-                        list.origin(rows, seen, to.as_ref(), u64::from(*rank), Some(id), work)
+                        list.origin(rows, seen, (to.as_ref(), u64::from(*rank), Some(id)), work)
                     })
                     .ok_or_else(missing)?;
                 Form::Move {
@@ -737,10 +927,7 @@ impl Fold {
     pub fn shape(&mut self) -> Vec<u8> {
         let mut out = value::Writer::new();
         let Self {
-            rows,
-            containers,
-            work,
-            ..
+            rows, containers, ..
         } = self;
         let dot = |out: &mut value::Writer, row: u32| {
             let (writer, counter) = rows.dot(row);
@@ -749,10 +936,27 @@ impl Fold {
         };
         for (path, container) in containers.iter() {
             Step::write(path, &mut out, &mut crate::v2::codec::Writers::default());
-            let piece = Self::piece(rows, container, work, &dot);
+            let piece = Self::piece(rows, container, &dot);
             out.bytes(&piece);
         }
         out.finish()
+    }
+
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn slots(&self) -> [usize; 4] {
+        let (rows, live) = self.rows.slots();
+        let (mut nodes, mut held) = (0, 0);
+        for container in self.containers.values() {
+            let (all, used) = match container {
+                Container::Text(text) => text.pos.slots(),
+                Container::List(list) => list.slots(),
+                _ => (0, 0),
+            };
+            nodes += all;
+            held += used;
+        }
+        [nodes, held, rows, live]
     }
 
     #[cfg(feature = "bench")]
@@ -766,16 +970,11 @@ impl Fold {
     }
 
     #[cfg(feature = "bench")]
-    fn piece(
-        rows: &Rows,
-        container: &Container,
-        work: &mut Work,
-        dot: &dyn Fn(&mut value::Writer, u32),
-    ) -> Vec<u8> {
+    fn piece(rows: &Rows, container: &Container, dot: &dyn Fn(&mut value::Writer, u32)) -> Vec<u8> {
         let mut out = value::Writer::new();
         match container {
-            Container::Text(text) => text.shape(rows, &mut out, work, dot),
-            Container::List(list) => list.shape(rows, &mut out, work, dot),
+            Container::Text(text) => text.shape(rows, &mut out, dot),
+            Container::List(list) => list.shape(rows, &mut out, dot),
             Container::Map(map) => {
                 for (key, register) in &map.0 {
                     out.str(key);
@@ -791,7 +990,7 @@ impl Fold {
             Container::Cell(register) => Self::entries(rows, register, &mut out),
             Container::Count(count) => {
                 let mut entries: Vec<_> = count
-                    .0
+                    .entries()
                     .iter()
                     .map(|(row, at, diff)| (rows.dot(*row), *at, *diff))
                     .collect();
@@ -847,12 +1046,14 @@ impl Render<'_> {
                 }
             }
             Kind::Count => Value::Float64(match held {
-                Some(Container::Count(count)) => count.value(self.rows, self.seen),
+                Some(Container::Count(count)) => count.value(self.rows, self.seen, self.work),
                 _ => 0.0,
             }),
             Kind::Cell => {
                 let value = match held {
-                    Some(Container::Cell(register)) => register.value(self.rows, self.seen),
+                    Some(Container::Cell(register)) => {
+                        register.value(self.rows, self.seen, self.work)
+                    }
                     _ => None,
                 };
                 match value {
@@ -862,13 +1063,13 @@ impl Render<'_> {
                 }
             }
             Kind::Set => Value::Array(match held {
-                Some(Container::Set(set)) => set.members(self.rows, self.seen),
+                Some(Container::Set(set)) => set.members(self.rows, self.seen, self.work),
                 _ => Vec::new(),
             }),
             Kind::Map(fields) => {
                 let mut out = Object::new();
                 if let Some(Container::Map(map)) = held {
-                    map.plain(self.rows, self.seen, &mut out);
+                    map.plain(self.rows, self.seen, self.work, &mut out);
                 }
                 for (name, nested) in fields {
                     path.push(Step::Key(name.clone()));
@@ -882,9 +1083,9 @@ impl Render<'_> {
             }
             Kind::List(each) | Kind::Tree(each) => match held {
                 Some(Container::List(list)) => {
-                    let current = list.places(self.rows, self.seen, self.work);
+                    let overlay = list.overlay(self.rows, self.seen, self.work);
                     let mut memo = FxHashMap::default();
-                    self.items(list, each, &current, &mut memo, path, None, depth + 1)?
+                    self.items(list, each, &overlay, &mut memo, path, None, depth + 1)?
                 }
                 _ => Value::Array(Vec::new()),
             },
@@ -900,7 +1101,7 @@ impl Render<'_> {
         &mut self,
         list: &List,
         each: &Kind,
-        current: &FxHashMap<Id, super::list::Place>,
+        overlay: &super::list::Overlay,
         memo: &mut FxHashMap<Id, bool>,
         path: &mut Path,
         parent: Option<&Id>,
@@ -913,12 +1114,11 @@ impl Render<'_> {
         list.rendered(
             self.rows,
             self.seen,
-            current,
+            overlay,
             parent,
-            None,
             memo,
             self.work,
-            &mut |_, item| {
+            &mut |item| {
                 ids.push(*item);
                 true
             },
@@ -939,7 +1139,7 @@ impl Render<'_> {
             path.pop();
             let mut value = value?.unwrap_or(Value::Null);
             let children = if list.tree {
-                Some(self.items(list, each, current, memo, path, Some(&id), depth + 2)?)
+                Some(self.items(list, each, overlay, memo, path, Some(&id), depth + 2)?)
             } else {
                 None
             };

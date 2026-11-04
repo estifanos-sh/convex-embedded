@@ -1,9 +1,11 @@
-/** `crates/sequence/src/fold/keyed.rs` is the same; its `Map` is `Mapping`, its `Set` `Members`. */ import type { Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import { Key } from "../key";
 import { Values } from "../values";
-import type { Rows, Seen } from "./rows";
+import { NONE, type Rows, type Seen } from "./rows";
+import type { Work } from "./work";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Purged } from "../../../../../docs/spec/fields/merge.yaml";
 
 export interface Entry {
   readonly row: number;
@@ -11,34 +13,81 @@ export interface Entry {
   readonly value: Value | undefined;
 }
 
+export type Covered = (row: number) => boolean;
+
+const point = <T>(entries: readonly T[], before: (entry: T) => boolean): number => {
+  let [low, high] = [0, entries.length];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const entry = entries[middle];
+    if (entry !== undefined && before(entry)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+};
+
 /** {@link Keyed} */
 export class Register {
   entries: Entry[] = [];
 
-  push(row: number, index: number, value: Value | undefined): void {
-    this.entries.push({ row, index, value });
+  push(rows: Rows, row: number, index: number, value: Value | undefined): void {
+    const at = point(this.entries, (entry) => rows.order(entry.row, entry.index, row, index) < 0);
+    this.entries.splice(at, 0, { row, index, value });
   }
 
-  drop(row: number, index: number): void {
-    this.entries = this.entries.filter((entry) => entry.row !== row || entry.index !== index);
+  #span(rows: Rows, row: number): readonly [number, number] {
+    return [
+      point(this.entries, (entry) => rows.order(entry.row, entry.index, row, 0) < 0),
+      point(this.entries, (entry) => rows.order(entry.row, entry.index, row, NONE) <= 0),
+    ];
+  }
+
+  drop(rows: Rows, row: number, index: number): void {
+    const [low, high] = this.#span(rows, row);
+    for (let at = low; at < high; at++)
+      if (this.entries[at]?.index === index) {
+        this.entries.splice(at, 1);
+        return;
+      }
+  }
+
+  take(rows: Rows, row: number): Entry[] {
+    const [low, high] = this.#span(rows, row);
+    return this.entries.splice(low, high - low);
+  }
+
+  put(rows: Rows, taken: readonly Entry[]): void {
+    for (const entry of taken) this.push(rows, entry.row, entry.index, entry.value);
   }
 
   get empty(): boolean {
     return this.entries.length === 0;
   }
 
-  best(rows: Rows, seen: Seen): Entry | undefined {
-    let best: Entry | undefined;
-    for (const entry of this.entries) {
-      if (!seen.knows(rows, entry.row)) continue;
-      if (best === undefined || rows.order(entry.row, entry.index, best.row, best.index) > 0)
-        best = entry;
+  best(rows: Rows, seen: Seen, work: Work): Entry | undefined {
+    if (seen.whole) return this.entries.at(-1);
+    for (let at = this.entries.length - 1; at >= 0; at--) {
+      const entry = this.entries[at];
+      if (entry === undefined) continue;
+      if (seen.knows(rows, entry.row)) return entry;
+      work.corrected += 1;
     }
-    return best;
+    return undefined;
   }
 
-  value(rows: Rows, seen: Seen): Value | undefined {
-    return this.best(rows, seen)?.value;
+  value(rows: Rows, seen: Seen, work: Work): Value | undefined {
+    return this.best(rows, seen, work)?.value;
+  }
+
+  /** {@link Purged} */
+  purge(covered: Covered): void {
+    let last = -1;
+    for (let at = this.entries.length - 1; at >= 0 && last < 0; at--) {
+      const entry = this.entries[at];
+      if (entry !== undefined && covered(entry.row)) last = at;
+    }
+    if (last < 0) return;
+    this.entries = this.entries.filter((entry, at) => at === last || !covered(entry.row));
   }
 }
 
@@ -53,10 +102,10 @@ export class Mapping {
     return made;
   }
 
-  drop(key: string, row: number, index: number): void {
+  drop(rows: Rows, key: string, row: number, index: number): void {
     const register = this.keys.get(key);
     if (register === undefined) return;
-    register.drop(row, index);
+    register.drop(rows, row, index);
     if (register.empty) this.keys.delete(key);
   }
 
@@ -64,9 +113,9 @@ export class Mapping {
     return [...this.keys].sort(([a], [b]) => Values.compare(a, b));
   }
 
-  plain(rows: Rows, seen: Seen, out: { [key: string]: Value }): void {
+  plain(rows: Rows, seen: Seen, work: Work, out: { [key: string]: Value }): void {
     for (const [key, register] of this.keys) {
-      const value = register.value(rows, seen);
+      const value = register.value(rows, seen, work);
       if (value !== undefined) out[key] = value;
     }
   }
@@ -84,11 +133,11 @@ export class Members {
     return made;
   }
 
-  drop(value: Value, row: number, index: number): void {
+  drop(rows: Rows, value: Value, row: number, index: number): void {
     const key = Key.text(value);
     const register = this.keys.get(key);
     if (register === undefined) return;
-    register.drop(row, index);
+    register.drop(rows, row, index);
     if (register.empty) this.keys.delete(key);
   }
 
@@ -97,23 +146,80 @@ export class Members {
     return [...this.keys].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   }
 
-  members(rows: Rows, seen: Seen): Value[] {
+  members(rows: Rows, seen: Seen, work: Work): Value[] {
     const out: Value[] = [];
     for (const [, register] of this.sorted) {
-      const value = register.value(rows, seen);
+      const value = register.value(rows, seen, work);
       if (value !== undefined) out.push(value);
     }
     return out;
   }
 }
 
+type Diff = readonly [number, number, number];
+
 /** {@link Exact} */
 export class Count {
-  entries: (readonly [number, number, number])[] = [];
+  entries: Diff[] = [];
+  #total = 0n;
 
-  value(rows: Rows, seen: Seen): number {
-    let sum = 0n;
-    for (const [row, , diff] of this.entries) if (seen.knows(rows, row)) sum += BigInt(diff);
+  push(rows: Rows, row: number, index: number, diff: number): void {
+    const at = point(this.entries, ([by, on]) => rows.order(by, on, row, index) < 0);
+    this.entries.splice(at, 0, [row, index, diff]);
+    this.#total += BigInt(diff);
+  }
+
+  #span(rows: Rows, row: number): readonly [number, number] {
+    return [
+      point(this.entries, ([by, on]) => rows.order(by, on, row, 0) < 0),
+      point(this.entries, ([by, on]) => rows.order(by, on, row, NONE) <= 0),
+    ];
+  }
+
+  drop(rows: Rows, row: number, index: number): void {
+    const [low, high] = this.#span(rows, row);
+    for (let at = low; at < high; at++) {
+      const entry = this.entries[at];
+      if (entry?.[1] === index) {
+        this.entries.splice(at, 1);
+        this.#total -= BigInt(entry[2]);
+        return;
+      }
+    }
+  }
+
+  take(rows: Rows, row: number): Diff[] {
+    const [low, high] = this.#span(rows, row);
+    const taken = this.entries.splice(low, high - low);
+    for (const [, , diff] of taken) this.#total -= BigInt(diff);
+    return taken;
+  }
+
+  put(rows: Rows, taken: readonly Diff[]): void {
+    for (const [row, index, diff] of taken) this.push(rows, row, index, diff);
+  }
+
+  get empty(): boolean {
+    return this.entries.length === 0 && this.#total === 0n;
+  }
+
+  value(rows: Rows, seen: Seen, work: Work): number {
+    let sum = this.#total;
+    if (!seen.whole && seen.low !== NONE) {
+      for (let at = this.entries.length - 1; at >= 0; at--) {
+        const entry = this.entries[at];
+        if (entry === undefined) continue;
+        const [row, index, diff] = entry;
+        if (rows.order(row, index, seen.low, 0) < 0) break;
+        work.corrected += 1;
+        if (!seen.knows(rows, row)) sum -= BigInt(diff);
+      }
+    }
     return Number(sum);
+  }
+
+  /** {@link Purged} */
+  purge(covered: Covered): void {
+    this.entries = this.entries.filter(([row]) => !covered(row));
   }
 }

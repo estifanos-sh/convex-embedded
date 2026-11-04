@@ -1,10 +1,9 @@
 import type { Value } from "convex/values";
 
-import type { Base } from "../../sequence/diff";
+import type { Base, Prose } from "../../sequence/diff";
 import type { Id } from "../../sequence/id";
 import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
-import type { Text } from "../../sequence/v2/text";
 import type { Leaf } from "../../sequence/v2/view";
 import { Values } from "../../sequence/values";
 
@@ -25,7 +24,7 @@ export class Kept implements Base {
     return this.field.kind;
   }
 
-  text(path: Path): Text | undefined {
+  text(path: Path): Prose | undefined {
     return this.field.text(path);
   }
 

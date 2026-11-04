@@ -276,6 +276,17 @@ export class Members {
     return out;
   }
 
+  static added(this: void, value: Value, claim = 0): Row {
+    const key = Key.of(value);
+    const encoded = Values.encode(value);
+    return new Row(
+      key,
+      1,
+      new Grammar().byte(0x06).lp(key).raw(Values.hash(encoded)).bytes,
+      data(encoded, claim),
+    );
+  }
+
   /** The member a live leaf holds. */
   static decode(this: void, leaf: Leaf): Value {
     const member = Members.member(leaf);
@@ -306,17 +317,9 @@ export class Members {
     const key = Key.of(edit.value);
     const [at, held] = find(this.view, key, whole);
     if (claim === 0 && claimOf(this.view, at, held) > 0) return;
-    const encoded = edit.kind === "add" ? Values.encode(edit.value) : undefined;
     const leaves =
-      encoded !== undefined
-        ? [
-            new Row(
-              key,
-              1,
-              new Grammar().byte(0x06).lp(key).raw(Values.hash(encoded)).bytes,
-              data(encoded, claim),
-            ),
-          ]
+      edit.kind === "add"
+        ? [Members.added(edit.value, claim)]
         : claim === 0
           ? []
           : [new Row(key, 1, new Uint8Array(0), data(undefined, claim))];

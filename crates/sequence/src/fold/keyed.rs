@@ -5,7 +5,8 @@ use value::{Object, Value};
 
 use crate::key::Key;
 
-use super::rows::{Rows, Seen};
+use super::rows::{Rows, Seen, NONE};
+use super::Work;
 
 pub(super) struct Entry {
     pub(super) row: u32,
@@ -17,33 +18,68 @@ pub(super) struct Entry {
 #[derive(Default)]
 pub(super) struct Register(Vec<Entry>);
 
+fn span<T>(entries: &[T], rows: &Rows, row: u32, dot: &dyn Fn(&T) -> (u32, u32)) -> (usize, usize) {
+    let low = entries.partition_point(|entry| rows.order(dot(entry), (row, 0)) == Ordering::Less);
+    let high = entries
+        .partition_point(|entry| rows.order(dot(entry), (row, u32::MAX)) != Ordering::Greater);
+    (low, high)
+}
+
 impl Register {
-    pub(super) fn push(&mut self, row: u32, index: u32, value: Option<Value>) {
-        self.0.push(Entry { row, index, value });
+    pub(super) fn push(&mut self, rows: &Rows, row: u32, index: u32, value: Option<Value>) {
+        let at = self.0.partition_point(|entry| {
+            rows.order((entry.row, entry.index), (row, index)) == Ordering::Less
+        });
+        self.0.insert(at, Entry { row, index, value });
     }
 
-    pub(super) fn drop(&mut self, row: u32, index: u32) {
-        self.0
-            .retain(|entry| entry.row != row || entry.index != index);
-    }
-
-    pub(super) fn best(&self, rows: &Rows, seen: &Seen) -> Option<&Entry> {
-        let mut best: Option<&Entry> = None;
-        for entry in &self.0 {
-            if !seen.knows(rows, entry.row) {
-                continue;
-            }
-            if best.is_none_or(|held| {
-                rows.order((entry.row, entry.index), (held.row, held.index)) == Ordering::Greater
-            }) {
-                best = Some(entry);
-            }
+    pub(super) fn drop(&mut self, rows: &Rows, row: u32, index: u32) {
+        let (low, high) = span(&self.0, rows, row, &|entry| (entry.row, entry.index));
+        if let Some(at) = (low..high).find(|at| self.0[*at].index == index) {
+            self.0.remove(at);
         }
-        best
     }
 
-    pub(super) fn value(&self, rows: &Rows, seen: &Seen) -> Option<&Value> {
-        self.best(rows, seen).and_then(|entry| entry.value.as_ref())
+    pub(super) fn take(&mut self, rows: &Rows, row: u32) -> Vec<Entry> {
+        let (low, high) = span(&self.0, rows, row, &|entry| (entry.row, entry.index));
+        self.0.drain(low..high).collect()
+    }
+
+    pub(super) fn put(&mut self, rows: &Rows, taken: Vec<Entry>) {
+        for entry in taken {
+            self.push(rows, entry.row, entry.index, entry.value);
+        }
+    }
+
+    pub(super) fn best(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Option<&Entry> {
+        if seen.whole() {
+            return self.0.last();
+        }
+        for entry in self.0.iter().rev() {
+            if seen.knows(rows, entry.row) {
+                return Some(entry);
+            }
+            work.corrected += 1;
+        }
+        None
+    }
+
+    pub(super) fn value(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Option<&Value> {
+        self.best(rows, seen, work)
+            .and_then(|entry| entry.value.as_ref())
+    }
+
+    /// docs/spec/fields/merge.yaml, Purged
+    pub(super) fn purge(&mut self, covered: &dyn Fn(u32) -> bool) {
+        let Some(last) = self.0.iter().rposition(|entry| covered(entry.row)) else {
+            return;
+        };
+        let mut at = 0;
+        self.0.retain(|entry| {
+            let keep = at == last || !covered(entry.row);
+            at += 1;
+            keep
+        });
     }
 
     #[cfg(feature = "bench")]
@@ -60,18 +96,18 @@ impl Register {
 pub(super) struct Map(pub BTreeMap<String, Register>);
 
 impl Map {
-    pub(super) fn drop(&mut self, key: &str, row: u32, index: u32) {
+    pub(super) fn drop(&mut self, rows: &Rows, key: &str, row: u32, index: u32) {
         if let Some(register) = self.0.get_mut(key) {
-            register.drop(row, index);
+            register.drop(rows, row, index);
             if register.is_empty() {
                 self.0.remove(key);
             }
         }
     }
 
-    pub(super) fn plain(&self, rows: &Rows, seen: &Seen, out: &mut Object) {
+    pub(super) fn plain(&self, rows: &Rows, seen: &Seen, work: &mut Work, out: &mut Object) {
         for (key, register) in &self.0 {
-            if let Some(value) = register.value(rows, seen) {
+            if let Some(value) = register.value(rows, seen, work) {
                 out.insert(key.as_str(), value.clone());
             }
         }
@@ -86,40 +122,93 @@ impl Set {
         self.0.entry(Key::of(value)).or_default()
     }
 
-    pub(super) fn drop(&mut self, value: &Value, row: u32, index: u32) {
+    pub(super) fn drop(&mut self, rows: &Rows, value: &Value, row: u32, index: u32) {
         let key = Key::of(value);
         if let Some(register) = self.0.get_mut(&key) {
-            register.drop(row, index);
+            register.drop(rows, row, index);
             if register.is_empty() {
                 self.0.remove(&key);
             }
         }
     }
 
-    pub(super) fn members(&self, rows: &Rows, seen: &Seen) -> Vec<Value> {
+    pub(super) fn members(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Vec<Value> {
         self.0
             .values()
-            .filter_map(|register| register.value(rows, seen).cloned())
+            .filter_map(|register| register.value(rows, seen, work).cloned())
             .collect()
     }
 }
 
 /// docs/spec/fields/conflicts.yaml, Exact
 #[derive(Default)]
-pub(super) struct Count(pub Vec<(u32, u32, i64)>);
+pub(super) struct Count {
+    entries: Vec<(u32, u32, i64)>,
+    total: i128,
+}
 
 impl Count {
+    pub(super) fn push(&mut self, rows: &Rows, row: u32, index: u32, diff: i64) {
+        let at = self.entries.partition_point(|entry| {
+            rows.order((entry.0, entry.1), (row, index)) == Ordering::Less
+        });
+        self.entries.insert(at, (row, index, diff));
+        self.total += i128::from(diff);
+    }
+
+    pub(super) fn drop(&mut self, rows: &Rows, row: u32, index: u32) {
+        let (low, high) = span(&self.entries, rows, row, &|entry| (entry.0, entry.1));
+        if let Some(at) = (low..high).find(|at| self.entries[*at].1 == index) {
+            self.total -= i128::from(self.entries.remove(at).2);
+        }
+    }
+
+    pub(super) fn take(&mut self, rows: &Rows, row: u32) -> Vec<(u32, u32, i64)> {
+        let (low, high) = span(&self.entries, rows, row, &|entry| (entry.0, entry.1));
+        let taken: Vec<_> = self.entries.drain(low..high).collect();
+        for entry in &taken {
+            self.total -= i128::from(entry.2);
+        }
+        taken
+    }
+
+    pub(super) fn put(&mut self, rows: &Rows, taken: Vec<(u32, u32, i64)>) {
+        for (row, index, diff) in taken {
+            self.push(rows, row, index, diff);
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.total == 0
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         reason = "docs/spec/fields/conflicts.yaml, Exact: one rounding, at the end"
     )]
-    pub(super) fn value(&self, rows: &Rows, seen: &Seen) -> f64 {
-        let mut sum: i128 = 0;
-        for (row, _, diff) in &self.0 {
-            if seen.knows(rows, *row) {
-                sum += i128::from(*diff);
+    pub(super) fn value(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> f64 {
+        let mut sum = self.total;
+        if !seen.whole() && seen.low != NONE {
+            for (row, index, diff) in self.entries.iter().rev() {
+                if rows.order((*row, *index), (seen.low, 0)) == Ordering::Less {
+                    break;
+                }
+                work.corrected += 1;
+                if !seen.knows(rows, *row) {
+                    sum -= i128::from(*diff);
+                }
             }
         }
         sum as f64
+    }
+
+    /// docs/spec/fields/merge.yaml, Purged
+    pub(super) fn purge(&mut self, covered: &dyn Fn(u32) -> bool) {
+        self.entries.retain(|(row, _, _)| !covered(*row));
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn entries(&self) -> &[(u32, u32, i64)] {
+        &self.entries
     }
 }

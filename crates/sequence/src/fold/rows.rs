@@ -17,6 +17,7 @@ pub(super) struct Meta {
     pub(super) writer: u32,
     pub(super) counter: u64,
     pub(super) stamp: u64,
+    pub(super) sum: u64,
 }
 
 #[derive(Default)]
@@ -27,12 +28,15 @@ pub(super) struct Rows {
     dots: FxHashMap<(u32, u64), u32>,
     counters: Vec<BTreeSet<u64>>,
     spent: FxHashMap<Writer, u64>,
+    free: Vec<u32>,
 }
 
 /// docs/spec/fields/merge.yaml, Filter
 pub(super) struct Seen {
     through: Option<Vec<u64>>,
     pub(super) own: u32,
+    pub(super) unknown: Vec<u32>,
+    pub(super) low: u32,
 }
 
 impl Rows {
@@ -68,12 +72,19 @@ impl Rows {
 
     pub(super) fn add(&mut self, writer: &Writer, counter: u64, stamp: u64) -> u32 {
         let slot = self.slot(writer);
-        let row = u32::try_from(self.metas.len()).unwrap_or(NONE);
-        self.metas.push(Meta {
+        let meta = Meta {
             writer: slot,
             counter,
             stamp,
-        });
+            sum: 0,
+        };
+        let row = if let Some(row) = self.free.pop() {
+            self.metas[row as usize] = meta;
+            row
+        } else {
+            self.metas.push(meta);
+            u32::try_from(self.metas.len() - 1).unwrap_or(NONE)
+        };
         self.dots.insert((slot, counter), row);
         self.counters[slot as usize].insert(counter);
         row
@@ -83,9 +94,29 @@ impl Rows {
         let meta = self.metas[row as usize];
         self.dots.remove(&(meta.writer, meta.counter));
         self.counters[meta.writer as usize].remove(&meta.counter);
-        if row as usize + 1 == self.metas.len() {
-            self.metas.pop();
-        }
+        self.free.push(row);
+    }
+
+    /// docs/spec/fields/merge.yaml, Purged
+    pub(super) fn covered(&self, row: u32, floor: &Frontier) -> bool {
+        let meta = &self.metas[row as usize];
+        meta.stamp != PENDING && meta.counter <= floor.get(&self.writers[meta.writer as usize])
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn slots(&self) -> (usize, usize) {
+        (self.metas.len(), self.metas.len() - self.free.len())
+    }
+
+    /// docs/spec/fields/merge.yaml, Frontier
+    pub(super) fn frontier(&self) -> Frontier {
+        Frontier::new(
+            self.writers
+                .iter()
+                .zip(&self.counters)
+                .filter_map(|(writer, held)| held.last().map(|counter| (*writer, *counter)))
+                .collect(),
+        )
     }
 
     pub(super) fn writer(&self, row: u32) -> &Writer {
@@ -106,32 +137,52 @@ impl Rows {
             .then(at.cmp(&bt))
     }
 
-    /// docs/spec/fields/merge.yaml, Filter: a frontier that knows every row held filters nothing.
-    pub(super) fn seen(&self, frontier: Option<&Frontier>, own: u32) -> Seen {
-        let through: Option<Vec<u64>> = frontier.map(|frontier| {
-            self.writers
-                .iter()
-                .map(|writer| frontier.get(writer))
-                .collect()
-        });
-        let own_dot = self
-            .metas
-            .get(own as usize)
-            .map(|meta| (meta.writer, meta.counter));
-        let whole = through.as_ref().is_none_or(|through| {
-            self.counters
-                .iter()
-                .zip(through)
-                .enumerate()
-                .all(|(slot, (held, known))| {
-                    held.range(known + 1..).all(|counter| {
-                        own_dot == Some((u32::try_from(slot).unwrap_or(NONE), *counter))
-                    })
-                })
-        });
+    pub(super) fn knows(&self, frontier: &Frontier, own: u32) -> Seen {
         Seen {
-            through: if whole { None } else { through },
+            through: Some(
+                self.writers
+                    .iter()
+                    .map(|writer| frontier.get(writer))
+                    .collect(),
+            ),
             own,
+            unknown: Vec::new(),
+            low: NONE,
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Filter
+    pub(super) fn seen(&self, frontier: Option<&Frontier>, own: u32) -> Seen {
+        let Some(frontier) = frontier else {
+            return Seen::all();
+        };
+        let through: Vec<u64> = self
+            .writers
+            .iter()
+            .map(|writer| frontier.get(writer))
+            .collect();
+        let mut unknown = Vec::new();
+        let mut low = NONE;
+        for (slot, (held, known)) in self.counters.iter().zip(&through).enumerate() {
+            let slot = u32::try_from(slot).unwrap_or(NONE);
+            for counter in held.range(known + 1..) {
+                let Some(row) = self.dots.get(&(slot, *counter)).copied() else {
+                    continue;
+                };
+                if row == own {
+                    continue;
+                }
+                if low == NONE || self.order((row, 0), (low, 0)) == Ordering::Less {
+                    low = row;
+                }
+                unknown.push(row);
+            }
+        }
+        Seen {
+            through: (!unknown.is_empty()).then_some(through),
+            own,
+            unknown,
+            low,
         }
     }
 }
@@ -141,6 +192,8 @@ impl Seen {
         Self {
             through: None,
             own: NONE,
+            unknown: Vec::new(),
+            low: NONE,
         }
     }
 

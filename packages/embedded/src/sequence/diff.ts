@@ -22,9 +22,14 @@ import { type Kind, Schema } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
 import { Values } from "./values";
 import { Members } from "./v2/keyed";
-import type { Text as Sequence } from "./v2/text";
 import type { Leaf } from "./v2/view";
 import type { Diff as DiffLaw } from "../../../../docs/spec/fields/kinds.yaml";
+
+export interface Prose {
+  render(): string;
+  readonly rich: { render(): readonly Rendered[] } | undefined;
+  readonly order: { pieces(from: number, to: number): Iterable<readonly [Id, number]> };
+}
 
 /**
  * What the write law reads of the base a write stands on, a container at a time by its path: a
@@ -37,7 +42,7 @@ export interface Base {
    * A text: its content, its marks as they render and the ids of its visible scalars, read where
    * the write touches them; none when the base holds no text there.
    */
-  text(path: Path): Sequence | undefined;
+  text(path: Path): Prose | undefined;
   count(path: Path): number;
   /** A cell's value, once one is assigned. */
   cell(path: Path): Value | undefined;
@@ -557,7 +562,7 @@ class Hunk {
 type Stretch = readonly [number, number, Value];
 
 /** A rendered mark: `[from, to, key, value]`. */
-type Rendered = readonly [number, number, string, Value];
+export type Rendered = readonly [number, number, string, Value];
 
 /** The value `stretches` (disjoint, by `from`) hold at each of a run of rising positions. */
 class Painted {
@@ -927,14 +932,14 @@ export class Diff {
     }
   }
 
-  #rich(path: Path, base: Sequence | undefined, written: Value): void {
+  #rich(path: Path, base: Prose | undefined, written: Value): void {
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
     const trim = Trim.of(base?.render() ?? "", text);
     const first = this.clock;
     for (const change of trim.changes(text)) this.#push(path, change);
-    const held: Rendered[] = base?.rich?.render() ?? [];
+    const held: readonly Rendered[] = base?.rich?.render() ?? [];
     const { old, fresh, prefix, suffix } = trim;
     const inserted = fresh - prefix - suffix;
     const kept = fresh - suffix;

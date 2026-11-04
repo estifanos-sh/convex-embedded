@@ -2783,9 +2783,9 @@ impl crate::diff::Base for Field {
         self.unread.is_none()
     }
 
-    fn text(&self, path: &[Step]) -> Option<&Text> {
+    fn text(&self, path: &[Step]) -> Option<&dyn crate::diff::Prose> {
         match self.handle(path).map(|handle| &self.held(handle).body) {
-            Ok(Container::Text(text)) => Some(text),
+            Ok(Container::Text(text)) => Some(&**text),
             _ => None,
         }
     }

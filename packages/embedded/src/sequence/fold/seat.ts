@@ -1,4 +1,4 @@
-/** `crates/sequence/src/fold/seat.rs` is the same. */ import { Id } from "../id";
+import { Id } from "../id";
 import type { Side } from "./row";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 
@@ -10,16 +10,9 @@ export interface Placed {
 
 export class Seat {
   /** {@link SeatLaw} */
-  static find(
-    between: readonly Placed[],
-    anchor: Id | undefined,
-    side: Side,
-    id: Id,
-  ): number | undefined {
+  static find(between: readonly Placed[], anchor: Id | undefined, side: Side, id: Id): number {
     const index = new Map<string, number>();
     for (const [at, placed] of between.entries()) index.set(placed.id.key, at);
-    const at = anchor === undefined ? undefined : index.get(anchor.key);
-    if (anchor !== undefined && at === undefined) return undefined;
     const sibling = (placed: Placed): boolean =>
       placed.side === side &&
       (placed.anchor === undefined ? anchor === undefined : placed.anchor.equals(anchor));
@@ -53,8 +46,7 @@ export class Seat {
       if (held !== undefined && Id.compare(held.id, id) > 0) return place;
       last = place;
     }
-    if (side === "right" && last !== undefined) return last + 1;
-    if (side === "left") return at;
-    return at === undefined ? 0 : at + 1;
+    if (side === "right") return last === undefined ? 0 : last + 1;
+    return between.length;
   }
 }

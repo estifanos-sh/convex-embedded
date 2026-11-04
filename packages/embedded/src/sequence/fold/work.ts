@@ -1,4 +1,3 @@
-/** What a fold walks, counted: `crates/sequence/src/fold/mod.rs` counts the same. */
 export class Work {
   compares = 0;
   steps = 0;
@@ -8,6 +7,10 @@ export class Work {
   redone = 0;
   replayed = 0;
   climbed = 0;
+  sought = 0;
+  corrected = 0;
+  rendered = 0;
+  excluded = 0;
 
   get counters(): readonly number[] {
     return [
@@ -19,6 +22,10 @@ export class Work {
       this.redone,
       this.replayed,
       this.climbed,
+      this.sought,
+      this.corrected,
+      this.rendered,
+      this.excluded,
     ];
   }
 }

@@ -1135,14 +1135,18 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
 /**
  * Hold the order-independent fold to its laws and its two ports to one output: the Rust gate
  * folds every causal order alike, filters to exactly a frontier's fold and refuses exactly the
- * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, and every line of each trace
- * both ports replay must match.
+ * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, typing at a text's and a list's
+ * end and front costs one log factor at `n` and `10n`, and every line of each trace both ports
+ * replay must match.
  */
 const foldParity = async (runner: string, prefix: string): Promise<void> => {
   const harness = join(workspace.target, "release/bench");
   const gate = workspace.read(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
   writeFileSync(at(prefix, "fold-gate.jsonl"), gate);
   console.log(gate.trim());
+  const typing = workspace.read(harness, ["merge", "fold", "typing", "2000"]);
+  writeFileSync(at(prefix, "fold-typing.jsonl"), typing);
+  console.log(typing.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
   const paths = Folds.TRACES.map(([seed, steps, writers]) => {
