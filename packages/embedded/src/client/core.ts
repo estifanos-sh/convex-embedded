@@ -10,6 +10,13 @@ import { Trace } from "./trace";
 export type InvalidationKey = string;
 export type Stop = () => void;
 
+export interface Layout {
+  readonly schema: StoreSchema;
+  readonly schemas: Schema;
+  readonly tables: ReadonlySet<InvalidationKey>;
+  readonly replicated: readonly string[];
+}
+
 export interface CoreOptions {
   functions: Functions;
   remote?: boolean;
@@ -22,30 +29,38 @@ export interface CoreOptions {
  */
 export class Core {
   readonly functions: Functions;
-  readonly schemas: Schema;
   readonly remoteEnabled: boolean;
-  readonly tables: ReadonlySet<InvalidationKey>;
-  readonly replicated: readonly string[];
   readonly objects: Objects;
   readonly trace: Trace;
+  #layout: Promise<Layout> | undefined;
 
   constructor(
     readonly store: StoreBinding,
-    readonly schema: StoreSchema,
+    private readonly schema: () => Promise<StoreSchema>,
     options: CoreOptions,
   ) {
     this.functions = options.functions;
-    this.schemas = tables({
-      ...schema,
-      tables: schema.tables.filter((table) => !table.name.startsWith("__e_")),
-    });
     this.remoteEnabled = options.remote === true;
-    this.tables = new Set(this.schemas.keys());
-    this.replicated = schema.tables
-      .filter((table) => table.placement === "replicated")
-      .map((table) => table.name);
     this.trace = options.trace ?? new Trace("runner");
     this.objects = new Objects(store.blob.url);
+  }
+
+  get layout(): Promise<Layout> {
+    this.#layout ??= this.schema().then((schema) => {
+      const schemas = tables({
+        ...schema,
+        tables: schema.tables.filter((table) => !table.name.startsWith("__e_")),
+      });
+      return {
+        schema,
+        schemas,
+        tables: new Set(schemas.keys()),
+        replicated: schema.tables
+          .filter((table) => table.placement === "replicated")
+          .map((table) => table.name),
+      };
+    });
+    return this.#layout;
   }
 
   /** The wall clock the core is handed with every exchange. */

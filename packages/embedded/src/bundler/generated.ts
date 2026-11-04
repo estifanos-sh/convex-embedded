@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import path from "node:path";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import { RuntimeSchema } from "../schema/runtime";
 import type { Placed } from "../server/module";
 import { SearchCopy } from "../server/search";
 import { Transport } from "../server/transport";
@@ -79,6 +80,8 @@ export { schema };
 export const embeddedManifest = ${literal(graph.manifest)} as const;
 
 export const moduleGraphHash = ${JSON.stringify(graph.moduleGraphHash)};
+
+export const schemaHash = ${JSON.stringify(this.schemaHash)};
 ${
   graph.pack?.key === undefined
     ? ""
@@ -96,6 +99,10 @@ export const localModules = {${localModules === "" ? "" : `\n${localModules}\n`}
 export const local: ReturnType<typeof defineLocal<typeof schema>> =
   /* @__PURE__ */ defineLocal(schema);
 `;
+  }
+
+  private get schemaHash(): string | undefined {
+    return RuntimeSchema.join(this.project.analysis.storeSchema).hash;
   }
 
   /** `file` as this module imports it: relative, and with the extension the build emits. */

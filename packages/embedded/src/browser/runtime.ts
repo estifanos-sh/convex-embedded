@@ -126,7 +126,7 @@ export class BrowserWorker {
       root: embedded.pack.root,
       ...(embedded.pack.key === undefined ? {} : { key: embedded.pack.key }),
       moduleGraphHash: request.identity?.moduleGraphHash,
-      storeSchema: embedded.embeddedSchema.runtimeStoreSchema,
+      storeSchema: () => Promise.resolve(embedded.embeddedSchema.runtimeStoreSchema),
     };
   }
 

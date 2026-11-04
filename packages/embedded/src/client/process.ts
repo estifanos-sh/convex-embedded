@@ -71,7 +71,7 @@ export class ProcessClient extends EmbeddedClient {
     const migrated = store.functions.migrated(() => opening.event("store-setup"));
     try {
       opening.event("store-open");
-      runner = await CoreRunner.open(store, schema, {
+      runner = await CoreRunner.open(store, () => Promise.resolve(schema), {
         pack,
         trace: this.tracer,
         remote: hosted !== undefined,

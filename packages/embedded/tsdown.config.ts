@@ -36,7 +36,7 @@ const entry = {
   local: "src/local.ts",
   "native/index": "src/native.ts",
   node: "src/node.ts",
-  "node/worker": "src/node/worker.ts",
+  "node/application": "src/node/application.ts",
   schema: "src/schema.ts",
   table: "src/table.ts",
   server: "src/server.ts",
@@ -76,6 +76,25 @@ const neverBundle = [
   "@estifanos-sh/convex-embedded/bun/native",
 ];
 
+// docs/spec/runtime/thread.yaml, Start
+const worker = defineConfig({
+  clean: false,
+  define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
+  dts: false,
+  entry: { "node/worker": "src/node/worker.ts" },
+  format: "esm",
+  deps: { alwaysBundle: [/./], neverBundle: [/\.\/application\.mjs$/] },
+  platform: "node",
+  plugins: [
+    {
+      name: "application",
+      // From `main`'s build: the application's schema is an instance of that build's classes.
+      resolveId: (id: string) =>
+        id === "./application" ? { id: "./application.mjs", external: true } : undefined,
+    },
+  ],
+});
+
 const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
   entry,
@@ -90,7 +109,11 @@ const main = defineConfig({
   outputOptions: {
     entryFileNames: (chunk) => (COMPONENT.has(chunk.name) ? "[name].js" : "[name].mjs"),
     codeSplitting: {
-      groups: [{ name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ }],
+      // Apart from `table`, or every chunk that throws an error pulls in `convex/server`.
+      groups: [
+        { name: "error", test: /src[\\/]lib[\\/](error|refusal)\.ts$/, priority: 1 },
+        { name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ },
+      ],
     },
   },
   deps: { neverBundle },
@@ -194,4 +217,4 @@ const config = defineConfig({
   target: "node22.12",
 });
 
-export default defineConfig([main, types, bunAddon, config, metro, device, ...chunks, rev]);
+export default defineConfig([main, worker, types, bunAddon, config, metro, device, ...chunks, rev]);

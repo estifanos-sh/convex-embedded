@@ -22,7 +22,7 @@ export interface ThreadRunnerInit {
   /** The application as this thread loads it; the entry loads it in the thread too. */
   readonly application: () => Promise<Application>;
   /** What each thread the runner starts is handed, which the entry reads. */
-  readonly start: () => ThreadStart;
+  readonly start: (application: Application) => ThreadStart;
   readonly path: string;
   readonly remote?: ConvexEmbeddedRemoteOptions;
 }
@@ -47,7 +47,7 @@ interface ThreadLink extends Link {
  * on it settles at once. Only the documented `worker_threads` subset Bun implements is used.
  */
 export class ThreadRunner extends PortRunner<ThreadLink> {
-  private runtime: RuntimeIdentity | undefined;
+  private runtime: { identity: RuntimeIdentity; application: Application } | undefined;
   private application: Promise<Application> | undefined;
   private readonly closing = new Once();
   /** The exits of threads let go of while still running, each still closing its store. */
@@ -65,7 +65,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   async open(): Promise<void> {
     this.ensureOpen();
     const application = await (this.application ??= this.load());
-    this.runtime = application.identity.runtime(this.init.path);
+    this.runtime = { identity: application.identity.runtime(this.init.path), application };
     this.error = undefined;
     await Promise.all(this.leaving);
     const link = this.spawn(true);
@@ -148,11 +148,11 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
 
   /** A thread over the store; `init` opens it at once, where a reset's thread only deletes it. */
   private spawn(init: boolean): ThreadLink {
-    const { runtime } = this;
-    if (runtime === undefined)
+    if (this.runtime === undefined)
       throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
+    const { identity: runtime, application } = this.runtime;
     const { path, remote, entry } = this.init;
-    const start = this.init.start();
+    const start = this.init.start(application);
     const thread = new Thread(entry, {
       workerData: start.data,
       ...(start.transfer === undefined ? {} : { transferList: [...start.transfer] }),

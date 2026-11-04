@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::StorageError;
-use value::{Validator, Value};
+use value::{Object, Validator, Value};
 
 /// Where a function runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,8 +187,25 @@ impl Registry {
         self.hosted.get(name).copied()
     }
 
-    pub(crate) const fn described(&self) -> &Value {
-        &self.described
+    /// What a host routes a call by; a function's validators are the core's alone to check.
+    pub(crate) fn placed(&self) -> Value {
+        let Value::Array(items) = &self.described else {
+            return Value::Array(Vec::new());
+        };
+        Value::Array(
+            items
+                .iter()
+                .map(|item| {
+                    let mut placed = Object::with_capacity(3);
+                    for field in ["name", "kind", "placement"] {
+                        if let Some(value) = item.get(field) {
+                            placed.insert(field, value.clone());
+                        }
+                    }
+                    Value::Object(placed)
+                })
+                .collect(),
+        )
     }
 }
 

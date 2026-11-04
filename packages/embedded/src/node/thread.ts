@@ -8,6 +8,7 @@ import {
 } from "../lib/error";
 import { Once } from "../lib/once";
 import type { NativeStore } from "../storage/native";
+import type { StoreSchema } from "../storage/types";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
 import { Leader, type RunnerState } from "../worker/leader";
 import { asError } from "../worker/port";
@@ -21,15 +22,16 @@ import {
 import { PrimedDialer } from "../worker/dialer";
 import { Worker, type Performers, type Primed, type WorkerPage } from "../worker/runtime";
 import type { Dialed } from "../storage/artifact";
-import type { Application } from "./application";
+import type { ThreadBundle } from "./host";
+import { BundleIdentity } from "../worker/identity";
 import type { Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.yaml";
 
 /** What a Node or Bun host gives the thread that runs its store. */
 export interface ThreadHost {
   /** The store's path, which the thread holds open from its `init` to its close. */
   readonly path: string;
-  /** The application the thread runs, loaded in the thread. */
-  application(): Promise<Application>;
+  readonly bundle: ThreadBundle;
+  schema(): Promise<StoreSchema>;
   /** Opens the store at `path` on the addon this thread loaded. */
   open(path: string): Promise<NativeStore>;
   /** Deletes the store at `path`, which no store of this thread holds open. */
@@ -73,7 +75,6 @@ type ThreadState =
 export class Thread {
   state: ThreadState = { kind: "waiting" };
   private runner: RunnerState | undefined;
-  private application: Promise<Application> | undefined;
   /** Requests that arrived while the store was opening, answered once it serves. */
   private readonly held: WorkerRequest[] = [];
   private readonly desired = new Map<number, WatchOpen>();
@@ -198,9 +199,10 @@ export class Thread {
     const { host } = this;
     const runner = this.runner;
     if (runner === undefined) throw new EmbeddedInvariantError("The thread has no runner.");
-    const application = await (this.application ??= host.application());
-    const identity = init.identity ?? application.identity.runtime(init.storagePath);
-    application.identity.admit(identity);
+    const { bundle } = host;
+    const presented = new BundleIdentity(bundle.moduleGraphHash, bundle.schemaHash);
+    const identity = init.identity ?? presented.runtime(init.storagePath);
+    presented.admit(identity);
     let worker: Worker | undefined;
     const page: WorkerPage = {
       frame: (frame) => this.post({ frame, op: "connection" }),
@@ -223,7 +225,7 @@ export class Thread {
       page.frame({ local: { status: "starting" } });
       const local = await Worker.runner(
         opened,
-        application.bundle,
+        { ...bundle, storeSchema: () => host.schema() },
         trace,
         init.remote !== undefined,
         () => opening.event("store-setup"),

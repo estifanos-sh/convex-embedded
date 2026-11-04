@@ -12,3 +12,14 @@ Failure:
     A failing worker (`error`, `messageerror`, an exit the client did not ask) fails the client
     `EMBEDDED_RUNTIME`, settling every held request at once, a posted mutation as indeterminate.
   from: [Worker, principles.Typed, principles.NoLoss]
+
+Start:
+  rule: >-
+    A Node client's thread starts on one module, built whole for it, and on what the main thread,
+    which loads the application to name its device-only functions, hands it: the pack's path, its
+    hashes and the store's path. It loads neither the application nor Convex's server modules unless
+    the devtools ask for the store's layout; and it never loads undici, which a first `MessageEvent`
+    and an imported `node:http` each do, so its turns run on `setImmediate` and its transfers reach
+    `node:http` only when one runs.
+  from: [Worker, principles.Cost]
+  checked: [cold]

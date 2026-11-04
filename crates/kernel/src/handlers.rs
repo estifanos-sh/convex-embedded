@@ -591,10 +591,8 @@ impl Handlers {
         &self.registry
     }
 
-    /// The pack's functions as it described them: each one's path, kind, visibility, placement
-    /// and validators.
-    pub(crate) const fn functions(&self) -> &Value {
-        self.registry.described()
+    pub(crate) fn functions(&self) -> Value {
+        self.registry.placed()
     }
 
     /// Whether `name` is a deployment's function the pack names, which the device never runs.

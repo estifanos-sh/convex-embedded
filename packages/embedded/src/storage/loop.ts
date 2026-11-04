@@ -4,6 +4,7 @@ import { getTimerTime, getWallTime } from "../lib/time";
 import { writeInput, type CoreInput, type Transport } from "./call";
 import type { Host } from "./host";
 import { Performer } from "./performer";
+import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
 
 /**
  * A store artifact's core, reached synchronously on the one thread that opened it. `room`, when
@@ -18,6 +19,50 @@ export interface CoreAddon {
 
 const MAX_WAKE_MS = 2_147_483_647;
 
+interface Queue {
+  post(turn: () => void): void;
+  close(): void;
+}
+
+/** {@link Start}: a Node or Bun thread's turn builds no `MessageEvent`. */
+class Immediate implements Queue {
+  post(turn: () => void): void {
+    setImmediate(turn);
+  }
+
+  close(): void {}
+}
+
+/**
+ * A browser's worker, whose one zero-delay task is a port's message. A started port is rooted by
+ * the runtime, so its idle handler reaches the loop weakly: a strong one would pin the store past
+ * its finalizer, which closes a store the application dropped.
+ */
+class Channel implements Queue {
+  private readonly channel = new MessageChannel();
+  private readonly idle: () => void;
+
+  constructor(turn: () => void) {
+    this.idle = turn;
+    this.channel.port1.onmessage = this.idle;
+  }
+
+  post(turn: () => void): void {
+    // The queued message holds nothing, so a store whose open only awaits this turn would be
+    // collected with it: the handler holds the loop until the turn runs.
+    this.channel.port1.onmessage = () => {
+      this.channel.port1.onmessage = this.idle;
+      turn();
+    };
+    this.channel.port2.postMessage(null);
+  }
+
+  close(): void {
+    this.channel.port1.close();
+    this.channel.port2.close();
+  }
+}
+
 type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed" };
 
 /** A queued turn continues only after an input, a store call, or a busy maintenance unit. */
@@ -26,10 +71,9 @@ export class Loop implements Transport {
   /** The turn's inputs, one writer and its buffer kept across turns. */
   private readonly inputs: Writer;
   private phase: Phase = { kind: "idle" };
-  private readonly channel = new MessageChannel();
+  private readonly queue: Queue;
   private closing: Promise<void> | undefined;
   private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
-  private readonly idle: () => void;
 
   constructor(
     private readonly addon: CoreAddon,
@@ -37,14 +81,12 @@ export class Loop implements Transport {
   ) {
     this.client = new Performer(this, host);
     this.inputs = new Writer(64, addon.room);
-    // A started port is rooted by the runtime: a strong handler would pin the store past its
-    // finalizer, which closes a store the application dropped.
     const weak = new WeakRef(this);
-    this.idle = () => weak.deref()?.turn();
-    this.channel.port1.onmessage = this.idle;
+    this.queue =
+      typeof setImmediate === "function"
+        ? new Immediate()
+        : new Channel(() => weak.deref()?.turn());
     host.ended(() => weak.deref()?.release());
-    const unref: unknown = Reflect.get(this.channel.port1, "unref");
-    if (typeof unref === "function") Reflect.apply(unref, this.channel.port1, []);
   }
 
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
@@ -77,14 +119,10 @@ export class Loop implements Transport {
   private schedule(): void {
     if (this.phase.kind !== "idle" || this.client.state.kind === "closed") return;
     this.phase = { kind: "queued" };
-    // The queued message holds nothing, so a store whose open only awaits this turn would be
-    // collected with it: the handler holds the loop until the turn runs.
-    this.channel.port1.onmessage = () => this.turn();
-    this.channel.port2.postMessage(null);
+    this.queue.post(() => this.turn());
   }
 
   private turn(): void {
-    this.channel.port1.onmessage = this.idle;
     if (this.phase.kind !== "queued") return;
     this.phase = { kind: "idle" };
     if (this.client.state.kind === "closed") return;
@@ -123,8 +161,7 @@ export class Loop implements Transport {
   private release(): void {
     if (this.wake !== undefined) clearTimeout(this.wake);
     this.wake = undefined;
-    this.channel.port1.close();
-    this.channel.port2.close();
+    this.queue.close();
   }
 
   private async shutdown(): Promise<void> {

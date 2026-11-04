@@ -6,28 +6,19 @@ import { Carried } from "./carried";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { EmbeddedSchema } from "../schema/define";
-import { RuntimeSchema } from "../schema/runtime";
+import type { StoreSchema } from "../storage/types";
 import { BundleIdentity } from "../worker/identity";
-import type { WorkerBundle } from "../worker/runtime";
+import type { ThreadBundle } from "./host";
+import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
 
 type LocalModuleMap = Record<string, () => Promise<unknown>>;
 
-/**
- * The application a Node or Bun worker runs: what the bundler's generated contract
- * (`embedded.generated.ts`) exports, its schema, its device-only modules and its module graph hash,
- * as one bundle. Both realms load it: the worker runs it, and the main thread names its device-only
- * functions with it, since a call names a local function by the reference its module was stamped
- * with in the realm that holds it.
- */
+/** The application a Node or Bun client names: what the bundler's generated module exports ({@link Start}). */
 export class Application {
   constructor(
-    readonly bundle: WorkerBundle & {
-      readonly moduleGraphHash: string;
-      /** The application's device-only modules, which the main thread names its functions by. */
-      readonly localModules?: LocalModuleMap;
-    },
-    readonly schemaHash: string,
+    readonly bundle: ThreadBundle,
+    readonly storeSchema: () => Promise<StoreSchema>,
+    private readonly localModules?: LocalModuleMap,
   ) {}
 
   /** The application the module at `url` exports. */
@@ -38,17 +29,23 @@ export class Application {
     } catch (cause) {
       throw new EmbeddedDefinitionError(`ConvexEmbeddedClient could not load ${url}.`, { cause });
     }
-    const application = Application.decode(exports, url);
-    if (application === undefined) {
+    const carried = Carried.decode(record(exports)?.embeddedExecutable);
+    const placed = (bundle: Omit<ThreadBundle, "root" | "icu">) =>
+      (carried === undefined ? Application.installed(url) : carried.place()).then((place) => ({
+        ...bundle,
+        ...place,
+      }));
+    const decoded = Application.decode(exports, url);
+    if (decoded === undefined) {
       throw new EmbeddedDefinitionError(
         `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
       );
     }
-    const carried = Carried.decode(record(exports)?.embeddedExecutable);
-    const placed = carried === undefined ? await Application.installed(url) : await carried.place();
-    application.bundle.root = placed.root;
-    application.bundle.icu = placed.icu;
-    return application;
+    return new Application(
+      await placed(decoded.bundle),
+      () => Application.layout(exports, url),
+      decoded.localModules,
+    );
   }
 
   private static async installed(url: string): Promise<{ root: string; icu: string }> {
@@ -69,39 +66,43 @@ export class Application {
     return { root, icu };
   }
 
-  /** The application a generated module's exports are, or `undefined` for any other module. */
-  static decode(input: unknown, url: string): Application | undefined {
+  private static decode(
+    input: unknown,
+    url: string,
+  ): { bundle: Omit<ThreadBundle, "root" | "icu">; localModules: LocalModuleMap } | undefined {
     const exports = record(input);
-    const schema = EmbeddedSchema.decode(exports?.schema);
     const moduleGraphHash = text(exports?.moduleGraphHash);
+    const schemaHash = text(exports?.schemaHash);
     const key = text(exports?.packKey);
     const localModules = decodeLocalModules(exports?.localModules, url);
-    if (schema === undefined || moduleGraphHash === undefined || localModules === undefined)
+    if (moduleGraphHash === undefined || schemaHash === undefined || localModules === undefined)
       return undefined;
-    const storeSchema = RuntimeSchema.join(schema.analysis.storeSchema);
-    const schemaHash = storeSchema.hash;
-    if (schemaHash === undefined) return undefined;
-    return new Application(
-      {
-        localModules,
-        moduleGraphHash,
-        root: "",
-        storeSchema,
-        ...(key === undefined ? {} : { key }),
-      },
-      schemaHash,
-    );
+    return {
+      bundle: { moduleGraphHash, schemaHash, ...(key === undefined ? {} : { key }) },
+      localModules,
+    };
+  }
+
+  private static async layout(exports: unknown, url: string): Promise<StoreSchema> {
+    const [{ EmbeddedSchema }, { RuntimeSchema }] = await Promise.all([
+      import("../schema/define"),
+      import("../schema/runtime"),
+    ]);
+    const schema = EmbeddedSchema.decode(record(exports)?.schema);
+    if (schema === undefined)
+      throw new EmbeddedDefinitionError(`${url} exports no embedded schema; regenerate it.`);
+    return RuntimeSchema.join(schema.analysis.storeSchema);
   }
 
   /** What every runtime of this application presents, and every worker admits. */
   get identity(): BundleIdentity {
-    return new BundleIdentity(this.bundle.moduleGraphHash, this.schemaHash);
+    return new BundleIdentity(this.bundle.moduleGraphHash, this.bundle.schemaHash);
   }
 
   /** Names every device-only function of the application in this realm. */
   async stamp(): Promise<void> {
     await Promise.all(
-      Object.entries(this.bundle.localModules ?? {}).map(async ([moduleId, load]) =>
+      Object.entries(this.localModules ?? {}).map(async ([moduleId, load]) =>
         stampLocal(moduleId, record(await load()) ?? {}),
       ),
     );

@@ -289,6 +289,15 @@ export class Replica implements ReplicaPort {
   }
 
   /** What crossed between the device's threads since the last call, counting on while `on`. */
+  /** Node's own modules the store's thread has loaded. */
+  builtins(): Promise<string[]> {
+    return this.opened.builtins();
+  }
+
+  calls(): ReturnType<Threaded["calls"]> {
+    return this.opened.calls();
+  }
+
   crossings(on: boolean): Promise<Crossed> {
     return this.opened.count(on);
   }

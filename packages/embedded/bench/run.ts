@@ -157,6 +157,7 @@ const CHECKS = [
   "edited",
   "touched",
   "gap",
+  "cold",
   "relaunch",
   "written",
   "collect",

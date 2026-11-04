@@ -25,7 +25,7 @@ export interface WorkerBundle {
   /** The public key the build signed the pack with, which the core verifies it under. */
   key?: string;
   moduleGraphHash?: string;
-  storeSchema: StoreSchema;
+  storeSchema: () => Promise<StoreSchema>;
 }
 
 /** The page side of the worker: where spans and connection frames go. */

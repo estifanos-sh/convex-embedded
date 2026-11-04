@@ -1,6 +1,4 @@
-import { once } from "node:events";
-import http from "node:http";
-import https from "node:https";
+import type { ClientRequest, IncomingMessage } from "node:http";
 
 import { EmbeddedError } from "../lib/error";
 import {
@@ -11,6 +9,10 @@ import {
   type Transfer,
 } from "../storage/transfer";
 import type { TransferSurface } from "../storage/types";
+
+// docs/spec/runtime/thread.yaml, Start
+const http = () => process.getBuiltinModule("node:http");
+const https = () => process.getBuiltinModule("node:https");
 
 /**
  * Node's and Bun's transfer. An upload posts with an explicit `Content-Length`, which turns off
@@ -24,7 +26,7 @@ export class NodeTransfer implements Transfer {
     { op, size, contentType, uploadUrl }: Outgoing,
   ): Promise<{ status: number; body: string }> {
     const url = new URL(uploadUrl);
-    const client = url.protocol === "http:" ? http : https;
+    const client = url.protocol === "http:" ? http() : https();
     const request = client.request(url, {
       method: "POST",
       headers: {
@@ -35,7 +37,8 @@ export class NodeTransfer implements Transfer {
     const answered = NodeTransfer.response(request);
     try {
       for await (const piece of chunks(store, op, size)) {
-        if (!request.write(piece)) await once(request, "drain");
+        if (!request.write(piece))
+          await process.getBuiltinModule("node:events").once(request, "drain");
       }
       request.end();
       const response = await answered;
@@ -55,9 +58,11 @@ export class NodeTransfer implements Transfer {
   }
 
   /** The `response` event's one argument, the listener attached before this returns. */
-  private static async response(request: http.ClientRequest): Promise<http.IncomingMessage> {
-    const [response]: unknown[] = await once(request, "response");
-    if (response instanceof http.IncomingMessage) return response;
+  private static async response(request: ClientRequest): Promise<IncomingMessage> {
+    const [response]: unknown[] = await process
+      .getBuiltinModule("node:events")
+      .once(request, "response");
+    if (response instanceof http().IncomingMessage) return response;
     throw new EmbeddedError("EMBEDDED_REPLICATION", "a request answered no response");
   }
 
@@ -68,9 +73,9 @@ export class NodeTransfer implements Transfer {
    */
   private static async get(url: string, signal: AbortSignal, hops = 0): Promise<Response> {
     const target = new URL(url);
-    const client = target.protocol === "http:" ? http : https;
+    const client = target.protocol === "http:" ? http() : https();
     const request = client.get(target, { signal });
-    let response: http.IncomingMessage;
+    let response: IncomingMessage;
     try {
       response = await NodeTransfer.response(request);
     } catch (cause) {

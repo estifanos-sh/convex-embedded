@@ -69,14 +69,19 @@ export const core = async (
   );
   const directory = mkdtempSync(join(tmpdir(), "convex-embedded-gate-"));
   const path = join(directory, "store");
-  const host = new NativeHost(NativeHost.artifact(), { application: "", path });
+  const host = new NativeHost(NativeHost.artifact(), {
+    application: "",
+    path,
+    bundle: { root: "", icu: "", moduleGraphHash: "", schemaHash: "" },
+  });
   // The store's loop holds only unreferenced handles, so that a dropped store can be finalized;
   // a script that does nothing but await a call would otherwise exit with its await unsettled.
   const hold = new MessageChannel();
   hold.port1.onmessage = () => {};
   const store = await host.open(path);
   try {
-    const runner = await CoreRunner.open(store, (await storeSchema(paths)).schema, {
+    const { schema } = await storeSchema(paths);
+    const runner = await CoreRunner.open(store, () => Promise.resolve(schema), {
       pack: { root: packed, files: [], icu: join(paths.target, "runtime/gate/icu.dat") },
       remote: false,
     });

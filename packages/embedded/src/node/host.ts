@@ -4,16 +4,52 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { Artifact, type Dialed } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
-import { Application } from "./application";
+import { record, text } from "../lib/record";
+import type { StoreSchema } from "../storage/types";
 import type { ThreadHost } from "./thread";
 
 // A static `node:module` import is hoisted into browser entry chunks when this package is packed.
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 
-/** What the store's thread is handed as its `workerData`: the application and the store's path. */
+export interface ThreadBundle {
+  readonly root: string;
+  readonly icu: string;
+  readonly key?: string;
+  readonly moduleGraphHash: string;
+  readonly schemaHash: string;
+}
+
+/** What the store's thread is handed as its `workerData`. */
 export interface ThreadData {
   readonly application: string;
   readonly path: string;
+  readonly bundle: ThreadBundle;
+}
+
+export function decodeThreadData(input: unknown): ThreadData | undefined {
+  const data = record(input);
+  const bundle = record(data?.bundle);
+  const application = text(data?.application);
+  const path = text(data?.path);
+  const root = text(bundle?.root);
+  const icu = text(bundle?.icu);
+  const key = text(bundle?.key);
+  const moduleGraphHash = text(bundle?.moduleGraphHash);
+  const schemaHash = text(bundle?.schemaHash);
+  if (
+    application === undefined ||
+    path === undefined ||
+    root === undefined ||
+    icu === undefined ||
+    moduleGraphHash === undefined ||
+    schemaHash === undefined
+  )
+    return undefined;
+  return {
+    application,
+    path,
+    bundle: { root, icu, moduleGraphHash, schemaHash, ...(key === undefined ? {} : { key }) },
+  };
 }
 
 /**
@@ -24,12 +60,14 @@ export class NativeHost implements ThreadHost {
   readonly performers = { dialer: new WsDialer(), transfer: new NodeTransfer() };
 
   readonly path: string;
+  readonly bundle: ThreadBundle;
 
   constructor(
     private readonly artifact: Artifact,
     private readonly data: ThreadData,
   ) {
     this.path = data.path;
+    this.bundle = data.bundle;
   }
 
   /** The packaged addon for this platform, or the one `CONVEX_EMBEDDED_NATIVE` names. */
@@ -45,8 +83,9 @@ export class NativeHost implements ThreadHost {
     });
   }
 
-  application(): Promise<Application> {
-    return Application.open(this.data.application);
+  async schema(): Promise<StoreSchema> {
+    const { Application } = await import("./application");
+    return await (await Application.open(this.data.application)).storeSchema();
   }
 
   dial(deployment: string, header?: string): Dialed | undefined {

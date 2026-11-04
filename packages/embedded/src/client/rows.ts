@@ -37,7 +37,8 @@ export class Rows {
     return this.core.trace.span("runtime.rows", { table }, async () => {
       const scope = Cursor.scope("devtools", table);
       const after = Cursor.read(cursor, scope)?.key;
-      const page: Listed<Record<string, unknown>> = this.core.schemas.has(table)
+      const { schemas } = await this.core.layout;
+      const page: Listed<Record<string, unknown>> = schemas.has(table)
         ? await this.table(table, after)
         : await this.system(table, after).then(({ next, rows }) => ({
             next,
@@ -77,7 +78,7 @@ export class Rows {
     fields: Record<string, unknown>,
     stand: Stand,
   ): Promise<void> {
-    const device = this.device(table);
+    const device = await this.device(table);
     await this.edit(device ? "$devtools:replaceDevice" : "$devtools:replace", stand, {
       table,
       id,
@@ -86,21 +87,22 @@ export class Rows {
   }
 
   async delete(table: string, id: string, stand: Stand): Promise<void> {
-    const device = this.device(table);
+    const device = await this.device(table);
     await this.edit(device ? "$devtools:removeDevice" : "$devtools:remove", stand, { table, id });
   }
 
   async clear(): Promise<void> {
     const { core, watch } = this;
     const clear = core.store.clear.bind(core.store);
-    const tables = [...core.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
+    const layout = await core.layout;
+    const tables = [...layout.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
     await core.trace.span("store.commit", { source: "local", tables }, clear);
-    watch.invalidate(Change.wholesale(core.tables));
+    watch.invalidate(Change.wholesale(layout.tables));
   }
 
   /** Whether `table` is an application table only the device holds; any other may not be written. */
-  private device(table: string): boolean {
-    const def = this.core.schemas.get(table);
+  private async device(table: string): Promise<boolean> {
+    const def = (await this.core.layout).schemas.get(table);
     if (def === undefined)
       throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
     return def.placement === "device";
@@ -172,7 +174,7 @@ export class Rows {
   /** The mappings of every table in turn, past the table and local id `mark` names. */
   private async mappings(mark: [string, string] | undefined): Promise<Listed> {
     const service = this.core.store;
-    const tables = [...this.core.replicated, "_storage"];
+    const tables = [...(await this.core.layout).replicated, "_storage"];
     const start = mark === undefined ? 0 : tables.indexOf(mark[0]);
     if (start < 0) throw new EmbeddedInvalidArgumentError("invalid pagination cursor");
     const rows: IdMapping[] = [];

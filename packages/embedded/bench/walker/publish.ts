@@ -179,7 +179,9 @@ export class PublishCost {
   }
 
   private static watch(store: StoreBinding): Watch {
-    const core = new Core(store, { hash: "", tables: [] }, { functions: new Functions([]) });
+    const core = new Core(store, () => Promise.resolve({ hash: "", tables: [] }), {
+      functions: new Functions([]),
+    });
     return new Watch(core, new Answers(core), (): CallRequest => ({
       kind: "query",
       name: "q",

@@ -98,7 +98,7 @@ impl Reads<'_> {
                 identity: self.calls.identity(),
             },
             Read::Functions => ReadAnswer::Value {
-                value: self.handlers.map(Handlers::functions).cloned(),
+                value: self.handlers.map(Handlers::functions),
             },
             Read::Counts => {
                 let engine = store.maintenance().counters();

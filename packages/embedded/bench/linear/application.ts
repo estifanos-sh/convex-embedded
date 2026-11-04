@@ -21,12 +21,12 @@ export function benchApplication(): Application {
   const dir = join(data, "../../../bench/linear/convex/embedded.generated.pack");
   return new Application(
     {
-      localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
+      schemaHash,
       icu: data,
       root: join(dir, pack.root),
-      storeSchema: runtimeStoreSchema,
     },
-    schemaHash,
+    () => Promise.resolve(runtimeStoreSchema),
+    localModules,
   );
 }

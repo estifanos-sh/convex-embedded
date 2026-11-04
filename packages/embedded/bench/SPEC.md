@@ -323,7 +323,7 @@ rewrites a row of the middle page; plain Convex's client holds the same pages be
 the device receives and the page subscriptions it adds for the change, counted until the watch
 it holds again answered, and the runs of `embedded:pull` and documents they read over the change,
 counted from the backend's log beside plain Convex's runs of the same queries, at 1,000 pages stay
-those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `gap` (a device beside plain Convex's
+those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `cold` (the counted parts of a device's cold start at 64 and 640 held rows: the store calls, turns and bytes to open, which no row count moves; what showing the rows costs; Node's modules the store's thread loaded, no undici among them; the shipped thread one module importing only Node's own, docs/spec/runtime/thread.yaml, Start, `bench/cold.ts`), `gap` (a device beside plain Convex's
 own client, each on the same local backend and each holding a list of 64 notes' plain text; 20
 interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
 assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more

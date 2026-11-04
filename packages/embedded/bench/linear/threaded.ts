@@ -5,6 +5,7 @@ import { EmbeddedClient } from "../../src/client/client";
 import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";
+import type { ThreadBundle } from "../../src/node/host";
 import type { DeviceWorkerData } from "./device-worker";
 import type { Breaks, Rerun, Speaks } from "./tamper";
 
@@ -53,6 +54,7 @@ export type Asked =
   | { readonly op: "allocations"; readonly id: number }
   | { readonly op: "calls"; readonly id: number }
   | { readonly op: "reads"; readonly id: number }
+  | { readonly op: "builtins"; readonly id: number }
   | { readonly op: "loaded"; readonly id: number }
   /** Answers the crossings counted since the last `count`, and counts from now while `on`. */
   | { readonly op: "count"; readonly id: number; readonly on: boolean };
@@ -144,7 +146,7 @@ export class Threaded {
         entry: build?.entry ?? new URL("device-worker.mjs", pathToFileURL(entry)),
         path,
         remote,
-        start: () => this.start(path),
+        start: ({ bundle }) => this.start(path, bundle),
       }),
     });
   }
@@ -181,6 +183,12 @@ export class Threaded {
         ),
       );
     });
+  }
+
+  builtins(): Promise<string[]> {
+    return this.ask((id) => ({ id, op: "builtins" })).then((loaded) =>
+      Array.isArray(loaded) ? loaded.filter((name) => typeof name === "string") : [],
+    );
   }
 
   /** The addon path the store thread loaded. */
@@ -313,7 +321,7 @@ export class Threaded {
     this.waiting.clear();
   }
 
-  private start(path: string): ThreadStart {
+  private start(path: string, bundle: ThreadBundle): ThreadStart {
     this.release();
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
@@ -321,6 +329,7 @@ export class Threaded {
     const { taps, posts, speaks, late, poison, withheld, sent } = this.instruments;
     const data: DeviceWorkerData = {
       path,
+      bundle,
       probe: port2,
       ...(this.build === undefined ? {} : { addon: this.build.addon }),
       ...(taps === undefined

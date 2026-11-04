@@ -52,7 +52,6 @@ export class ThreadClient extends EmbeddedClient {
           ? new URL(application)
           : pathToFileURL(resolve(application))
     ).href;
-    const data: ThreadData = { application: href, path };
     super({
       convex: options,
       hosted: remote,
@@ -62,7 +61,10 @@ export class ThreadClient extends EmbeddedClient {
         entry,
         path,
         remote,
-        start: () => ({ data }),
+        start: ({ bundle }) => {
+          const data: ThreadData = { application: href, path, bundle };
+          return { data };
+        },
       }),
     });
   }

@@ -57,7 +57,7 @@ export class CoreRunner implements Runner {
   private constructor(
     private readonly store: StoreBinding,
     functions: Functions,
-    schema: StoreSchema,
+    schema: () => Promise<StoreSchema>,
     options: Omit<CoreOptions, "functions">,
   ) {
     const core = new Core(store, schema, { ...options, functions });
@@ -79,7 +79,7 @@ export class CoreRunner implements Runner {
         rows.delete(table, id, core.stand(options?.provider ?? this.made)),
       clear: () => rows.clear(),
     };
-    this.schema = { read: async () => [...core.schemas.values()] };
+    this.schema = { read: async () => [...(await core.layout).schemas.values()] };
     this.stops = [
       store.calls.entered(() => this.enter()),
       store.calls.faulted((span, error) => {
@@ -105,7 +105,7 @@ export class CoreRunner implements Runner {
   /** Installs the application's pack in the store's core and reads the functions it registers. */
   static async open(
     store: StoreBinding,
-    schema: StoreSchema,
+    schema: () => Promise<StoreSchema>,
     options: RunnerOptions,
   ): Promise<CoreRunner> {
     const { pack, ...rest } = options;
@@ -123,7 +123,8 @@ export class CoreRunner implements Runner {
   private enter(): void {
     const { core } = this;
     core.objects.clear();
-    core.trace.change("local", [...core.tables]);
+    if (core.trace.observed)
+      void core.layout.then(({ tables }) => core.trace.change("local", [...tables]));
   }
 
   /**

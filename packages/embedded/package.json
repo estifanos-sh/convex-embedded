@@ -76,6 +76,7 @@
     "dist/native/index.mjs",
     "dist/node.d.mts",
     "dist/node.mjs",
+    "dist/node/application.mjs",
     "dist/node/worker.mjs",
     "dist/native/*/convex-embedded.node",
     "dist/native/*/pack",

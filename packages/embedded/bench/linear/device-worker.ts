@@ -3,8 +3,7 @@ import { createRequire } from "node:module";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
 
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import type { Application } from "../../src/node/application";
-import { NativeHost } from "../../src/node/host";
+import { decodeThreadData, NativeHost, type ThreadBundle } from "../../src/node/host";
 import { WsDialer } from "../../src/node/socket";
 import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread";
 import { NodeTransfer } from "../../src/node/transfer";
@@ -17,7 +16,7 @@ import type { Incoming, Outgoing, Transfer } from "../../src/storage/transfer";
 import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
 import { Allocations } from "./allocations";
-import { benchApplication } from "./application";
+import type { StoreSchema } from "../../src/storage/types";
 import { Fault, Unlanding } from "./fault";
 import { Outage } from "./outage";
 import { Tamper, type Speaks } from "./tamper";
@@ -37,6 +36,7 @@ const now = (): number => performance.timeOrigin + performance.now();
 /** What the bench hands its store thread: the store, its instruments, and its probe port. */
 export interface DeviceWorkerData {
   readonly path: string;
+  readonly bundle: ThreadBundle;
   readonly probe: MessagePort;
   readonly addon?: string;
   /** The frames the main thread taps, each handed to it as it crosses the socket. */
@@ -104,6 +104,7 @@ class Crossings implements ThreadPort {
  */
 class DeviceHost implements ThreadHost {
   readonly path: string;
+  readonly bundle: ThreadBundle;
   readonly performers: { dialer: Dialer; transfer: Transfer };
   private readonly artifact: Artifact;
   /** Every store call the addon answers, counted from before the store opens. */
@@ -125,6 +126,7 @@ class DeviceHost implements ThreadHost {
     private readonly crossings: Crossings,
   ) {
     this.path = data.path;
+    this.bundle = data.bundle;
     this.artifact =
       data.addon === undefined
         ? NativeHost.artifact()
@@ -150,8 +152,9 @@ class DeviceHost implements ThreadHost {
     probe.unref();
   }
 
-  application(): Promise<Application> {
-    return Promise.resolve(benchApplication());
+  async schema(): Promise<StoreSchema> {
+    const { benchApplication } = await import("./application");
+    return await benchApplication().storeSchema();
   }
 
   dial(deployment: string, header?: string): Dialed | undefined {
@@ -240,6 +243,8 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.calls.read());
       case "reads":
         return this.reply(asked.id, { ...(await this.opened.doc.counts()) });
+      case "builtins":
+        return this.reply(asked.id, Reflect.get(process, "moduleLoadList"));
       case "loaded":
         return this.reply(asked.id, this.data.addon ?? process.env.CONVEX_EMBEDDED_NATIVE);
       case "count": {
@@ -407,13 +412,16 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
   const fields = record(input);
   const path = text(fields?.path);
   const probe = fields?.probe;
-  if (path === undefined || !(probe instanceof MessagePort)) return undefined;
+  const bundle = decodeThreadData({ application: "", path, bundle: fields?.bundle })?.bundle;
+  if (path === undefined || bundle === undefined || !(probe instanceof MessagePort))
+    return undefined;
   const addon = text(fields?.addon);
   if (fields?.addon !== undefined && addon === undefined) return undefined;
   const taps = record(fields?.taps);
   const poison = text(fields?.poison);
   return {
     path,
+    bundle,
     probe,
     ...(addon === undefined ? {} : { addon }),
     ...(taps === undefined
