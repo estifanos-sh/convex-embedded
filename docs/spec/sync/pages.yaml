@@ -233,7 +233,8 @@ Closing:
     let go, as a read on the wire can leave it, the read is subscribed anew, so its query loads only
     until that answer lands. A field its pages disclose stops being followed with them, unless a
     page a client holds also discloses it, a device record is pending in it, its Head's entry
-    included, or its feed or snapshot waits on an answer (fields/feeds.yaml, HeldFields): followed
+    included, a queued mutation's read holds it,
+    or its feed or snapshot waits on an answer (fields/feeds.yaml, HeldFields): followed
     on through those, it stops once they end. A read on the wire that lands a left page follows
     nothing. It follows on from the seq the store holds once a page disclosing it is subscribed
     again; the leave reads its own pages' fields and their disclosers and what ended a wait reads

@@ -20,6 +20,8 @@
 //! - `left`: the note's page is left while `c` waits in its field. The feed stays subscribed until
 //!   the entry arrives, then stops, the field held for the page to follow on from
 //!   (docs/spec/sync/pages.yaml, Closing).
+//! - `read`: the note's page is left while a mutation that only read the field waits; the feed
+//!   stops once the mutation is answered.
 //! - `early`: the feed brings the entry before the answer; it waits for the answer, then resolves
 //!   `c`.
 //! - `reopened`: the store reopens under a fresh driver while `c` waits; the entry still resolves it.
@@ -225,7 +227,11 @@ impl Played {
     /// Queues a mutation that writes no collaborative field, record `c`, and lets the driver send
     /// its push: it answers the replica's writer and `c` as the wire counts it.
     fn queue(&mut self) -> Result<(Writer, u64), String> {
-        self.touch("touch")?;
+        self.queued(false)
+    }
+
+    fn queued(&mut self, reading: bool) -> Result<(Writer, u64), String> {
+        self.touching("touch", reading)?;
         self.call(10, pull());
         self.drain()?;
         if self.pushes.is_empty() {
@@ -236,6 +242,11 @@ impl Played {
 
     /// Queues a mutation that writes no collaborative field, under `mutation_id`, unsent.
     fn touch(&self, mutation_id: &str) -> Result<(), String> {
+        self.touching(mutation_id, false)
+    }
+
+    /// As `touch`, the run reading the note's row when `reading`.
+    fn touching(&self, mutation_id: &str, reading: bool) -> Result<(), String> {
         let run = self.store.run();
         (|| {
             run.start(RunStart {
@@ -250,6 +261,9 @@ impl Played {
                     module_graph_hash: "0".repeat(64),
                 }),
             })?;
+            if reading {
+                run.track("notes", ROW)?;
+            }
             run.finish(RunFinish::Returned {
                 result: None,
                 commit_ts: false,
@@ -462,6 +476,13 @@ impl Played {
     /// in each of `heads`.
     fn head(&mut self, counter: u64, heads: &[&str]) -> Result<(), String> {
         self.answered(&[Self::headed(counter, heads)])
+    }
+
+    /// One record's answer: `counter` merged, writing nothing.
+    fn merged(counter: u64) -> String {
+        format!(
+            r#"{{"outcome":"merge","seq":0,"readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}},"heads":[]}}"#
+        )
     }
 
     /// One record's answer: `counter` Head'ed, naming `heads`.
@@ -953,6 +974,36 @@ fn left(dir: &Path) -> Result<bool, String> {
     Ok(held && played.ended.is_none())
 }
 
+fn read(dir: &Path) -> Result<bool, String> {
+    let mut played = Played::open(dir, "headwait-read", false)?;
+    let (_, counter) = played.queued(true)?;
+    played.call(
+        3,
+        Command::Scope(RemoteScope {
+            leave: vec![subscription("notes:get")],
+            ..RemoteScope::default()
+        }),
+    );
+    played.call(4, pull());
+    played.drain()?;
+    let mut held = report(
+        "P4",
+        "read floor: left while the mutation waits",
+        "feeds kept",
+        i64::from(played.following()),
+        1,
+    );
+    played.answered(&[Played::merged(counter)])?;
+    held &= report(
+        "P4",
+        "read floor: left, the mutation answered",
+        "feeds followed",
+        i64::from(played.following()),
+        0,
+    );
+    Ok(held && played.ended.is_none())
+}
+
 fn early(dir: &Path) -> Result<bool, String> {
     let mut played = Played::open(dir, "headwait-early", false)?;
     let (writer, counter) = played.queue()?;
@@ -1290,6 +1341,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let snapshot = snapshot(dir)?;
     let released = released(dir)?;
     let left = left(dir)?;
+    let read = read(dir)?;
     let early = early(dir)?;
     let reopened = reopened(dir)?;
     let reclaimed = reclaimed(dir)?;
@@ -1302,6 +1354,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         && snapshot
         && released
         && left
+        && read
         && early
         && reopened
         && reclaimed

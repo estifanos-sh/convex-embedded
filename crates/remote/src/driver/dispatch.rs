@@ -37,6 +37,14 @@ struct Sent {
     fields: Vec<String>,
 }
 
+impl Sent {
+    /// The fields the record writes and the ones its run read: each held a floor until it settled.
+    fn held(&self) -> impl Iterator<Item = String> + '_ {
+        let bases = self.envelope.bases.iter().map(|(base, ..)| base);
+        self.fields.iter().chain(bases).cloned()
+    }
+}
+
 /// The one batch call on the wire, the replica it went under and the counter its writer's first
 /// record took (`base`), the pins it carries, and the answers read from it that have yet to settle.
 struct Call {
@@ -414,7 +422,7 @@ impl PushLane {
                     self.unfollowed.extend(Self::unfollowed_by(&answer, sent));
                     self.headed.extend(feeds.unfollowed(&answer, sent.counter));
                     if answer.outcome != Outcome::Clock {
-                        self.settled.extend(sent.fields.iter().cloned());
+                        self.settled.extend(sent.held());
                         self.settled
                             .extend(answer.heads.iter().map(|(reference, _)| reference.clone()));
                     }
