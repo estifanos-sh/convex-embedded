@@ -535,6 +535,7 @@ pub(crate) struct Outbox {
     bound: FxHashMap<String, String>,
     kept: Vec<Option<KeptAt>>,
     kept_at: FxHashMap<(String, String), usize>,
+    naming: Vec<(String, String)>,
     /// Bytes of the live calls' frames and the bases they stand on, and of everything else past
     /// the header.
     live: u64,
@@ -549,22 +550,25 @@ pub(crate) struct Outbox {
 impl Outbox {
     /// Reads the outbox `files` hold: the current file's live calls and bindings.
     pub(crate) fn open(files: [Arc<dyn lsm::File>; 2]) -> Result<Self, StorageError> {
-        let mut best: Option<(usize, Header, Vec<u8>)> = None;
+        let mut headers = Vec::with_capacity(2);
         for (index, file) in files.iter().enumerate() {
-            let bytes = whole(file.as_ref())?;
-            let Some(header) = Header::decode(&bytes)? else {
-                continue;
-            };
+            let mut head = [0; HEADER];
+            let read = file.read(0, &mut head).map_err(io)?;
+            if let Some(header) = Header::decode(&head[..read])? {
+                headers.push((index, header));
+            }
+        }
+        headers.sort_unstable_by_key(|(_, header)| std::cmp::Reverse(header.epoch));
+        let mut best: Option<(usize, Header, Vec<u8>)> = None;
+        for (index, header) in headers {
+            let bytes = whole(files[index].as_ref())?;
             let region = usize::try_from(header.region).unwrap_or(usize::MAX);
             let held = bytes
                 .get(HEADER..HEADER.saturating_add(region))
                 .is_some_and(|region| checksum(region) == header.sum);
-            if held
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, best, _)| header.epoch > best.epoch)
-            {
+            if held {
                 best = Some((index, header, bytes));
+                break;
             }
         }
         let mut outbox = Self {
@@ -580,6 +584,7 @@ impl Outbox {
             bound: FxHashMap::default(),
             kept: Vec::new(),
             kept_at: FxHashMap::default(),
+            naming: Vec::new(),
             live: 0,
             dead: 0,
             written: false,
@@ -818,7 +823,7 @@ impl Outbox {
     /// that can fail, so a failed append takes nothing into the index (docs/spec/storage/outbox.md,
     /// Withdrawn).
     pub(crate) fn append(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
-        if frames.is_empty() {
+        if frames.is_empty() && self.naming.is_empty() {
             return Ok(self.end);
         }
         if self.end == 0 {
@@ -829,7 +834,8 @@ impl Outbox {
             }
             self.compact()?;
         }
-        let staged = self.stage(frames)?;
+        let naming = (!self.naming.is_empty()).then(|| Frame::Restored(self.naming.clone()));
+        let staged = self.stage(naming.iter().chain(frames), frames.len() + 1)?;
         let Staged {
             text,
             starts,
@@ -859,7 +865,30 @@ impl Outbox {
         }
         self.end = base + bytes.len() as u64;
         self.held = self.held.max(self.end);
+        if naming.is_some() {
+            self.naming.clear();
+        }
         Ok(base)
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn name(&mut self, pairs: Vec<(String, String)>) {
+        self.naming.extend(pairs);
+    }
+
+    pub(crate) const fn naming(&self) -> usize {
+        self.naming.len()
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    pub(crate) fn tidy(&mut self) -> Result<(), StorageError> {
+        if self.end == 0 || self.dead < self.live.max(RESERVE as u64) {
+            return Ok(());
+        }
+        if self.live > 0 && !self.durable {
+            self.sync()?;
+        }
+        self.compact()
     }
 
     /// Cuts what a failed write meant to lay from the current file's end to `to`
@@ -930,11 +959,15 @@ impl Outbox {
         }
     }
 
-    fn stage<'f>(&self, frames: &'f [Frame]) -> Result<Staged<'f>, StorageError> {
+    fn stage<'f>(
+        &self,
+        frames: impl Iterator<Item = &'f Frame>,
+        count: usize,
+    ) -> Result<Staged<'f>, StorageError> {
         let mut staged = Staged {
             text: String::new(),
-            starts: Vec::with_capacity(frames.len()),
-            taken: Vec::with_capacity(frames.len()),
+            starts: Vec::with_capacity(count),
+            taken: Vec::with_capacity(count),
             fresh: FxHashMap::default(),
         };
         for frame in frames {

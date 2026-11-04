@@ -98,6 +98,8 @@ pub(crate) struct Driver {
     outbox: Guarded<Outbox>,
     synced: Guarded<Synced>,
     setup: AtomicU8,
+    #[cfg(feature = "bench")]
+    unsynced: AtomicBool,
 }
 
 struct Open {
@@ -320,6 +322,8 @@ impl Driver {
             outbox: Guarded::new(outbox),
             synced: Guarded::new(Synced::default()),
             setup: AtomicU8::new(UNSET),
+            #[cfg(feature = "bench")]
+            unsynced: AtomicBool::new(false),
         })
     }
 
@@ -480,7 +484,10 @@ impl Driver {
         self.outbox_record()?;
         self.engine
             .flush(ordered)
-            .map_err(|error| self.failed(error))
+            .map_err(|error| self.failed(error))?;
+        #[cfg(feature = "bench")]
+        self.unsynced.store(false, Ordering::Release);
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Stale: called after the outbox's order, before the log's sync.
@@ -731,6 +738,10 @@ impl Driver {
         }
         self.names.lock().commit();
         self.set_up(true);
+        #[cfg(feature = "bench")]
+        if wrote && !self.durable() {
+            self.unsynced.store(true, Ordering::Release);
+        }
         if wrote {
             self.owe();
         }
@@ -770,6 +781,19 @@ impl Driver {
         Ok(())
     }
 
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn outbox_name(&self, pairs: Vec<(String, String)>) -> Result<(), StorageError> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        self.outbox.lock().name(pairs);
+        self.outbox_write(&[], false)?;
+        self.outbox
+            .lock()
+            .tidy()
+            .map_err(|error| self.outbox_failed(error))
+    }
+
     /// Appends `frames` unsynced: the caller's [`Self::fence`] makes them durable.
     pub(crate) fn outbox_append(&self, frames: &[Frame]) -> Result<(), StorageError> {
         self.live()?;
@@ -788,14 +812,17 @@ impl Driver {
     /// Appends `frames`, made durable in a FULL store: only ordered when `logged`, a commit
     /// whose log frame's sync follows and makes them durable with it. Answers where they begin.
     fn outbox_write(&self, frames: &[Frame], logged: bool) -> Result<u64, StorageError> {
+        #[cfg(feature = "bench")]
+        self.ahead(frames, logged);
         let mut outbox = self.outbox.lock();
+        let naming = outbox.naming() > 0;
         let at = outbox
             .append(frames)
             .map_err(|error| self.outbox_failed(error))?;
-        if frames.is_empty() || !self.durable() {
+        if !naming && (frames.is_empty() || !self.durable()) {
             return Ok(at);
         }
-        let durable = if logged {
+        let durable = if logged && !naming {
             outbox.order().map(|_| ())
         } else {
             outbox.sync()
@@ -803,6 +830,25 @@ impl Driver {
         durable
             .map(|()| at)
             .map_err(|error| self.outbox_failed(outbox.retract(at).err().unwrap_or(error)))
+    }
+
+    #[cfg(feature = "bench")]
+    fn ahead(&self, frames: &[Frame], logged: bool) {
+        let staged: usize = frames
+            .iter()
+            .map(|frame| match frame {
+                Frame::Restored(pairs) => pairs.len(),
+                _ => 0,
+            })
+            .sum();
+        let unsynced = self.unsynced.load(Ordering::Acquire);
+        let named = if logged || unsynced { staged } else { 0 }
+            + if unsynced {
+                self.outbox.lock().naming()
+            } else {
+                0
+            };
+        crate::AHEAD.fetch_add(named as u64, Ordering::Relaxed);
     }
 
     #[cold]

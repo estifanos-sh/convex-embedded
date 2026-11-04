@@ -115,7 +115,8 @@ collaborative values and files not yet uploaded are not carried (`docs/spec/stor
 Dropped). A store this version reads and the deployment reset under it (a new epoch, or a device
 it forgot) keeps more: before it is emptied, its local tables, its `rejected` revisions and its
 files waiting for upload go to the outbox, and the emptied store holds them again once its unsent
-writes replay (`docs/spec/storage/outbox.md`, Kept, Restored). A store found corrupt keeps
+writes replay, but for a row the schema now refuses, which stays in the outbox
+(`docs/spec/storage/outbox.md`, Kept, Restored). A store found corrupt keeps
 nothing but the calls, since its bytes cannot be read. A write sent before the update
 and answered after it may run twice, since the deployment does not deduplicate across the change
 (`docs/spec/storage/outbox.md`, Twice). An outbox a later version wrote that this version cannot

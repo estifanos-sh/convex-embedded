@@ -38,20 +38,12 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
         self.store.read(|txn| {
-            let mut kept = 0;
-            for table in txn.store().tables() {
-                let revisions = table.name == REVISIONS;
-                if table.placement != TablePlacement::Device && !revisions {
-                    continue;
-                }
-                kept += txn.keep_rows(&table.name, revisions)?;
+            let mut taken = Vec::new();
+            let kept = txn.keep_all(&mut taken);
+            if kept.is_err() {
+                txn.driver.outbox_name(taken).ok();
             }
-            let identities = txn.driver.keys(&mut |keys| keys.names_of(Kind::Identity))?;
-            for identity in identities {
-                kept += txn.keep_files(&identity)?;
-            }
-            txn.driver.fence(false)?;
-            Ok(kept)
+            kept
         })
     }
 
@@ -63,40 +55,16 @@ impl Outbox<'_> {
             if ids.is_empty() {
                 return Ok(0);
             }
-            let mut rows = Restoring::default();
-            let mut written = 0;
-            for id in ids {
-                let keep = txn
-                    .driver
-                    .outbox_read(&mut |outbox| outbox.keep_read(&identity, &id))?;
-                match keep {
-                    Some(Keep::Row { table, id, value }) => {
-                        written += txn.restore_row(&mut rows, &identity, &table, &id, value)?;
-                    }
-                    Some(Keep::File {
-                        id,
-                        content_type,
-                        source,
-                        created,
-                        bytes,
-                    }) => {
-                        let metadata = FileMetadata {
-                            storage_id: id,
-                            sha256: String::new(),
-                            size: 0,
-                            content_type,
-                            source,
-                            created_time: created,
-                            updated_time: created,
-                        };
-                        written += txn.restore_file(&identity, metadata, &bytes)?;
-                    }
-                    None => {}
-                }
+            let mut held = Vec::new();
+            let restored = txn.restore_all(&identity, ids, &mut held);
+            if held.is_empty() {
+                return restored;
             }
-            txn.restore_flush(&mut rows)?;
-            txn.driver.fence(false)?;
-            Ok(written)
+            let named = txn
+                .driver
+                .fence(false)
+                .and_then(|()| txn.driver.outbox_name(held));
+            restored.and_then(|written| named.map(|()| written))
         })
     }
 
@@ -306,7 +274,72 @@ struct Restoring<'a> {
 }
 
 impl Txn<'_> {
-    fn keep_rows(&self, table: &str, revisions: bool) -> Result<usize, StorageError> {
+    fn keep_all(&self, taken: &mut Vec<(String, String)>) -> Result<usize, StorageError> {
+        let mut kept = 0;
+        for table in self.store().tables() {
+            let revisions = table.name == REVISIONS;
+            if table.placement != TablePlacement::Device && !revisions {
+                continue;
+            }
+            kept += self.keep_rows(&table.name, revisions, taken)?;
+        }
+        let identities = self
+            .driver
+            .keys(&mut |keys| keys.names_of(Kind::Identity))?;
+        for identity in identities {
+            kept += self.keep_files(&identity, taken)?;
+        }
+        self.driver.fence(false)?;
+        Ok(kept)
+    }
+
+    fn restore_all(
+        &self,
+        identity: &str,
+        ids: Vec<String>,
+        held: &mut Vec<(String, String)>,
+    ) -> Result<usize, StorageError> {
+        let mut rows = Restoring::default();
+        let mut written = 0;
+        for id in ids {
+            let keep = self
+                .driver
+                .outbox_read(&mut |outbox| outbox.keep_read(identity, &id))?;
+            match keep {
+                Some(Keep::Row { table, id, value }) => {
+                    written += self.restore_row(&mut rows, held, identity, &table, &id, value)?;
+                }
+                Some(Keep::File {
+                    id,
+                    content_type,
+                    source,
+                    created,
+                    bytes,
+                }) => {
+                    let metadata = FileMetadata {
+                        storage_id: id,
+                        sha256: String::new(),
+                        size: 0,
+                        content_type,
+                        source,
+                        created_time: created,
+                        updated_time: created,
+                    };
+                    written += self.restore_file(held, identity, metadata, &bytes)?;
+                }
+                None => {}
+            }
+        }
+        self.restore_flush(&mut rows, held)?;
+        Ok(written)
+    }
+
+    fn keep_rows(
+        &self,
+        table: &str,
+        revisions: bool,
+        taken: &mut Vec<(String, String)>,
+    ) -> Result<usize, StorageError> {
         let runtime = self.store().runtime(table)?;
         let generation = self.driver.generation();
         let mut after: Option<Vec<u8>> = None;
@@ -345,11 +378,19 @@ impl Txn<'_> {
             }
             kept += frames.len();
             self.driver.outbox_append(&frames)?;
+            taken.extend(frames.into_iter().filter_map(|frame| match frame {
+                Frame::Kept { identity, id, .. } => Some((identity, id)),
+                _ => None,
+            }));
             after = rows.last().map(|row| row.key.clone());
         }
     }
 
-    fn keep_files(&self, identity: &str) -> Result<usize, StorageError> {
+    fn keep_files(
+        &self,
+        identity: &str,
+        taken: &mut Vec<(String, String)>,
+    ) -> Result<usize, StorageError> {
         let mut after: Option<String> = None;
         let mut kept = 0;
         loop {
@@ -373,12 +414,13 @@ impl Txn<'_> {
                 };
                 self.driver.outbox_append(&[Frame::File {
                     identity: identity.to_owned(),
-                    id,
+                    id: id.clone(),
                     content_type: metadata.content_type,
                     source: metadata.source,
                     created: metadata.created_time,
                     bytes,
                 }])?;
+                taken.push((identity.to_owned(), id));
                 kept += 1;
             }
         }
@@ -410,6 +452,7 @@ impl Txn<'_> {
     fn restore_row(
         &self,
         rows: &mut Restoring<'_>,
+        held: &mut Vec<(String, String)>,
         identity: &str,
         table: &str,
         id: &str,
@@ -427,11 +470,14 @@ impl Txn<'_> {
                 "a kept row's value is not an object".to_owned(),
             ));
         };
-        let held = self.doc_has(table, id)?;
-        rows.restored.push((identity.to_owned(), id.to_owned()));
-        if held {
+        if self.doc_has(table, id)? {
+            rows.restored.push((identity.to_owned(), id.to_owned()));
             return Ok(0);
         }
+        let Some(fields) = self.schema_holds(table, fields)? else {
+            return Ok(0);
+        };
+        rows.restored.push((identity.to_owned(), id.to_owned()));
         let now = self.store().clock.lock().reading.now_ms();
         let write = DocWrite::listed(&def, id, fields, now);
         rows.bytes += write.data.len();
@@ -441,12 +487,39 @@ impl Txn<'_> {
             rows.device.doc_writes.push(write);
         }
         if rows.bytes >= lsm::STEP {
-            self.restore_flush(rows)?;
+            self.restore_flush(rows, held)?;
         }
         Ok(1)
     }
 
-    fn restore_flush(&self, rows: &mut Restoring<'_>) -> Result<(), StorageError> {
+    fn schema_holds(
+        &self,
+        table: &str,
+        mut fields: value::Object,
+    ) -> Result<Option<value::Object>, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let Some(validator) = &runtime.validator else {
+            return Ok(Some(fields));
+        };
+        let time = fields.remove("_creationTime");
+        let row = value::Value::Object(fields);
+        if validator.refusal(&row, table, &self.numbers()).is_some() {
+            return Ok(None);
+        }
+        let value::Value::Object(mut fields) = row else {
+            return Ok(None);
+        };
+        if let Some(time) = time {
+            fields.insert("_creationTime".to_owned(), time);
+        }
+        Ok(Some(fields))
+    }
+
+    fn restore_flush(
+        &self,
+        rows: &mut Restoring<'_>,
+        held: &mut Vec<(String, String)>,
+    ) -> Result<(), StorageError> {
         if rows.restored.is_empty() {
             return Ok(());
         }
@@ -469,19 +542,22 @@ impl Txn<'_> {
                     )?;
                 }
             }
-            self.driver.outbox_stage(Frame::Restored(restored))
-        })
+            Ok(())
+        })?;
+        held.extend(restored);
+        Ok(())
     }
 
     fn restore_file(
         &self,
+        held: &mut Vec<(String, String)>,
         identity: &str,
         mut metadata: FileMetadata,
         bytes: &[u8],
     ) -> Result<usize, StorageError> {
-        let restored = Frame::Restored(vec![(identity.to_owned(), metadata.storage_id.clone())]);
+        let restored = (identity.to_owned(), metadata.storage_id.clone());
         if self.id_read("_storage", &metadata.storage_id)?.is_some() {
-            self.atomic(|| self.driver.outbox_stage(restored))?;
+            held.push(restored);
             return Ok(0);
         }
         let stage = self.stage_open()?;
@@ -491,14 +567,12 @@ impl Txn<'_> {
             metadata.size = i64::try_from(size).map_err(|_| {
                 StorageError::InvalidArgument("the file is too large to size".to_owned())
             })?;
-            self.atomic(|| {
-                self.file_store(stage, &metadata)?;
-                self.driver.outbox_stage(restored)
-            })
+            self.atomic(|| self.file_store(stage, &metadata))
         });
         match staged {
             Ok(()) => {
                 self.stage_forget(stage);
+                held.push(restored);
                 Ok(1)
             }
             Err(error) => {

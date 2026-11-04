@@ -100,7 +100,10 @@ const FETCHED: usize = 7;
 const SIZES: usize = 8;
 
 /// The counters of every class.
-pub struct Counts([[AtomicU64; 9]; 5]);
+pub struct Counts {
+    counts: [[AtomicU64; 9]; 5],
+    full: AtomicU64,
+}
 
 impl Default for Counts {
     fn default() -> Self {
@@ -111,13 +114,21 @@ impl Default for Counts {
 impl Counts {
     #[must_use]
     pub const fn new() -> Self {
-        Self([const { [const { AtomicU64::new(0) }; 9] }; 5])
+        Self {
+            counts: [const { [const { AtomicU64::new(0) }; 9] }; 5],
+            full: AtomicU64::new(0),
+        }
+    }
+
+    /// Fails every write longer than `bytes`, 0 none: a full disk a short write still fits.
+    pub fn fill(&self, bytes: u64) {
+        self.full.store(bytes, Ordering::Relaxed);
     }
 
     /// Each class's tally so far, in [`Class::ALL`]'s order.
     #[must_use]
     pub fn read(&self) -> [Tally; 5] {
-        self.0.each_ref().map(|class| {
+        self.counts.each_ref().map(|class| {
             let at = |field: usize| class[field].load(Ordering::Relaxed);
             Tally {
                 writes: at(WRITES),
@@ -134,7 +145,7 @@ impl Counts {
     }
 
     fn add(&self, class: Class, field: usize, count: u64) {
-        self.0[class as usize][field].fetch_add(count, Ordering::Relaxed);
+        self.counts[class as usize][field].fetch_add(count, Ordering::Relaxed);
     }
 }
 
@@ -218,6 +229,13 @@ impl File for CountedFile {
             size = self.file.size()?;
         }
         let end = at + bytes.len() as u64;
+        let room = self.counts.full.load(Ordering::Relaxed);
+        if room > 0 && bytes.len() as u64 > room {
+            return Err(Error::Io {
+                file: self.class.label().to_owned(),
+                detail: "the disk is full".to_owned(),
+            });
+        }
         self.counts.add(self.class, WRITES, 1);
         self.counts.add(self.class, BYTES, bytes.len() as u64);
         if end > size {

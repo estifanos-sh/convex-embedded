@@ -48,6 +48,9 @@ pub use objects::{Document, Objects};
 pub use outbox::Carried;
 #[cfg(feature = "bench")]
 pub use outbox::{grown, refused, torn, typed, Appends, Typed};
+/// docs/spec/storage/outbox.md, Restored
+#[cfg(feature = "bench")]
+pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();

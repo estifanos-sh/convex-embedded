@@ -2619,8 +2619,40 @@ fn keeping() -> StoreSchema {
     schema
 }
 
+fn retyped() -> StoreSchema {
+    let mut schema = keeping();
+    schema.hash = "2".repeat(64);
+    let rank = Value::Object(Object::from([
+        (
+            "fieldType".to_owned(),
+            Value::Object(Object::from([(
+                "type".to_owned(),
+                Value::String("string".to_owned()),
+            )])),
+        ),
+        ("optional".to_owned(), Value::Boolean(false)),
+    ]));
+    let document = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("object".to_owned())),
+        (
+            "value".to_owned(),
+            Value::Object(Object::from([("rank".to_owned(), rank)])),
+        ),
+    ]));
+    let mut drafts = (*plain(DRAFTS, TablePlacement::Device)).clone();
+    drafts.document = Some(storage::json::text(&document));
+    schema.tables[1] = std::sync::Arc::new(drafts);
+    schema
+}
+
+pub(super) const KEPT_FILE: u64 = (1 << 20) + 4096;
+
 fn kept_bytes(at: usize) -> Vec<u8> {
-    let size = if at == 0 { (1 << 20) + 4096 } else { 512 };
+    let size = if at == 0 {
+        usize::try_from(KEPT_FILE).unwrap_or(0)
+    } else {
+        512
+    };
     format!("file {at} ").bytes().cycle().take(size).collect()
 }
 
@@ -2634,6 +2666,8 @@ pub(super) struct Emptied {
     pub(super) restored: u64,
     pub(super) restore: Carry,
     pub(super) again: u64,
+    pub(super) ahead: u64,
+    pub(super) opened: u64,
 }
 
 pub(super) struct Carry {
@@ -2659,9 +2693,12 @@ fn counted_carry(
     ))
 }
 
-/// docs/spec/storage/outbox.md, Kept, Restored
-pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
-    let path = fresh(dir, &format!("scale-kept-{held}"));
+fn keeper(
+    dir: &Path,
+    name: &str,
+    held: usize,
+) -> Result<(String, EmbeddedStore, Vec<String>), StorageError> {
+    let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&keeping())?;
@@ -2717,12 +2754,24 @@ pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> 
         )?;
         digests.push(metadata.sha256);
     }
+    Ok((path, store, digests))
+}
+
+fn outbox_fetched() -> u64 {
+    storage::FILES.read()[lsm::counted::Class::Outbox as usize].fetched
+}
+
+/// docs/spec/storage/outbox.md, Kept, Restored
+pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
+    let (path, store, digests) = keeper(dir, &format!("scale-kept-{held}"), held)?;
     let (kept, keep) = counted_carry(|| store.outbox().keep())?;
     store.close()?;
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
+    let ahead = storage::AHEAD.load(std::sync::atomic::Ordering::Relaxed);
     let (restored, restore) = counted_carry(|| store.outbox().restore())?;
+    let ahead = storage::AHEAD.load(std::sync::atomic::Ordering::Relaxed) - ahead;
     let again = store.outbox().restore()? as u64;
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     let revisions = u64::try_from(store.doc().count().read(REVISIONS)?).unwrap_or_default();
@@ -2739,6 +2788,11 @@ pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> 
         bytes += u64::from(held && same);
     }
     store.close()?;
+    drop(store);
+    let before = outbox_fetched();
+    let store = reopen(&path, false)?;
+    let opened = outbox_fetched() - before;
+    store.close()?;
     Ok(Emptied {
         rows,
         revisions,
@@ -2749,7 +2803,54 @@ pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> 
         restored,
         restore,
         again,
+        ahead,
+        opened,
     })
+}
+
+/// docs/spec/storage/outbox.md, Kept
+pub(super) fn unkept(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
+    let (path, store, _) = keeper(dir, &format!("scale-unkept-{held}"), held)?;
+    storage::FILES.fill(64 * 1024);
+    let failed = store.outbox().keep().is_err();
+    storage::FILES.fill(0);
+    start(&store)?;
+    for at in 0..held {
+        let write = RunWrite::Delete {
+            table: DRAFTS.to_owned(),
+            id: crate::fixture::minted(DRAFTS, at),
+            root: true,
+        };
+        store.run().write(&write, ROOM, &[])?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore()?;
+    let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
+    store.close()?;
+    Ok((failed, rows))
+}
+
+/// docs/spec/storage/outbox.md, Restored
+pub(super) fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = keeper(dir, &format!("scale-retyped-{held}"), held)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&retyped())?;
+    store.outbox().restore()?;
+    let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
+    store.close()?;
+    Ok(rows)
 }
 
 #[derive(Clone, Copy)]

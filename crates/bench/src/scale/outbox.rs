@@ -20,14 +20,15 @@
 //!   sync/auth/partitions.yaml Partition, `Validator`, `Incompatible`, `Stale` across a clear,
 //!   and a store whose disk fills ending and reopening (`Withdrawn`).
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
-//!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat.
+//!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
+//!   a name before its write is durable, a failed keep's or a refused row's restore, none.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
     cleared as probe_cleared, cut as probe_cut, emptied as probe_emptied, foreign as probe_foreign,
-    stale as probe, unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped,
-    Carry, Damage,
+    retyping as probe_retyping, stale as probe, unkept as probe_unkept, unplaced as probe_unplaced,
+    unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -452,8 +453,56 @@ fn carry(n: usize) -> Result<bool, String> {
         small.again,
         large.again,
     );
+    pass &= super::none(
+        "F14",
+        "outbox restored: items named before a sync made their writes durable",
+        "items",
+        held,
+        small.ahead,
+        large.ahead,
+    );
+    let file = super::store::KEPT_FILE;
+    let read = small.opened < file && large.opened < file;
+    println!(
+        "{}",
+        super::gate(
+            "F14",
+            "outbox open after a restore: bytes read",
+            "bytes",
+            (held, 10 * held),
+            (small.opened, large.opened),
+            "< the kept file",
+            read
+        )
+    );
+    pass &= read;
     pass &= cost("keep", held, &small.keep, &large.keep);
     pass &= cost("restore", held, &small.restore, &large.restore);
+    let (small, large) = (
+        probe_unkept(&dir, n).map_err(fail)?,
+        probe_unkept(&dir, 10 * n).map_err(fail)?,
+    );
+    pass &= each(
+        "F14",
+        "outbox keep on a full disk: refused",
+        (small.0, large.0),
+    );
+    pass &= super::none(
+        "F14",
+        "outbox keep on a full disk: rows deleted after it held again",
+        "rows",
+        held,
+        small.1,
+        large.1,
+    );
+    pass &= super::none(
+        "F14",
+        "outbox restore after a retyping deploy: rows the schema refuses written",
+        "rows",
+        held,
+        probe_retyping(&dir, n).map_err(fail)?,
+        probe_retyping(&dir, 10 * n).map_err(fail)?,
+    );
     Ok(pass)
 }
 

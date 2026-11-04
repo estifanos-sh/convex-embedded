@@ -76,7 +76,8 @@ An id reads through every rename chaining from it.
 ## Current
 
 The current file is the higher epoch whose header and region checksums hold; a header that does not
-hold is no file.
+hold is no file. An open reads both headers and then whole only the files from the newest down to the
+first whose region holds, so the file a compaction left behind costs no open.
 
 ## Tail
 
@@ -114,8 +115,9 @@ d-byte row hold k·Δ + d.
 
 ## Compact
 
-Once dead bytes (settled calls, unused bases, `settled` and `bound` frames) match live ones and a
-reserve's worth, the next append first writes the live calls, each after its bases, renames applied,
+Once dead bytes (settled calls, unused bases, restored kept items, `settled`, `bound` and `restored`
+frames) match live ones and a reserve's worth, the next append, or a restore once its names land,
+first writes the live calls, each after its bases, renames applied,
 as the other file's region under the next epoch, header last, then its own frames after them: at
 most about twice the live calls and the reserve, each byte copied a constant number of times. A
 compaction that fails leaves the other file empty, synced, since a write that failed may have
@@ -176,16 +178,20 @@ store holds, in every partition: each row of a local table, each `rejected` revi
 (mutations/revisions.yaml, Kept), and each file stored on the device whose upload waits, with its
 bytes; one deleted while its upload waits is not kept. A store this build cannot read (another
 layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with nothing kept: its
-own bytes cannot be read, and only what the outbox already holds survives it.
+own bytes cannot be read, and only what the outbox already holds survives it. A keep that fails empties
+nothing, so it names `restored` everything it took, which the store still holds (Restored).
 
 ## Restored
 
 Once the store stands in a partition, after the calls it carries are queued again (Reconcile), each
 live kept row or file of the partition the store does not hold is written under its id, a row's
-values read through every rename and a file awaiting its upload as when it was stored; each live
-one of the partition is named `restored` in the commit writing it or beside the store's own copy,
-and the store fences before any later write. A row whose table the schema no longer declares, or
-declares replicated (the revisions table aside), stays kept.
+values read through every rename and a file awaiting its upload as when it was stored. Only once a
+fence made those writes durable is each live one of the partition the store holds named
+`restored`, synced before any later write: a name a power cut kept ahead of its write would drop
+the item, and a write a power cut kept ahead of its name finds it held. A name the outbox cannot
+take goes ahead of the next frames it writes. A row whose table the schema no longer declares, or
+declares replicated (the revisions table aside), or whose validator refuses it, stays kept, as
+Convex holds every stored document to its schema.
 
 ## Reconcile
 
