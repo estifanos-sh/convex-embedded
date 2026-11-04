@@ -763,10 +763,21 @@ impl Driver {
         }
         match (open.frames.last_mut(), frame) {
             (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
-            (Some(Frame::Bound(pairs)), Frame::Bound(more)) => pairs.extend(more),
+            (Some(Frame::Bound(pairs)), Frame::Bound(more))
+            | (Some(Frame::Restored(pairs)), Frame::Restored(more)) => pairs.extend(more),
             (_, frame) => open.frames.push(frame),
         }
         Ok(())
+    }
+
+    /// Appends `frames` unsynced: the caller's [`Self::fence`] makes them durable.
+    pub(crate) fn outbox_append(&self, frames: &[Frame]) -> Result<(), StorageError> {
+        self.live()?;
+        self.outbox
+            .lock()
+            .append(frames)
+            .map(|_| ())
+            .map_err(|error| self.outbox_failed(error))
     }
 
     /// Runs `work` on the outbox as it stands.

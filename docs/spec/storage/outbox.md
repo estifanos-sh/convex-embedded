@@ -1,7 +1,8 @@
 # Outbox
 
-The writes a store has not sent, kept outside the store in a format frozen for good, since a
-replicated write is kept until answered and the store's layout rotates freely.
+The writes a store has not sent, and what only the store holds while an emptying carries it, kept
+outside the store in a format frozen for good, since a replicated write is kept until answered and
+the store's layout rotates freely.
 
 ## Frozen
 
@@ -23,13 +24,13 @@ unreadable store leaves them.
 
 ## Version
 
-This version reads and writes format 3 alone (1 and 2 were never released): big-endian integers,
+This version reads and writes format 4 alone (1 to 3 were never released): big-endian integers,
 checksums the low 32 bits of XXH64 seed 0, a 36-byte header, then frames.
 
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x03`                                                |
+| 8     | the version, `0x04`                                                |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
@@ -47,6 +48,9 @@ object of one kind:
 | `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                   |
 | `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cut by a migration, or found settled by an open (Stale) |
 | `{"bound":[[FROM,TO],...]}`                                                                    | renames: a device id to its insert's hosted id, or a recorded insert id to its replay's  |
+| `{"kept":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                 |
+| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"bytes":BASE64}`                       | a kept file (Kept): its content type and source or `null`, its creation time, its bytes  |
+| `{"restored":[[KEY,ID],...]}`                                                                  | kept rows and files the store holds again                                                |
 
 ## Args
 
@@ -94,7 +98,8 @@ length ends the reading (Tail).
 ## Live
 
 A call is live from its frame until a `settled` names it, a second frame for it is dead, and a base
-lives while a live call stands on it.
+lives while a live call stands on it. A kept row or file is live from its frame until a `restored`
+names it, and of two frames for one its newer is.
 
 ## Incompatible
 
@@ -163,6 +168,25 @@ the outbox holds durably while they wait (sync/auth/partitions.yaml, Partition).
 The outbox is read before the store, and a store this layout cannot read is emptied and opened afresh,
 once.
 
+## Kept
+
+Before an emptying of a store this build reads (sync/reset.md, Epoch), the outbox takes, in frames
+written outside any transaction and made durable by one fence, what no page brings back and only the
+store holds, in every partition: each row of a local table, each `rejected` revision
+(mutations/revisions.yaml, Kept), and each file stored on the device whose upload waits, with its
+bytes; one deleted while its upload waits is not kept. A store this build cannot read (another
+layout's, or bytes a checksum refuses: storage/end.md, Corrupt) is emptied with nothing kept: its
+own bytes cannot be read, and only what the outbox already holds survives it.
+
+## Restored
+
+Once the store stands in a partition, after the calls it carries are queued again (Reconcile), each
+live kept row or file of the partition the store does not hold is written under its id, a row's
+values read through every rename and a file awaiting its upload as when it was stored; each live
+one of the partition is named `restored` in the commit writing it or beside the store's own copy,
+and the store fences before any later write. A row whose table the schema no longer declares, or
+declares replicated (the revisions table aside), stays kept.
+
 ## Reconcile
 
 With the application's functions and a partition, a queued push the outbox lacks is appended, each
@@ -202,6 +226,7 @@ by mutation id.
 
 ## Dropped
 
-Not carried: local tables, device-only mutations, device-only revisions, collaborative values, read
-state, unuploaded files (an argument naming one is refused at replay), and files a run stored (the
-replay stores its own, so an uploaded file is kept twice: files/storage.yaml, Replayed).
+Not carried: device-only mutations, collaborative values (a replay's run decides what it writes,
+Decided, and a refusal keeps its plain values, Rejected), read state, and files a run stored (the
+replay stores its own, so an uploaded file is kept twice: files/storage.yaml, Replayed); from a store
+this build cannot read, nothing but the calls (Kept).

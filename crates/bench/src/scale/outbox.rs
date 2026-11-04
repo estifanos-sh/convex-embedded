@@ -19,12 +19,15 @@
 //! - F6 to F13, `n` and `10n` calls each: `Order`, `Stale`, storage/migration.md Policy,
 //!   sync/auth/partitions.yaml Partition, `Validator`, `Incompatible`, `Stale` across a clear,
 //!   and a store whose disk fills ending and reopening (`Withdrawn`).
+//! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
+//!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
-    cleared as probe_cleared, cut as probe_cut, foreign as probe_foreign, stale as probe,
-    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped, Damage,
+    cleared as probe_cleared, cut as probe_cut, emptied as probe_emptied, foreign as probe_foreign,
+    stale as probe, unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped,
+    Carry, Damage,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -339,6 +342,121 @@ fn store(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+fn written(carry: &Carry) -> (u64, u64) {
+    carry.written.iter().fold((0, 0), |(bytes, writes), class| {
+        (bytes + class.bytes, writes + class.writes)
+    })
+}
+
+fn cost(step: &str, held: u64, at: &Carry, at_m: &Carry) -> bool {
+    let mut pass = true;
+    let (small_written, large_written) = (written(at), written(at_m));
+    pass &= super::linear(
+        "F14",
+        &format!("outbox {step}: bytes written"),
+        "bytes",
+        held,
+        small_written.0,
+        large_written.0,
+    );
+    pass &= super::linear(
+        "F14",
+        &format!("outbox {step}: writes"),
+        "writes",
+        held,
+        small_written.1,
+        large_written.1,
+    );
+    pass &= super::linear(
+        "F14",
+        &format!("outbox {step}: allocations"),
+        "allocations",
+        held,
+        at.blocks,
+        at_m.blocks,
+    );
+    pass &= super::flat(
+        "F14",
+        &format!("outbox {step}: peak"),
+        "bytes",
+        held,
+        at.peak,
+        at_m.peak,
+    );
+    for (class, name) in lsm::counted::Class::ALL
+        .iter()
+        .zip(["log", "manifest", "segment", "arena", "outbox"])
+    {
+        let (one, ten) = (at.written[*class as usize], at_m.written[*class as usize]);
+        println!(
+            "{}",
+            super::gate(
+                "F14",
+                &format!("outbox {step}: {name} bytes, writes and syncs"),
+                "bytes/writes/syncs",
+                (held, 10 * held),
+                (
+                    format!("\"{}/{}/{}\"", one.bytes, one.writes, one.syncs),
+                    format!("\"{}/{}/{}\"", ten.bytes, ten.writes, ten.syncs)
+                ),
+                "printed",
+                true
+            )
+        );
+    }
+    pass
+}
+
+fn carry(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_emptied(&dir, n).map_err(fail)?,
+        probe_emptied(&dir, 10 * n).map_err(fail)?,
+    );
+    let held = n as u64;
+    let mut pass = true;
+    for (name, counts) in [
+        ("local rows held again", (small.rows, large.rows)),
+        (
+            "rejected revisions held again",
+            (small.revisions, large.revisions),
+        ),
+        (
+            "files awaiting upload held again",
+            (small.files, large.files),
+        ),
+        (
+            "files held again with their bytes whole",
+            (small.bytes, large.bytes),
+        ),
+        ("rows and files kept", (small.kept / 3, large.kept / 3)),
+        (
+            "rows and files restored",
+            (small.restored / 3, large.restored / 3),
+        ),
+    ] {
+        pass &= whole(
+            "F14",
+            &format!("outbox emptied: {name}"),
+            "items",
+            held,
+            counts,
+        );
+    }
+    pass &= super::none(
+        "F14",
+        "outbox restored twice: rows and files the second restores",
+        "items",
+        held,
+        small.again,
+        large.again,
+    );
+    pass &= cost("keep", held, &small.keep, &large.keep);
+    pass &= cost("restore", held, &small.restore, &large.restore);
+    Ok(pass)
+}
+
 pub(crate) fn run() -> ExitCode {
     let n = 1;
     let revived = match (storage::torn(n), storage::torn(10 * n)) {
@@ -362,6 +480,7 @@ pub(crate) fn run() -> ExitCode {
         withdrawn(n),
         filled(n),
         store(n),
+        carry(10),
         grown(1_000),
         fenced(),
         stale(n),

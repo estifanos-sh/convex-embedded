@@ -5,14 +5,18 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::scoped;
-use crate::outbox::{rename, Carried, Frame};
+use crate::arena::Arenas;
+use crate::keyspace::names::Kind;
+use crate::outbox::{rename, Carried, Frame, Keep};
 use crate::push::Image;
 use crate::store::id::Alias;
+use crate::store::revision::REVISIONS;
 use crate::store::{
-    CommitMutation, CommitOptions, CommitSource, IdMapping, IdMappingContent, StorageError, Txn,
-    WriteBatch, ORIGIN_FLAGS_NONE, REMOTE_PUSH_ENVELOPE_PREFIX,
+    CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMapping,
+    IdMappingContent, StorageError, Txn, WriteBatch, ORIGIN_FLAGS_NONE,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{CommitChanges, CommitPush, OriginKind};
+use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
 
 scoped! {
     /// The store's side of the unsent-writes outbox (`crates/storage/src/outbox.rs`), not the core's
@@ -31,6 +35,71 @@ pub struct Replayed {
 }
 
 impl Outbox<'_> {
+    /// docs/spec/storage/outbox.md, Kept
+    pub fn keep(&self) -> Result<usize, StorageError> {
+        self.store.read(|txn| {
+            let mut kept = 0;
+            for table in txn.store().tables() {
+                let revisions = table.name == REVISIONS;
+                if table.placement != TablePlacement::Device && !revisions {
+                    continue;
+                }
+                kept += txn.keep_rows(&table.name, revisions)?;
+            }
+            let identities = txn.driver.keys(&mut |keys| keys.names_of(Kind::Identity))?;
+            for identity in identities {
+                kept += txn.keep_files(&identity)?;
+            }
+            txn.driver.fence(false)?;
+            Ok(kept)
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub fn restore(&self) -> Result<usize, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read().as_ref().to_owned();
+            let ids = txn.driver.outbox_read(&mut |outbox| outbox.kept(&identity));
+            if ids.is_empty() {
+                return Ok(0);
+            }
+            let mut rows = Restoring::default();
+            let mut written = 0;
+            for id in ids {
+                let keep = txn
+                    .driver
+                    .outbox_read(&mut |outbox| outbox.keep_read(&identity, &id))?;
+                match keep {
+                    Some(Keep::Row { table, id, value }) => {
+                        written += txn.restore_row(&mut rows, &identity, &table, &id, value)?;
+                    }
+                    Some(Keep::File {
+                        id,
+                        content_type,
+                        source,
+                        created,
+                        bytes,
+                    }) => {
+                        let metadata = FileMetadata {
+                            storage_id: id,
+                            sha256: String::new(),
+                            size: 0,
+                            content_type,
+                            source,
+                            created_time: created,
+                            updated_time: created,
+                        };
+                        written += txn.restore_file(&identity, metadata, &bytes)?;
+                    }
+                    None => {}
+                }
+            }
+            txn.restore_flush(&mut rows)?;
+            txn.driver.fence(false)?;
+            Ok(written)
+        })
+    }
+
     /// Makes the outbox hold every push the partition's queue holds, settles each live call of
     /// the partition whose push a migration cut, and answers its other live calls of the
     /// partition the queue does not hold, in the order they were written: the calls a store that
@@ -225,5 +294,217 @@ impl Txn<'_> {
             out.push(image);
         }
         Ok(out)
+    }
+}
+
+#[derive(Default)]
+struct Restoring<'a> {
+    device: WriteBatch<'a>,
+    remote: WriteBatch<'a>,
+    restored: Vec<(String, String)>,
+    bytes: usize,
+}
+
+impl Txn<'_> {
+    fn keep_rows(&self, table: &str, revisions: bool) -> Result<usize, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let generation = self.driver.generation();
+        let mut after: Option<Vec<u8>> = None;
+        let mut kept = 0;
+        loop {
+            let page = self.driver.keys(&mut |keys| {
+                keys.documents_rows(
+                    generation,
+                    table,
+                    after.as_deref(),
+                    lsm::STEP,
+                    &runtime.layout.data,
+                )
+            })?;
+            let Some((identity, rows)) = page else {
+                return Ok(kept);
+            };
+            let mut frames = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let mut fields = runtime.layout.data.decode(row.doc.data())?;
+                if revisions
+                    && fields.get("origin") != Some(&value::Value::String("rejected".to_owned()))
+                {
+                    continue;
+                }
+                fields.insert(
+                    "_creationTime".to_owned(),
+                    value::Value::Float64(row.doc.creation_time()),
+                );
+                frames.push(Frame::Kept {
+                    identity: identity.clone(),
+                    table: table.to_owned(),
+                    id: row.id.clone(),
+                    value: fields,
+                });
+            }
+            kept += frames.len();
+            self.driver.outbox_append(&frames)?;
+            after = rows.last().map(|row| row.key.clone());
+        }
+    }
+
+    fn keep_files(&self, identity: &str) -> Result<usize, StorageError> {
+        let mut after: Option<String> = None;
+        let mut kept = 0;
+        loop {
+            let uploads = self
+                .driver
+                .keys(&mut |keys| keys.upload_page(identity, after.as_deref(), 64))?;
+            let Some(last) = uploads.last() else {
+                return Ok(kept);
+            };
+            after = Some(last.local_storage_id.clone());
+            for upload in uploads {
+                let id = upload.local_storage_id;
+                let Some(metadata) = self
+                    .driver
+                    .keys(&mut |keys| keys.file_read(identity, &id))?
+                else {
+                    continue;
+                };
+                let Some(bytes) = self.content_bytes(&metadata.sha256)? else {
+                    continue;
+                };
+                self.driver.outbox_append(&[Frame::File {
+                    identity: identity.to_owned(),
+                    id,
+                    content_type: metadata.content_type,
+                    source: metadata.source,
+                    created: metadata.created_time,
+                    bytes,
+                }])?;
+                kept += 1;
+            }
+        }
+    }
+
+    fn content_bytes(&self, sha256: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(digest) = value::Hex::array::<32>(sha256) else {
+            return Ok(None);
+        };
+        let Some(content) = self.driver.keys(&mut |keys| keys.content_read(&digest))? else {
+            return Ok(None);
+        };
+        let Some(body) = self.driver.keys(&mut |keys| keys.body_read(content.id))? else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
+        for index in 0..body.runs.count() {
+            let Some(at) = body.runs.at(index) else {
+                break;
+            };
+            self.driver
+                .arenas()
+                .read_into(body.arena, at, Arenas::chunk(body.size, index), &mut out)
+                .map_err(|error| self.driver.failed(error))?;
+        }
+        Ok(Some(out))
+    }
+
+    fn restore_row(
+        &self,
+        rows: &mut Restoring<'_>,
+        identity: &str,
+        table: &str,
+        id: &str,
+        value: value::Value,
+    ) -> Result<usize, StorageError> {
+        let Ok(def) = self.store().def(table) else {
+            return Ok(0);
+        };
+        let remote = table == REVISIONS;
+        if def.placement != TablePlacement::Device && !remote {
+            return Ok(0);
+        }
+        let value::Value::Object(fields) = value else {
+            return Err(StorageError::Outbox(
+                "a kept row's value is not an object".to_owned(),
+            ));
+        };
+        let held = self.doc_has(table, id)?;
+        rows.restored.push((identity.to_owned(), id.to_owned()));
+        if held {
+            return Ok(0);
+        }
+        let now = self.store().clock.lock().reading.now_ms();
+        let write = DocWrite::listed(&def, id, fields, now);
+        rows.bytes += write.data.len();
+        if remote {
+            rows.remote.doc_writes.push(write);
+        } else {
+            rows.device.doc_writes.push(write);
+        }
+        if rows.bytes >= lsm::STEP {
+            self.restore_flush(rows)?;
+        }
+        Ok(1)
+    }
+
+    fn restore_flush(&self, rows: &mut Restoring<'_>) -> Result<(), StorageError> {
+        if rows.restored.is_empty() {
+            return Ok(());
+        }
+        let device = std::mem::take(&mut rows.device);
+        let remote = std::mem::take(&mut rows.remote);
+        let restored = std::mem::take(&mut rows.restored);
+        rows.bytes = 0;
+        self.atomic(|| {
+            for (batch, source) in [
+                (device, CommitSource::Device),
+                (remote, CommitSource::Remote),
+            ] {
+                if !batch.doc_writes.is_empty() {
+                    self.commit(
+                        batch,
+                        &CommitOptions {
+                            source,
+                            ..CommitOptions::default()
+                        },
+                    )?;
+                }
+            }
+            self.driver.outbox_stage(Frame::Restored(restored))
+        })
+    }
+
+    fn restore_file(
+        &self,
+        identity: &str,
+        mut metadata: FileMetadata,
+        bytes: &[u8],
+    ) -> Result<usize, StorageError> {
+        let restored = Frame::Restored(vec![(identity.to_owned(), metadata.storage_id.clone())]);
+        if self.id_read("_storage", &metadata.storage_id)?.is_some() {
+            self.atomic(|| self.driver.outbox_stage(restored))?;
+            return Ok(0);
+        }
+        let stage = self.stage_open()?;
+        let staged = self.stage_append(stage, bytes).and_then(|()| {
+            let (sha256, size) = self.stage_digest(stage)?;
+            metadata.sha256 = value::Hex::encode(&sha256);
+            metadata.size = i64::try_from(size).map_err(|_| {
+                StorageError::InvalidArgument("the file is too large to size".to_owned())
+            })?;
+            self.atomic(|| {
+                self.file_store(stage, &metadata)?;
+                self.driver.outbox_stage(restored)
+            })
+        });
+        match staged {
+            Ok(()) => {
+                self.stage_forget(stage);
+                Ok(1)
+            }
+            Err(error) => {
+                self.stage_discard(stage);
+                Err(error)
+            }
+        }
     }
 }

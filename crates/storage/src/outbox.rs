@@ -17,12 +17,15 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use value::{Object, Value};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+
 use crate::error::StorageError;
 use crate::json;
 use crate::push::Image;
 
 /// The format's version this build writes and reads.
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// Magic, version, three zero bytes, epoch, region length, region checksum, header checksum.
 const HEADER: usize = 36;
@@ -87,6 +90,22 @@ pub(crate) enum Frame {
     /// recorded to the one the replay minted. A later call's arguments and inserts are read
     /// through them.
     Bound(Vec<(String, String)>),
+    /// docs/spec/storage/outbox.md, Kept
+    Kept {
+        identity: String,
+        table: String,
+        id: String,
+        value: Object,
+    },
+    File {
+        identity: String,
+        id: String,
+        content_type: Option<String>,
+        source: Option<String>,
+        created: i64,
+        bytes: Vec<u8>,
+    },
+    Restored(Vec<(String, String)>),
 }
 
 /// The row a base or an image is of: its partition, table and id as the frame names them.
@@ -115,6 +134,19 @@ enum Written<'a> {
     },
     Settled(Cow<'a, [String]>),
     Bound(Cow<'a, [(String, String)]>),
+    Kept {
+        identity: Cow<'a, str>,
+        table: Cow<'a, str>,
+        row: Cow<'a, str>,
+        value: Cow<'a, str>,
+    },
+    File {
+        identity: Cow<'a, str>,
+        id: Cow<'a, str>,
+        meta: Cow<'a, str>,
+        bytes: Cow<'a, str>,
+    },
+    Restored(Cow<'a, [(String, String)]>),
 }
 
 impl Written<'_> {
@@ -149,6 +181,23 @@ impl Written<'_> {
             Self::Bound(bound) => {
                 out.push_str("{\"bound\":");
                 pairs(bound, out);
+                out.push('}');
+            }
+            Self::Kept {
+                identity,
+                table,
+                row,
+                value,
+            } => kept_payload(identity, table, row, value, out),
+            Self::File {
+                identity,
+                id,
+                meta,
+                bytes,
+            } => file_payload(identity, id, meta, bytes, out),
+            Self::Restored(restored) => {
+                out.push_str("{\"restored\":");
+                pairs(restored, out);
                 out.push('}');
             }
         }
@@ -199,6 +248,29 @@ impl Written<'_> {
         }
         if let Some(bound) = field("bound") {
             return pairs_decode(bound).map(|pairs| Written::Bound(Cow::Owned(pairs)));
+        }
+        if let Some(kept) = field("kept") {
+            let parts = json::array(kept)?;
+            let [table, row, value] = parts.as_slice() else {
+                return Err(unreadable("a kept row is not [table, row, value]"));
+            };
+            return Ok(Written::Kept {
+                identity: Cow::Owned(string(required("identity")?)?),
+                table: Cow::Owned(string(table.get())?),
+                row: Cow::Owned(string(row.get())?),
+                value: Cow::Owned(value.get().to_owned()),
+            });
+        }
+        if let Some(id) = field("file") {
+            return Ok(Written::File {
+                identity: Cow::Owned(string(required("identity")?)?),
+                id: Cow::Owned(string(id)?),
+                meta: Cow::Owned(required("meta")?.to_owned()),
+                bytes: Cow::Owned(required("bytes")?.to_owned()),
+            });
+        }
+        if let Some(restored) = field("restored") {
+            return pairs_decode(restored).map(|pairs| Written::Restored(Cow::Owned(pairs)));
         }
         Err(unreadable("a frame of a kind this version does not hold"))
     }
@@ -262,6 +334,48 @@ fn base_payload(identity: &str, table: &str, row: &str, value: &Object, out: &mu
     out.push_str("],\"identity\":");
     json::write_text(identity, out);
     out.push('}');
+}
+
+fn file_meta(content_type: Option<&str>, source: Option<&str>, created: i64) -> String {
+    let mut meta = String::from("[");
+    optional(content_type, &mut meta);
+    meta.push(',');
+    optional(source, &mut meta);
+    meta.push(',');
+    meta.push_str(&created.to_string());
+    meta.push(']');
+    meta
+}
+
+fn kept_payload(identity: &str, table: &str, row: &str, value: &str, out: &mut String) {
+    out.push_str("{\"kept\":[");
+    json::write_text(table, out);
+    out.push(',');
+    json::write_text(row, out);
+    out.push(',');
+    out.push_str(value);
+    out.push_str("],\"identity\":");
+    json::write_text(identity, out);
+    out.push('}');
+}
+
+fn file_payload(identity: &str, id: &str, meta: &str, bytes: &str, out: &mut String) {
+    out.push_str("{\"file\":");
+    json::write_text(id, out);
+    out.push_str(",\"identity\":");
+    json::write_text(identity, out);
+    out.push_str(",\"meta\":");
+    out.push_str(meta);
+    out.push_str(",\"bytes\":");
+    out.push_str(bytes);
+    out.push('}');
+}
+
+fn optional(text: Option<&str>, out: &mut String) {
+    match text {
+        Some(text) => json::write_text(text, out),
+        None => out.push_str("null"),
+    }
 }
 
 fn pairs(pairs: &[(String, String)], out: &mut String) {
@@ -369,6 +483,28 @@ struct Base {
     value: Object,
 }
 
+struct KeptAt {
+    identity: String,
+    id: String,
+    at: u64,
+    length: u64,
+}
+
+pub(crate) enum Keep {
+    Row {
+        table: String,
+        id: String,
+        value: Value,
+    },
+    File {
+        id: String,
+        content_type: Option<String>,
+        source: Option<String>,
+        created: i64,
+        bytes: Vec<u8>,
+    },
+}
+
 /// A call the outbox holds, read back whole.
 pub struct Carried {
     pub id: String,
@@ -397,6 +533,8 @@ pub(crate) struct Outbox {
     bases: Vec<Base>,
     newest: FxHashMap<Row, usize>,
     bound: FxHashMap<String, String>,
+    kept: Vec<Option<KeptAt>>,
+    kept_at: FxHashMap<(String, String), usize>,
     /// Bytes of the live calls' frames and the bases they stand on, and of everything else past
     /// the header.
     live: u64,
@@ -440,6 +578,8 @@ impl Outbox {
             bases: Vec::new(),
             newest: FxHashMap::default(),
             bound: FxHashMap::default(),
+            kept: Vec::new(),
+            kept_at: FxHashMap::default(),
             live: 0,
             dead: 0,
             written: false,
@@ -542,6 +682,53 @@ impl Outbox {
                 );
                 Ok(())
             }
+            Written::Kept { identity, row, .. } => {
+                self.take_kept(&identity, &row, at, length);
+                Ok(())
+            }
+            Written::File { identity, id, .. } => {
+                self.take_kept(&identity, &id, at, length);
+                Ok(())
+            }
+            Written::Restored(pairs) => {
+                self.take_restored(&pairs, length);
+                Ok(())
+            }
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Live
+    fn take_kept(&mut self, identity: &str, id: &str, at: u64, length: u64) {
+        let key = (identity.to_owned(), id.to_owned());
+        if let Some(older) = self
+            .kept_at
+            .insert(key, self.kept.len())
+            .and_then(|index| self.kept[index].take())
+        {
+            self.live -= older.length;
+            self.dead += older.length;
+        }
+        self.live += length;
+        self.kept.push(Some(KeptAt {
+            identity: identity.to_owned(),
+            id: id.to_owned(),
+            at,
+            length,
+        }));
+    }
+
+    fn take_restored(&mut self, pairs: &[(String, String)], length: u64) {
+        self.dead += length;
+        for (identity, id) in pairs {
+            let Some(kept) = self
+                .kept_at
+                .remove(&(identity.clone(), id.clone()))
+                .and_then(|index| self.kept[index].take())
+            else {
+                continue;
+            };
+            self.live -= kept.length;
+            self.dead += kept.length;
         }
     }
 
@@ -642,57 +829,23 @@ impl Outbox {
             }
             self.compact()?;
         }
-        let mut staged = Staged {
-            text: String::new(),
-            starts: Vec::with_capacity(frames.len()),
-            taken: Vec::with_capacity(frames.len()),
-            fresh: FxHashMap::default(),
-        };
-        for frame in frames {
-            match frame {
-                Frame::Call {
-                    id,
-                    identity,
-                    path,
-                    args,
-                    inserts,
-                    images,
-                } => {
-                    let shown = self.shown(identity, images, &mut staged)?;
-                    staged.frame(&mut |out| {
-                        call_payload(id, identity, path, args, inserts, out, &mut |out| {
-                            out.push('[');
-                            for (index, image) in shown.iter().enumerate() {
-                                if index > 0 {
-                                    out.push(',');
-                                }
-                                image.write(out);
-                            }
-                            out.push(']');
-                        });
-                    });
-                    staged.taken.push(Taken::Call {
-                        id,
-                        identity,
-                        images,
-                    });
-                }
-                Frame::Settled(ids) => {
-                    staged.frame(&mut |out| Written::Settled(Cow::Borrowed(ids)).payload(out));
-                    staged.taken.push(Taken::Settled(ids));
-                }
-                Frame::Bound(pairs) => {
-                    staged.frame(&mut |out| Written::Bound(Cow::Borrowed(pairs)).payload(out));
-                    staged.taken.push(Taken::Bound(pairs));
-                }
-            }
-        }
+        let staged = self.stage(frames)?;
         let Staged {
             text,
             starts,
             taken,
             ..
         } = staged;
+        let ends = starts.iter().skip(1).copied().chain([text.len()]);
+        if starts
+            .iter()
+            .zip(ends)
+            .any(|(from, to)| u32::try_from(to - from - FRAME).is_err())
+        {
+            return Err(StorageError::Outbox(
+                "a frame is past the 4 GiB a frame's length holds".to_owned(),
+            ));
+        }
         let bytes = sealed(text, &starts);
         if let Err(error) = self.files[self.current].write(self.end, &bytes) {
             return Err(self.withdraw(self.end + bytes.len() as u64, error));
@@ -766,7 +919,92 @@ impl Outbox {
                 Ok(())
             }
             Taken::Bound(pairs) => self.take(Written::Bound(Cow::Borrowed(pairs)), at, length),
+            Taken::Kept { identity, id } => {
+                self.take_kept(identity, id, at, length);
+                Ok(())
+            }
+            Taken::Restored(pairs) => {
+                self.take_restored(pairs, length);
+                Ok(())
+            }
         }
+    }
+
+    fn stage<'f>(&self, frames: &'f [Frame]) -> Result<Staged<'f>, StorageError> {
+        let mut staged = Staged {
+            text: String::new(),
+            starts: Vec::with_capacity(frames.len()),
+            taken: Vec::with_capacity(frames.len()),
+            fresh: FxHashMap::default(),
+        };
+        for frame in frames {
+            match frame {
+                Frame::Call {
+                    id,
+                    identity,
+                    path,
+                    args,
+                    inserts,
+                    images,
+                } => {
+                    let shown = self.shown(identity, images, &mut staged)?;
+                    staged.frame(&mut |out| {
+                        call_payload(id, identity, path, args, inserts, out, &mut |out| {
+                            out.push('[');
+                            for (index, image) in shown.iter().enumerate() {
+                                if index > 0 {
+                                    out.push(',');
+                                }
+                                image.write(out);
+                            }
+                            out.push(']');
+                        });
+                    });
+                    staged.taken.push(Taken::Call {
+                        id,
+                        identity,
+                        images,
+                    });
+                }
+                Frame::Settled(ids) => {
+                    staged.frame(&mut |out| Written::Settled(Cow::Borrowed(ids)).payload(out));
+                    staged.taken.push(Taken::Settled(ids));
+                }
+                Frame::Bound(pairs) => {
+                    staged.frame(&mut |out| Written::Bound(Cow::Borrowed(pairs)).payload(out));
+                    staged.taken.push(Taken::Bound(pairs));
+                }
+                Frame::Kept {
+                    identity,
+                    table,
+                    id,
+                    value,
+                } => {
+                    let mut text = String::new();
+                    json::write_object(value, &mut text);
+                    staged.frame(&mut |out| kept_payload(identity, table, id, &text, out));
+                    staged.taken.push(Taken::Kept { identity, id });
+                }
+                Frame::File {
+                    identity,
+                    id,
+                    content_type,
+                    source,
+                    created,
+                    bytes,
+                } => {
+                    let meta = file_meta(content_type.as_deref(), source.as_deref(), *created);
+                    let encoded = format!("\"{}\"", BASE64.encode(bytes));
+                    staged.frame(&mut |out| file_payload(identity, id, &meta, &encoded, out));
+                    staged.taken.push(Taken::Kept { identity, id });
+                }
+                Frame::Restored(pairs) => {
+                    staged.frame(&mut |out| Written::Restored(Cow::Borrowed(pairs)).payload(out));
+                    staged.taken.push(Taken::Restored(pairs));
+                }
+            }
+        }
+        Ok(staged)
     }
 
     /// The images of a call of `identity`'s partition, each written row's with the base it
@@ -872,6 +1110,9 @@ impl Outbox {
             }
             frames.push(self.frame(call)?);
         }
+        for kept in self.kept.iter().flatten() {
+            frames.push(self.kept_frame(kept)?);
+        }
         let mut text = String::new();
         let starts: Vec<usize> = frames
             .iter()
@@ -906,6 +1147,8 @@ impl Outbox {
         self.bases.clear();
         self.newest.clear();
         self.bound.clear();
+        self.kept.clear();
+        self.kept_at.clear();
         self.live = 0;
         self.dead = 0;
         for (index, frame) in frames.into_iter().enumerate() {
@@ -988,6 +1231,91 @@ impl Outbox {
                 .collect(),
             images: renamed(&images, &self.bound)?,
         })
+    }
+
+    fn kept_frame(&self, kept: &KeptAt) -> Result<Written<'static>, StorageError> {
+        match self.read_at(kept.at, kept.length)? {
+            Written::Kept {
+                identity,
+                table,
+                row,
+                value,
+            } if !self.bound.is_empty() => {
+                let mut value = json::value(&value)?;
+                rename(&mut value, &self.bound);
+                let mut text = String::new();
+                json::write(&value, &mut text);
+                Ok(Written::Kept {
+                    identity,
+                    table,
+                    row,
+                    value: Cow::Owned(text),
+                })
+            }
+            frame @ (Written::Kept { .. } | Written::File { .. }) => Ok(frame),
+            _ => Err(unreadable("a kept frame holds another kind")),
+        }
+    }
+
+    pub(crate) fn kept(&self, identity: &str) -> Vec<String> {
+        self.kept
+            .iter()
+            .flatten()
+            .filter(|kept| kept.identity == identity)
+            .map(|kept| kept.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn keep_read(&self, identity: &str, id: &str) -> Result<Option<Keep>, StorageError> {
+        let Some(kept) = self
+            .kept_at
+            .get(&(identity.to_owned(), id.to_owned()))
+            .and_then(|&index| self.kept[index].as_ref())
+        else {
+            return Ok(None);
+        };
+        let shape = || unreadable("a kept file's meta is not [type, source, created]");
+        match self.kept_frame(kept)? {
+            Written::Kept {
+                table, row, value, ..
+            } => {
+                let mut value = json::value(&value)?;
+                rename(&mut value, &self.bound);
+                Ok(Some(Keep::Row {
+                    table: table.into_owned(),
+                    id: row.into_owned(),
+                    value,
+                }))
+            }
+            Written::File {
+                id, meta, bytes, ..
+            } => {
+                let parts = json::array(&meta)?;
+                let [content_type, source, created] = parts.as_slice() else {
+                    return Err(shape());
+                };
+                let text = |raw: &json::Raw| match json::read(raw.get())? {
+                    json::Json::String(text) => Ok(Some(text)),
+                    json::Json::Null => Ok(None),
+                    _ => Err(shape()),
+                };
+                let json::Json::Number(created) = json::read(created.get())? else {
+                    return Err(shape());
+                };
+                let created = created.as_i64().ok_or_else(shape)?;
+                let bytes = BASE64
+                    .decode(string(&bytes)?)
+                    .map_err(|_| unreadable("a kept file's bytes are not base64"))?;
+                Ok(Some(Keep::File {
+                    id: id.into_owned(),
+                    content_type: text(content_type)?,
+                    source: text(source)?,
+                    created,
+                    bytes,
+                }))
+            }
+            _ => Err(unreadable("a kept frame holds another kind")),
+        }
     }
 
     /// Makes every frame written so far durable.
@@ -1142,6 +1470,11 @@ enum Taken<'a> {
     },
     Settled(&'a [String]),
     Bound(&'a [(String, String)]),
+    Kept {
+        identity: &'a str,
+        id: &'a str,
+    },
+    Restored(&'a [(String, String)]),
 }
 
 /// One image of a call an append writes, a written row's with the base it stands on.

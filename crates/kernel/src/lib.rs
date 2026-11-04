@@ -1706,7 +1706,7 @@ impl Core {
         let ended = self.phase == Phase::Open && self.store.ended();
         if ended {
             if self.store.corrupt() {
-                self.reset_under();
+                self.empty();
             } else {
                 self.end_instance();
             }
@@ -1745,18 +1745,19 @@ impl Core {
         }
     }
 
-    /// The deployment's state was reset under the store: the instance ends as one whose store
-    /// ended does, and the reopen empties the path first, its outbox carrying every write it had not
-    /// sent, as a release's store opens (docs/spec/sync/reset.md, Epoch). An instance already
-    /// ending empties the path its reopen opens; one its host closes leaves the store as it is, and
-    /// the next open's identity read, which names the moved epoch again, is what empties it.
-    fn reset_under(&mut self) {
-        self.emptying = true;
-        if self.phase == Phase::Open {
-            self.end_instance();
-        } else {
-            self.carry_calls();
+    /// docs/spec/sync/reset.md, Epoch, Pending; docs/spec/storage/outbox.md, Kept
+    pub(crate) fn reset_under(&mut self) -> Result<(), Failure> {
+        if self.phase != Phase::Open {
+            return Ok(());
         }
+        self.stored(&mut |store| store.outbox().keep())?;
+        self.empty();
+        Ok(())
+    }
+
+    fn empty(&mut self) {
+        self.emptying = true;
+        self.end_instance();
     }
 
     /// Takes the calls not yet run out of the ending instance, for the reopened one to run.

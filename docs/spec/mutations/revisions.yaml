@@ -129,5 +129,6 @@ Helpers:
 Kept:
   rule: >-
     A revision is kept until the application `remove`s it; nothing collects one, the active one is
-    never removed, and a deleted row's are kept.
+    never removed, a deleted row's are kept, and a `rejected` one, which its device alone holds, is
+    carried across an emptying of a store its build reads (storage/outbox.md, Kept).
   from: [principles.NoLoss]

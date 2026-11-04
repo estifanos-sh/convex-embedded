@@ -2571,7 +2571,7 @@ pub(super) fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageErr
     drop(store);
     let (name, bytes) = newer(&path)?;
     let mut later = bytes.clone();
-    later[8] = 4;
+    later[8] = 5;
     let sum = lsm::checksum(&later[..32]).to_be_bytes();
     later[32..36].copy_from_slice(&sum);
     std::fs::write(&name, &later).map_err(|error| io(&error))?;
@@ -2580,6 +2580,176 @@ pub(super) fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageErr
         .is_some_and(|error| error.code() == "EMBEDDED_STORE_INCOMPATIBLE");
     std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
     Ok((refused, requeued(&reopen(&path, false)?)?))
+}
+
+const DRAFTS: &str = "drafts";
+const REVISIONS: &str = "__e_revisions";
+
+fn plain(name: &str, placement: TablePlacement) -> std::sync::Arc<TableDef> {
+    std::sync::Arc::new(TableDef {
+        name: name.to_owned(),
+        placement,
+        columns: Vec::new(),
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: Vec::new(),
+    })
+}
+
+fn keeping() -> StoreSchema {
+    let mut schema = notes();
+    schema.tables.push(plain(DRAFTS, TablePlacement::Device));
+    schema.tables.push(std::sync::Arc::new(TableDef {
+        name: REVISIONS.to_owned(),
+        placement: TablePlacement::Replicated,
+        columns: vec![ColumnDef {
+            name: "revId".to_owned(),
+            field: Some("revId".to_owned()),
+        }],
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: vec![IndexDef {
+            name: "by_revid".to_owned(),
+            fields: vec!["revId".to_owned()],
+            columns: None,
+        }],
+        search_indexes: Vec::new(),
+    }));
+    schema
+}
+
+fn kept_bytes(at: usize) -> Vec<u8> {
+    let size = if at == 0 { (1 << 20) + 4096 } else { 512 };
+    format!("file {at} ").bytes().cycle().take(size).collect()
+}
+
+pub(super) struct Emptied {
+    pub(super) rows: u64,
+    pub(super) revisions: u64,
+    pub(super) files: u64,
+    pub(super) bytes: u64,
+    pub(super) kept: u64,
+    pub(super) keep: Carry,
+    pub(super) restored: u64,
+    pub(super) restore: Carry,
+    pub(super) again: u64,
+}
+
+pub(super) struct Carry {
+    pub(super) written: [lsm::counted::Tally; 5],
+    pub(super) blocks: u64,
+    pub(super) peak: u64,
+}
+
+fn counted_carry(
+    work: impl FnOnce() -> Result<usize, StorageError>,
+) -> Result<(u64, Carry), StorageError> {
+    let before = storage::FILES.read();
+    let (usage, done) = HEAP.measure(work);
+    let after = storage::FILES.read();
+    let written = std::array::from_fn(|class| after[class].since(before[class]));
+    Ok((
+        done? as u64,
+        Carry {
+            written,
+            blocks: usage.blocks,
+            peak: usage.peak,
+        },
+    ))
+}
+
+/// docs/spec/storage/outbox.md, Kept, Restored
+pub(super) fn emptied(dir: &Path, held: usize) -> Result<Emptied, StorageError> {
+    let path = fresh(dir, &format!("scale-kept-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    start(&store)?;
+    for at in 0..held {
+        let write = RunWrite::Insert {
+            table: DRAFTS.to_owned(),
+            id: crate::fixture::minted(DRAFTS, at),
+            root: true,
+        };
+        stage(&store, &write, "rank", at)?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    let seq = mutate(&store, "refused", held, true)?;
+    let targets = (0..held)
+        .map(|at| RemoteRowTarget {
+            table: NOTES.to_owned(),
+            local_document_id: note(at),
+            retain: true,
+        })
+        .collect();
+    settle(
+        &store,
+        "refused",
+        seq,
+        RemoteSettlementOutcome::Rejected {
+            rejection: Rejection::Rejected,
+            schedules: Vec::new(),
+            targets,
+            projections: Vec::new(),
+        },
+    )?;
+    let mut digests = Vec::with_capacity(held);
+    for at in 0..held {
+        let stage = store.stage().open()?;
+        store.stage().append(stage.stage, &kept_bytes(at))?;
+        let time = i64::try_from(at).unwrap_or(i64::MAX);
+        let metadata = store.file().write(
+            stage.stage,
+            FileStoreInput {
+                storage_id: crate::fixture::minted("_storage", at),
+                content_type: Some("text/plain".to_owned()),
+                source: None,
+                sha256: None,
+                created_time: time,
+                updated_time: time,
+            },
+        )?;
+        digests.push(metadata.sha256);
+    }
+    let (kept, keep) = counted_carry(|| store.outbox().keep())?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    let (restored, restore) = counted_carry(|| store.outbox().restore())?;
+    let again = store.outbox().restore()? as u64;
+    let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
+    let revisions = u64::try_from(store.doc().count().read(REVISIONS)?).unwrap_or_default();
+    let mut files = 0;
+    let mut bytes = 0;
+    for (at, digest) in digests.iter().enumerate() {
+        let id = crate::fixture::minted("_storage", at);
+        let held = store.upload().read(&id)?.is_some();
+        let same = store
+            .file()
+            .read(&id)?
+            .is_some_and(|metadata| metadata.sha256 == *digest);
+        files += u64::from(held);
+        bytes += u64::from(held && same);
+    }
+    store.close()?;
+    Ok(Emptied {
+        rows,
+        revisions,
+        files,
+        bytes,
+        kept,
+        keep,
+        restored,
+        restore,
+        again,
+    })
 }
 
 #[derive(Clone, Copy)]

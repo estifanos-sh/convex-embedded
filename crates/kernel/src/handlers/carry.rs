@@ -9,7 +9,7 @@ use super::Handlers;
 impl Handlers {
     /// Queues again, in the order they were written, the current partition's calls the outbox
     /// holds and the store does not, each under ids this partition mints for the rows it
-    /// inserts. Answers whether it queued any.
+    /// inserts, then the rows and files it kept (docs/spec/storage/outbox.md, Restored).
     pub(crate) fn carry(&mut self, store: &EmbeddedStore) -> Result<bool, StorageError> {
         let carried = store.outbox().carry()?;
         let queued = !carried.is_empty();
@@ -35,6 +35,7 @@ impl Handlers {
                 module_graph_hash: self.module_graph_hash.clone(),
             })?;
         }
-        Ok(queued)
+        let restored = store.outbox().restore()?;
+        Ok(queued || restored > 0)
     }
 }

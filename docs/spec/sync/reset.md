@@ -279,9 +279,12 @@ no two deployments' states, nor a wiped deployment's state and its state before,
 identity read that says no reset runs names it, or names none (`null`) before the first stamp: an
 epoch of its own, apart from a store that never read one. A store holding what one epoch replicated
 meets another (a reset ran while it stood open, closed or offline, or the store is opened against
-another deployment) as a release's store meets a rotated contract: the core ends the instance,
-empties it, and opens it afresh, its outbox carrying every write it had not sent (storage/outbox.md,
-Frozen), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one.
+another deployment) as a release's store meets a rotated contract: the core keeps in its outbox what
+only the store holds (storage/outbox.md, Kept), ends the instance, empties it, and opens it afresh,
+its outbox carrying every write it had not sent and everything it kept (storage/outbox.md, Frozen,
+Restored), so no record, page, pin, capability or field seq of the earlier epoch reaches the new one.
+A keep that fails empties nothing: replication ends with its failure (sync/replication.yaml,
+Terminal).
 A store that never read an epoch takes the one named.
 
 ## Foreign
@@ -347,9 +350,9 @@ them as the instance's end does, `EMBEDDED_STORE_ENDED`, as it refuses every cal
 
 ## Pending
 
-An epoch met while the instance already ends empties the path its reopen opens; one met while the
-host closes the store leaves it, and the next open's identity read, which names the moved epoch
-again, is the event that empties it.
+An epoch met while the instance already ends, or while the host closes the store, leaves it, since
+an ending store cannot keep: the reopened instance's or the next open's identity read, which names
+the moved epoch again, is the event that keeps and empties it.
 
 ## Pushed
 

@@ -12,6 +12,8 @@
 //! keys while a store job runs; a staged ordinal it sees names nothing its snapshot holds, and a
 //! name it does not find it reads as [`ABSENT`], which no key holds.
 
+use std::ops::{Bound, ControlFlow};
+
 use rustc_hash::FxHashMap;
 
 use super::key::{Fields, Key};
@@ -147,6 +149,28 @@ impl Keys<'_> {
             );
             self.write(reverse(kind).ordinal(ordinal), name.into_bytes());
         }
+    }
+
+    pub(crate) fn names_of(&self, kind: Kind) -> Result<Vec<String>, StorageError> {
+        let base = reverse(kind);
+        let mut names = Vec::new();
+        let mut failed = None;
+        self.visit(
+            Bound::Included(base.as_bytes()),
+            Bound::Excluded(&base.end()),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, value| {
+                if let Ok(name) = String::from_utf8(value.to_vec()) {
+                    names.push(name);
+                    ControlFlow::Continue(())
+                } else {
+                    failed = Some(corrupt());
+                    ControlFlow::Break(())
+                }
+            },
+        )?;
+        failed.map_or(Ok(names), Err)
     }
 
     /// The name the store assigned `ordinal`.

@@ -446,7 +446,11 @@ impl Core {
         if let Some(Err(exit)) = exit {
             let failure = exited(&exit);
             match exit.ending {
-                Ending::Reset => self.reset_under(),
+                Ending::Reset => {
+                    if let Err(failure) = self.reset_under() {
+                        self.end(failure);
+                    }
+                }
                 Ending::Transient => self.replication.fail(failure),
                 Ending::Mismatch => self.mismatch(failure),
                 Ending::Terminal if self.replication.terminal.is_none() => self.end(failure),

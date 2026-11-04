@@ -109,9 +109,14 @@ deployment with its current handler, as a write of no device run, and a refusal 
 `rejected` revision with the plain values the write left (`docs/spec/storage/outbox.md`, Replay,
 Rejected).
 
-The outbox carries a write's call and its plain values, not the rest of the store: local tables,
-device-only mutations, revisions only this device kept, collaborative values and files not yet
-uploaded are not carried (`docs/spec/storage/outbox.md`, Dropped). A write sent before the update
+From a store another version laid out, the outbox carries a write's call and its plain values,
+not the rest of the store: local tables, device-only mutations, revisions only this device kept,
+collaborative values and files not yet uploaded are not carried (`docs/spec/storage/outbox.md`,
+Dropped). A store this version reads and the deployment reset under it (a new epoch, or a device
+it forgot) keeps more: before it is emptied, its local tables, its `rejected` revisions and its
+files waiting for upload go to the outbox, and the emptied store holds them again once its unsent
+writes replay (`docs/spec/storage/outbox.md`, Kept, Restored). A store found corrupt keeps
+nothing but the calls, since its bytes cannot be read. A write sent before the update
 and answered after it may run twice, since the deployment does not deduplicate across the change
 (`docs/spec/storage/outbox.md`, Twice). An outbox a later version wrote that this version cannot
 read refuses the open `EMBEDDED_STORE_INCOMPATIBLE`; `client.reset()` deletes the store and its
