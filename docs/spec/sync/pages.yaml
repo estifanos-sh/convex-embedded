@@ -230,6 +230,7 @@ Closing:
     Closing the client drops no query, and a closing watch keeps its result, so a query never
     subscribed again keeps its rows until the partition resets.
   from: [Held]
+  checked: [converge]
 
 Release:
   rule: >-

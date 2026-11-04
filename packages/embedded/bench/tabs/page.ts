@@ -6,6 +6,7 @@ import { jsonToConvex, type Value } from "convex/values";
 import { SignIn } from "../../../../demos/notes/lib/signin";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
+import type { Closing } from "../../../../docs/spec/sync/pages.yaml";
 import type { Leader } from "../../../../docs/spec/runtime/tabs.yaml";
 
 declare global {
@@ -109,11 +110,11 @@ export class Tab implements Driver {
     this.watches.delete(id);
   }
 
+  /** Closes the client as a page's unload does, its watches held ({@link Closing}). */
   async close(): Promise<void> {
-    for (const stop of this.watches.values()) stop();
-    this.watches.clear();
     await this.client?.close();
     this.client = undefined;
+    this.watches.clear();
   }
 
   private opened(): ConvexEmbeddedClient {

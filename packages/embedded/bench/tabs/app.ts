@@ -94,9 +94,8 @@ export function adapt(): void {
       watches.delete(id);
     },
     async close() {
-      for (const stop of watches.values()) stop();
-      watches.clear();
       await held?.close();
+      watches.clear();
     },
   };
   globalThis.tab = driver;
