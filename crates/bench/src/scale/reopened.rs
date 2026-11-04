@@ -104,9 +104,20 @@ struct Played {
     rows: Vec<ChangedRow>,
     ended: Ended,
     served: super::driver::Served,
+    /// The fields each feed the driver holds subscribed follows, by its query.
+    feeds: std::collections::BTreeMap<u64, usize>,
+    snapshots: usize,
 }
 
 impl Played {
+    /// The rows a page of `function` carries: `notes:at<i>` the row `r<i>` alone, any other all.
+    fn carried(&self, function: &str) -> std::ops::Range<usize> {
+        function
+            .strip_prefix("notes:at")
+            .and_then(|at| at.parse::<usize>().ok())
+            .map_or(0..self.count, |at| at..at + 1)
+    }
+
     fn changes(&self, function: &str) -> String {
         let disclosed = if function == "notes:lazy" || (function == "notes:list" && self.lazy) {
             Some(r#""lazy":true"#.to_owned())
@@ -115,7 +126,7 @@ impl Played {
         } else {
             Some(format!(r#""seq":{},"cap":"{CAP}""#, self.seq))
         };
-        (0..self.count)
+        self.carried(function)
             .map(|at| {
                 let merge = disclosed.as_ref().map_or_else(String::new, |disclosed| {
                     let reference = storage::reference("notes", &format!("r{at}"), "body");
@@ -128,15 +139,18 @@ impl Played {
     }
 
     fn page(&self, function: &str) -> String {
-        let members = (0..self.count)
+        let carried = self.carried(function);
+        let members = carried
+            .clone()
             .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
             .collect::<Vec<_>>()
             .join(",");
-        let rows = (0..self.count)
+        let rows = carried
+            .clone()
             .map(|at| format!(r#"{{"path":"/{at}","table":"notes","rowId":"r{at}"}}"#))
             .collect::<Vec<_>>()
             .join(",");
-        let result = vec!["null"; self.count].join(",");
+        let result = vec!["null"; carried.len()].join(",");
         format!(
             r#"{{"members":[{members}],"changes":[{}],"files":[],"result":[{result}],"resultRows":[{rows}],"resultFields":[],"resultHash":"{function}"}}"#,
             self.changes(function)
@@ -198,6 +212,13 @@ impl Played {
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let request = &add["args"][0]["request"];
                     let query = add["queryId"].as_u64().unwrap_or(0);
+                    if add["type"] == "Remove" {
+                        self.feeds.remove(&query);
+                    }
+                    if add["type"] == "Add" && request["kind"] == "feed" {
+                        let fields = request["fields"].as_array().map_or(0, Vec::len);
+                        self.feeds.insert(query, fields);
+                    }
                     if add["type"] == "Add" {
                         if let Some(answer) = self.served.answer(query, request) {
                             updates.push(format!(
@@ -248,10 +269,17 @@ impl Played {
                     self.withheld.push(frame.to_string());
                     return Ok(());
                 }
+                let named = |list: &str| request[list].as_array().map_or(1, Vec::len);
                 let result = match request["kind"].as_str() {
-                    Some("open") => self.opened(),
+                    Some("open") => {
+                        self.snapshots += named("fields");
+                        self.opened(named("fields"))
+                    }
                     Some("close") if request.get("holds").is_some() => {
-                        r#"{"closed":[null]}"#.to_owned()
+                        format!(
+                            r#"{{"closed":[{}]}}"#,
+                            vec!["null"; named("holds")].join(",")
+                        )
                     }
                     Some("batch") => {
                         let pins = request["pins"].as_array().map_or(0, Vec::len);
@@ -271,8 +299,8 @@ impl Played {
         Ok(())
     }
 
-    /// A snapshot `open` answered with the field at `seq`.
-    fn opened(&self) -> String {
+    /// A snapshot `open` of `fields` fields answered with each at `seq`.
+    fn opened(&self, fields: usize) -> String {
         let (_, pages, tops, root, _) =
             crate::fixture::deployment::Deployment::new().snapshot(sequence::Writer([0; 17]));
         let pages = pages
@@ -285,9 +313,10 @@ impl Played {
             super::driver::base64(&root),
             super::driver::base64(&tops),
         );
-        format!(
-            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{root}"}},"tops":{{"$bytes":"{tops}"}},"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[{pages}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#
-        )
+        let opened = format!(
+            r#"{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{root}"}},"tops":{{"$bytes":"{tops}"}},"held":[],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[{pages}],"next":{{"$bytes":""}},"done":true}},"named":[]}}"#
+        );
+        format!(r#"{{"opened":[{}]}}"#, vec![opened; fields].join(","))
     }
 
     /// Answers the snapshot opens withheld so far, and every frame that follows.
@@ -430,6 +459,8 @@ impl Played {
             rows: Vec::new(),
             ended: None,
             served: super::driver::Served::default(),
+            feeds: std::collections::BTreeMap::new(),
+            snapshots: 0,
         };
         played.drain()?;
         Ok((played, reader))
@@ -559,6 +590,115 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
     played.call(3, pull());
     played.drain()?;
     Ok((played.ended, manifest))
+}
+
+/// docs/spec/sync/pages.yaml, Closing
+pub(super) struct Lulled {
+    pub(super) followed: usize,
+    pub(super) asleep: usize,
+    pub(super) woken: usize,
+    pub(super) snapshots: usize,
+    pub(super) fetches: usize,
+    /// The allocations, store operations and entries stepped of the leave, then of the hold again.
+    pub(super) costs: [(u64, u64, u64); 2],
+}
+
+impl Played {
+    fn followed(&self) -> usize {
+        self.feeds.values().sum()
+    }
+
+    fn move_to(&mut self, seq: u64) -> Result<(), String> {
+        self.seq = seq;
+        let mut updates = Vec::new();
+        for (query, key) in self.served.spans.clone() {
+            let Some(function) = key
+                .split(';')
+                .find_map(|named| named.strip_prefix("query="))
+            else {
+                continue;
+            };
+            let changed = format!(
+                r#"{{"changes":[{}]}}"#,
+                self.changes(function.trim_matches('"'))
+            );
+            let value = self.served.change(query, &changed)?;
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+            ));
+        }
+        let (set, ts) = self.version;
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(ts),
+            super::driver::timestamp(ts + 1),
+            updates.join(",")
+        );
+        self.version = (set, ts + 1);
+        self.feed(&text);
+        self.drain()
+    }
+}
+
+pub(super) fn lulled(dir: &Path, n: usize) -> Result<Lulled, String> {
+    let functions = (0..n).map(|at| format!("notes:at{at}")).collect::<Vec<_>>();
+    let named = functions.iter().map(String::as_str).collect::<Vec<_>>();
+    let setup = Setup {
+        seq: 1,
+        count: n,
+        ..Setup::default()
+    };
+    let (mut played, store) = Played::open(dir, &format!("lulled-{n}"), setup, &named)?;
+    played.move_to(2)?;
+    let followed = played.followed();
+    let entries = || {
+        named
+            .iter()
+            .map(|function| subscription(function))
+            .collect()
+    };
+    let scoped = |played: &mut Played, call: u64, scope: RemoteScope| {
+        let counters = store.maintenance().counters();
+        let (usage, drained) = crate::HEAP.measure(|| {
+            played.call(call, Command::Scope(scope));
+            played.call(call + 1, pull());
+            played.drain()
+        });
+        let after = store.maintenance().counters();
+        drained.map(|()| {
+            (
+                usage.blocks,
+                after.operations - counters.operations,
+                after.steps - counters.steps,
+            )
+        })
+    };
+    let leaving = scoped(
+        &mut played,
+        3,
+        RemoteScope {
+            leave: entries(),
+            ..RemoteScope::default()
+        },
+    )?;
+    let asleep = played.followed();
+    let (snapshots, fetches) = (played.snapshots, played.served.fetches);
+    let held = scoped(
+        &mut played,
+        5,
+        RemoteScope {
+            hold: entries(),
+            ..RemoteScope::default()
+        },
+    )?;
+    Ok(Lulled {
+        followed,
+        asleep,
+        woken: played.followed(),
+        snapshots: played.snapshots - snapshots,
+        fetches: played.served.fetches - fetches,
+        costs: [leaving, held],
+    })
 }
 
 fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {

@@ -707,6 +707,7 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/pages.yaml, `CatchUp`
     dormant: BTreeSet<Arc<str>>,
     woken: Vec<String>,
+    lulled: Vec<Arc<str>>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
     refusals: BTreeMap<Arc<str>, Option<Refused>>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
@@ -1070,7 +1071,24 @@ impl RowsLane {
         if let Some(page) = self.forget(page_id) {
             self.landed.insert(Arc::clone(page_id));
             self.hold(Arc::clone(page_id), page);
+            self.lulled.push(Arc::clone(page_id));
         }
+    }
+
+    /// The store subscriptions of the pages left since the last call that still sleep.
+    pub(crate) fn lulled(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lulled)
+            .into_iter()
+            .filter(|page_id| self.dormant.contains(page_id))
+            .map(|page_id| Self::key(&page_id))
+            .collect()
+    }
+
+    /// Whether the store subscription `key` holds a page a client of the store watches.
+    pub(crate) fn awake(&self, key: &str) -> bool {
+        Self::page_id(key).is_some_and(|page_id| {
+            self.pages.contains_key(page_id) && !self.dormant.contains(page_id)
+        })
     }
 
     /// The scope's own key for the entry `key`, which every set of entries shares.

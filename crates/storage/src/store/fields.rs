@@ -1473,7 +1473,7 @@ impl Txn<'_> {
         self.fields_run(&mut |_, keys, _| keys.field_discloser(&identity, name))
     }
 
-    pub(crate) fn fields_disclosers(&self, name: &str) -> Result<Vec<String>, StorageError> {
+    pub(crate) fn fields_disclosers(&self, name: &str) -> Result<Vec<(u64, String)>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| keys.field_disclosers(&identity, name))
     }

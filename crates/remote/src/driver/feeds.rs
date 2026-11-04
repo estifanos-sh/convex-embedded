@@ -441,6 +441,56 @@ impl Feeds {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, `CatchUp`
+    pub(crate) fn lull(
+        &mut self,
+        session: &Session,
+        pages: &[String],
+        awake: &dyn Fn(&str) -> bool,
+    ) -> RemoteResult<()> {
+        if pages.is_empty() || self.held.is_empty() {
+            return Ok(());
+        }
+        let followed = |reference: &str| {
+            self.held.get(reference).is_some_and(|feed| feed.follows)
+                && !self.waiting.contains(reference)
+                && !self.draining.contains(reference)
+        };
+        let lulled = session.store.read(|store| {
+            let mut found = BTreeMap::new();
+            for page in pages {
+                for (_, references) in store.remote().held().disclosed(page)? {
+                    for reference in references {
+                        if !found.contains_key(&reference) && followed(&reference) {
+                            let disclosers = store.fields().disclosers(&reference)?;
+                            found.insert(reference, disclosers);
+                        }
+                    }
+                }
+            }
+            let names = found.keys().cloned().collect::<Vec<_>>();
+            let floors = store.fields().floors(&names)?;
+            Ok(found
+                .into_iter()
+                .zip(floors)
+                .filter(|((_, disclosers), floor)| {
+                    floor.is_none() && !disclosers.iter().any(|(_, page)| awake(page))
+                })
+                .map(|(lulled, _)| lulled)
+                .collect::<Vec<_>>())
+        })?;
+        for (reference, disclosers) in lulled {
+            self.unsubscribe(&reference);
+            for (page, _) in disclosers {
+                self.asleep
+                    .entry(page)
+                    .or_default()
+                    .insert(reference.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/fields/feeds.yaml, Joined
     pub(crate) fn forget(
         &mut self,
@@ -1503,7 +1553,7 @@ impl Feeds {
             .read(move |store| Ok(store.fields().disclosers(&name)?))?;
         Ok(pages
             .into_iter()
-            .map(|page| (page, reference.to_owned()))
+            .map(|(_, page)| (page, reference.to_owned()))
             .collect())
     }
 

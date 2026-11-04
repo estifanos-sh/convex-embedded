@@ -1,7 +1,6 @@
 //! Each held field's place, the pages that disclose it, and the marks a reopen reads
 //! (docs/spec/fields/feeds.yaml, Durable).
 
-use super::memberships::NAMES;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -232,12 +231,12 @@ impl Keys<'_> {
         Ok(page)
     }
 
-    /// Scans every held page's subscription: a refusal's path, never a page write's.
+    /// Each page that discloses the field, by its ordinal and subscription.
     pub(crate) fn field_disclosers(
         &self,
         identity: &str,
         name: &str,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<Vec<(u64, String)>, StorageError> {
         let mut pages = Vec::new();
         self.range(
             self.keyed(Table::FieldDisclosers, identity, &[name])?,
@@ -249,23 +248,12 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        if pages.is_empty() {
-            return Ok(Vec::new());
-        }
         let mut subscriptions = Vec::with_capacity(pages.len());
-        self.range(
-            self.scoped(Table::Subscriptions, identity)?.tag(NAMES),
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let page = u64::try_from(Values::new(value).int()?).unwrap_or(u64::MAX);
-                if pages.contains(&page) {
-                    subscriptions.push(fields.packed()?);
-                }
-                Ok(subscriptions.len() < pages.len())
-            },
-        )?;
+        for page in pages {
+            if let Some(subscription) = self.membership_subscription(identity, page)? {
+                subscriptions.push((page, subscription));
+            }
+        }
         Ok(subscriptions)
     }
 

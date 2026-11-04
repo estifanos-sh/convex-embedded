@@ -23,7 +23,7 @@ type Disclosing = (RemoteMember, Vec<String>, Vec<String>);
 /// docs/spec/fields/disclosure.yaml, Absent; docs/spec/sync/pages.yaml, Moved
 pub(crate) type Listed = (Vec<String>, Vec<String>, Option<Fingerprint>);
 
-pub(crate) const NAMES: u8 = 0;
+const NAMES: u8 = 0;
 const NEXT: u8 = 1;
 const ORDINALS: u8 = 2;
 
@@ -57,7 +57,7 @@ impl Keys<'_> {
     }
 
     /// The subscription that holds its rows under `page`.
-    fn membership_subscription(
+    pub(super) fn membership_subscription(
         &self,
         identity: &str,
         page: u64,

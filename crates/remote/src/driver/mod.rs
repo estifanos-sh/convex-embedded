@@ -1376,6 +1376,10 @@ impl RemoteDriver {
         for page in self.rows.woken() {
             self.pulls.feeds.wake(&self.session, &page)?;
         }
+        let lulled = self.rows.lulled();
+        self.pulls
+            .feeds
+            .lull(&self.session, &lulled, &|key| self.rows.awake(key))?;
         if !mismatched {
             self.pulls.feeds.follow(&mut self.session)?;
         }

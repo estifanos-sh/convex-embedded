@@ -302,7 +302,7 @@ impl Fields<'_> {
         self.store.lock().fields_discloser(name)
     }
 
-    pub fn disclosers(&self, name: &str) -> Result<Vec<String>, StorageError> {
+    pub fn disclosers(&self, name: &str) -> Result<Vec<(u64, String)>, StorageError> {
         self.store.lock().fields_disclosers(name)
     }
 
