@@ -1612,6 +1612,13 @@ impl Watches {
             && self
                 .watched
                 .get(&watch)
+                .filter(|entry| {
+                    entry
+                        .view
+                        .described
+                        .as_ref()
+                        .is_some_and(|described| described.held.is_some())
+                })
                 .is_some_and(|entry| match entry.view.last {
                     Last::Value(_) => true,
                     Last::Error(_) => entry.view.connected,

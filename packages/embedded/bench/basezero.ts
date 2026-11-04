@@ -134,6 +134,7 @@ export class BasezeroCheck {
       const lineage = String(await (seeding ?? hosted).mutation(seed, { n }));
       if (seeding !== undefined) await idle(seeding, "the card to land");
       const field = Lineage.ref("cards", lineage, "note");
+      const holds = [a, b].map((device) => device.watch<unknown>(one, { n }, () => undefined));
       for (const device of [a, b])
         await bounded(
           "the card's absent note",
@@ -226,6 +227,7 @@ export class BasezeroCheck {
         failures.push(
           `${held}: B archived ${archived.length} revisions (${JSON.stringify(archived)}), its write Head'ed or was refused`,
         );
+      for (const release of holds) release();
       const outcomes = b.settled.slice(settled).map((event) => event.outcome);
       counts[held] = {
         deployed,
@@ -240,6 +242,7 @@ export class BasezeroCheck {
     stage = "headed";
     const n = 2 ** 42 + Number.parseInt(run, 16);
     await hosted.mutation(seed, { n });
+    const holds = [a, b].map((device) => device.watch<unknown>(one, { n }, () => undefined));
     for (const device of [a, b])
       await bounded(
         "the card's absent note",
@@ -308,6 +311,7 @@ export class BasezeroCheck {
     const after = shown.slice(shown.indexOf("world"));
     if (after.some((shown) => typeof shown !== "string" || !shown.includes("world")))
       failures.push(`headed: B showed ${JSON.stringify(after)} from its write on`);
+    for (const release of holds) release();
     const headed = { deployed, archived: archived.length, shown };
 
     const offline = (device: Replica) =>
@@ -319,11 +323,11 @@ export class BasezeroCheck {
     const nLate = n + 1;
     const lateId = String(await hosted.mutation(lateSeed, { n: nLate }));
     const lateField = Lineage.ref("lates", lateId, "note");
+    const holdLate = b.watch<unknown>(lateHeld, { n: nLate }, () => undefined);
     await bounded(
       "B to hold the late note",
       b.until<unknown>(lateHeld, { n: nLate }, (answer) => answer !== null),
     );
-    const holdLate = b.watch<unknown>(lateHeld, { n: nLate }, () => undefined);
     const lateWrite = async (name: string, device: Replica, value: string) => {
       try {
         await device.mutation(lateSet, { n: nLate, note: value });
@@ -388,11 +392,11 @@ export class BasezeroCheck {
     stage = "local";
     const nLocal = n + 2;
     await hosted.mutation(lateSeed, { n: nLocal });
+    b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
     await bounded(
       "B to hold the local note's row",
       b.until<unknown>(lateHeld, { n: nLocal }, (answer) => answer !== null),
     );
-    b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
     const localWrite = async (name: string, device: Replica, value: string) => {
       try {
         await device.mutation(lateSet, { n: nLocal, note: value });
