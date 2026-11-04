@@ -508,7 +508,6 @@ fn torn_page(
         answered: true,
         cursor: Some(format!("c{at}")),
         last: Some(format!("r{at}")),
-        era: 0,
         result_key: "notes:list:1".to_owned(),
         prints: Vec::new().into(),
         part: Some(format!("{at:064}")),

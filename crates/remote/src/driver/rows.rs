@@ -18,7 +18,7 @@ use super::{
 use value::Limits;
 
 use crate::{
-    page::{Answered, Open, PageAnswer, PageRead, PageRequest, Span, Spanned},
+    page::{Open, PageAnswer, PageRead, PageRequest, Span, Spanned},
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
@@ -495,9 +495,9 @@ enum Start {
     Orphan,
 }
 
-/// A page request on the wire: the era it went under, and what its answer continues.
+/// A page request on the wire: the rebase it went after, and what its answer continues.
 struct Asking {
-    era: i64,
+    rebases: u64,
     then: Then,
 }
 
@@ -570,13 +570,10 @@ struct Batch {
 }
 
 impl Batch {
-    fn open(session: &Session, era: i64) -> RemoteResult<Self> {
+    fn open(session: &Session) -> RemoteResult<Self> {
         let replica = session.replica()?;
-        let frame = PageRequest::Open { opens: Vec::new() }.args(
-            &session.config.runtime,
-            replica.as_str(),
-            era,
-        )?;
+        let frame = PageRequest::Open { opens: Vec::new() }
+            .args(&session.config.runtime, replica.as_str())?;
         Ok(Self {
             opens: Vec::new(),
             values: Vec::new(),
@@ -676,7 +673,9 @@ pub(crate) struct RowsLane {
     pub pages: BTreeMap<Arc<str>, HeldPage>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<(Arc<str>, String), Arc<str>>,
-    pub era: i64,
+    /// How many times the lane let go of every page it held: a request asked before the last
+    /// answers nothing.
+    rebases: u64,
     restored: bool,
     /// The pages whose rows the store holds: restored, or written since.
     landed: BTreeSet<Arc<str>>,
@@ -793,8 +792,8 @@ pub(crate) struct RowsLane {
     /// the results reach it. A turn never looks at them again before.
     fenced: BTreeSet<(Timestamp, Arc<str>)>,
     seen: u64,
-    /// The store subscriptions of pages held at an era the deployment has left, dropped for
-    /// history that went stale, or closed. Their rows stay until every scope entry holds a page
+    /// The store subscriptions of pages held by a replica the store left, dropped for history
+    /// that went stale, or closed. Their rows stay until every scope entry holds a page
     /// again, whose writes are staged ahead of the release, so neither a rebase, a restart nor a
     /// query swapped for another in one scope write takes a row out from under the page that
     /// discloses it next.
@@ -1462,18 +1461,10 @@ impl RowsLane {
             let remote = store.remote();
             Ok((remote.held().list()?, remote.subscription().list()?))
         })?;
-        if let Some(first) = held.first() {
-            self.era = first.era;
-        }
         for page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
-            if page.era != self.era {
-                self.superseding.push(page.subscription.clone());
-                self.superseded.push(page.subscription);
-                continue;
-            }
             // docs/spec/sync/pages.yaml, Held
             if page.closing
                 || !self.standings.contains_key(page.scope.as_str())
@@ -1970,10 +1961,10 @@ impl RowsLane {
             && !self.unobserved(session)
     }
 
-    /// The deployment answers at `era` (docs/spec/sync/pages.yaml, Stateless): every page held is
-    /// superseded, and each scope entry opens a page again there.
-    fn rebase(&mut self, session: &mut Session, era: i64) {
-        self.era = era;
+    /// The store's replica moved: every page held is superseded, and each scope entry opens a page
+    /// again under the new one (docs/spec/sync/pages.yaml, Stateless).
+    fn rebase(&mut self, session: &mut Session) {
+        self.rebases += 1;
         let pages = std::mem::take(&mut self.pages);
         let keys = pages
             .values()
@@ -2095,7 +2086,7 @@ impl RowsLane {
                     let replica = session.replica()?;
                     if self.retiring.as_deref() != Some(replica.as_str()) && self.retiring.is_some()
                     {
-                        self.rebase(session, self.era);
+                        self.rebase(session);
                     }
                     self.pass = Pass::Reconcile(Stage::Retire(replica));
                 }
@@ -2232,7 +2223,7 @@ impl RowsLane {
     ) -> RemoteResult<bool> {
         if opening.late.is_none() {
             opening.ready.extend(self.unblocked.drain(..));
-            let mut batch = Batch::open(session, self.era)?;
+            let mut batch = Batch::open(session)?;
             while let Some(key) = opening.ready.pop_front() {
                 if self.front.holds(&key) {
                     self.opening.insert(key);
@@ -2270,7 +2261,7 @@ impl RowsLane {
         // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back would
         // cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
-        let mut batch = Batch::open(session, self.era)?;
+        let mut batch = Batch::open(session)?;
         while let Some(key) = late.pop_front() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -2307,7 +2298,7 @@ impl RowsLane {
         {
             return Ok(());
         }
-        let mut batch = Batch::open(session, self.era)?;
+        let mut batch = Batch::open(session)?;
         let mut cut = false;
         while let Some(key) = self.front.next() {
             let Some(subscription) = self.openable(pulls, &key) else {
@@ -2504,7 +2495,7 @@ impl RowsLane {
         front: Option<u64>,
     ) -> RemoteResult<()> {
         let replica = session.replica()?;
-        let args = request.args(&session.config.runtime, replica.as_str(), self.era)?;
+        let args = request.args(&session.config.runtime, replica.as_str())?;
         let waiter = Self::waiter(front);
         if request.reads() {
             let path = protocol::pull_function()?.into_udf_path();
@@ -2528,7 +2519,7 @@ impl RowsLane {
         self.slot(
             front,
             Asking {
-                era: self.era,
+                rebases: self.rebases,
                 then,
             },
         );
@@ -2575,7 +2566,7 @@ impl RowsLane {
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
         let ahead = front.is_some();
-        let Some(Asking { era, then }) = self.unslot(front) else {
+        let Some(Asking { rebases, then }) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
@@ -2589,9 +2580,9 @@ impl RowsLane {
             }
             return self.then(session, pulls, then, Vec::new(), ahead);
         }
-        // The other slot's answer moved the lane to another era since this request went: what it
-        // answers holds nothing there (docs/spec/sync/pages.yaml, Order).
-        if era != self.era {
+        // The lane let go of its pages since this request went: what it answers holds nothing
+        // now (docs/spec/sync/pages.yaml, Order).
+        if rebases != self.rebases {
             self.left(then, ahead);
             return Ok(RemoteTick::default());
         }
@@ -2602,7 +2593,7 @@ impl RowsLane {
     }
 
     /// Takes up what an open or a re-run read, as of the newest transition, which nothing has
-    /// moved since, or the era it answered instead: each page it answered lands under an id the
+    /// moved since: each page it answered lands under an id the
     /// device mints, a re-run's first under the page's own, and beside it opens the snapshot of
     /// each field it discloses that the device holds nothing of (docs/spec/sync/pages.yaml,
     /// Stateless; docs/spec/fields/feeds.yaml, Snapshot).
@@ -2615,13 +2606,7 @@ impl RowsLane {
         ahead: bool,
     ) -> RemoteResult<RemoteTick> {
         let snapshot = session.results_ts;
-        let mut read = match PageRead::decode(read)? {
-            Answered::Pages(read) => read,
-            Answered::Rebase(era) => {
-                self.rebase(session, era);
-                return self.then(session, pulls, then, Vec::new(), ahead);
-            }
-        };
+        let mut read = PageRead::decode(read)?;
         let first = match &then {
             // docs/spec/queries/watches.yaml, Behind
             Then::Rerun { page_id } if !self.reaches(session) => {
@@ -2670,9 +2655,9 @@ impl RowsLane {
         tick
     }
 
-    /// A request answered from an era the lane has left: the entries an open named open again,
-    /// ahead of the lane's own requests when it went there, and anything else it named left with the
-    /// era.
+    /// A request answered after the lane let go of its pages: the entries an open named open
+    /// again, ahead of the lane's own requests when it went there, and anything else it named left
+    /// with them.
     fn left(&mut self, then: Then, ahead: bool) {
         let Then::Open { opens, .. } = then else {
             return;
@@ -2979,7 +2964,7 @@ impl RowsLane {
             let Some(Value::Object(seam)) = &page.seam else {
                 continue;
             };
-            let args = Span::args(&session.config.runtime, self.era, seam, page.owed);
+            let args = Span::args(&session.config.runtime, seam, page.owed);
             let watch = PageWatch {
                 subscriber_id: session
                     .base
@@ -3047,7 +3032,6 @@ impl RowsLane {
         };
         let args = Span::rows(
             &session.config.runtime,
-            self.era,
             seam,
             page.known(),
             page.part.as_deref(),
@@ -3076,7 +3060,7 @@ impl RowsLane {
     }
 
     /// The answers held pages' spans and `rows` reads gave since this lane last took them up: a
-    /// page to re-run when its span split, and a rebase when the deployment left the era. A
+    /// page to re-run when its span split. A
     /// page's answer is returned with the subscription and stamp of the result it came from,
     /// whose value is moved into it and which counts as taken up once `took` records it. It looks
     /// through the results newer than the last it looked through, and the answers not yet taken
@@ -3099,16 +3083,13 @@ impl RowsLane {
             }
         }
         let mut answers = (Vec::new(), Vec::new());
-        let mut rebase = None;
         let mut settled = Vec::new();
         let mut fault = None;
         while answers.0.len() < TAKE_UP {
             let Some(page_id) = self.untaken.pop_first() else {
                 break;
             };
-            if let Err(error) =
-                self.watch_answer(session, &page_id, &mut answers, &mut rebase, &mut settled)
-            {
+            if let Err(error) = self.watch_answer(session, &page_id, &mut answers, &mut settled) {
                 self.untaken.insert(page_id);
                 fault = Some(error);
                 break;
@@ -3116,10 +3097,6 @@ impl RowsLane {
         }
         for subscriber_id in settled {
             session.base.settle(subscriber_id);
-        }
-        if let Some(era) = rebase {
-            self.rebase(session, era);
-            return ((Vec::new(), Vec::new()), None);
         }
         (answers, fault)
     }
@@ -3137,14 +3114,13 @@ impl RowsLane {
     }
 
     /// Takes up the latest answer of `page_id`'s span, or of the `rows` read it asked, into
-    /// `answers` or `rebase` (docs/spec/sync/pages.yaml, Watch). An answer from before the newest
+    /// `answers` (docs/spec/sync/pages.yaml, Watch). An answer from before the newest
     /// push waits for the results to reach it; a span taken here joins `settled`.
     fn watch_answer(
         &mut self,
         session: &mut Session,
         page_id: &Arc<str>,
         answers: &mut Answers,
-        rebase: &mut Option<i64>,
         settled: &mut Vec<SubscriberId>,
     ) -> RemoteResult<()> {
         let Some(watch) = self.watches.get(page_id) else {
@@ -3178,14 +3154,7 @@ impl RowsLane {
             return Ok(());
         };
         if fetched {
-            return self.fetched(
-                session,
-                page_id,
-                (subscriber_id, latest),
-                value,
-                answers,
-                rebase,
-            );
+            return self.fetched(session, page_id, (subscriber_id, latest), value, answers);
         }
         settled.push(subscriber_id);
         let spanned = Span::decode(value, page_id)?;
@@ -3222,10 +3191,6 @@ impl RowsLane {
             }
             Spanned::Split => {
                 self.backlog.push_back(Arc::clone(page_id));
-                Ok(())
-            }
-            Spanned::Rebase(era) => {
-                *rebase = Some(era);
                 Ok(())
             }
             Spanned::Rows(_) => Err(RemoteError::protocol("a span answered rows")),
@@ -3265,7 +3230,6 @@ impl RowsLane {
         (subscriber_id, latest): (SubscriberId, u64),
         value: Value,
         answers: &mut Answers,
-        rebase: &mut Option<i64>,
     ) -> RemoteResult<()> {
         let Some(held) = self.pages.get(&**page_id) else {
             return Ok(());
@@ -3295,10 +3259,6 @@ impl RowsLane {
             Spanned::Split => {
                 self.backlog.push_back(Arc::clone(page_id));
                 None
-            }
-            Spanned::Rebase(era) => {
-                *rebase = Some(era);
-                return Ok(());
             }
             Spanned::Prints { .. } => {
                 return Err(RemoteError::protocol("a rows read answered a span"))
@@ -3716,7 +3676,6 @@ impl RowsLane {
             answered: held.answered,
             cursor: held.end.as_ref().map(|end| end.cursor.clone()),
             last: held.end.as_ref().and_then(|end| end.last.clone()),
-            era: self.era,
             result_key: held.result_key().to_owned(),
             prints: Arc::clone(&held.prints),
             part: held.part.clone(),

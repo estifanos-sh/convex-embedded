@@ -12,7 +12,6 @@ import type * as audit from "../audit.js";
 import type * as bounds from "../bounds.js";
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
-import type * as eras from "../eras.js";
 import type * as jobs from "../jobs.js";
 import type * as joins from "../joins.js";
 import type * as kept from "../kept.js";
@@ -115,7 +114,6 @@ const fullApi: ApiFromModules<{
   bounds: typeof bounds;
   contracts: typeof contracts;
   definitions: typeof definitions;
-  eras: typeof eras;
   jobs: typeof jobs;
   joins: typeof joins;
   kept: typeof kept;

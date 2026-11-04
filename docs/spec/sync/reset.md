@@ -66,7 +66,7 @@ every pass's marker; and the joins.
 ## Kept
 
 It keeps each row's lineage (`insertions`, `mints`, `minters`, `rendered`'s lineage rows), the
-revisions, the deployment's secret, the row-sync era, the epochs begun (`epochs`, Epoch) and the
+revisions, the deployment's secret, the epochs begun (`epochs`, Epoch) and the
 driver's row; and, in the slice deleting a field's head, the value the head renders (`kept`), as a
 hosted read renders it in Convex JSON, read through the release's own reader (Reader), for every field
 started whose row's deletion is not collecting it, beside the clock its hosted writer reached: one

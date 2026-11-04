@@ -806,13 +806,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
-      era: FunctionReference<
-        "query",
-        "internal",
-        { read?: true },
-        number,
-        Name
-      >;
       remove: FunctionReference<
         "mutation",
         "internal",
@@ -880,7 +873,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      rotate: FunctionReference<"mutation", "internal", {}, number, Name>;
     };
     sequencer: {
       ahead: FunctionReference<

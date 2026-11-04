@@ -77,7 +77,7 @@ Joined:
     deployment answers from its query cache: an unchanged reopen reads nothing for its fields, a
     moved field costs its own page's feed, and a field whose first page the app has not subscribed
     costs nothing until it does, or until a subscribed page's watch answers its row again and so
-    discloses it again. A held page superseded (a rebase, a page of another era) lets go of the
+    discloses it again. A held page superseded (a rebase, a page of a replica the store left) lets go of the
     fields waiting under it: the page that replaces it discloses them again, and one another held
     page discloses joins as a field whose first page is not subscribed does.
   from: [Feed, Durable, sync/pages.CatchUp, principles.Cost, principles.OnePath]

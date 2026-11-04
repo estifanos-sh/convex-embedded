@@ -221,7 +221,7 @@ impl Deployment {
                         Some("rerun") => {
                             let mut span = request.clone();
                             if let Some(span) = span.as_object_mut() {
-                                for name in ["kind", "replicaId", "era", "runtime", "known"] {
+                                for name in ["kind", "replicaId", "runtime", "known"] {
                                     span.remove(name);
                                 }
                             }

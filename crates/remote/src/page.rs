@@ -5,37 +5,13 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    codec::{Number, Object},
+    codec::Object,
     fields::Fields,
     pull::{Capability, Disclosed, Listed, PullChange, PullMember, PullMerge, PullPage, PullPart},
     push::{count, RuntimeWireIdentity},
     sync::{Timestamp, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
-
-/// What a page read or a page request answered: its pages, or the era the deployment holds
-/// pages at when the replica is at another (`{ kind: "era" }`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Answered<T> {
-    Pages(T),
-    Rebase(i64),
-}
-
-impl<T> Answered<T> {
-    /// The era an era answer names, when `fields` are one.
-    fn rebase(fields: &Fields) -> RemoteResult<Option<Self>> {
-        if !matches!(fields.peek("kind"), Some(Value::String(kind)) if kind == "era") {
-            return Ok(None);
-        }
-        let era = match fields.peek("era") {
-            Some(Value::Float64(era)) => Number::decode(*era),
-            _ => None,
-        };
-        fields.only(&["kind", "era"])?;
-        let era = era.ok_or_else(|| RemoteError::protocol("an era answer names no era"))?;
-        Ok(Some(Self::Rebase(era)))
-    }
-}
 
 /// One page an `open` reads: a query's first page, or a later page of a held list.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,7 +80,6 @@ impl PageRequest {
         &self,
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
-        era: i64,
     ) -> RemoteResult<ConvexArgs> {
         let mut request = match self {
             Self::Rerun { span, .. } => Object::of(span.clone()),
@@ -128,7 +103,6 @@ impl PageRequest {
         Ok(request
             .text("kind", kind)
             .text("replicaId", replica_id)
-            .number("era", era)
             .value("runtime", runtime.value())
             .request())
     }
@@ -145,11 +119,8 @@ pub struct PageRead {
 }
 
 impl PageRead {
-    pub fn decode(value: Value) -> RemoteResult<Answered<Self>> {
+    pub fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:pull page read")?;
-        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Answered::Rebase(era));
-        }
         let pages = fields.array("pages")?;
         let groups = fields.array("groups")?;
         let opened = match fields.optional("opened") {
@@ -158,11 +129,11 @@ impl PageRead {
             Some(_) => return Err(fields.invalid("opened", "bytes")),
         };
         fields.only(&[])?;
-        Ok(Answered::Pages(Self {
+        Ok(Self {
             pages,
             groups,
             opened,
-        }))
+        })
     }
 
     fn manifests(pages: &[Value]) -> RemoteResult<Vec<PullMerge>> {
@@ -257,30 +228,23 @@ fn seam(answer: &mut ::value::Object, registered: &Value) {
 pub struct Span;
 
 /// What a span or a `rows` read answered: the span's fingerprints and its part's digest, the
-/// rows the device does not hold, that the span no longer fits one page and is to be re-run, its
-/// refusal, or the era the deployment holds pages at.
+/// rows the device does not hold, that the span no longer fits one page and is to be re-run, or
+/// its refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spanned {
     Prints { prints: Vec<u8>, result: String },
     Rows(Box<PageAnswer>),
     Split,
     Refused(Box<PageAnswer>),
-    Rebase(i64),
 }
 
 impl Span {
-    /// docs/spec/sync/pages.yaml, Watch: the span's arguments, what `seam` names of it, the
-    /// runtime and the era.
+    /// docs/spec/sync/pages.yaml, Watch: the span's arguments, what `seam` names of it and the
+    /// runtime.
     #[must_use]
-    pub fn args(
-        runtime: &RuntimeWireIdentity,
-        era: i64,
-        seam: &::value::Object,
-        owed: bool,
-    ) -> ConvexArgs {
+    pub fn args(runtime: &RuntimeWireIdentity, seam: &::value::Object, owed: bool) -> ConvexArgs {
         let span = Object::of(seam.clone())
             .text("kind", "span")
-            .number("era", era)
             .value("runtime", runtime.value());
         if owed {
             span.value("owed", Value::Boolean(true))
@@ -295,14 +259,12 @@ impl Span {
     #[must_use]
     pub fn rows(
         runtime: &RuntimeWireIdentity,
-        era: i64,
         seam: &::value::Object,
         known: Vec<u8>,
         result: Option<&str>,
     ) -> ConvexArgs {
         let rows = Object::of(seam.clone())
             .text("kind", "rows")
-            .number("era", era)
             .value("runtime", runtime.value())
             .value("known", Value::Bytes(known));
         match result {
@@ -361,7 +323,7 @@ impl Span {
         Ok(prints)
     }
 
-    /// The era, split or refusal `value` answers, or its fields when it answers none.
+    /// The split or refusal `value` answers, or its fields when it answers neither.
     fn other(
         value: Value,
         page_id: &str,
@@ -376,9 +338,6 @@ impl Span {
             value => value,
         };
         let mut fields = Fields::open(value, what)?;
-        if let Some(Answered::Rebase(era)) = Answered::<()>::rebase(&fields)? {
-            return Ok(Ok(Spanned::Rebase(era)));
-        }
         if fields.optional_boolean("split")? == Some(true) {
             fields.only(&[])?;
             return Ok(Ok(Spanned::Split));

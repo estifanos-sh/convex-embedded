@@ -442,7 +442,6 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
             answered: false,
             cursor: None,
             last: None,
-            era: 0,
             result_key: "notes:list".to_owned(),
             prints: Vec::new().into(),
             part: None,
@@ -1231,8 +1230,7 @@ impl Served {
             .into_iter()
             .flatten()
             .filter(|(name, _)| {
-                !["dirty", "kind", "era", "runtime", "owed", "known", "result"]
-                    .contains(&name.as_str())
+                !["dirty", "kind", "runtime", "owed", "known", "result"].contains(&name.as_str())
             })
             .map(|(name, value)| format!("{name}={value}"))
             .collect::<Vec<_>>();

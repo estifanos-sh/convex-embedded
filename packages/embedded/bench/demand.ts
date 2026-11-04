@@ -287,7 +287,6 @@ class Traffic {
       return `span ${typeof text === "string" ? Buffer.from(text, "base64").length / 8 : 0}`;
     }
     if (value.closed === true) return "closed";
-    if (value.kind === "era") return "era";
     if (Array.isArray(value.changes)) {
       const puts = value.changes.filter((change) => record(change) && change.op === "put").length;
       const removed = Array.isArray(value.removed) ? value.removed.length : 0;

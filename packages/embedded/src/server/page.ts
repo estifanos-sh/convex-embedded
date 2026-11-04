@@ -67,7 +67,7 @@ import type {
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
-const scope = { replicaId: v.string(), era: v.number(), runtime: runtimeRequestValidator };
+const scope = { replicaId: v.string(), runtime: runtimeRequestValidator };
 
 /** One query's first page, or a later page of it, that an open reads. */
 const openingValidator = v.object({
@@ -130,9 +130,6 @@ const groupsValidator = v.array(
 /** Retires the replica named, a cleared store's leftover, and lets go of its pins. */
 const pageRequestValidator = v.object({ kind: v.literal("remove"), ...scope });
 
-/** The era a replica at another reads its pages again at ({@link Stateless}). */
-export const eraValidator = v.object({ kind: v.literal("era"), era: v.number() });
-
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
 /**
@@ -163,7 +160,6 @@ export const pageResultValidator = v.union(
 export const spanRequestValidator = v.object({
   kind: v.literal("span"),
   runtime: runtimeRequestValidator,
-  era: v.number(),
   ...spanFields,
   owed: v.optional(v.literal(true)),
 });
@@ -194,7 +190,6 @@ export const spannedValidator = v.union(
   v.object({ ...printed, resultHash: v.string() }),
   splitValidator,
   spanRefusedValidator,
-  eraValidator,
 );
 
 /** {@link Carried} */
@@ -214,7 +209,6 @@ export const rowsAnsweredValidator = v.union(
   v.object({ ...printed, ...pageRowsValidator.fields, ...carriedValidator }),
   splitValidator,
   spanRefusedValidator,
-  eraValidator,
 );
 
 type SpanRequest = Infer<typeof spanRequestValidator>;
@@ -242,7 +236,7 @@ export const readValidator = v.object({
   opened: v.optional(v.bytes()),
 });
 
-type Snapshot = Infer<typeof readValidator> | Infer<typeof eraValidator>;
+type Snapshot = Infer<typeof readValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type SpanCovered = Pick<
@@ -260,7 +254,7 @@ type SpanCovered = Pick<
   | "returned"
   | "outlined"
 >;
-type Scope = { identity?: string; replicaId: string; era: number };
+type Scope = { identity?: string; replicaId: string };
 type Order = "asc" | "desc";
 
 /** Where a run of a page's query starts, and where it ends when it is pinned. */
@@ -379,7 +373,7 @@ export class Page {
   /** The replica a request names, under the caller's identity, its runtime checked current. */
   private static async scope(
     ctx: Reader,
-    request: { replicaId: string; era: number; runtime: PageRequest["runtime"] },
+    request: { replicaId: string; runtime: PageRequest["runtime"] },
   ): Promise<Scope> {
     if (ReplicaId.decode(request.replicaId) === undefined) {
       throw hostedError(
@@ -392,12 +386,11 @@ export class Page {
     return {
       ...(identity === undefined ? {} : { identity }),
       replicaId: request.replicaId,
-      era: request.era,
     };
   }
 
   private async serve(ctx: Ctx, request: PageRequest): Promise<null> {
-    const { era: _any, ...replica } = await Page.scope(ctx, request);
+    const replica = await Page.scope(ctx, request);
     await ctx.runMutation(this.installation.component.rows.remove, {
       ...replica,
       ...(await this.installation.search.handed()),
@@ -554,8 +547,6 @@ export class Page {
    */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
-    const era = await ctx.runQuery(this.installation.component.rows.era, { read: true });
-    if (era !== request.era) return { kind: "era", era };
     const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
     let read: { groups: Read[]; pages: PageResult[] };
     if (request.kind === "open") {
@@ -1027,8 +1018,6 @@ export class Page {
     | Exclude<Spanned, { fingerprints: ArrayBuffer }>
   > {
     currentRuntime(request.runtime);
-    const era = await ctx.runQuery(this.installation.component.rows.era, {});
-    if (era !== request.era) return { kind: "era", era };
     const span = { ...Page.covered(request), ...(unsealed ? { unsealed: true as const } : {}) };
     const pieces = await this.tile(ctx, span, request.rows, request.pin);
     const [only] = pieces;

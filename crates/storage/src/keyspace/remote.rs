@@ -6,8 +6,8 @@
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull;
 //! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
-//!   was opened for, its query and arguments, its position among the entry's pages, its own
-//!   retained result, and the era it was opened at;
+//!   was opened for, its query and arguments, its position among the entry's pages and its own
+//!   retained result;
 //! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]` → the table and id
 //!   of each row a held page holds (docs/spec/sync/pages.yaml, Fingerprint), so a change writes
 //!   only the rows whose fingerprint it changes;
@@ -479,7 +479,6 @@ impl Keys<'_> {
             .flag(page.answered)
             .opt_text(page.cursor.as_deref())
             .opt_text(page.last.as_deref())
-            .int(page.era)
             .text(&page.result_key)
             .opt_text(page.part.as_deref())
             .flag(page.owed)
@@ -601,7 +600,6 @@ impl Keys<'_> {
             answered: values.flag()?,
             cursor: values.opt_text()?,
             last: values.opt_text()?,
-            era: values.int()?,
             result_key: values.text()?,
             prints: std::sync::Arc::from([]),
             part: values.opt_text()?,

@@ -556,12 +556,6 @@ export default defineSchema({
   keys: defineTable({ secret: v.bytes() }),
 
   /**
-   * The row-sync era, one document once `rows.rotate` first runs (era 0 before): every page is
-   * read at one, and a replica at another is answered the era.
-   */
-  eras: defineTable({ era: v.number() }),
-
-  /**
    * One document for the state's first stamp and each reset begun (`Stamp`), the latest of which
    * names the state's epoch by its `_id`, random to the deployment: no reset clears it, as none
    * clears lineage or revisions, so a device holding an earlier epoch's state, or another

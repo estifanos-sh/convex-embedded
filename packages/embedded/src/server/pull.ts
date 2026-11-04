@@ -22,7 +22,6 @@ import {
   Page,
   openValidator,
   readValidator,
-  eraValidator,
   rerunValidator,
   rowsAnsweredValidator,
   rowsRequestValidator,
@@ -109,7 +108,6 @@ const pullReturnsValidator = v.union(
       class: v.string(),
     }),
   }),
-  eraValidator,
   v.object({
     tails: v.array(
       v.union(

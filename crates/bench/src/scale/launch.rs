@@ -31,7 +31,6 @@ fn held(
         answered: false,
         cursor: None,
         last: None,
-        era: 0,
         result_key: "notes:list".to_owned(),
         prints: Vec::new().into(),
         part: None,

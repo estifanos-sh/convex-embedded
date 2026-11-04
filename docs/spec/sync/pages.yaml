@@ -132,12 +132,12 @@ Attempt:
 Stateless:
   rule: >-
     The deployment keeps no page of any replica: an open, a re-run, a span and a `rows` read are
-    each a query, answering what its run returns under the caller at the era it reads (`rows.era`,
-    which only `rotate` writes) and writing nothing, so a page is the device's alone. The device
-    names its pages, keeps each one's span (Watch, Owed) and runs it again by that span; a drop, a
-    crash or a cleared store leaves nothing on the deployment to close or collect. An open or a
-    re-run read at an era the device does not hold answers `era` alone, and the device reads its
-    pages again there. So a page discloses exactly what its run returns to the caller who ran it,
+    each a query, answering what its run returns under the caller and writing nothing, and reading
+    no component state but the fields it renders, so a page is the device's alone and a plain page
+    makes no component call. The device names its pages, keeps each one's span (Watch, Owed) and
+    runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
+    to close or collect, and a deployment restored from a backup is caught up by every span its
+    restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,
     an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and the
     replica a read names says only whose writer a carried snapshot opens under
     (fields/feeds.yaml, Carried), whose capability seals it for the caller.

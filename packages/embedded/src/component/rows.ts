@@ -7,7 +7,6 @@ import { Writer as Codec } from "../lib/writer";
 import { Writer } from "../sequence/id";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
-import { Eras } from "./eras";
 import { renderedRowsValidator } from "./sequenced/answers";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
@@ -34,36 +33,8 @@ import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
-import type { Caller, Stateless } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller } from "../../../../docs/spec/sync/pages.yaml";
 import type { Bound } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Refused } from "../../../../docs/spec/sync/reset.md";
-
-/**
- * The deployment's era alone: a span reads nothing a replica or a writer of a page writes, so
- * no device's call runs it again. A `read`'s, an open's or a re-run's, is refused while the state
- * is reset ({@link Refused}).
- */
-export const era = query({
-  args: { read: v.optional(v.literal(true)) },
-  returns: v.number(),
-  handler: async (ctx, { read }) => {
-    if (read === true) await new Stamp(ctx.db).ensure();
-    return await new Eras(ctx).read();
-  },
-});
-
-/**
- * An operator's action after a deployment restore: every replica is answered the new era and
- * reads its pages again there ({@link Stateless}).
- */
-export const rotate = mutation({
-  args: {},
-  returns: v.number(),
-  handler: async (ctx) => {
-    await Stamp.admit(ctx);
-    return await new Eras(ctx).rotate();
-  },
-});
 
 /**
  * Removes a replica a cleared store left: its pins and snapshot holds (`sequencer.unpin`), in

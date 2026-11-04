@@ -963,7 +963,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         answered: full,
                         cursor: text(full, "cursor"),
                         last: text(full, "last"),
-                        era: 3,
                         result_key: "result".to_owned(),
                         prints: if full {
                             vec![RemotePrint {

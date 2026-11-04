@@ -19,8 +19,8 @@ import type {
  * head and kept value, which its row's deletion was collecting; then heads, so a field a slice has
  * begun reads as gone to every path that finds it by its head, its value kept as it goes (`Kept`).
  * The rows a contract does not shape stay: a row's lineage (`insertions`, `mints`, `minters`, and
- * its lineage in `rendered`), the revisions, the deployment's secret (`keys`), the row-sync era and
- * the driver's row (`sequencers`).
+ * its lineage in `rendered`), the revisions, the deployment's secret (`keys`) and the driver's row
+ * (`sequencers`).
  */
 export const CLEARED = [
   "detached",

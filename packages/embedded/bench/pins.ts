@@ -170,7 +170,6 @@ export class PinsCheck {
       request: {
         kind: "remove",
         replicaId,
-        era: 0,
         runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
       },
     });
