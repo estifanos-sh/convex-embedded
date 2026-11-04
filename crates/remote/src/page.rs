@@ -49,6 +49,24 @@ impl Open {
         }
         open.finish()
     }
+
+    /// docs/spec/fields/feeds.yaml, Carried: whether the open `value` names may disclose a field,
+    /// a first page no earlier page predicts or one naming fields it builds, so its read names the
+    /// writer a carried snapshot opens under.
+    fn carries(value: &Value) -> bool {
+        let Value::Object(open) = value else {
+            return true;
+        };
+        let names = |key: &str| match open.get(key) {
+            Some(Value::Object(seam)) => ["built", "returned", "outlined"].into_iter().any(
+                |name| matches!(seam.get(name), Some(Value::Array(fields)) if !fields.is_empty()),
+            ),
+            _ => false,
+        };
+        names("predicted")
+            || names("after")
+            || !(open.contains_key("after") || open.contains_key("predicted"))
+    }
 }
 
 /// One page request: a read through `embedded:pull`, or the `embedded:page` removal.
@@ -75,34 +93,32 @@ impl PageRequest {
         matches!(self, Self::Open { .. } | Self::Rerun { .. })
     }
 
-    /// The request's arguments.
+    /// The request's arguments: a read names the replica `replica_id` only where a snapshot it
+    /// carries opens under its writer (docs/spec/sync/pages.yaml, Stateless).
     pub fn args(
         &self,
         runtime: &RuntimeWireIdentity,
         replica_id: &str,
     ) -> RemoteResult<ConvexArgs> {
-        let mut request = match self {
-            Self::Rerun { span, .. } => Object::of(span.clone()),
-            _ => Object::default(),
+        let (request, kind, replica_id) = match self {
+            Self::Open { opens } => (
+                Object::default().value("opens", Value::Array(opens.clone())),
+                "open",
+                opens.iter().any(Open::carries).then_some(replica_id),
+            ),
+            Self::Rerun { span, known } => (
+                Object::of(span.clone()).value("known", Value::Bytes(known.clone())),
+                "rerun",
+                None,
+            ),
+            Self::Remove { replica_id: left } => (Object::default(), "remove", Some(left.as_str())),
         };
-        let mut replica_id = replica_id;
-        let kind = match self {
-            Self::Open { opens } => {
-                request = request.value("opens", Value::Array(opens.clone()));
-                "open"
-            }
-            Self::Rerun { known, .. } => {
-                request = request.value("known", Value::Bytes(known.clone()));
-                "rerun"
-            }
-            Self::Remove { replica_id: left } => {
-                replica_id = left.as_str();
-                "remove"
-            }
+        let request = match replica_id {
+            Some(replica_id) => request.text("replicaId", replica_id),
+            None => request,
         };
         Ok(request
             .text("kind", kind)
-            .text("replicaId", replica_id)
             .value("runtime", runtime.value())
             .request())
     }

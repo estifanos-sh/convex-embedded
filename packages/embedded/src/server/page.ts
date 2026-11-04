@@ -103,7 +103,9 @@ const openingValidator = v.object({
  */
 export const openValidator = v.object({
   kind: v.literal("open"),
-  ...scope,
+  runtime: runtimeRequestValidator,
+  /** {@link Carried}: whose writer a carried snapshot opens under, named only where one may be. */
+  replicaId: v.optional(v.string()),
   opens: v.array(openingValidator),
 });
 
@@ -112,7 +114,7 @@ const { dirty: _dirty, ...spanFields } = pageInputValidator.fields;
 /** A held page run again over the span the device holds it at ({@link Watch}, {@link Stateless}). */
 export const rerunValidator = v.object({
   kind: v.literal("rerun"),
-  ...scope,
+  runtime: runtimeRequestValidator,
   ...spanFields,
   /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
   known: v.bytes(),
@@ -356,22 +358,22 @@ export class Page {
   }
 
   /** The replica a request names, under the caller's identity, its runtime checked current. */
-  private static async scope(
-    ctx: Reader,
-    request: { replicaId: string; runtime: PageRequest["runtime"] },
-  ): Promise<Scope> {
-    if (ReplicaId.decode(request.replicaId) === undefined) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Replica ID must be a nonzero lowercase 32-hex value.",
-      );
-    }
+  private static async scope(ctx: Reader, request: PageRequest): Promise<Scope> {
     currentRuntime(request.runtime);
     const identity = await Identities.of(ctx);
     return {
       ...(identity === undefined ? {} : { identity }),
-      replicaId: request.replicaId,
+      replicaId: Page.replica(request.replicaId),
     };
+  }
+
+  private static replica(replicaId: string): string {
+    if (ReplicaId.decode(replicaId) === undefined)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Replica ID must be a nonzero lowercase 32-hex value.",
+      );
+    return replicaId;
   }
 
   private async serve(ctx: Ctx, request: PageRequest): Promise<null> {
@@ -531,10 +533,13 @@ export class Page {
    * every write past the snapshot ({@link Stateless}).
    */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
-    const scope = await Page.scope(ctx, request);
-    const carry = Writer.replica(scope.replicaId).bytes.slice().buffer;
+    currentRuntime(request.runtime);
     let read: { groups: Read[]; pages: PageResult[] };
     if (request.kind === "open") {
+      const carry =
+        request.replicaId === undefined
+          ? undefined
+          : Writer.replica(Page.replica(request.replicaId)).bytes.slice().buffer;
       read = await this.opens(ctx, request.runtime, request.opens, carry);
     } else {
       const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
@@ -561,7 +566,7 @@ export class Page {
     ctx: Reader,
     runtime: PageRequest["runtime"],
     openings: readonly Opening[],
-    carry: ArrayBuffer,
+    carry: ArrayBuffer | undefined,
   ): Promise<{ groups: Read[]; pages: PageResult[] }> {
     const groups: Read[] = [];
     const pages: PageResult[] = [];

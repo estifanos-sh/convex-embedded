@@ -142,9 +142,12 @@ Stateless:
     runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
     to close or collect, and a deployment restored from a backup is caught up by every watch its
     restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,
-    an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and the
-    replica a read names says only whose writer a carried snapshot opens under
-    (fields/feeds.yaml, Carried), whose capability seals it for the caller.
+    an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and a
+    read reads no identity of its own. A re-run names no replica, and an open names its replica
+    only where it may carry a field's snapshot (a first page no held page predicts, or one naming
+    fields it builds), which says only whose writer that snapshot opens under (fields/feeds.yaml,
+    Carried), whose capability seals it for the caller; so the same open or re-run from devices
+    Convex answers alike (Caller) is one cached run, as the same query of Convex's clients is.
   from: [principles.Authorization, principles.Cost, principles.Convex]
   checked: [open, withheld]
 

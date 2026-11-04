@@ -15,7 +15,7 @@ import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { CatchUp, Cost, Watch } from "../../../docs/spec/sync/pages.yaml";
+import type { CatchUp, Cost, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Ahead, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -28,9 +28,14 @@ const keyed = makeFunctionReference<"mutation">("notes:keyed");
 
 const SMALL = 64;
 const LARGE = 640;
+const PAGE = 64;
 const ROUNDS = 20;
 
-type Page = { page: { _id: string; plain: string }[]; isDone: boolean };
+type Page = {
+  page: { _id: string; plain: string }[];
+  isDone: boolean;
+  continueCursor: string;
+};
 type Args = Record<string, Value>;
 type Side = "ours" | "plain";
 
@@ -51,6 +56,11 @@ const MEASURES = [
   [`reopen of ${LARGE} rows: bytes received before the rows show`, "bytes"],
   [`reopen of ${LARGE} rows: deployment runs until idle`, "runs"],
   [`reopen of ${LARGE} rows: documents read until idle`, "documents"],
+  [`later page of ${LARGE} rows, ${PAGE} a page: asked to shown`, "ms"],
+  [`whole ${LARGE} rows, ${PAGE} a page: cold start to the last page shown`, "ms"],
+  [`whole ${LARGE} rows, ${PAGE} a page: deployment runs`, "runs"],
+  [`whole ${LARGE} rows, ${PAGE} a page: documents read`, "documents"],
+  [`whole ${LARGE} rows, ${PAGE} a page: answers from Convex's cache`, "runs"],
   [`read while offline: ${SMALL} rows`, "ms"],
   [`one-row change to ${SMALL} held rows: bytes received`, "bytes"],
   [`one-row change to ${LARGE} held rows: bytes received`, "bytes"],
@@ -182,6 +192,10 @@ class Device {
   mutation(reference: typeof set, args: Args): Promise<unknown> {
     return this.replica.mutation(reference, args);
   }
+
+  page(args: Args, reached: (page: Page) => boolean): Promise<Page> {
+    return this.replica.hold<Page>(this.query, args, reached);
+  }
 }
 
 class Client {
@@ -227,6 +241,14 @@ class Client {
     return this.#client.mutation(reference, args);
   }
 
+  page(args: Args, reached: (page: Page) => boolean): Promise<Page> {
+    return new Promise((resolve) => {
+      this.#client.onUpdate(this.query, args, (page: Page) => {
+        if (reached(page)) resolve(page);
+      });
+    });
+  }
+
   close(): Promise<void> {
     return this.#client.close();
   }
@@ -264,18 +286,18 @@ class Work {
     since: number,
     only?: readonly string[],
     scheduled = false,
-  ): Promise<{ runs: number; documents: number; by: Record<string, Spent> }> {
+  ): Promise<{ runs: number; documents: number; cached: number; by: Record<string, Spent> }> {
     await this.marks.fence(this.hosted);
-    const events = this.marks
+    const answered = this.marks
       .lines(since)
       .filter(
         (event) =>
           (scheduled || event.componentPath == null) &&
           event.identifier !== "sequencer:mark" &&
           event.error == null &&
-          event.cachedResult !== true &&
           (only === undefined || only.includes(String(event.identifier))),
       );
+    const events = answered.filter((event) => event.cachedResult !== true);
     const by: Record<string, Spent> = {};
     let documents = 0;
     for (const event of events) {
@@ -293,12 +315,13 @@ class Work {
       };
       documents += read;
     }
-    return { runs: events.length, documents, by };
+    return { runs: events.length, documents, cached: answered.length - events.length, by };
   }
 }
 
 /**
- * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}, {@link Ahead}, {@link Holds}):
+ * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}, {@link Ahead}, {@link Holds},
+ * {@link Stateless}):
  * what a device does beside plain Convex's own client on the same backend, each measure in `ROUNDS`
  * interleaved rounds on the client's clock and in counted work, medians reported. The notes app has
  * no optimistic update, so plain Convex's own edit is its mutation's round trip.
@@ -320,6 +343,9 @@ export class GapCheck {
 
   /** {@link CatchUp}: what a change made while the store was closed costs, its mutation aside. */
   static readonly REOPEN_RUNS = GapCheck.ROWS + GapCheck.AGAIN + GapCheck.OPEN;
+
+  /** {@link Stateless}: the later pages a whole-list open asks, each one Convex's cached run. */
+  private static readonly LATER = LARGE / PAGE - 1;
 
   constructor(private readonly setting: Setting) {}
 
@@ -628,6 +654,55 @@ export class GapCheck {
           }
         }
 
+        for (const side of ["ours", "plain"] as const) {
+          stage = `pages ${side} ${round}`;
+          const whole = (
+            what:
+              | "cold start to the last page shown"
+              | "deployment runs"
+              | "documents read"
+              | "answers from Convex's cache",
+          ) => `whole ${LARGE} rows, ${PAGE} a page: ${what}` as const;
+          const since = await work.mark();
+          const from = performance.now();
+          const viewer =
+            side === "ours"
+              ? new Device(path(`pages-${round}`), url, large.ours.args)
+              : new Client(url, large.plain.args);
+          if (viewer instanceof Device)
+            await bounded("the store to open", viewer.replica.open(true));
+          let cursor: string | null = null;
+          for (let held = 0; held < LARGE;) {
+            const asked = performance.now();
+            const page: Page = await bounded(
+              "a page to show",
+              viewer.page(
+                { run: large[side].args.run, paginationOpts: { numItems: PAGE, cursor } },
+                (answer) => answer.page.length === PAGE || answer.isDone,
+              ),
+            );
+            if (cursor !== null)
+              samples.add(
+                `later page of ${LARGE} rows, ${PAGE} a page: asked to shown`,
+                side,
+                performance.now() - asked,
+              );
+            held += page.page.length;
+            if (page.isDone) break;
+            cursor = page.continueCursor;
+          }
+          samples.add(whole("cold start to the last page shown"), side, performance.now() - from);
+          if (viewer instanceof Device) {
+            await bounded("the paging device to settle", viewer.settle());
+            await viewer.replica.close();
+          } else await viewer.close();
+          const cost = await work.since(since);
+          samples.add(whole("deployment runs"), side, cost.runs);
+          samples.tally(whole("deployment runs"), side, cost.by);
+          samples.add(whole("documents read"), side, cost.documents);
+          samples.add(whole("answers from Convex's cache"), side, cost.cached);
+        }
+
         for (const [rich, label] of [
           [true, "rich-text"],
           [false, "string-field"],
@@ -701,6 +776,10 @@ export class GapCheck {
       if (ours === undefined || plain === undefined || ours >= plain)
         failures.push(`${received}: ${ours} bytes, not below plain Convex's ${plain}`);
     }
+    const cached = `whole ${LARGE} rows, ${PAGE} a page: answers from Convex's cache` as const;
+    const shared = samples.median(cached, "ours") ?? 0;
+    if (shared < GapCheck.LATER)
+      failures.push(`${cached}: ${shared}, below the ${GapCheck.LATER} later pages it opens`);
     const bytes = `one-row change to ${SMALL} held rows: bytes received` as const;
     const [ours, plain] = [samples.median(bytes, "ours"), samples.median(bytes, "plain")];
     if (ours === undefined || plain === undefined || ours >= plain)

@@ -568,8 +568,9 @@ struct Batch {
 impl Batch {
     fn open(session: &Session) -> RemoteResult<Self> {
         let replica = session.replica()?;
-        let frame = PageRequest::Open { opens: Vec::new() }
+        let mut frame = PageRequest::Open { opens: Vec::new() }
             .args(&session.config.runtime, replica.as_str())?;
+        frame.insert("replicaId", Value::String(replica.as_str().to_owned()));
         Ok(Self {
             opens: Vec::new(),
             values: Vec::new(),
@@ -3072,7 +3073,12 @@ impl RowsLane {
         if !watch.names(held) {
             if !self.unheld.contains(page_id) && !self.unwatched.contains(page_id) {
                 let printed = self.unwatch(session, page_id).map(|watch| watch.printed);
-                self.watch(session, Arc::clone(page_id), printed.is_some(), printed.flatten())?;
+                self.watch(
+                    session,
+                    Arc::clone(page_id),
+                    printed.is_some(),
+                    printed.flatten(),
+                )?;
                 session.need()?;
             }
             return Ok(());

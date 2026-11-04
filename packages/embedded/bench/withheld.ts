@@ -44,7 +44,7 @@ type Asked = { open?: Json; watch?: Json };
  *    the reconnect, the refused query's event, reads it once, and it answers every row.
  * 5. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
  *    caller's row; its open and its watch, taken off its wire, are sent again under another caller
- *    and signed out, as an open, a re-run naming the device's replica, the watch and a `rows` read
+ *    and signed out, as an open, a re-run, the watch and a `rows` read
  *    naming no row: none answers the row's id or the watch's fingerprints, while the same
  *    requests under the first caller do ({@link Stateless}).
  */
@@ -306,12 +306,7 @@ export class WithheldCheck {
     const { owed: _owed, known: _known, result: _result, ...span } = watched;
     const requests = {
       open: rebuilt(open, open.request as Json),
-      rerun: rebuilt(watch, {
-        ...span,
-        kind: "rerun",
-        replicaId: (open.request as Json).replicaId,
-        known: { $bytes: "" },
-      }),
+      rerun: rebuilt(watch, { ...span, kind: "rerun", known: { $bytes: "" } }),
       watch: rebuilt(watch, watched),
       rows: rebuilt(watch, { ...span, kind: "rows", known: { $bytes: "" } }),
     };

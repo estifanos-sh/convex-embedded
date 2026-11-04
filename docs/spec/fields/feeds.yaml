@@ -180,7 +180,8 @@ Carried:
     open takes no hold, in the order the pages disclose them and as many as its result and
     transaction hold (runtime/limits/transactions.yaml, Whole): so a page whose fields' snapshots
     each answer in one page lands whole in one round trip. A re-run, whose rows its replica holds,
-    carries none. A `rows` answer carries, under no replica's writer, the open's answer of each
+    and an open naming no replica (sync/pages.yaml, Stateless), which continues a page that built
+    no field, carry none. A `rows` answer carries, under no replica's writer, the open's answer of each
     field a row it sends discloses past seq 0 where the device holds that row with the field at
     seq 0 (the row's fingerprint with that field's manifest at seq 0 is among those it names), as
     many as its result and transaction hold: a device holding a field at seq 0, following none of
