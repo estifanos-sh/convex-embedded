@@ -18,6 +18,7 @@ export const { replicated, revisions } = new Module({
       get: "query",
       grow: "mutation",
       notes: "query",
+      put: "mutation",
       seed: "mutation",
       spoil: "mutation",
       write: "mutation",

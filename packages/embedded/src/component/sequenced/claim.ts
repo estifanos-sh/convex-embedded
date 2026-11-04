@@ -1,9 +1,8 @@
 import { type Infer, v } from "convex/values";
 
-import { Hex } from "../../lib/digest";
+import { Hasher, Hex } from "../../lib/digest";
+import { Domain } from "../../lib/domain";
 import { Writer } from "../../lib/writer";
-import { recordClaim } from "../../sequence/claim";
-import type { Record } from "../../sequence/op";
 import { Bytes } from "./bytes";
 import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admission.yaml";
 
@@ -27,36 +26,27 @@ export const envelopeValidator = v.object({
 });
 export type Envelope = Infer<typeof envelopeValidator>;
 
-/**
- * A record's claim ({@link ClaimLaw}): the engine's `record-claim` digest
- * (`recordClaim`) of the record and the push's envelope, each `Bytes(x)` part the shipped strict
- * codec's encoding of its value, so a resend of one counter with other content is told apart from a
- * resend of the same.
- */
+/** {@link ClaimLaw} */
 export class Claim {
-  static of(this: void, push: Envelope, record: Record): string {
+  static of(this: void, push: Envelope, rows: readonly ArrayBuffer[]): string {
     const text = (part: string) => new TextEncoder().encode(part);
     const value = (part: unknown) => Writer.encode((out) => out.value(part));
-    return Hex.encode(
-      recordClaim(
-        {
-          deployment: text(push.deployment),
-          replica: text(push.replicaId),
-          mutation: push.mutationId,
-          fingerprint: text(push.logicalFingerprint),
-          runtime: text(push.runtime),
-          function: text(push.functionName),
-          args: value(push.args),
-          idPaths: value(push.idPaths),
-          time: push.mutationTime,
-          seed: Bytes.of(push.randomSeed),
-          schedules: value(push.localSchedules),
-          uploads: value(push.uploads),
-          revisions: value(push.revisionCheckpoints),
-          inserts: value(push.inserts),
-        },
-        record,
-      ),
-    );
+    const hasher = new Hasher(Domain.RECORD_CLAIM)
+      .bytes(text(push.deployment))
+      .bytes(text(push.replicaId))
+      .fixed(Bytes.u64(push.mutationId))
+      .bytes(text(push.logicalFingerprint))
+      .bytes(text(push.runtime))
+      .bytes(text(push.functionName))
+      .bytes(value(push.args))
+      .bytes(value(push.idPaths))
+      .fixed(Bytes.u64(push.mutationTime))
+      .bytes(Bytes.of(push.randomSeed))
+      .bytes(value(push.localSchedules))
+      .bytes(value(push.uploads))
+      .bytes(value(push.revisionCheckpoints))
+      .bytes(value(push.inserts));
+    for (const row of rows) hasher.bytes(Bytes.of(row));
+    return Hex.encode(hasher.finish());
   }
 }

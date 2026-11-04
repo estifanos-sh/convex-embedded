@@ -62,9 +62,8 @@ Invariant:
 
 Definition:
   rule: >-
-    `EMBEDDED_DEFINITION` is a definition the runtime cannot use, an application the bundler cannot
-    build, or a component job whose search handle names a function the deployment no longer has
-    (search/handles.yaml, Moved).
+    `EMBEDDED_DEFINITION` is a definition the runtime cannot use, or an application the bundler
+    cannot build.
   from: [Typed]
 
 Stale:

@@ -27,53 +27,30 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { pullMergeValidator } from "../component/model";
-import { Lineage } from "../component/sequenced/lineage";
-import { canonicalJson, hashValue, omitFields } from "../lib/hash";
+import { hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
-import { currentRuntime } from "../contract/wire";
-import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
-import { syncWireValidator } from "../schema/sync";
-import { Asked } from "./asked";
-import { Shared } from "./shared";
+import { fieldValue } from "../schema/field";
 import { Capture, memberKey } from "./capture";
 import { Lineages } from "./lineage";
-import { Heads } from "./heads";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import { Bounds } from "./bounds";
 import { Position } from "./position";
-import { Disclosure, type Unread } from "../schema/disclosure";
-import type { MergeFields } from "./define";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
-import type { Again, Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
-import type {
-  Caller,
-  Fingerprint,
-  Lean,
-  Predicted,
-  Projected,
-  Stand,
-} from "../../../../docs/spec/sync/pages.yaml";
+import type { Fingerprint, Lean, Projected, Stand } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
-/**
- * What one run of a page's handler may read itself: the render of the collaborative fields of the
- * rows it read is the deployment's work apart from it, as the device, whose store holds the values,
- * counts none (`Heads.spent`).
- */
 export const PAGE_LIMITS: Partial<Usage> = {
   documentsRead: LIMITS.pageDocumentsRead,
   bytesRead: LIMITS.pageBytesRead,
@@ -121,7 +98,6 @@ type QueryHandler = (
   args: Record<string, unknown>,
 ) => unknown;
 
-/** What a run carries beside its arguments; a span's run is `unsealed` ({@link Caller}). */
 const transportValidator = v.object({
   installation: v.string(),
   stack: v.array(v.string()),
@@ -131,25 +107,6 @@ const transportValidator = v.object({
   boundary: v.optional(boundaryValidator),
   /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
   measure: v.optional(boundaryValidator),
-  /**
-   * The collaborative fields the run builds before its handler reads them (`memberKey` of table
-   * and field), what its page's last run read; every one it declares when absent. Any other field
-   * the handler reads, it builds then (`Disclosure`).
-   */
-  built: v.optional(v.array(v.string())),
-  /** {@link Returned} */
-  returned: v.optional(v.array(v.string())),
-  outlined: v.optional(v.array(v.string())),
-  carry: v.optional(v.bytes()),
-  unsealed: v.optional(v.literal(true)),
-});
-
-const unreadValidator = v.object({
-  path: v.string(),
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  at: v.optional(v.string()),
 });
 
 /** {@link Stand} */
@@ -172,15 +129,6 @@ const trackedRowValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
-  /**
-   * The merge fields the query's handler read, when narrower than `mergeFields`. A field outside
-   * it is replicated as a manifest only: its ref travels, its history and its live
-   * cursor do not, so a keystroke in it never re-executes this query.
-   */
-  disclosedFields: v.array(v.string()).optional(),
-  /** The row's sync state on the deployment, from which its page answers. */
-  sync: syncWireValidator.optional(),
-  opened: v.optional(v.array(v.object({ field: v.string(), seq: v.number(), opened: v.bytes() }))),
 });
 
 const transportResultValidator = v.union(
@@ -189,9 +137,6 @@ const transportResultValidator = v.union(
     result: v.any(),
     rows: v.array(trackedRowValidator),
     reads: v.array(readValidator),
-    unread: v.optional(v.array(unreadValidator)),
-    returned: v.optional(v.array(v.string())),
-    outlined: v.optional(v.array(v.string())),
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
     journaled: v.optional(v.literal(true)),
@@ -231,27 +176,13 @@ const pageFileValidator = v.object({
   ),
 });
 
-/**
- * A row a page's answer carries: its body, as a pull carries one, but for `_id`, which `rowId`
- * names, its files' ids (`files`) and its manifests (`merge`), as {@link Lean} names them.
- */
+/** {@link Lean} */
 const pageChangeValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   fields: v.any(),
-  lineage: v.optional(v.string()),
   files: v.optional(v.array(v.string())),
-  merge: v.optional(
-    v.array(
-      v.object({
-        field: v.string(),
-        ref: v.optional(v.string()),
-        lazy: v.optional(v.literal(true)),
-        seq: v.optional(v.number()),
-        cap: v.optional(v.string()),
-      }),
-    ),
-  ),
+  caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string() }))),
 });
 
 /**
@@ -280,16 +211,6 @@ export const resultPartValidator = v.object({
   ),
   /** {@link Lean} */
   resultKeys: v.optional(v.array(v.string())),
-  resultFields: v.array(
-    v.object({
-      path: v.string(),
-      table: v.string(),
-      rowId: v.string(),
-      field: v.string(),
-      seq: v.number(),
-      at: v.string(),
-    }),
-  ),
   resultHash: v.string(),
 });
 
@@ -312,7 +233,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   }
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
-  const run = new QueryRun(installation, definition.handler as QueryHandler, definition.returns);
+  const run = new QueryRun(installation, definition.handler as QueryHandler);
   const registered = base({
     args,
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -353,25 +274,12 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
         };
       }
-      const { capture, disclosure } = ran;
-      const { returned: unread, read } = disclosure;
-      const returned = [
-        ...new Set(
-          unread.flatMap(({ table, field }) =>
-            read.get(table)?.has(field) === true ? [] : [memberKey(table, field)],
-          ),
-        ),
-      ].sort();
-      const outlined = [...disclosure.outlines].flatMap(([table, fields]) =>
-        [...fields].map((field) => memberKey(table, field)),
-      );
+      const { capture } = ran;
       return {
         embeddedResult: "eligible",
         result: ran.value,
         rows: capture.read(),
         reads: capture.reads?.list() ?? [],
-        ...(unread.length === 0 ? {} : { unread: [...unread], returned }),
-        ...(outlined.length === 0 ? {} : { outlined: outlined.sort() }),
         ...(capture.start === undefined ? {} : { start: capture.start }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),
         ...(capture.journaled ? { journaled: true as const } : {}),
@@ -388,7 +296,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
 
 /** How one run of a replicated query ended: its handler's value, or what it threw. */
 type Ran =
-  | { kind: "returned"; value: unknown; capture: Capture; disclosure: Disclosure }
+  | { kind: "returned"; value: unknown; capture: Capture }
   | { kind: "thrown"; error: unknown; capture: Capture | undefined };
 
 /**
@@ -398,48 +306,11 @@ type Ran =
  * that query's transport.
  */
 class QueryRun {
-  #declared: readonly string[] | undefined;
-
   constructor(
     private readonly installation: Installation,
     private readonly handler: QueryHandler,
-    private readonly returns: QueryDefinition<unknown>["returns"],
   ) {}
 
-  /** {@link Predicted} */
-  get declared(): readonly string[] {
-    this.#declared ??=
-      this.returns === undefined
-        ? []
-        : [
-            ...QueryRun.#declare(
-              asObjectValidator(this.returns),
-              this.installation.mergeFields,
-              new Set(),
-            ),
-          ];
-    return this.#declared;
-  }
-
-  static #declare(
-    validator: GenericValidator,
-    fields: MergeFields,
-    into: Set<string>,
-  ): Set<string> {
-    if (validator.kind === "array") QueryRun.#declare(validator.element, fields, into);
-    if (validator.kind === "record") QueryRun.#declare(validator.value, fields, into);
-    if (validator.kind === "union")
-      for (const member of validator.members) QueryRun.#declare(member, fields, into);
-    if (validator.kind !== "object") return into;
-    const id = validator.fields._id;
-    if (id?.kind === "id")
-      for (const field of fields.get(id.tableName)?.keys() ?? [])
-        if (Object.hasOwn(validator.fields, field)) into.add(memberKey(id.tableName, field));
-    for (const field of Object.values(validator.fields)) QueryRun.#declare(field, fields, into);
-    return into;
-  }
-
-  /** {@link Caller} */
   hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
     return this.#run(ctx, authored, undefined, []);
   }
@@ -460,146 +331,74 @@ class QueryRun {
     stack: string[],
   ): Promise<Ran> {
     const { installation } = this;
-    let capture: Capture | undefined;
-    const asked = new Asked(new Lineages(ctx, installation));
-    const paged: Capture["paged"] = { documentsRead: 0, bytesRead: 0 };
-    const heads = new Heads(
-      ctx,
-      installation,
-      transport?.carry,
-      transport === undefined || transport.unsealed === true,
-    );
     const meter = new Meter(ctx);
-    const bounds = new Bounds(ctx, installation.component);
-    const minted: Minted[] = [];
     const from = transport?.page === true ? await meter.used() : undefined;
-    const returned = new Set(transport?.returned);
-    const predicted = this.declared.filter((key) => !returned.has(key));
-    const pass = async (disclosure: Disclosure): Promise<unknown> => {
-      const run = new Capture(
-        ctx,
+    const capture = new Capture(ctx, installation, undefined, undefined, transport !== undefined);
+    if (transport?.boundary !== undefined) capture.seek = transport.boundary;
+    if (transport?.measure !== undefined) capture.measure = transport.measure;
+    const appCtx = {
+      ...ctx,
+      db: capture,
+      runQuery: replicatedRunQuery(
         installation,
-        disclosure,
-        heads,
-        undefined,
-        transport !== undefined,
-      );
-      // A pass's native `paginate` stays spent in the transaction the next pass runs in.
-      run.journaled = capture?.journaled ?? false;
-      capture = run;
-      run.asked = asked;
-      run.bounds = bounds;
-      run.minted = minted;
-      run.paged = paged;
-      run.seek = transport?.boundary;
-      run.measure = transport?.measure;
-      const shared = (
-        reference: Reference<"query">,
-        args: Record<string, unknown>,
-        options: Nested,
-      ): Promise<unknown> =>
-        run.call(called(reference, args, options), () => runQuery(ctx, reference, args, options));
-      const appCtx = {
-        ...ctx,
-        db: run,
-        storage: Shared.storage(run, ctx.storage),
-        runQuery: replicatedRunQuery(
-          installation,
-          run.lineages,
-          transport === undefined
-            ? shared
-            : (reference, args, options) =>
-                disclosedRevisions(shared, run, reference, args, options),
-          transport === undefined
-            ? undefined
-            : async (reference, args, options) => {
-                const name = getFunctionName(reference);
-                const nested = transported(
-                  await run.call(called(reference, args, options), () =>
-                    runQuery(
-                      ctx,
-                      Transport.reference<"query">(name),
-                      withTransport(args, {
-                        installation: transport.installation,
-                        stack,
-                        ...(transport.page === undefined ? {} : { page: transport.page }),
-                        ...(transport.built === undefined
-                          ? {}
-                          : { built: [...transport.built, ...(transport.returned ?? [])] }),
-                        ...(transport.carry === undefined ? {} : { carry: transport.carry }),
-                        ...(transport.unsealed === undefined
-                          ? {}
-                          : { unsealed: transport.unsealed }),
-                      }),
-                      options,
-                    ),
-                  ),
+        capture.lineages,
+        transport === undefined
+          ? (reference, args, options) => runQuery(ctx, reference, args, options)
+          : (reference, args, options) =>
+              disclosedRevisions(
+                (held, heldArgs, heldOptions) => runQuery(ctx, held, heldArgs, heldOptions),
+                capture,
+                reference,
+                args,
+                options,
+              ),
+        transport === undefined
+          ? undefined
+          : async (reference, args, options) => {
+              const name = getFunctionName(reference);
+              const nested = transported(
+                await runQuery(
+                  ctx,
+                  Transport.reference<"query">(name),
+                  withTransport(args, {
+                    installation: transport.installation,
+                    stack,
+                    ...(transport.page === undefined ? {} : { page: transport.page }),
+                  }),
+                  options,
+                ),
+              );
+              if (nested.embeddedResult === "ineligible") {
+                throw ineligibleQuery(
+                  "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
                 );
-                if (nested.embeddedResult === "ineligible") {
-                  throw ineligibleQuery(
-                    "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
-                  );
-                }
-                run.reads?.add(nested.reads);
-                if (nested.journaled === true) run.journaled = true;
-                if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
-                if (nested.reads.length > 0) run.page();
-                run.add(nested.rows);
-                run.minted.push(...(nested.minted ?? []));
-                return nested.result;
-              },
-        ),
-      };
-      return await this.handler(appCtx, await run.lineages.bind(Value.clone(authored)));
+              }
+              capture.reads?.add(nested.reads);
+              if (nested.journaled === true) capture.journaled = true;
+              if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
+              if (nested.reads.length > 0) capture.page();
+              capture.add(nested.rows);
+              capture.minted.push(...(nested.minted ?? []));
+              return nested.result;
+            },
+      ),
     };
-    let value: unknown;
-    let disclosure: Disclosure;
     try {
-      ({ value, disclosure } = await Disclosure.run(
-        pass,
-        built([...(transport?.built ?? []), ...predicted]),
-        undefined,
-        transport?.page === true && transport.stack.length === 0
-          ? built(transport.returned ?? [])
-          : undefined,
-        async (table) => {
-          if (capture === undefined)
-            throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
-          return await capture.fill(table);
-        },
-        built(transport?.outlined ?? []),
-      ));
-      if (from !== undefined) QueryRun.#held(from, await meter.used(), heads.spent, paged);
+      const value = await this.handler(appCtx, await capture.lineages.bind(Value.clone(authored)));
+      if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paged);
+      return { kind: "returned", value, capture };
     } catch (thrown) {
       // A run past a Convex limit is refused typed, naming the limit, as a write is.
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
-    } finally {
-      await asked.close();
     }
-    if (capture === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A replicated query's run made no pass.");
-    return { kind: "returned", value, capture, disclosure };
   }
 
-  /**
-   * Refuses a page's run whose handler read past `PAGE_LIMITS` itself ({@link PageLimits}), between
-   * `from` and `to` beside what `rendered` spent and its paginated read yielded (`paged`), with
-   * Convex's text for the first limit it crossed, as the device's meter refuses its run
-   * (`crates/kernel/src/handlers/meter.rs`, `Meter::pages`). Its passes share their reads, so
-   * that is what one pass read ({@link Again}).
-   */
-  static #held(
-    this: void,
-    from: Usage,
-    to: Usage,
-    rendered: Partial<Usage>,
-    paged: Partial<Usage>,
-  ): void {
+  /** {@link PageLimits} */
+  static #held(this: void, from: Usage, to: Usage, paged: Partial<Usage>): void {
     for (const metric of Limit.METRICS) {
       const limit = PAGE_LIMITS[metric];
       if (limit === undefined) continue;
-      const apart = (rendered[metric] ?? 0) + (paged[metric] ?? 0);
-      if (to[metric] - from[metric] - apart > limit)
+      if (to[metric] - from[metric] - (paged[metric] ?? 0) > limit)
         throw new ConvexError({
           code: "EMBEDDED_INADMISSIBLE",
           refusal: "limitExceeded",
@@ -647,18 +446,10 @@ export async function invokeQueryCapture(
   page = false,
   boundary?: Boundary,
   measure?: Boundary,
-  fields?: readonly string[],
-  carry?: ArrayBuffer,
-  returned?: readonly string[],
-  outlined?: readonly string[],
-  unsealed?: true,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
   reads: Read[];
-  unread?: Unread[];
-  returned?: string[];
-  outlined?: string[];
   refused?: Refused;
   start?: Start;
   measured?: Measured;
@@ -676,11 +467,6 @@ export async function invokeQueryCapture(
         ...(page ? { page } : {}),
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
-        ...(fields === undefined ? {} : { built: [...fields] }),
-        ...(returned === undefined ? {} : { returned: [...returned] }),
-        ...(outlined === undefined || outlined.length === 0 ? {} : { outlined: [...outlined] }),
-        ...(carry === undefined ? {} : { carry }),
-        ...(unsealed === undefined ? {} : { unsealed }),
       }),
       { transactionLimits: limits },
     ),
@@ -701,9 +487,6 @@ export async function invokeQueryCapture(
     result: result.result,
     rows: result.rows,
     reads: result.reads,
-    ...(result.unread === undefined ? {} : { unread: result.unread }),
-    ...(result.returned === undefined ? {} : { returned: result.returned }),
-    ...(result.outlined === undefined ? {} : { outlined: result.outlined }),
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
     ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
@@ -739,19 +522,6 @@ function decodeRefused(message: string, data: string | undefined): Refused {
   };
 }
 
-/** The fields `keys` names (`memberKey` of table and field), by table. */
-function built(keys: readonly string[]): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const key of keys) {
-    const at = key.indexOf("\u0000");
-    const table = key.slice(0, at);
-    const fields = out.get(table) ?? new Set<string>();
-    fields.add(key.slice(at + 1));
-    out.set(table, fields);
-  }
-  return out;
-}
-
 function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded query arguments must be an object.");
@@ -766,7 +536,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
 }
 
 function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.rows.render);
+  const path = referencePath(component.fields.feed);
   if (path === undefined) {
     throw hostedError(
       "EMBEDDED_INVARIANT",
@@ -785,18 +555,6 @@ async function runQuery(
   return await ctx.runQuery(reference, args, {
     ...options,
     transactionLimits: options.transactionLimits ?? {},
-  });
-}
-
-function called(
-  reference: Reference<"query">,
-  args: Record<string, unknown>,
-  options: Nested,
-): string {
-  return canonicalJson({
-    call: componentPath(reference) ?? getFunctionName(reference),
-    args,
-    options,
   });
 }
 
@@ -1051,31 +809,8 @@ export function projectRevision(tableNames: string[], revision: unknown): unknow
   return value === undefined ? fields : { ...fields, value };
 }
 
-/**
- * A page's answer for the rows it carries: each as a change with its member hash and files, and
- * their merge manifests. Which rows are the page's members, and whether its result goes, is the
- * caller's to name.
- */
-export function completeQueryRows(
-  runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
-  sent: readonly SentRow[],
-) {
-  currentRuntime(runtime);
-  return { changes: answerRows(sent) };
-}
-
-/**
- * A run's result as a page part: the skeleton, each row it splices in and each collaborative
- * value it names, and their digest (`resultHash`), which never covers a row's body: a watch's
- * answer carries the part only when the digest differs from the one the device last took up.
- */
-export function resultPart(
-  authored: unknown,
-  rows: QueryRow[],
-  unread: readonly Unread[] = [],
-  minted: readonly Minted[] = [],
-) {
-  const matched = matchResult(authored, rows, unread);
+export function resultPart(authored: unknown, rows: QueryRow[], minted: readonly Minted[] = []) {
+  const matched = matchResult(authored, rows);
   const part =
     minted.length === 0 ? matched : { ...matched, result: stood(matched.result, rows, minted) };
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
@@ -1112,120 +847,32 @@ function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Mi
 }
 
 type ResultRow = { path: string; table: string; rowId: string; keys?: string[] };
-type ResultField = { table: string; rowId: string; field: string; seq: number; at: string };
 
-/**
- * Each collaborative value a run read, and each member of one, by what it holds: a string by its
- * text, any other value by its identity, the object the handler was handed, and, for a result
- * object no identity names, by the digest of its one encoding, taken once a result asks. A result
- * holding an equal value names it instead of carrying its bytes, which the device reads from its
- * own field store at the seq.
- */
-function readValues(rows: readonly QueryRow[]): (value: unknown) => ResultField | undefined {
-  const strings = new Map<string, ResultField>();
-  const objects = new Map<unknown, ResultField>();
-  const values: (readonly [unknown, ResultField])[] = [];
-  const file = (value: unknown, named: ResultField) => {
-    if (typeof value === "string") {
-      if (!strings.has(value)) strings.set(value, named);
-      return;
-    }
-    if (!objects.has(value)) objects.set(value, named);
-    values.push([value, named]);
-  };
-  for (const row of rows) {
-    const read = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
-    for (const held of row.sync?.fields ?? []) {
-      if (held.seq === undefined || (read !== undefined && !read.has(held.field))) continue;
-      const value: unknown = record(row.fields)?.[held.field];
-      if (value === undefined) continue;
-      const named = { table: row.table, rowId: row.rowId, field: held.field, seq: held.seq };
-      file(value, { ...named, at: "" });
-      const members = record(value);
-      if (members !== undefined && !Array.isArray(value))
-        for (const [key, member] of Object.entries(members))
-          if (member !== null && typeof member !== "number" && typeof member !== "boolean")
-            file(member, { ...named, at: `/${pointerPart(key)}` });
-    }
-  }
-  let digests: Map<string, ResultField> | undefined;
-  return (value) => {
-    if (typeof value === "string") return strings.get(value);
-    const same = objects.get(value);
-    if (same !== undefined || values.length === 0) return same;
-    if (digests === undefined) {
-      digests = new Map();
-      for (const [held, named] of values) {
-        const digest = hashValue(Domain.PLAIN, held);
-        if (!digests.has(digest)) digests.set(digest, named);
-      }
-    }
-    return digests.get(hashValue(Domain.PLAIN, value));
-  };
-}
-
-/** {@link Returned}, {@link Outlined}, {@link Projected} */
+/** {@link Projected} */
 function matchResult(
   authored: unknown,
   rows: QueryRow[],
-  unread: readonly Unread[],
-): { result: unknown; resultRows: ResultRow[]; resultFields: (ResultField & { path: string })[] } {
+): { result: unknown; resultRows: ResultRow[] } {
   const byId = new Map<string, QueryRow>();
   for (const row of rows) {
     if (!byId.has(row.rowId)) byId.set(row.rowId, row);
   }
   const resultRows: ResultRow[] = [];
-  const resultFields: (ResultField & { path: string })[] = [];
-  const find = readValues(rows);
-  const named = (value: unknown, path: string): boolean => {
-    const field = find(value);
-    if (field !== undefined) resultFields.push({ path, ...field });
-    return field !== undefined;
-  };
-  const unreadAt = new Map(unread.map((entry) => [entry.path, entry]));
-  const without = (fields: Record<string, unknown>, path: string): Record<string, unknown> => {
-    const kept = Object.entries(fields).filter(
-      ([key]) => !unreadAt.has(`${path}/${pointerPart(key)}`),
-    );
-    return kept.length === Object.keys(fields).length ? fields : Object.fromEntries(kept);
-  };
-  const spliced = (row: QueryRow, held: Record<string, unknown>, path: string): boolean =>
-    (row.sync?.fields ?? []).every(
-      ({ field, seq }) =>
-        seq === undefined ||
-        fieldValue(held, field) !== undefined ||
-        unreadAt.has(`${path}/${pointerPart(field)}`),
-    );
   const encode = (value: unknown, path: string): unknown => {
-    const left = unreadAt.get(path);
-    if (left !== undefined) {
-      const { table, rowId, field, at = "" } = left;
-      const seq = byId.get(rowId)?.sync?.fields.find((held) => held.field === field)?.seq;
-      if (seq === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", `A result holds ${table}.${field} undisclosed.`);
-      resultFields.push({ path, table, rowId, field, seq, at });
-      return null;
-    }
-    if (typeof value === "string") return named(value, path) ? null : value;
-    if (Array.isArray(value)) {
-      if (named(value, path)) return null;
-      return value.map((child, index) => encode(child, `${path}/${index}`));
-    }
+    if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return value;
     if (typeof fields._id === "string") {
       const candidate = byId.get(fields._id);
       const held = record(candidate?.fields);
       if (candidate !== undefined && held !== undefined) {
-        const own = without(fields, path);
-        const row = without(held, path);
-        if (Value.equal(own, row) && spliced(candidate, held, path)) {
+        if (Value.equal(fields, held)) {
           resultRows.push({ path, table: candidate.table, rowId: fields._id });
           return null;
         }
         if (
-          Object.entries(own).every(
-            ([key, value]) => Object.hasOwn(row, key) && Value.equal(value, row[key]),
+          Object.entries(fields).every(
+            ([key, child]) => Object.hasOwn(held, key) && Value.equal(child, held[key]),
           )
         ) {
           const keys = Object.keys(fields);
@@ -1234,7 +881,6 @@ function matchResult(
         }
       }
     }
-    if (named(value, path)) return null;
     return Object.fromEntries(
       Object.entries(fields).map(([key, child]) => [
         key,
@@ -1242,64 +888,12 @@ function matchResult(
       ]),
     );
   };
-  return { result: encode(authored, ""), resultRows, resultFields };
+  return { result: encode(authored, ""), resultRows };
 }
 
-/**
- * A page's rows as the replica receives them, read from the rows alone: each row's lineage id and
- * each collaborative field's manifest are the sync state the row keeps. Only the `sent` rows go,
- * plain: the device renders a collaborative value from its own field store, which the feed keeps.
- */
-/** A row a page's answer carries, with what its member hash covers. */
+/** {@link Fingerprint} */
 export interface SentRow {
   row: QueryRow;
-  plainHash: string;
-  /** {@link Fingerprint}, as hex. */
   print: string;
-  merge: Manifest[];
   files: string[];
-}
-
-type Manifest = Infer<typeof pullMergeValidator>;
-
-function answerRows(sent: readonly SentRow[]) {
-  return sent.map(({ row, merge, files }) => {
-    const lineage = row.sync?.lineage ?? row.rowId;
-    const manifests = wireManifests(row, merge);
-    return {
-      table: row.table,
-      rowId: row.rowId,
-      fields: omitFields(row.fields, [...row.mergeFields, "_id"]),
-      ...(lineage === row.rowId ? {} : { lineage }),
-      ...(files.length === 0 ? {} : { files }),
-      ...(manifests.length === 0 ? {} : { merge: manifests }),
-    };
-  });
-}
-
-/** {@link Lean} */
-export function wireManifests(row: QueryRow, merge: readonly Manifest[]) {
-  const lineage = row.sync?.lineage ?? row.rowId;
-  return merge.map(({ table, rowId: _row, ref, ...manifest }) =>
-    ref === Lineage.ref(table, lineage, manifest.field) ? manifest : { ...manifest, ref },
-  );
-}
-
-/** Each collaborative field of `row` as a page names it: its merge manifest. */
-export function rowManifest(row: QueryRow): Manifest[] {
-  const synced = new Map(row.sync?.fields.map((entry) => [entry.field, entry]));
-  const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
-  return row.mergeFields.flatMap((field): Manifest[] => {
-    const held = synced.get(field);
-    if (held === undefined) return [];
-    const address = { table: row.table, rowId: row.rowId, field, ref: held.ref };
-    // A field at seq 0 holds its kind's empty value, which discloses nothing the schema does
-    // not: every page holding its row discloses it, so a mutation reading the row builds it.
-    if (
-      held.seq === undefined ||
-      (held.seq > 0 && disclosed !== undefined && !disclosed.has(field))
-    )
-      return [{ ...address, lazy: true as const }];
-    return [{ ...address, seq: held.seq, ...(held.cap === undefined ? {} : { cap: held.cap }) }];
-  });
 }

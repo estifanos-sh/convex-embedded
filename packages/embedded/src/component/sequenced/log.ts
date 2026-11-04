@@ -1,122 +1,200 @@
-import { LIMITS } from "../../lib/limits";
-import { DocumentSize } from "../../lib/size";
-import type { Meter } from "../meter";
-import type { QueryCtx } from "../server";
-import type { Row } from "./fields";
-import type { Named } from "./lineage";
-import type { Marked } from "../../../../../docs/spec/sync/drift.yaml";
+import { Row } from "../../sequence/fold/row";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
+import { Bytes } from "./bytes";
+import type { View } from "./view";
+import type { Cursor, Feed, Idle, Slice } from "../../../../../docs/spec/fields/log.yaml";
 
-/** The log's pages: each holds one sequencer batch's entries, in seq order. */
+/** {@link Slice} */
+const SLICE_BYTES = 2_097_152;
+const SLICE_OPS = 2048;
+
+export interface Logged {
+  readonly row: Row;
+  readonly ts: bigint;
+  readonly seq: number;
+  readonly refused: boolean;
+}
+
+/** {@link Cursor} */
+export interface Past {
+  readonly ts: bigint;
+  readonly seq: number;
+}
+
+const OWN = 9_223_372_036_854_775_807n;
+
+/** {@link Cursor} */
 export class Log {
-  constructor(
-    private readonly db: QueryCtx["db"],
-    private readonly field: string,
-  ) {}
-
-  /** The pages past seq `after`, oldest first. */
-  #pages(after: number) {
-    return this.db
-      .query("logPages")
-      .withIndex("by_field_and_last", (q) => q.eq("field", this.field).gt("last", after));
-  }
-
-  /**
-   * The rows `(after, through]`: the pages past `after` through the first reaching `through`, which
-   * exists before the read, so a page appended meanwhile is never in the range.
-   */
-  async rows(after: number, through: number): Promise<Row[]> {
-    const out: Row[] = [];
-    if (through <= after) return out;
-    for await (const page of this.#pages(after)) {
-      for (const row of page.rows) if (row.seq > after && row.seq <= through) out.push(row);
-      if (page.last >= through) break;
-    }
-    return out;
-  }
-
-  /** The rows at `seqs` (ascending), each read with the page that holds it, a page once. */
-  async at(seqs: readonly number[]): Promise<Row[]> {
-    const out: Row[] = [];
-    let page: { last: number; rows: Row[] } | null = null;
-    for (const seq of seqs) {
-      if (page === null || page.last < seq)
-        page = await this.db
-          .query("logPages")
-          .withIndex("by_field_and_last", (q) => q.eq("field", this.field).gte("last", seq))
-          .first();
-      const row = page?.rows.find((held) => held.seq === seq);
-      if (row !== undefined) out.push(row);
-    }
-    return out;
-  }
-
-  /**
-   * The entries past `after` as the feed answers them, whole pages so an answer ends at a batch's
-   * last entry: the first page always, and each next one while the answer holds at most `limit`
-   * entries and twice its page's bytes (its entries, and a Head's record form beside each) stay
-   * within a function's answer, and the transaction can read a whole document more. `named` looks
-   * up the pairs a page's rows introduce, inside the loop, so the meter sees what it reads and the
-   * answer's bytes hold the pairs it carries.
-   */
-  async after(
-    after: number,
-    limit: number,
-    meter: Meter,
-    named: (rows: readonly Row[]) => Promise<Named[]>,
-  ): Promise<{ rows: Row[]; named: Named[]; at?: ArrayBuffer; mark?: ArrayBuffer }> {
-    const out: Row[] = [];
-    const pairs = new Map<string, Named>();
-    let bytes = 0;
-    let at: ArrayBuffer | undefined;
-    let mark: ArrayBuffer | undefined;
-    for await (const page of this.#pages(after)) {
-      if (out.length === 0)
-        at = page.first <= after ? page.mark : page.first === after + 1 ? page.prev : undefined;
-      const rows = page.rows.filter((row) => row.seq > after);
-      const size = 2 * DocumentSize.measure(page, LIMITS.longestId);
-      if (
-        out.length > 0 &&
-        (out.length + rows.length > limit || bytes + size > LIMITS.functionResultBytes)
-      )
-        break;
-      out.push(...rows);
-      mark = page.mark;
-      const found = await named(rows);
-      for (const pair of found) pairs.set(pair.lineage, pair);
-      bytes += size + DocumentSize.value(found);
-      if (await meter.spent()) break;
-    }
+  static decode(this: void, doc: Doc<"fieldLog">): Logged {
     return {
-      rows: out,
-      named: [...pairs.values()],
-      ...(at === undefined ? {} : { at }),
-      ...(mark === undefined ? {} : { mark }),
+      row: Row.decode(Bytes.of(doc.row)),
+      ts: typeof doc.ts === "bigint" ? doc.ts : OWN,
+      seq: doc.seq,
+      refused: doc.refused === true,
     };
   }
 
-  /**
-   * What a log page of `field` holding no rows weighs as a document, with the root its last entry
-   * carries.
-   */
-  static page(this: void, field: string): number {
-    const mark = new ArrayBuffer(Log.MARK);
-    return (
-      DocumentSize.measure(
-        { field, first: 0, last: 0, mark, prev: mark, rows: [] },
-        LIMITS.longestId,
-      ) + 32
+  static own(this: void, row: Row, seq: number): Logged {
+    return { row, ts: OWN, seq, refused: false };
+  }
+
+  static async append(
+    this: void,
+    db: MutationCtx["db"],
+    field: string,
+    row: Row,
+    seq: number,
+    refused = false,
+  ): Promise<void> {
+    const bytes = row.encode();
+    await db.insert("fieldLog", {
+      field,
+      ts: db.vars.commitTs,
+      seq,
+      writer: row.writer.hex,
+      counter: row.counter,
+      row: bytes.slice().buffer,
+      ...(refused ? { refused } : {}),
+    });
+  }
+
+  /** {@link Slice} */
+  static async slice(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+    snapshot: bigint,
+  ): Promise<Logged[]> {
+    const out: Logged[] = [];
+    let bytes = 0;
+    let ops = 0;
+    const take = (doc: Doc<"fieldLog">): boolean => {
+      const logged = Log.decode(doc);
+      bytes += doc.row.byteLength;
+      ops += logged.row.ops.length;
+      if (out.length > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS)) return false;
+      out.push(logged);
+      return true;
+    };
+    for await (const doc of db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq)))
+      if (!take(doc)) return out;
+    for await (const doc of db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot)))
+      if (!take(doc)) return out;
+    return out;
+  }
+
+  /** {@link Slice} */
+  static async more(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+    snapshot: bigint,
+  ): Promise<boolean> {
+    const [same, later] = await Promise.all([
+      db
+        .query("fieldLog")
+        .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq))
+        .first(),
+      db
+        .query("fieldLog")
+        .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot))
+        .first(),
+    ]);
+    return same !== null || later !== null;
+  }
+
+  /** {@link Idle} */
+  static async pending(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+  ): Promise<boolean> {
+    const later = await db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts))
+      .first();
+    const same = await db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq))
+      .first();
+    return same !== null || later !== null;
+  }
+
+  /** {@link Feed} */
+  static async feed(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    cursor: Past | null,
+    shown: View,
+  ): Promise<{
+    rows: { row: ArrayBuffer; refused?: true }[];
+    past: Past | null;
+    more: boolean;
+    values: unknown[];
+  }> {
+    const rows: { row: ArrayBuffer; refused?: true }[] = [];
+    const values: unknown[] = [];
+    let past = cursor;
+    let holding = true;
+    let bytes = 0;
+    const read = (doc: Doc<"fieldLog">): boolean => {
+      bytes += doc.row.byteLength;
+      if (rows.length > 0 && bytes > SLICE_BYTES) return false;
+      if (!shown.knows(doc.writer, doc.counter)) {
+        holding = false;
+        return true;
+      }
+      if (holding) past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
+      rows.push({ row: doc.row, ...(doc.refused === true ? { refused: true as const } : {}) });
+      for (const { form } of Row.decode(Bytes.of(doc.row)).ops)
+        if ("value" in form) values.push(form.value);
+        else if ("values" in form) values.push(...form.values);
+      return true;
+    };
+    const after = cursor ?? { ts: 0n, seq: 0 };
+    for await (const doc of db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", after.ts).gt("seq", after.seq)))
+      if (!read(doc)) return { rows, past, more: true, values };
+    for await (const doc of db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.ts)))
+      if (!read(doc)) return { rows, past, more: true, values };
+    return { rows, past, more: false, values };
+  }
+
+  static async dots(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    ranges: readonly (readonly [string, number, number])[],
+  ): Promise<Logged[]> {
+    const rows = await Promise.all(
+      ranges.map(([writer, low, high]) =>
+        db
+          .query("fieldLog")
+          .withIndex("by_dot", (q) =>
+            q.eq("field", field).eq("writer", writer).gt("counter", low).lte("counter", high),
+          )
+          .collect(),
+      ),
     );
+    return rows
+      .flat()
+      .map(Log.decode)
+      .sort((a, b) => Log.order(a, b));
   }
 
-  static readonly MARK = 16;
-
-  /** {@link Marked} */
-  static mark(this: void): ArrayBuffer {
-    return crypto.getRandomValues(new Uint8Array(Log.MARK)).buffer;
-  }
-
-  /** What `row` adds to its log page's document. */
-  static row(this: void, row: Row): number {
-    return DocumentSize.value(row);
+  static order(this: void, a: Past, b: Past): number {
+    if (a.ts !== b.ts) return a.ts < b.ts ? -1 : 1;
+    return a.seq - b.seq;
   }
 }

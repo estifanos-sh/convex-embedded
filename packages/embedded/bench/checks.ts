@@ -12,9 +12,7 @@ import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
-import { CollectCheck } from "./collect";
 import { SweepCheck } from "./sweep";
-import { ReapCheck } from "./reap";
 import { GoneCheck } from "./gone";
 import { RawCheck } from "./raw";
 import { FilesCheck } from "./files";
@@ -57,7 +55,6 @@ import { UntypedCheck } from "./untyped";
 import { SearchCheck } from "./search";
 import { SearchHostedCheck } from "./searchhosted";
 import { BatchedCheck } from "./batched";
-import { HandlesCheck } from "./handles";
 import { UnlandedCheck } from "./unlanded";
 import { UnreadCheck } from "./unread";
 import { DisclosedCheck } from "./disclosed";
@@ -165,9 +162,6 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   title holds exactly its one search version and owes no settlement (`search.ts`).
  * - `search-hosted`: one title typed `scale` keystrokes by hosted writes, then its search versions
  *   and marks at rest, which stay one each however long its history (`searchhosted.ts`).
- * - `handles`: a record whose search version no document holds fails its field alone, and a term
- *   stopped by handles naming no function is restarted by a device call that queues nothing
- *   (`handles.ts`).
  * - `batched`: one device's offline edits of a `kinds` row go in a push call of one record and of
  *   twelve, whose documents read per document written must not grow (`batched.ts`).
  * - `ties`: three devices take a plain searched table's rows in three orders, and each answers the
@@ -300,9 +294,6 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `terminal`: a push answer the device cannot take ends replication with its typed code, reported
  *   once, with no reconnect for it; writes stay kept and land once the network's return meets the
  *   deployment anew (`terminal.ts`).
- * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
- *   pins, every document of their fields is collected, the kept note's fields stay, and a
- *   retained revision still restores (`collect.ts`).
  * - `gone`: a device's offline write to a note a hosted mutation deletes, whose fields the
  *   deployment collects, ends archived `rejected` and nothing waits for the field (`gone.ts`).
  * - `raw`: writes run without the replicated functions, with the Convex CLI (`raw.ts`).
@@ -452,11 +443,10 @@ const SPECS: Record<string, Spec> = {
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `forged.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
-  // `held.ts`, `paged.ts`, `open.ts`, `collect.ts`, `gone.ts`, `raw.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
+  // `held.ts`, `paged.ts`, `open.ts`, `gone.ts`, `raw.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
   // reads them.
   search: { devices: 3, notes: 0, into: one },
   "search-hosted": { devices: 0, notes: 0, into: one },
-  handles: { devices: 0, notes: 0, into: one },
   batched: { devices: 0, notes: 0, into: one },
   ties: { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
@@ -519,9 +509,7 @@ const SPECS: Record<string, Spec> = {
   cold: { devices: 1, notes: 0, into: one },
   relaunch: { devices: 1, notes: 0, into: one },
   written: { devices: 1, notes: 0, into: one },
-  collect: { devices: 1, notes: 0, into: one },
   sweep: { devices: 1, notes: 0, into: one },
-  reap: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
@@ -854,8 +842,6 @@ if (workload === "search") {
   await new MismatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "batched") {
   await new BatchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "handles") {
-  await new HandlesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reset") {
   await new ResetCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "restore") {
@@ -925,12 +911,8 @@ if (workload === "search") {
   await new PushesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "inserts") {
   await new InsertsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "collect") {
-  await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "sweep") {
   await new SweepCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "reap") {
-  await new ReapCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "gone") {
   await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "raw") {

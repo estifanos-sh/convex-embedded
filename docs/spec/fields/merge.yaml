@@ -67,9 +67,8 @@ Refused:
 
 Unplaceable:
   rule: >-
-    A record whose placement alone crosses a Convex limit at the head, or whose batch of one fails
-    (fields/sequencer.yaml, Alone), is placed whole as a Head writing nothing: its plain writes stand,
-    its version archived, and its counter stays spent from its admission.
+    A record whose fold could cross a Convex limit is refused at its push, writing nothing
+    (fields/log.yaml, Bounded), its counter spent from its admission.
   from: [Head, principles.NoLoss]
 
 Failure:

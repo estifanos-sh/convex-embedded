@@ -1,22 +1,15 @@
 import { type Infer, v } from "convex/values";
 
 import { checkpointValidator, countersValidator } from "../component/joins";
-import {
-  answerValidator,
-  basesValidator,
-  epochValidator,
-  pinAnswerValidator,
-  pinValidator,
-  readValidator,
-  stoodValidator,
-} from "../component/sequenced/answers";
+import { answerValidator, epochValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
-import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
+import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
+import type { Written } from "../../../../docs/spec/fields/log.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -29,17 +22,24 @@ export const runtimeRequestValidator = v.object({
   contractId: v.string(),
 });
 
-/**
- * One record of a device's batch ({@link Run}): the replicated mutation its device ran
- * and its arguments (hosted ids), the record's bytes (its counter, its first clock and each
- * collaborative field it wrote, by `fieldRef`, with the seq it stood on and its edits), and what
- * the run did besides that the deployment's run must match or answer, its stored files among them
- * ({@link Replayed}).
- */
+/** {@link Written} */
+export const pushedFieldValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  row: v.bytes(),
+  digest: v.string(),
+});
+export type PushedField = Infer<typeof pushedFieldValidator>;
+
+/** {@link Run}, {@link Files} */
 export const pushedValidator = v.object({
   functionName: v.string(),
   args: v.any(),
-  record: v.bytes(),
+  counter: v.number(),
+  clock: v.number(),
+  minted: v.number(),
+  fields: v.array(pushedFieldValidator),
   logicalFingerprint: v.string(),
   idPaths: v.optional(v.any()),
   mutationTime: v.number(),
@@ -57,14 +57,6 @@ export const pushedValidator = v.object({
    */
   files: v.array(v.object({ ordinal: v.number(), storageId: v.string() })),
   revisionCheckpoints: v.array(checkpointValidator),
-  /** The rows whose collaborative fields its run read or wrote, by hosted id. */
-  reads: v.array(v.object({ table: v.string(), rowId: v.string() })),
-  /**
-   * Set on a record whose entry would put its call past Convex's bound on a function's arguments
-   * (`functionArgumentBytes`): what Convex measures a call carrying the entry alone at. It travels
-   * as a stub (its record's counter and first clock, no field, no arguments or effects) and is
-   * refused `limitExceeded`, which spends its counter so the records behind it run.
-   */
   oversize: v.optional(v.number()),
   /**
    * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
@@ -73,13 +65,6 @@ export const pushedValidator = v.object({
    * so the records behind it run.
    */
   failed: v.optional(v.string()),
-  /**
-   * The seq each collaborative field its run read or wrote stood at, by `fieldRef`: every field of
-   * each row its run read, as a mutation builds them all, and each field it wrote blindly. The
-   * deployment reads these from immutable documents; a field its own run reads that the device's
-   * did not stands at its head, which a sequencer batch may move under the push.
-   */
-  bases: basesValidator,
 });
 export type Pushed = Infer<typeof pushedValidator>;
 
@@ -97,17 +82,6 @@ export const batchValidator = v.object({
   replicaRoot: v.string(),
   runtime: runtimeRequestValidator,
   acked: v.number(),
-  /**
-   * The replica's merged records still pending before this batch: what each field's `B` folds
-   * on, with the batch's records before each record's own.
-   */
-  pending: v.array(v.number()),
-  /**
-   * The replica's pins it holds no longer as the deployment holds them, per field its device holds
-   * (`component/sequenced/pins.ts`): the lowest base among its unresolved records of the field, or
-   * the seq it holds the field at when it has none; a field it no longer holds, released.
-   */
-  pins: v.array(pinValidator),
   records: v.array(pushedValidator),
 });
 export type Batch = Infer<typeof batchValidator>;
@@ -119,18 +93,18 @@ export const recordAnswerValidator = v.object({
 });
 export type RecordAnswer = Infer<typeof recordAnswerValidator>;
 
-/** A replay's answer to its push: the record's, and whether it queued a write a batch places. */
-export const replayedValidator = v.object({ ...recordAnswerValidator.fields, queued: v.boolean() });
+const rowValidator = v.object({ table: v.string(), rowId: v.string() });
+
+const leftValidator = {
+  written: v.array(rowValidator),
+  own: v.array(v.object({ field: v.string(), row: v.bytes() })),
+  woken: v.array(v.string()),
+};
+
+export const replayedValidator = v.object({ ...recordAnswerValidator.fields, ...leftValidator });
 export type Replayed = Infer<typeof replayedValidator>;
 
-/**
- * A batch's answer: each record it ran, in order, and each of its pins it took up, in order,
- * taken or refused (`pinAnswerValidator`); the device carries the pins past those again.
- */
-export const batchAnswerValidator = v.object({
-  answers: v.array(recordAnswerValidator),
-  pinned: v.array(pinAnswerValidator),
-});
+export const batchAnswerValidator = v.object({ answers: v.array(recordAnswerValidator) });
 export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 
 /** What a device's record of a replicated mutation carries to the mutation's transport. */
@@ -141,20 +115,11 @@ export const replayValidator = v.object({
   contractId: v.string(),
   epoch: epochValidator,
   acked: v.number(),
-  /** The record as its device pushed it, but its arguments, which the call itself carries. */
+  seq: v.number(),
   pushed: pushedValidator.omit("args"),
-  /** The replica's merged records pending before the batch, which bound its release point. */
-  pending: v.array(v.number()),
-  /** Whether the record wakes the sequencer: no record before it in the call queued a write. */
-  wake: v.boolean(),
-  /** The read rows' `B` as the batch's prepare read it ahead, as many as the call holds. */
-  ahead: readValidator,
-  /**
-   * The oldest version each `B` of `ahead` stands on that no record before it in the call read in
-   * the transaction, which its settle reads (`Tops.stood`).
-   */
-  stood: stoodValidator,
-  /** The pairs the call found for the minted ids of `ahead` and the arguments, which the run takes. */
+  written: leftValidator.written,
+  own: leftValidator.own,
+  woken: leftValidator.woken,
   named: v.array(namedValidator),
 });
 export type Replay = Infer<typeof replayValidator>;
@@ -179,35 +144,19 @@ export const joinedValidator = v.object({
 export type Joined = Infer<typeof joinedValidator>;
 
 /** {@link ForwardLaw} */
-export const forwardValidator = v.object({
-  replicaId: v.string(),
-  replicaRoot: v.string(),
-  shown: v.array(v.string()),
-});
-export type Forward = Infer<typeof forwardValidator>;
+export const forwardValidator = v.object({});
 
-export const forwardedValidator = v.object({
-  value: v.any(),
-  shown: v.array(v.object({ field: v.string(), seq: v.number(), value: v.any() })),
-});
+export const forwardedValidator = v.object({ value: v.any() });
 export type Forwarded = Infer<typeof forwardedValidator>;
 
-/**
- * What a replicated mutation's transport takes under `Transport.FIELD`: a device's record to
- * replay, which it answers with a `RecordAnswer`, or a nested call's join, which it answers with a
- * `Joined`; or {@link ForwardLaw}.
- */
+/** {@link ForwardLaw} */
 export const mutationTransportValidator = v.union(
   v.object({ replay: replayValidator }),
   v.object({ join: joinValidator }),
   v.object({ forward: forwardValidator }),
 );
 
-/**
- * What a record's claim names ({@link Claim}): the mutation, as the record (its
- * `counter`) and its envelope carry it. A resend of one counter with any of it changed is another
- * claim.
- */
+/** {@link Claim} */
 export class Envelopes {
   static of(
     this: void,
@@ -215,12 +164,11 @@ export class Envelopes {
     replicaId: string,
     contractId: string,
     pushed: Pushed,
-    counter: number,
   ): Envelope {
     return {
       deployment,
       replicaId,
-      mutationId: counter,
+      mutationId: pushed.counter,
       logicalFingerprint: pushed.logicalFingerprint,
       runtime: contractId,
       functionName: pushed.functionName,

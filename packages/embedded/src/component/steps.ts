@@ -3,9 +3,7 @@ import { v } from "convex/values";
 import { Joins } from "./joins";
 import { Meter } from "./meter";
 import { Pass } from "./pass";
-import { handedValidator, Reset } from "./reset";
-import { Audit } from "./sequenced/audit";
-import { handlesValidator } from "./sequenced/handles";
+import { Reset } from "./reset";
 import { Stamp } from "./stamp";
 import { internalMutation } from "./server";
 
@@ -16,12 +14,7 @@ export const pass = internalMutation({
   handler: async (ctx, { key }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
     await new Pass(ctx).run(key, async (work) => {
-      switch (work.pass) {
-        case "sweep":
-          return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
-        case "audit":
-          return await new Audit(ctx).step(work);
-      }
+      return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
     });
     return null;
   },
@@ -29,15 +22,10 @@ export const pass = internalMutation({
 
 /** One slice of the reset (`Reset`). */
 export const reset = internalMutation({
-  args: {
-    stamp: v.id("contracts"),
-    slice: v.number(),
-    handles: v.optional(handlesValidator),
-    handed: v.optional(handedValidator),
-  },
+  args: { stamp: v.id("contracts"), slice: v.number() },
   returns: v.null(),
-  handler: async (ctx, { stamp, slice, handles, handed }) => {
-    await new Reset(ctx, handles).step(stamp, slice, handed);
+  handler: async (ctx, { stamp, slice }) => {
+    await new Reset(ctx).step(stamp, slice);
     return null;
   },
 });

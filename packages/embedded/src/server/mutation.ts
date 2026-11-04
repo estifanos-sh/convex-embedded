@@ -1,6 +1,12 @@
 import { Tagged } from "./tagged";
 import { asObjectValidator, v } from "convex/values";
-import type { GenericValidator, Infer, PropertyValidators, ValidatorJSON } from "convex/values";
+import type {
+  GenericValidator,
+  Infer,
+  PropertyValidators,
+  ValidatorJSON,
+  Value,
+} from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type {
   FunctionVisibility,
@@ -11,24 +17,24 @@ import type {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import type { Based } from "../component/sequenced/answers";
+import { Cuts, type Cut } from "../component/sequenced/cut";
 import { currentRuntime } from "../contract/wire";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { type HostedIds, validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
+import { fieldValue } from "../schema/field";
+import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
-import { decodeRecord } from "../sequence/op";
-import { Detach } from "./detach";
 import { Identities } from "./identities";
 import {
   Envelopes,
-  type Forward,
   type Forwarded,
   forwardedValidator,
   type Join,
   type Joined,
   joinedValidator,
   mutationTransportValidator,
+  type Pushed,
   type Replayed,
   replayedValidator,
   type Replay,
@@ -38,11 +44,11 @@ import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
+import { Settle } from "./settle";
 import { Transport } from "./transport";
-import { Writes, type Written } from "./writes";
-import type { Replace } from "../../../../docs/spec/search/versions.yaml";
+import { type Verdict, Writes } from "./writes";
+import type { Deferred, Rendered, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
-import type { Window } from "../../../../docs/spec/fields/base.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -110,7 +116,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
           "EMBEDDED_UNSUPPORTED",
           `Embedded mutation replication cannot invoke internal mutation ${name}.`,
         );
-      if ("forward" in transport) return await run.forwarded(guarded, authored, transport.forward);
+      if ("forward" in transport) return await run.forwarded(guarded, authored);
       return await run.replay(guarded, name, authored, transport.replay);
     },
   });
@@ -121,14 +127,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   });
 }
 
-/**
- * One replicated mutation's runs on the deployment ({@link Write}): a hosted
- * run (internal, scheduled, cron, or a call no device made) places its collaborative writes at
- * each field's head under the field's hosted writer, and the run of a device's record compiles them
- * against the `B` each field's read stood on, model A deciding merge, Head or none. Plain fields
- * are plain Convex: the run writes them as it goes, and a run that throws writes nothing. A run of
- * it nested in another replicated mutation's joins that run (`Run`), whose record its writes join.
- */
+/** {@link Write}, {@link Written} */
 export class Mutation {
   constructor(
     private readonly installation: Installation,
@@ -136,68 +135,58 @@ export class Mutation {
     private readonly returns: ValidatorJSON | undefined,
   ) {}
 
-  /** A run no device made: its collaborative writes placed under each field's hosted writer. */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
     return (await this.#hosted(ctx, authored)).result;
   }
 
   /** {@link ForwardLaw} */
-  async forwarded(
-    ctx: Ctx,
-    authored: Record<string, unknown>,
-    { replicaId, replicaRoot, shown }: Forward,
-  ): Promise<Forwarded> {
-    const { result, capture, writes } = await this.#hosted(ctx, authored);
+  async forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
+    const { result, capture } = await this.#hosted(ctx, authored);
     const value = result === undefined ? null : result;
     const refused = this.#refusal(value, capture);
     if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
-    const named = new Set(shown);
-    const held = writes.filter(({ ref }) => named.has(ref));
-    if (held.length === 0) return { value, shown: [] };
-    const identity = await Identities.of(ctx);
-    const placed = await ctx.runQuery(this.installation.component.protocol.shown, {
-      ...(identity === undefined ? {} : { identity }),
-      replicaId,
-      replicaRoot,
-      fields: held.map(({ ref }) => ref),
-    });
-    const values = new Map(held.map(({ ref, written }) => [ref, written]));
-    return {
-      value,
-      shown: placed.map(({ field, seq }) => ({ field, seq, value: values.get(field) ?? null })),
-    };
+    return { value };
   }
 
   async #hosted(
     ctx: Ctx,
     authored: Record<string, unknown>,
-  ): Promise<{ result: unknown; capture: Capture; writes: readonly Written[] }> {
+  ): Promise<{ result: unknown; capture: Capture }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
     try {
       const result = await run.handle(this.handler, authored);
       await run.drain();
-      const writes = await new Writes(run.capture, run.source, this.installation).list();
+      const author = new Writes(run.capture, this.installation);
+      const writes = await author.list();
       await run.close();
-      if (writes.length > 0)
-        await ctx.runMutation(component.sequencer.write, {
-          writes: this.#queued(writes),
-          ...(await this.installation.search.handed()),
+      const bump = run.capture.fenced();
+      if (writes.length > 0 || bump.length > 0)
+        await ctx.runMutation(component.fields.hosted, {
+          writes: await Promise.all(
+            writes.map(async (write) => {
+              const head = await author.head(write);
+              return {
+                field: write.ref,
+                kind: write.kind,
+                ...(head === undefined ? {} : { head }),
+                written: write.written,
+              };
+            }),
+          ),
+          bump,
         });
-      await this.#version(ctx, run.capture);
-      await new Detach(ctx, this.installation).rows(await run.capture.deleted());
-      return { result, capture: run.capture, writes };
+      for (const { table, rowId, field, ref, value, inserted } of writes) {
+        if (!inserted) await run.capture.store(table, rowId, field, value);
+        await Settle.wake(ctx, table, rowId, field, ref);
+      }
+      return { result, capture: run.capture };
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
       throw (await new Meter(ctx).refuse(error)) ?? error;
     }
   }
 
-  /**
-   * A nested call of this mutation by another replicated mutation's run, which it joins: its
-   * handler's writes are the caller's, so it hands them to the join, answers how far the join
-   * counted, and the caller's run compiles and settles them.
-   */
   async joined(ctx: Ctx, authored: Record<string, unknown>, join: Join): Promise<Joined> {
     const run = new Run(
       ctx,
@@ -224,13 +213,7 @@ export class Mutation {
     }
   }
 
-  /**
-   * The run of a device's record: the handler runs on the data the records before it left, its
-   * collaborative reads answered by `B`, its writes compiled against it, and the record settles
-   * with what the run did, its nested calls' writes included, where its admission is read
-   * ({@link Admitted}). A handler that throws, or a settle that does not admit the record, writes
-   * nothing here, and the batch answers the record through `refuse`.
-   */
+  /** {@link Admitted}, {@link Deferred}, {@link Rendered} */
   async replay(
     ctx: Ctx,
     functionName: string,
@@ -241,7 +224,6 @@ export class Mutation {
     const { pushed } = replay;
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
-    const record = decodeRecord(new Uint8Array(pushed.record));
     const identity = await Identities.of(ctx);
     const files =
       pushed.files.length === 0
@@ -251,7 +233,7 @@ export class Mutation {
             replicaId: replay.replicaId,
             storageIds: pushed.files.map(({ storageId }) => storageId),
           });
-    const run = new Run(ctx, this.installation, { replay, record, files });
+    const run = new Run(ctx, this.installation, { replay, files });
     await Tagged.run(pushed.randomSeed, async () => {
       await run.handle(this.handler, authored);
       await run.drain();
@@ -261,26 +243,45 @@ export class Mutation {
     run.revisions.finish(pushed.revisionCheckpoints.length);
     const capture = run.capture;
     const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
+    const hosted = new Map(
+      inserts.taken.flatMap(({ table, id, localId }) =>
+        localId === undefined ? [] : [[`${table}\u0000${localId}`, id] as const],
+      ),
+    );
     for (const { table, id, localId } of inserts.taken)
       if (localId !== undefined) capture.lineages.inserted(table, id, localId);
-    const writes = await new Writes(capture, run.source, this.installation).list(
-      inserts.lineages,
-      true,
+    const author = new Writes(capture, this.installation);
+    const verdicts = await author.verdicts(
+      pushed.fields,
+      (table, rowId) => hosted.get(`${table}\u0000${rowId}`) ?? rowId,
     );
+    const joined = run.joined;
     await run.close();
-    const settled = {
+    const rendering = this.#rendering(capture, verdicts, run, joined);
+    const named = run.source?.rows ?? [];
+    if (rendering) await capture.again(named);
+    const started = await this.#started(verdicts, run);
+    const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
+    const outcome = written.some(({ verdict }) => verdict === "head")
+      ? "head"
+      : written.length > 0
+        ? "merge"
+        : "none";
+    const { rendered, ...answered } = await ctx.runMutation(component.fields.push, {
       writer,
       ...(identity === undefined ? {} : { identity }),
-      record: pushed.record,
       root: replay.replicaRoot,
-      push: Envelopes.of(
-        replay.deployment,
-        replay.replicaId,
-        runtime.contractId,
-        { ...pushed, args: authored, functionName },
-        record.counter,
-      ),
+      envelope: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
+        ...pushed,
+        args: authored,
+        functionName,
+      } satisfies Pushed),
+      clock: pushed.clock,
+      minted: pushed.minted,
+      rows: pushed.fields.map(({ row }) => row),
       acked: replay.acked,
+      epoch: replay.epoch,
+      outcome,
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
         schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
@@ -290,72 +291,121 @@ export class Mutation {
       inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
       ),
-      stood: replay.stood,
-      epoch: replay.epoch,
+      seq: replay.seq,
+      fields: await Promise.all(
+        verdicts.map(async (verdict) =>
+          Mutation.#field(
+            verdict,
+            started.has(verdict.ref),
+            verdict.verdict === "head" ? await author.head(verdict) : undefined,
+          ),
+        ),
+      ),
+      rendering,
+      fence: rendering ? [] : [...named],
+      bump: capture.fenced(),
+    });
+    if (rendering) await this.#store(capture, verdicts, rendered);
+    const woken = new Set(replay.woken);
+    const fresh = verdicts.filter(({ ref }) => !woken.has(ref));
+    for (const { table, rowId, field, ref } of fresh)
+      await Settle.wake(ctx, table, rowId, field, ref);
+    return {
+      ...answered,
+      rows: rendering ? await capture.changes() : [],
+      written: rendering
+        ? [...capture.ledger.rows()].map(({ table, id }) => ({ table, rowId: id }))
+        : [],
+      own: Mutation.#own(pushed.fields, verdicts, answered.stamp),
+      woken: fresh.map(({ ref }) => ref),
     };
-    const answered =
-      writes.length === 0
-        ? await ctx.runMutation(component.receipts.settle, settled)
-        : await ctx.runMutation(component.sequencer.enqueue, {
-            ...settled,
-            // A record's `B` may fold every record of its writer from its `since` on, a resolved
-            // one included, so no row from there is released while it may be resent.
-            released: Math.min(...replay.pending, record.since),
-            wake: replay.wake,
-            writes: this.#queued(writes, true),
-            ...(await this.installation.search.handed()),
-          });
-    await this.#version(ctx, capture);
-    await new Detach(ctx, this.installation).rows(await capture.deleted());
-    return { ...answered, rows: await capture.changes() };
   }
 
-  /**
-   * Each written field as the component queues it; a field it starts that a search index names
-   * with where its sequencer writes the text's copy.
-   */
-  #queued(writes: readonly Written[], windowed = false) {
-    const queued = [];
-    for (const written of writes) {
-      const { table, rowId, field, ref, lineage, kind, base, windows, unnamed } = written;
-      const search = this.installation.search.of(written);
-      queued.push({
-        field: ref,
-        ...(kind === undefined ? {} : { kind }),
-        place: { table, rowId, field },
-        lineage,
-        ...(base === undefined ? {} : { base: windowed ? Mutation.#sealed(base) : base }),
-        written: written.written,
-        ...(windows === undefined ? {} : { windows: [...windows] }),
-        ...(unnamed === undefined ? {} : { unnamed: [...unnamed] }),
-        ...(search === undefined ? {} : { search }),
-      });
+  /** {@link Deferred} */
+  #rendering(capture: Capture, verdicts: readonly Verdict[], run: Run, joined: boolean): boolean {
+    const touched = [...capture.ledger.rows()];
+    const rows = new Set(verdicts.map(({ table, rowId }) => `${table}\u0000${rowId}`));
+    return !(
+      verdicts.length > 0 &&
+      rows.size === 1 &&
+      verdicts.every(({ verdict }) => verdict !== "head") &&
+      touched.length <= 1 &&
+      touched.every(({ plain, inserted }) => !plain && !inserted) &&
+      !joined &&
+      run.schedules.count === 0 &&
+      run.uploads.count === 0 &&
+      run.files.count === 0 &&
+      run.revisions.named().length === 0
+    );
+  }
+
+  async #started(verdicts: readonly Verdict[], run: Run): Promise<Set<string>> {
+    const out = new Set<string>();
+    const source = run.source;
+    if (source === undefined) return out;
+    for (const { table, rowId, field, ref } of verdicts) {
+      if (!source.names(table, rowId)) continue;
+      const row = await run.capture.base(table, rowId);
+      if (row !== null && (await source.based(table, rowId, field, row)).started) out.add(ref);
     }
-    return queued;
+    return out;
   }
 
-  /** {@link Window} */
-  static #sealed(this: void, base: Based): Based {
-    const { value: _value, json: _json, ...sealed } = base;
-    return sealed;
-  }
-
-  /**
-   * A version of the searched texts of each row the run changed search filters of
-   * ({@link Replace}): one the transaction's placement of the text already wrote is
-   * rewritten with the filters the run left.
-   */
-  async #version(ctx: Ctx, capture: Capture): Promise<void> {
-    const { component, searched } = this.installation;
-    const rows = [];
-    for (const { table, rowId } of await capture.filtered()) {
-      const fields = [...(searched.get(table) ?? [])];
-      if (fields.length > 0) rows.push({ table, rowId, fields });
+  static #field(this: void, verdict: Verdict, started: boolean, head: Value | undefined) {
+    const { ref, kind } = verdict;
+    const base = { field: ref, kind, started };
+    switch (verdict.verdict) {
+      case "refused":
+        return { ...base, at: verdict.at, refused: true as const };
+      case "merge":
+        return { ...base, ...(verdict.at === undefined ? {} : { at: verdict.at }) };
+      case "head":
+        return {
+          ...base,
+          compile: { ...(head === undefined ? {} : { head }), written: verdict.written },
+        };
     }
-    if (rows.length > 0)
-      await ctx.runMutation(component.sequencer.version, {
-        rows,
-        ...(await this.installation.search.handed()),
-      });
+  }
+
+  /** {@link Rendered} */
+  async #store(
+    capture: Capture,
+    verdicts: readonly Verdict[],
+    rendered: readonly { field: string; cuts: Cut[] }[],
+  ): Promise<void> {
+    const cuts = new Map(rendered.map(({ field, cuts: held }) => [field, held]));
+    for (const verdict of verdicts) {
+      if (verdict.verdict === "refused" || verdict.inserted) continue;
+      const { table, rowId, field, ref } = verdict;
+      if (verdict.verdict === "head") {
+        await capture.store(table, rowId, field, verdict.value);
+        continue;
+      }
+      const row = await capture.base(table, rowId);
+      if (row === null) continue;
+      const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts.get(ref) ?? []);
+      await capture.store(
+        table,
+        rowId,
+        field,
+        moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved),
+      );
+    }
+  }
+
+  static #own(
+    this: void,
+    fields: Replay["pushed"]["fields"],
+    verdicts: readonly Verdict[],
+    stamp: number | undefined,
+  ): { field: string; row: ArrayBuffer }[] {
+    return verdicts.flatMap((verdict) => {
+      if (verdict.verdict !== "merge" || verdict.at === undefined) return [];
+      const bytes = fields[verdict.at]?.row;
+      if (bytes === undefined) return [];
+      const row = Row.decode(new Uint8Array(bytes));
+      const held = new Row(row.writer, row.counter, stamp ?? row.stamp, row.frontier, row.ops);
+      return [{ field: verdict.ref, row: held.encode().slice().buffer }];
+    });
   }
 }

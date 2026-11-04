@@ -6,9 +6,7 @@ import {
   type RegisteredQuery,
 } from "convex/server";
 
-import { capabilityValidator } from "../component/sequenced/capabilities";
-import { Fieldwise } from "../component/sequenced/fieldwise";
-import { namedValidator } from "../component/sequenced/lineage";
+import { cursorValidator, feedValidator } from "../component/sequenced/answers";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -26,51 +24,24 @@ import {
   rowsAnsweredValidator,
   rowsRequestValidator,
 } from "./page";
-import type { Feed, Snapshot } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Feed } from "../../../../docs/spec/fields/log.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
 
-/**
- * What `embedded:pull` reads: the identity, a set of fields' feed ({@link Feed}) or snapshot
- * ({@link Snapshot}), or a page's rows, open or re-run ({@link Watch}, {@link Split}).
- */
+/** {@link Feed}, {@link Watch}, {@link Split} */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
     contractIds: v.array(v.string()),
   }),
-  // docs/spec/fields/feeds.yaml, Feed
   v.object({
     kind: v.literal("feed"),
     runtime: runtimeRequestValidator,
     fields: v.array(
       v.object({
         field: v.string(),
-        after: v.number(),
-        mark: v.optional(v.bytes()),
-        seq: v.number(),
-        cap: v.optional(v.string()),
-      }),
-    ),
-  }),
-  // docs/spec/fields/disclosure.yaml, Receipt
-  v.object({
-    kind: v.literal("placed"),
-    runtime: runtimeRequestValidator,
-    replicaId: v.string(),
-    field: v.string(),
-    counter: v.number(),
-  }),
-  // One answer page of each snapshot a device opened through `embedded:push`.
-  v.object({
-    kind: v.literal("snapshot"),
-    runtime: runtimeRequestValidator,
-    reads: v.array(
-      v.object({
-        hold: v.string(),
-        /** Where the last answer page left off; empty for the first. */
-        after: v.bytes(),
+        cursor: v.union(cursorValidator, v.null()),
         cap: v.optional(v.string()),
       }),
     ),
@@ -105,44 +76,11 @@ const pullReturnsValidator = v.union(
       class: v.string(),
     }),
   }),
-  v.object({
-    tails: v.array(
-      v.union(
-        v.null(),
-        v.literal("diverged"),
-        v.object({
-          entries: v.array(v.bytes()),
-          heads: v.array(v.object({ seq: v.number(), own: v.bytes() })),
-          seq: v.number(),
-          mark: v.optional(v.bytes()),
-          capability: capabilityValidator,
-          kept: v.number(),
-          named: v.array(namedValidator),
-        }),
-        Fieldwise.refusedValidator,
-      ),
-    ),
-  }),
-  v.object({
-    placed: v.union(v.null(), v.object({ heads: v.array(v.bytes()) }), v.literal("swept")),
-  }),
-  v.object({
-    snapshots: v.array(
-      v.union(
-        v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
-        Fieldwise.refusedValidator,
-      ),
-    ),
-  }),
+  v.object({ tails: v.array(feedValidator) }),
   rowsAnsweredValidator,
   readValidator,
 );
 
-/**
- * The hosted endpoint a client replicates through: identity, the reads that open and re-run the
- * pages a replica holds, the standing read that watches each over its span, its
- * collaborative fields' feeds, and the pages of a snapshot it opened.
- */
 export class Pull {
   readonly query: RegisteredQuery<
     "public",
@@ -196,24 +134,11 @@ export class Pull {
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
-    if (args.kind === "placed") {
-      const { replicaId, field, counter } = args;
-      const placed = await ctx.runQuery(component.sequencer.placed, { replicaId, field, counter });
-      return { placed };
-    }
     const identity = await Identities.of(ctx);
-    if (args.kind === "feed") {
-      const tails = await ctx.runQuery(component.sequencer.feed, {
-        fields: args.fields,
-        ids: this.installation.idFields,
-        ...(identity === undefined ? {} : { identity }),
-      });
-      return { tails };
-    }
-    const snapshots = await ctx.runQuery(component.sequencer.read, {
-      reads: args.reads,
+    const tails = await ctx.runQuery(component.fields.feed, {
+      fields: args.fields,
       ...(identity === undefined ? {} : { identity }),
     });
-    return { snapshots };
+    return { tails };
   }
 }

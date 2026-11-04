@@ -49,13 +49,6 @@ const pageFields = {
   pin: v.optional(boundaryValidator),
   /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
   boundary: v.optional(boundaryValidator),
-  /**
-   * The collaborative fields its last run read, each its table and name (`memberKey`): what its
-   * next run builds before its handler reads, so a run reads no other field's moves.
-   */
-  built: v.optional(v.array(v.string())),
-  returned: v.optional(v.array(v.string())),
-  outlined: v.optional(v.array(v.string())),
   /** A pending page: the rest of a tiling, which its device re-runs to tile it. */
   dirty: v.boolean(),
 };

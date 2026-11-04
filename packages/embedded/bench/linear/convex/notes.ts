@@ -26,6 +26,14 @@ export const set = replicated.mutation({
   },
 });
 
+export const setRun = replicated.mutation({
+  args: { id: v.id("notes"), plain: v.string(), run: v.string() },
+  handler: async (ctx, { id, plain, run }) => {
+    await ctx.db.patch(id, { plain, run });
+    return null;
+  },
+});
+
 export const type = replicated.mutation({
   args: { id: v.id("notes"), text: v.string(), plain: v.optional(v.boolean()) },
   handler: async (ctx, { id, text, plain }) => {

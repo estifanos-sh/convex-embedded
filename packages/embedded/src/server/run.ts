@@ -7,18 +7,12 @@ import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
-import { Writer } from "../sequence/id";
-import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
 import type { Carried } from "../component/uploads";
-import type { Read, Rows } from "../component/sequenced/answers";
-import { Bases, type Wanted } from "./bases";
-import { Deltas } from "./delta";
+import { Bases, type RecordField } from "./bases";
 import type { Join, Joined, Replay } from "./batch";
 import { Capture } from "./capture";
-import { Heads } from "./heads";
-import type { Head } from "./ledger";
 import { applicationName, componentPath } from "./hosted";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
@@ -45,10 +39,8 @@ const COUNTERS = [
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 
-/** A device's record, as its replay carries it and its bytes decode. */
 export interface Replayed {
   readonly replay: Replay;
-  readonly record: SequencedRecord;
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: ReadonlyArray<Carried | null>;
 }
@@ -58,27 +50,17 @@ export interface Joining extends Join {
   readonly counters: Counters;
   readonly replay?: {
     counter: number;
+    fields: readonly RecordField[];
     mutationTime: number;
     randomSeed: string;
     files: ReadonlyArray<Carried | null>;
   };
 }
 
-/**
- * One run of a replicated mutation's handler on the deployment ({@link RunLaw}): the
- * capture its `ctx.db` writes through, the `B` its collaborative reads stand on, the scheduled
- * functions, upload URLs and revisions it makes, and, for a device's record, the replay's clock
- * and draws. A nested call of another replicated mutation is Convex's own `runMutation`, a
- * subtransaction that commits or rolls back with what it wrote; it joins this run through rows
- * of the component only this run's transaction holds (`component/joins.ts`): the run hands them
- * what it wrote since its last nested call before each, the nested call reads what it reads of
- * them and hands them what it wrote as it returns, so a call carries and answers only the join's
- * id and counters, and the record compiles and settles every write the caller and its nested calls
- * made. A call that throws rolls back what it handed the join, so the run goes on as it was.
- */
+/** {@link RunLaw} */
 export class Run {
   readonly capture: Capture;
-  readonly source: Bases;
+  readonly source: Bases | undefined;
   readonly schedules: Allocations;
   readonly uploads: Allocations;
   readonly files: Stored;
@@ -90,6 +72,7 @@ export class Run {
   #join: string | undefined;
   /** The counters as the join last held them. */
   #held: Counters;
+  readonly #fields: readonly RecordField[];
 
   constructor(
     private readonly ctx: Ctx,
@@ -101,57 +84,24 @@ export class Run {
     this.#owns = joining === undefined;
     this.#join = joining?.id;
     const replay = replayed?.replay;
-    const record = replayed?.record;
-    const fetch = async (rows: Rows) => {
-      const from = this.#ahead();
-      const named =
-        "join" in from
-          ? await ctx.runQuery(component.sequencer.bound, { rows, join: from.join })
-          : from.bases.map(({ ref }) => ref);
-      const heads = await ctx.runQuery(
-        component.sequencer.standing,
-        { rows, named },
-        { useStaleSnapshot: true },
-      );
-      return await ctx.runQuery(component.sequencer.ahead, { rows, from, heads });
-    };
-    const joined = async (wanted: Wanted): Promise<Read> => {
-      const id = this.#join;
-      const out: Read = [];
-      for (let rest = wanted; id !== undefined && rest.length > 0;) {
-        const read = await ctx.runQuery(component.protocol.bases, { id, rows: rest });
-        const last = read.at(-1);
-        if (last === undefined) break;
-        out.push(...read);
-        rest = rest.slice(
-          rest.findIndex(({ table, rowId }) => table === last.table && rowId === last.rowId) + 1,
-        );
-      }
-      return out;
-    };
     const hosting = async (table: string, field: string, value: Value) =>
       await this.capture.lineages.hosted(table, field, value);
-    this.source =
+    this.#fields =
       replay !== undefined
-        ? new Bases(installation, fetch, hosting, replay.ahead, joined)
-        : joining?.replay !== undefined
-          ? new Bases(installation, fetch, hosting, [], joined)
-          : new Bases(
-              installation,
-              (rows) => ctx.runQuery(component.sequencer.hosted, { rows }),
-              hosting,
-              [],
-              joined,
-            );
-    this.capture = new Capture(
-      ctx,
-      installation,
-      undefined,
-      this.source,
-      ctx.db,
-      false,
-      ctx.runQuery,
-    );
+        ? Bases.named(replay.pushed.fields, replay.own)
+        : (joining?.replay?.fields ?? []);
+    this.source =
+      replay !== undefined || joining?.replay !== undefined
+        ? new Bases(
+            ctx,
+            installation,
+            this.#fields,
+            replay?.written ?? [],
+            hosting,
+            joining !== undefined,
+          )
+        : undefined;
+    this.capture = new Capture(ctx, installation, this.source, ctx.db);
     if (replay !== undefined) this.capture.lineages.hand(replay.named);
     const pushed = replay?.pushed;
     this.schedules = new Allocations(
@@ -166,11 +116,11 @@ export class Run {
     const carried = RevisionCapture.carried(pushed?.revisionCheckpoints ?? []);
     const id = joining?.id;
     const clock =
-      pushed !== undefined && record !== undefined
+      pushed !== undefined
         ? {
             checkpoint: async (ordinal: number) => carried.get(ordinal),
             mutationTime: pushed.mutationTime,
-            mutationId: String(record.counter),
+            mutationId: String(pushed.counter),
             randomSeed: pushed.randomSeed,
           }
         : joining?.replay !== undefined && id !== undefined
@@ -250,26 +200,8 @@ export class Run {
     this.#join = undefined;
   }
 
-  /**
-   * Where a read of `B` finds the record and its bases: the run's join, once it opened one or
-   * joined its caller's, else its replay.
-   */
-  #ahead() {
-    return this.#join === undefined ? this.#record() : { join: this.#join };
-  }
-
-  /** The record's writer, clock and bases, as a read of `B` takes them. */
-  #record() {
-    const { replayed } = this;
-    if (replayed === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A hosted run reads no record's B.");
-    const { replay, record } = replayed;
-    return {
-      writer: Writer.replica(replay.replicaId).bytes.slice().buffer,
-      bases: replay.pushed.bases,
-      since: record.since,
-      counter: record.counter,
-    };
+  get joined(): boolean {
+    return this.#join !== undefined;
   }
 
   /** What the run wrote and made since the join last took it up, handed to the join. */
@@ -277,19 +209,7 @@ export class Run {
     const id = this.#join;
     if (id === undefined) return;
     const { rows, values: written, stamp } = this.capture.ledger.flush();
-    const bases = this.source.hand(this.#owns);
-    // A value goes as its edit of the `B` the run already holds, which every run of the join
-    // reads alike; one whose `B` it has not read goes whole rather than reading it for this. An
-    // edit no shorter than the value goes whole too: a device bounds what its join stores of a
-    // value by the value's own JSON (`Replay`, `crates/kernel/src/handlers/meter.rs`).
-    const values = written.map((value) => {
-      const held = this.source.held(value.table, value.rowId, value.field);
-      if (held === undefined) return value;
-      const edit = Deltas.of(this.source.rendered(held), value.value);
-      return Deltas.bytes(edit) < Deltas.bytes(value.value)
-        ? { ...value, value: edit, edit: true as const }
-        : value;
-    });
+    const values = written;
     const effects = [
       ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
       ...this.uploads.flush().map((effect) => ({ kind: "upload" as const, ...effect })),
@@ -297,10 +217,10 @@ export class Run {
     ];
     const counters = this.counters;
     const moved = COUNTERS.some((counter) => counters[counter] !== this.#held[counter]);
-    if (rows.length > 0 || values.length > 0 || bases.length > 0 || effects.length > 0 || moved) {
+    if (rows.length > 0 || values.length > 0 || effects.length > 0 || moved) {
       const path = componentPath(this.installation.component.protocol.flush) ?? "protocol:flush";
       let first = true;
-      for (const batch of Run.#parts(path, id, { rows, stamp, effects, counters }, values, bases)) {
+      for (const batch of Run.#parts(path, id, { rows, stamp, effects, counters }, values)) {
         await this.ctx.runMutation(this.installation.component.protocol.flush, {
           id,
           flush: first
@@ -313,14 +233,13 @@ export class Run {
     this.#hold(counters);
   }
 
-  static *#parts<Value extends { value: unknown }>(
+  static *#parts<Held extends { value: unknown }>(
     this: void,
     path: string,
     id: string,
     first: { rows: unknown[]; stamp: number; effects: unknown[]; counters: Counters },
-    values: readonly Value[],
-    bases: Read,
-  ): Generator<{ values: Value[]; bases: Read }> {
+    values: readonly Held[],
+  ): Generator<{ values: Held[] }> {
     const frame = (rows: unknown[], effects: unknown[]) =>
       DocumentSize.value([
         {
@@ -328,7 +247,6 @@ export class Run {
           flush: {
             rows,
             values: [],
-            bases: [],
             stamp: first.stamp,
             effects,
             counters: first.counters,
@@ -339,22 +257,17 @@ export class Run {
     let used = frame(first.rows, first.effects);
     if (used > LIMITS.functionArgumentBytes)
       throw inadmissible("limitExceeded", Limit.arguments(path, used));
-    let batch: { values: Value[]; bases: Read } = { values: [], bases: [] };
-    const items = [
-      ...values.map((value) => ({ value, base: undefined })),
-      ...bases.map((base) => ({ value: undefined, base })),
-    ];
-    for (const { value, base } of items) {
-      const size = DocumentSize.value(value ?? base);
+    let batch: { values: Held[] } = { values: [] };
+    for (const value of values) {
+      const size = DocumentSize.value(value);
       if (used + size > LIMITS.functionArgumentBytes) {
         yield batch;
-        batch = { values: [], bases: [] };
+        batch = { values: [] };
         used = rest;
         if (used + size > LIMITS.functionArgumentBytes)
           throw inadmissible("limitExceeded", Limit.arguments(path, used + size));
       }
-      if (value !== undefined) batch.values.push(value);
-      if (base !== undefined) batch.bases.push(base);
+      batch.values.push(value);
       used += size;
     }
     yield batch;
@@ -368,10 +281,15 @@ export class Run {
     this.capture.ledger.hold(
       {
         heads: async (rows) => {
-          const width = this.installation.kinds.get(rows[0]?.table ?? "")?.size ?? 1;
+          const width = LIMITS.arrayItems;
           const out = [];
-          for (const batch of Heads.batches(rows, width))
-            out.push(...(await this.ctx.runQuery(component.protocol.heads, { id, rows: batch })));
+          for (let at = 0; at < rows.length; at += width)
+            out.push(
+              ...(await this.ctx.runQuery(component.protocol.heads, {
+                id,
+                rows: rows.slice(at, at + width),
+              })),
+            );
           return out;
         },
         values: async (heads) => {
@@ -384,7 +302,7 @@ export class Run {
                 ids: ids.slice(out.length, out.length + LIMITS.arrayItems),
               })),
             );
-          return await Promise.all(heads.map((head, at) => this.#value(head, out[at])));
+          return out;
         },
       },
       counters,
@@ -394,18 +312,6 @@ export class Run {
     this.files.hold(counters.files);
     this.revisions.hold(counters);
     this.#held = counters;
-  }
-
-  /** The value a join holds under `head`: `held` itself, or its edit applied to the field's `B`. */
-  async #value(head: Head, held: unknown): Promise<unknown> {
-    if (head.edit !== true) return held;
-    const delta = Deltas.decode(held);
-    if (delta === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A join's edit does not decode.");
-    const base = await this.source.based(head.table, head.rowId, head.field);
-    if (base === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A join's edit names a field with no B.");
-    return Deltas.apply(this.source.rendered(base), delta);
   }
 
   /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */
@@ -478,10 +384,6 @@ export class Run {
     }
   }
 
-  /**
-   * Opens the run's join at its first nested call, with what its nested calls read of a device's
-   * replay: its bases, and the checkpoints its run has not taken.
-   */
   async #open(): Promise<string> {
     const { replayed } = this;
     const counters = this.counters;
@@ -489,7 +391,8 @@ export class Run {
       replayed === undefined
         ? undefined
         : {
-            ...this.#record(),
+            counter: replayed.replay.pushed.counter,
+            fields: this.#fields.map((field) => ({ ...field, own: [...field.own] })),
             mutationTime: replayed.replay.pushed.mutationTime,
             randomSeed: replayed.replay.pushed.randomSeed,
             files: [...replayed.files],

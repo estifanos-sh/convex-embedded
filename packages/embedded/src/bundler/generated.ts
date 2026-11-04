@@ -4,7 +4,6 @@ import path from "node:path";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { RuntimeSchema } from "../schema/runtime";
 import type { Placed } from "../server/module";
-import { SearchCopy } from "../server/search";
 import { Transport } from "../server/transport";
 
 import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./bundle";
@@ -12,6 +11,7 @@ import { Mount } from "./mount";
 import type { Project } from "./project";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
+const SETTLE = "_settle";
 
 /** What the generated contract names of one bundle: its manifest, device-only modules and hash. */
 export interface GeneratedGraph {
@@ -187,6 +187,24 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
 `,
       );
     }
+    const settle = path.join(this.project.transportDir, `${SETTLE}.ts`);
+    if (sources.size > 0)
+      sources.set(
+        settle,
+        `${HEADER}
+import { Settle } from "@estifanos-sh/convex-embedded/internal/settle";
+
+import { components } from "${mount.specifier(settle)}";
+import schema from "${Generated.#specifier(settle, this.project.schemaPath)}";
+
+export const { run, fold, row, driving } = new Settle({
+  component: ${mount.reference},
+  schema,
+});
+
+export const experimental_reuseContext = true;
+`,
+      );
     return sources;
   }
 
@@ -203,6 +221,10 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
         `the replicated module ${taken} would generate its builders where the transports of every module live (${Transport.MODULE}): rename the folder transport`,
       );
     }
+    if (modules.includes(SETTLE))
+      throw new EmbeddedDefinitionError(
+        `the replicated module ${SETTLE} would generate its transport where a field's settle lives (${Transport.MODULE}): rename it`,
+      );
     return modules;
   }
 
@@ -261,17 +283,7 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
   async write(): Promise<void> {
     await Generated.#replace(this.path, this.render());
     const replicated = this.#replicated();
-    const mount =
-      replicated.length === 0 && !this.#searched
-        ? undefined
-        : await Mount.open(this.project.embeddedPath);
-    const missing = this.#searched
-      ? ["version", "retire", "hits"].filter((name) => mount?.exports.has(name) !== true)
-      : [];
-    if (missing.length > 0)
-      throw new EmbeddedDefinitionError(
-        `${this.project.embeddedPath} exports no ${missing.join(", ")}: a search index names a collaborative text, whose versions the component keeps through them; export them from defineEmbedded's result beside page, push and pull`,
-      );
+    const mount = replicated.length === 0 ? undefined : await Mount.open(this.project.embeddedPath);
     const transports = this.transports();
     const builders = mount === undefined ? new Map<string, string>() : this.builders(mount);
     for (const [file, source] of [...transports, ...builders])
@@ -279,13 +291,6 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
     for (const dir of [this.project.transportDir, this.project.buildersDir])
       for (const file of await Generated.#files(dir))
         if (!transports.has(file) && !builders.has(file)) await rm(file, { force: true });
-  }
-
-  /** Whether a search index names a collaborative text, whose versions `convex/embedded.ts` keeps. */
-  get #searched(): boolean {
-    return [...SearchCopy.searched(this.project.analysis.storeSchema).values()].some(
-      (fields) => fields.size > 0,
-    );
   }
 
   /** Every file under `dir`; a missing directory holds none. */

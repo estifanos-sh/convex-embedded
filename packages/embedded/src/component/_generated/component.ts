@@ -38,113 +38,284 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "current" | "resetting" | "stalled" | "stale" | "unsealed",
         Name
       >;
-      reset: FunctionReference<
+      reset: FunctionReference<"mutation", "internal", {}, null, Name>;
+    };
+    fields: {
+      caps: FunctionReference<
+        "query",
+        "internal",
+        { fields: Array<string>; identity?: string },
+        Array<string>,
+        Name
+      >;
+      control: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        null | { job?: string; term: number },
+        Name
+      >;
+      feed: FunctionReference<
+        "query",
+        "internal",
+        {
+          fields: Array<{
+            cap?: string;
+            cursor: { seq: number; ts: bigint } | null;
+            field: string;
+          }>;
+          identity?: string;
+        },
+        Array<{
+          cursor: { seq: number; ts: bigint } | null;
+          more: boolean;
+          named: Array<{ id: string; lineage: string; table: string }>;
+          rows: Array<{ refused?: true; row: ArrayBuffer }>;
+          shown: ArrayBuffer;
+        }>,
+        Name
+      >;
+      fold: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string; kind: any },
+        {
+          cuts: Array<
+            | {
+                after: string;
+                before: string;
+                kind: "text";
+                marks?: Array<{
+                  from: number;
+                  key: string;
+                  to: number;
+                  value: any;
+                }>;
+                offset: number;
+                path: Array<string>;
+                removed: number;
+                rich: boolean;
+              }
+            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                kind: "member";
+                member: any;
+                path: Array<string>;
+                present: boolean;
+              }
+            | { kind: "value"; path: Array<string>; value?: any }
+          >;
+          more: boolean;
+          term: number;
+        },
+        Name
+      >;
+      hand: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string; job: string; term: number },
+        null,
+        Name
+      >;
+      hosted: FunctionReference<
         "mutation",
         "internal",
         {
-          declared: Array<{
+          bump: Array<{ rowId: string; table: string }>;
+          writes: Array<{
+            field: string;
+            head?: any;
+            kind: any;
+            written?: any;
+          }>;
+        },
+        null,
+        Name
+      >;
+      lineages: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ id: string; table: string }> },
+        Array<string>,
+        Name
+      >;
+      named: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ lineage: string; table: string }> },
+        Array<string | null>,
+        Name
+      >;
+      push: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          bump: Array<{ rowId: string; table: string }>;
+          clock: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          envelope: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          epoch: string | null;
+          fence: Array<{ rowId: string; table: string }>;
+          fields: Array<{
+            at?: number;
+            compile?: { head?: any; written?: any };
             field: string;
             kind: any;
-            searched: boolean;
+            refused?: true;
+            started: boolean;
+          }>;
+          identity?: string;
+          inserted: Array<{
+            id: string;
+            lineage: string;
+            ordinal: number;
             table: string;
           }>;
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
+          minted: number;
+          outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
+          rendering: boolean;
+          root: string;
+          rows: Array<ArrayBuffer>;
+          seq: number;
+          writer: ArrayBuffer;
         },
+        {
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          fields?: Array<{ field: string; row?: ArrayBuffer }>;
+          handle?: string;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound";
+          readyThrough: number;
+          rendered: Array<{
+            cuts: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+            >;
+            field: string;
+          }>;
+          stamp?: number;
+        },
+        Name
+      >;
+      seed: FunctionReference<
+        "mutation",
+        "internal",
+        { writes: Array<{ field: string; kind: any; value?: any }> },
+        null,
+        Name
+      >;
+      view: FunctionReference<
+        "query",
+        "internal",
+        {
+          after: ArrayBuffer;
+          field: string;
+          kind: any;
+          own: Array<ArrayBuffer>;
+        },
+        {
+          cuts: Array<
+            | {
+                after: string;
+                before: string;
+                kind: "text";
+                marks?: Array<{
+                  from: number;
+                  key: string;
+                  to: number;
+                  value: any;
+                }>;
+                offset: number;
+                path: Array<string>;
+                removed: number;
+                rich: boolean;
+              }
+            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                kind: "member";
+                member: any;
+                path: Array<string>;
+                present: boolean;
+              }
+            | { kind: "value"; path: Array<string>; value?: any }
+          >;
+          full: boolean;
+          started: boolean;
+        },
+        Name
+      >;
+      wedge: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string; message: string },
         null,
         Name
       >;
     };
     protocol: {
-      bases: FunctionReference<
-        "query",
-        "internal",
-        {
-          id: string;
-          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
-        },
-        Array<{
-          fields: Array<{
-            base: {
-              base: number;
-              fixes?: ArrayBuffer;
-              folded?: number;
-              frame?: ArrayBuffer;
-              head?: {
-                _creationTime: number;
-                _id: string;
-                carried?: ArrayBuffer;
-                count: number;
-                dropped: number;
-                droppedAt?: number;
-                field: string;
-                kind?: any;
-                last?: { seq: number; writer: string };
-                lineage?: string;
-                lists?: ArrayBuffer;
-                mark?: ArrayBuffer;
-                name?: string;
-                pages?: number;
-                prior: number;
-                rendered?: {
-                  counts?: Array<number>;
-                  json?: boolean;
-                  next?: number;
-                  parts?: Array<number>;
-                  shapes?: Array<number>;
-                  text?: string;
-                };
-                root?: ArrayBuffer;
-                roots?: ArrayBuffer;
-                rowId?: string;
-                search?: { field: string; id: string; table: string };
-                seq: number;
-                shown?: { bytes: number; rows: number };
-                stored?: { bytes: number; rows: number };
-                swept?: number;
-                table?: string;
-                tops?: ArrayBuffer;
-              };
-              json?: string;
-              marks?: Array<{
-                from: number;
-                key: string;
-                to: number;
-                value: any;
-              }>;
-              needs: number;
-              pin?: number;
-              state?: ArrayBuffer;
-              text?: string;
-              token: string;
-              value?: any;
-            };
-            field: string;
-            ref: string;
-          }>;
-          lineage: string;
-          rowId: string;
-          table: string;
-        }>,
-        Name
-      >;
       bind: FunctionReference<
         "mutation",
         "internal",
@@ -218,7 +389,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             ordinal: number;
           }>;
           heads: Array<{
-            edit?: true;
             field: string;
             id: string;
             order: number;
@@ -242,69 +412,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           flush: {
-            bases: Array<{
-              fields: Array<{
-                base: {
-                  base: number;
-                  fixes?: ArrayBuffer;
-                  folded?: number;
-                  frame?: ArrayBuffer;
-                  head?: {
-                    _creationTime: number;
-                    _id: string;
-                    carried?: ArrayBuffer;
-                    count: number;
-                    dropped: number;
-                    droppedAt?: number;
-                    field: string;
-                    kind?: any;
-                    last?: { seq: number; writer: string };
-                    lineage?: string;
-                    lists?: ArrayBuffer;
-                    mark?: ArrayBuffer;
-                    name?: string;
-                    pages?: number;
-                    prior: number;
-                    rendered?: {
-                      counts?: Array<number>;
-                      json?: boolean;
-                      next?: number;
-                      parts?: Array<number>;
-                      shapes?: Array<number>;
-                      text?: string;
-                    };
-                    root?: ArrayBuffer;
-                    roots?: ArrayBuffer;
-                    rowId?: string;
-                    search?: { field: string; id: string; table: string };
-                    seq: number;
-                    shown?: { bytes: number; rows: number };
-                    stored?: { bytes: number; rows: number };
-                    swept?: number;
-                    table?: string;
-                    tops?: ArrayBuffer;
-                  };
-                  json?: string;
-                  marks?: Array<{
-                    from: number;
-                    key: string;
-                    to: number;
-                    value: any;
-                  }>;
-                  needs: number;
-                  pin?: number;
-                  state?: ArrayBuffer;
-                  text?: string;
-                  token: string;
-                  value?: any;
-                };
-                field: string;
-                ref: string;
-              }>;
-              lineage: string;
-              rowId: string;
-              table: string;
-            }>;
             counters: {
               checkpoint: number;
               files: number;
@@ -331,7 +438,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             stamp: number;
             values: Array<{
-              edit?: true;
               field: string;
               order: number;
               rowId: string;
@@ -356,7 +462,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { id: string; rows: Array<{ rowId: string; table: string }> },
         Array<{
-          edit?: true;
           field: string;
           id: string;
           order: number;
@@ -381,11 +486,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             uploads: number;
           };
           replay?: {
-            bases: Array<{
-              base: number;
-              cap?: { cap: string; seq: number };
-              ref: string;
-            }>;
             checkpoints: Array<
               | {
                   operation: "create" | "retain";
@@ -418,6 +518,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 }
             >;
             counter: number;
+            fields: Array<{
+              after: ArrayBuffer;
+              field: string;
+              own: Array<ArrayBuffer>;
+              ranged: boolean;
+              ref: string;
+              rowId: string;
+              table: string;
+            }>;
             files: Array<{
               sha256: string;
               size: number;
@@ -425,8 +534,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             } | null>;
             mutationTime: number;
             randomSeed: string;
-            since: number;
-            writer: ArrayBuffer;
           };
         },
         string,
@@ -449,6 +556,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           replay?: {
             counter: number;
+            fields: Array<{
+              after: ArrayBuffer;
+              field: string;
+              own: Array<ArrayBuffer>;
+              ranged: boolean;
+              ref: string;
+              rowId: string;
+              table: string;
+            }>;
             files: Array<{
               sha256: string;
               size: number;
@@ -483,18 +599,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
-      shown: FunctionReference<
-        "query",
-        "internal",
-        {
-          fields: Array<string>;
-          identity?: string;
-          replicaId: string;
-          replicaRoot: string;
-        },
-        Array<{ field: string; seq: number }>,
-        Name
-      >;
       values: FunctionReference<
         "query",
         "internal",
@@ -509,15 +613,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
-          epoch: string | null;
-          error: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          identity?: string;
-          push: {
+          clock: number;
+          envelope: {
             args: any;
             deployment: string;
             functionName: string;
@@ -533,9 +630,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             runtime: string;
             uploads: any;
           };
-          record: ArrayBuffer;
+          epoch: string | null;
+          error: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          identity?: string;
+          minted: number;
           root: string;
-          stood: Array<{ field: string; needs: number }>;
+          rows: Array<ArrayBuffer>;
           writer: ArrayBuffer;
         },
         {
@@ -553,9 +658,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
-          follow?: Array<{ cap: string; field: string; seq: number }>;
+          fields?: Array<{ field: string; row?: ArrayBuffer }>;
           handle?: string;
-          heads?: Array<{ field: string; seq: number }>;
           outcome:
             | "merge"
             | "head"
@@ -568,81 +672,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "clock"
             | "unbound";
           readyThrough: number;
-          seq: number;
-        },
-        Name
-      >;
-      settle: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          epoch: string | null;
-          identity?: string;
-          inserted: Array<{
-            id: string;
-            lineage: string;
-            ordinal: number;
-            table: string;
-          }>;
-          push: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          record: ArrayBuffer;
-          root: string;
-          stood: Array<{ field: string; needs: number }>;
-          writer: ArrayBuffer;
-        },
-        {
-          clock?: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          follow?: Array<{ cap: string; field: string; seq: number }>;
-          handle?: string;
-          heads?: Array<{ field: string; seq: number }>;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound";
-          queued: boolean;
-          readyThrough: number;
-          seq: number;
+          stamp?: number;
         },
         Name
       >;
@@ -806,1027 +836,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
-      remove: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          identity?: string;
-          replicaId: string;
-        },
-        null,
-        Name
-      >;
-      render: FunctionReference<
-        "query",
-        "internal",
-        {
-          built: Array<string>;
-          carry?: {
-            ids: Array<{ field: string; table: string; tables: Array<string> }>;
-            writer: ArrayBuffer;
-          };
-          identity?: string;
-          outlined?: Array<string>;
-          returned?: Array<string>;
-          rows: Array<{
-            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-            lineage?: string;
-            rowId: string;
-            table: string;
-          }>;
-          unsealed?: true;
-        },
-        {
-          rows: Array<{
-            fields: Array<{
-              cap?: string;
-              field: string;
-              lazy?: Array<{ at: string; list: boolean }>;
-              opened?: ArrayBuffer;
-              ref: string;
-              seq?: number;
-              value?: any;
-            }>;
-            lineage: string;
-          }>;
-          short?: string;
-          used: Record<string, number>;
-        },
-        Name
-      >;
       span: FunctionReference<
         "query",
         "internal",
         {},
         { key: ArrayBuffer; mac: ArrayBuffer },
-        Name
-      >;
-    };
-    sequencer: {
-      ahead: FunctionReference<
-        "query",
-        "internal",
-        {
-          from:
-            | {
-                bases: Array<{
-                  base: number;
-                  cap?: { cap: string; seq: number };
-                  ref: string;
-                }>;
-                counter: number;
-                since: number;
-                writer: ArrayBuffer;
-              }
-            | { join: string };
-          heads: Array<{ ref: string; seq: number }>;
-          rows: Array<{
-            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-            rowId: string;
-            table: string;
-          }>;
-        },
-        Array<{
-          fields: Array<{
-            base: {
-              base: number;
-              fixes?: ArrayBuffer;
-              folded?: number;
-              frame?: ArrayBuffer;
-              head?: {
-                _creationTime: number;
-                _id: string;
-                carried?: ArrayBuffer;
-                count: number;
-                dropped: number;
-                droppedAt?: number;
-                field: string;
-                kind?: any;
-                last?: { seq: number; writer: string };
-                lineage?: string;
-                lists?: ArrayBuffer;
-                mark?: ArrayBuffer;
-                name?: string;
-                pages?: number;
-                prior: number;
-                rendered?: {
-                  counts?: Array<number>;
-                  json?: boolean;
-                  next?: number;
-                  parts?: Array<number>;
-                  shapes?: Array<number>;
-                  text?: string;
-                };
-                root?: ArrayBuffer;
-                roots?: ArrayBuffer;
-                rowId?: string;
-                search?: { field: string; id: string; table: string };
-                seq: number;
-                shown?: { bytes: number; rows: number };
-                stored?: { bytes: number; rows: number };
-                swept?: number;
-                table?: string;
-                tops?: ArrayBuffer;
-              };
-              json?: string;
-              marks?: Array<{
-                from: number;
-                key: string;
-                to: number;
-                value: any;
-              }>;
-              needs: number;
-              pin?: number;
-              state?: ArrayBuffer;
-              text?: string;
-              token: string;
-              value?: any;
-            };
-            field: string;
-            ref: string;
-          }>;
-          lineage: string;
-          rowId: string;
-          table: string;
-        }>,
-        Name
-      >;
-      attached: FunctionReference<
-        "query",
-        "internal",
-        { fields: Array<string> },
-        Array<{ rowId: string; table: string }>,
-        Name
-      >;
-      begin: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          epoch: string | null;
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          identity?: string;
-          pins: Array<{
-            capability?: { cap: string; seq: number };
-            field: string;
-            seq?: number;
-          }>;
-          writer: ArrayBuffer;
-        },
-        Array<null | {
-          code: "EMBEDDED_INVALID_ARGUMENT";
-          refusal:
-            "capabilityMissing" | "capabilityForeign" | "capabilityStale";
-        }>,
-        Name
-      >;
-      bound: FunctionReference<
-        "query",
-        "internal",
-        {
-          join: string;
-          rows: Array<{
-            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-            rowId: string;
-            table: string;
-          }>;
-        },
-        Array<string>,
-        Name
-      >;
-      close: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          epoch: string | null;
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          holds: Array<{ cap?: string; hold: string }>;
-          identity?: string;
-        },
-        Array<null | { refused: { data: any; message: string } }>,
-        Name
-      >;
-      detach: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          rows: Array<{
-            fields: Array<string>;
-            rowId: string;
-            search?: Array<{ field: string; id: string; table: string }>;
-            table: string;
-          }>;
-        },
-        null,
-        Name
-      >;
-      disclose: FunctionReference<
-        "query",
-        "internal",
-        { field: string; identity?: string },
-        { cap: string; seq: number },
-        Name
-      >;
-      enqueue: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          epoch: string | null;
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          identity?: string;
-          inserted: Array<{
-            id: string;
-            lineage: string;
-            ordinal: number;
-            table: string;
-          }>;
-          push: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          record: ArrayBuffer;
-          released: number;
-          root: string;
-          stood: Array<{ field: string; needs: number }>;
-          wake: boolean;
-          writer: ArrayBuffer;
-          writes: Array<{
-            base?: {
-              base: number;
-              fixes?: ArrayBuffer;
-              folded?: number;
-              frame?: ArrayBuffer;
-              head?: {
-                _creationTime: number;
-                _id: string;
-                carried?: ArrayBuffer;
-                count: number;
-                dropped: number;
-                droppedAt?: number;
-                field: string;
-                kind?: any;
-                last?: { seq: number; writer: string };
-                lineage?: string;
-                lists?: ArrayBuffer;
-                mark?: ArrayBuffer;
-                name?: string;
-                pages?: number;
-                prior: number;
-                rendered?: {
-                  counts?: Array<number>;
-                  json?: boolean;
-                  next?: number;
-                  parts?: Array<number>;
-                  shapes?: Array<number>;
-                  text?: string;
-                };
-                root?: ArrayBuffer;
-                roots?: ArrayBuffer;
-                rowId?: string;
-                search?: { field: string; id: string; table: string };
-                seq: number;
-                shown?: { bytes: number; rows: number };
-                stored?: { bytes: number; rows: number };
-                swept?: number;
-                table?: string;
-                tops?: ArrayBuffer;
-              };
-              json?: string;
-              marks?: Array<{
-                from: number;
-                key: string;
-                to: number;
-                value: any;
-              }>;
-              needs: number;
-              pin?: number;
-              state?: ArrayBuffer;
-              text?: string;
-              token: string;
-              value?: any;
-            };
-            field: string;
-            kind?: any;
-            lineage: string;
-            place: { field: string; rowId: string; table: string };
-            search?: { field: string; id: string; table: string };
-            unnamed?: Array<{ id: string; path: string; table: string }>;
-            windows?: Array<{ at: number; cut: number; path: Array<string> }>;
-            written: any;
-          }>;
-        },
-        {
-          clock?: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          follow?: Array<{ cap: string; field: string; seq: number }>;
-          handle?: string;
-          heads?: Array<{ field: string; seq: number }>;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound";
-          queued: boolean;
-          readyThrough: number;
-          seq: number;
-        },
-        Name
-      >;
-      feed: FunctionReference<
-        "query",
-        "internal",
-        {
-          fields: Array<{
-            after: number;
-            cap?: string;
-            field: string;
-            mark?: ArrayBuffer;
-            seq: number;
-          }>;
-          identity?: string;
-          ids: Array<{ field: string; table: string; tables: Array<string> }>;
-        },
-        Array<
-          | null
-          | "diverged"
-          | {
-              capability: { cap: string; seq: number };
-              entries: Array<ArrayBuffer>;
-              heads: Array<{ own: ArrayBuffer; seq: number }>;
-              kept: number;
-              mark?: ArrayBuffer;
-              named: Array<{ id: string; lineage: string; table: string }>;
-              seq: number;
-            }
-          | { refused: { data: any; message: string } }
-        >,
-        Name
-      >;
-      fold: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          epoch: string | null;
-          records: Array<{ counter: number; since: number }>;
-          writer: ArrayBuffer;
-        },
-        null,
-        Name
-      >;
-      hosted: FunctionReference<
-        "query",
-        "internal",
-        {
-          rows: Array<{
-            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-            rowId: string;
-            table: string;
-          }>;
-        },
-        Array<{
-          fields: Array<{
-            base: {
-              base: number;
-              fixes?: ArrayBuffer;
-              folded?: number;
-              frame?: ArrayBuffer;
-              head?: {
-                _creationTime: number;
-                _id: string;
-                carried?: ArrayBuffer;
-                count: number;
-                dropped: number;
-                droppedAt?: number;
-                field: string;
-                kind?: any;
-                last?: { seq: number; writer: string };
-                lineage?: string;
-                lists?: ArrayBuffer;
-                mark?: ArrayBuffer;
-                name?: string;
-                pages?: number;
-                prior: number;
-                rendered?: {
-                  counts?: Array<number>;
-                  json?: boolean;
-                  next?: number;
-                  parts?: Array<number>;
-                  shapes?: Array<number>;
-                  text?: string;
-                };
-                root?: ArrayBuffer;
-                roots?: ArrayBuffer;
-                rowId?: string;
-                search?: { field: string; id: string; table: string };
-                seq: number;
-                shown?: { bytes: number; rows: number };
-                stored?: { bytes: number; rows: number };
-                swept?: number;
-                table?: string;
-                tops?: ArrayBuffer;
-              };
-              json?: string;
-              marks?: Array<{
-                from: number;
-                key: string;
-                to: number;
-                value: any;
-              }>;
-              needs: number;
-              pin?: number;
-              state?: ArrayBuffer;
-              text?: string;
-              token: string;
-              value?: any;
-            };
-            field: string;
-            ref: string;
-          }>;
-          lineage: string;
-          rowId: string;
-          table: string;
-        }>,
-        Name
-      >;
-      kept: FunctionReference<
-        "query",
-        "internal",
-        { field: string },
-        Array<string>,
-        Name
-      >;
-      lineages: FunctionReference<
-        "query",
-        "internal",
-        { rows: Array<{ id: string; table: string }> },
-        Array<string>,
-        Name
-      >;
-      named: FunctionReference<
-        "query",
-        "internal",
-        { rows: Array<{ lineage: string; table: string }> },
-        Array<string | null>,
-        Name
-      >;
-      open: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          epoch: string | null;
-          fields: Array<{
-            cap?: string;
-            field: string;
-            pending: Array<{ high: number; low: number }>;
-            pin?: true;
-            seq: number;
-          }>;
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          identity?: string;
-          ids: Array<{ field: string; table: string; tables: Array<string> }>;
-          writer: ArrayBuffer;
-        },
-        Array<
-          | {
-              capability: { cap: string; seq: number };
-              held: Array<{ high: number; low: number }>;
-              hold?: string;
-              mark?: ArrayBuffer;
-              named: Array<{ id: string; lineage: string; table: string }>;
-              page: {
-                done: boolean;
-                next: ArrayBuffer;
-                pages: Array<ArrayBuffer>;
-              };
-              pinned?: number;
-              root: ArrayBuffer;
-              seq: number;
-              tops: ArrayBuffer;
-            }
-          | { refused: { data: any; message: string } }
-        >,
-        Name
-      >;
-      placed: FunctionReference<
-        "query",
-        "internal",
-        { counter: number; field: string; replicaId: string },
-        null | { heads: Array<ArrayBuffer> } | "swept",
-        Name
-      >;
-      prepare: FunctionReference<
-        "query",
-        "internal",
-        {
-          identity?: string;
-          records: Array<{
-            bases: Array<{
-              base: number;
-              cap?: { cap: string; seq: number };
-              ref: string;
-            }>;
-            push: {
-              args: any;
-              deployment: string;
-              functionName: string;
-              idPaths: any;
-              inserts: any;
-              localSchedules: any;
-              logicalFingerprint: string;
-              mutationId: number;
-              mutationTime: number;
-              randomSeed: ArrayBuffer;
-              replicaId: string;
-              revisionCheckpoints: any;
-              runtime: string;
-              uploads: any;
-            };
-            record: ArrayBuffer;
-            rows: Array<{
-              fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-              rowId: string;
-              table: string;
-            }>;
-          }>;
-          root: string;
-          writer: ArrayBuffer;
-        },
-        {
-          answers: Array<null | {
-            clock?: number;
-            effects?: {
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              revisions: Array<{ ordinal: number; revId: string }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
-            };
-            error?: {
-              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-              data?: any;
-              reason?: string;
-              refusal?: "limitExceeded";
-            };
-            follow?: Array<{ cap: string; field: string; seq: number }>;
-            handle?: string;
-            heads?: Array<{ field: string; seq: number }>;
-            outcome:
-              | "merge"
-              | "head"
-              | "none"
-              | "rejected"
-              | "limitExceeded"
-              | "reclaimed"
-              | "acked"
-              | "out-of-order"
-              | "clock"
-              | "unbound";
-            readyThrough: number;
-            seq: number;
-          }>;
-          pages: Array<Array<number>>;
-          reads: Array<
-            Array<{
-              fields: Array<{
-                base: {
-                  base: number;
-                  chain?: {
-                    at: number;
-                    edits?: Array<
-                      | { path: Array<number>; value: string }
-                      | {
-                          from: number;
-                          members: Array<string>;
-                          path: Array<number>;
-                          to: number;
-                        }
-                    >;
-                    json?: string;
-                  };
-                  fixes?: ArrayBuffer;
-                  folded?: number;
-                  frame?: ArrayBuffer;
-                  head?: {
-                    _creationTime: number;
-                    _id: string;
-                    carried?: ArrayBuffer;
-                    count: number;
-                    dropped: number;
-                    droppedAt?: number;
-                    field: string;
-                    kind?: any;
-                    last?: { seq: number; writer: string };
-                    lineage?: string;
-                    lists?: ArrayBuffer;
-                    mark?: ArrayBuffer;
-                    name?: string;
-                    pages?: number;
-                    prior: number;
-                    rendered?: {
-                      counts?: Array<number>;
-                      json?: boolean;
-                      next?: number;
-                      parts?: Array<number>;
-                      shapes?: Array<number>;
-                      text?: string;
-                    };
-                    root?: ArrayBuffer;
-                    roots?: ArrayBuffer;
-                    rowId?: string;
-                    search?: { field: string; id: string; table: string };
-                    seq: number;
-                    shown?: { bytes: number; rows: number };
-                    stored?: { bytes: number; rows: number };
-                    swept?: number;
-                    table?: string;
-                    tops?: ArrayBuffer;
-                  };
-                  json?: string;
-                  marks?: Array<{
-                    from: number;
-                    key: string;
-                    to: number;
-                    value: any;
-                  }>;
-                  needs: number;
-                  pin?: number;
-                  state?: ArrayBuffer;
-                  text?: string;
-                  token: string;
-                  value?: any;
-                };
-                field: string;
-                ref: string;
-              }>;
-              lineage: string;
-              rowId: string;
-              table: string;
-            }>
-          >;
-          refused: Array<{
-            at: number;
-            error: {
-              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-              data?: any;
-              reason?: string;
-              refusal?: "limitExceeded";
-            };
-          }>;
-        },
-        Name
-      >;
-      read: FunctionReference<
-        "query",
-        "internal",
-        {
-          identity?: string;
-          reads: Array<{ after: ArrayBuffer; cap?: string; hold: string }>;
-        },
-        Array<
-          | { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> }
-          | { refused: { data: any; message: string } }
-        >,
-        Name
-      >;
-      searched: FunctionReference<
-        "query",
-        "internal",
-        { field: string; rowId: string; table: string },
-        { duties: number; versions: Array<string> },
-        Name
-      >;
-      selected: FunctionReference<
-        "query",
-        "internal",
-        {
-          hits: Array<{
-            field: string;
-            rowId: string;
-            table: string;
-            ts: bigint;
-          }>;
-        },
-        { selected: Array<boolean>; snap: bigint },
-        Name
-      >;
-      standing: FunctionReference<
-        "query",
-        "internal",
-        {
-          named: Array<string>;
-          rows: Array<{
-            fields: Array<{ field: string; kind?: any; optional?: boolean }>;
-            rowId: string;
-            table: string;
-          }>;
-        },
-        Array<{ ref: string; seq: number }>,
-        Name
-      >;
-      stats: FunctionReference<
-        "query",
-        "internal",
-        { field: string },
-        null | {
-          count: number;
-          dropped: number;
-          floor: number;
-          level: null | number;
-          pin: null | number;
-          placed: null | number;
-          root: ArrayBuffer;
-          seq: number;
-        },
-        Name
-      >;
-      unpin: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          replicaId: string;
-        },
-        null,
-        Name
-      >;
-      version: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
-        },
-        null,
-        Name
-      >;
-      write: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          handles?: {
-            retire: import("convex/server").FunctionHandle_future<
-              "mutation",
-              { table: string; versions: Array<string> },
-              null
-            >;
-            version: import("convex/server").FunctionHandle_future<
-              "mutation",
-              {
-                drop?: string;
-                field: string;
-                id: string;
-                replace?: string;
-                table: string;
-                text: string;
-              },
-              string | null
-            >;
-          };
-          writes: Array<{
-            base?: {
-              base: number;
-              fixes?: ArrayBuffer;
-              folded?: number;
-              frame?: ArrayBuffer;
-              head?: {
-                _creationTime: number;
-                _id: string;
-                carried?: ArrayBuffer;
-                count: number;
-                dropped: number;
-                droppedAt?: number;
-                field: string;
-                kind?: any;
-                last?: { seq: number; writer: string };
-                lineage?: string;
-                lists?: ArrayBuffer;
-                mark?: ArrayBuffer;
-                name?: string;
-                pages?: number;
-                prior: number;
-                rendered?: {
-                  counts?: Array<number>;
-                  json?: boolean;
-                  next?: number;
-                  parts?: Array<number>;
-                  shapes?: Array<number>;
-                  text?: string;
-                };
-                root?: ArrayBuffer;
-                roots?: ArrayBuffer;
-                rowId?: string;
-                search?: { field: string; id: string; table: string };
-                seq: number;
-                shown?: { bytes: number; rows: number };
-                stored?: { bytes: number; rows: number };
-                swept?: number;
-                table?: string;
-                tops?: ArrayBuffer;
-              };
-              json?: string;
-              marks?: Array<{
-                from: number;
-                key: string;
-                to: number;
-                value: any;
-              }>;
-              needs: number;
-              pin?: number;
-              state?: ArrayBuffer;
-              text?: string;
-              token: string;
-              value?: any;
-            };
-            field: string;
-            kind?: any;
-            lineage: string;
-            place: { field: string; rowId: string; table: string };
-            search?: { field: string; id: string; table: string };
-            unnamed?: Array<{ id: string; path: string; table: string }>;
-            written: any;
-          }>;
-        },
-        null,
         Name
       >;
     };

@@ -42,8 +42,7 @@ import {
   type EmbeddedTableValidator,
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
-import type { Table as TableRule } from "../../../../docs/spec/search/versions.yaml";
-import type { Raw } from "../../../../docs/spec/sync/drift.yaml";
+import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
@@ -333,14 +332,6 @@ function host(tables: GenericSchema, unmarked: "remote" | "replicated"): Generic
     }
     const exported = exportDefinition<ExportedTableDefinition>(table);
     hosted[name] = projectTableForServer(name, table, exported);
-    const versions = versionsTable(name, table, exported);
-    if (versions === undefined) continue;
-    const named = `embeddedSearch_${name}`;
-    if (Object.hasOwn(tables, named))
-      throw new EmbeddedDefinitionError(
-        `table ${named} is reserved for the search versions of ${name}'s collaborative text`,
-      );
-    hosted[named] = versions;
   }
   return hosted;
 }
@@ -501,12 +492,11 @@ function projectTableForServer(
   const fields = tryObjectFields(table) ?? {};
   let result: TableDefinition = defineTable(hostedValidator(table.validator));
   for (const index of exportedIndexes(exported)) {
-    // A search index naming a collaborative text is declared on its versions' table instead.
-    const versioned =
+    const searched =
       index.kind === "search" &&
       fieldMeta.decode(fields[root(index.paths[0] ?? "")])?.merge.kind === "text";
-    if (versioned) continue;
     for (const field of index.paths) {
+      if (searched && field === index.paths[0]) continue;
       if (fieldMeta.decode(fields[root(field)]) !== undefined) {
         throw new EmbeddedDefinitionError(
           `index ${name}.${index.name} cannot contain collaborative field ${field}; index an explicit derived field instead`,
@@ -522,50 +512,25 @@ function projectTableForServer(
   return result.staged(hostedValidator(staged));
 }
 
-/**
- * The versions of a replicated table's searched collaborative texts ({@link TableRule}): each its row, its commit timestamp, the text and the row's filter fields, with every
- * search index naming one of its texts declared again on it. None when no index names one.
- */
-function versionsTable(
-  name: string,
-  table: TableDefinition,
-  exported: ExportedTableDefinition,
-): TableDefinition | undefined {
-  const fields = tryObjectFields(table) ?? {};
-  const searched = exported.searchIndexes.filter(
-    ({ searchField }) => fieldMeta.decode(fields[root(searchField)])?.merge.kind === "text",
-  );
-  if (searched.length === 0) return undefined;
-  const columns: Record<string, GenericValidator> = { row: v.id(name), ts: v.commitTs() };
-  for (const { searchField, filterFields } of searched) {
-    columns[searchField] = v.optional(v.string());
-    for (const filter of filterFields.map(root)) {
-      const held = fields[filter];
-      if (held !== undefined)
-        columns[filter] = held.isOptional === "optional" ? held : v.optional(held);
-    }
-  }
-  let result: TableDefinition = defineTable(columns);
-  for (const { indexDescriptor, searchField, filterFields } of searched)
-    result = result.searchIndex(indexDescriptor, { searchField, filterFields });
-  return result;
-}
-
 /** A replicated table's validator as its hosted row holds it; a union declares no collaborative field. */
 function hostedValidator(validator: GenericValidator): GenericValidator {
   return validator.kind === "object" ? v.object(serverFields(validator.fields)) : validator;
 }
 
 /**
- * A replicated table's fields as its hosted row holds them; the component holds a collaborative
- * one, whose column no value satisfies ({@link Raw}).
+ * A replicated table's fields as its hosted row holds them: a collaborative one its rendered value,
+ * absent until its first write, and which the run's write has already checked ({@link Rendered}).
  */
 function serverFields(fields: Record<string, GenericValidator>): Record<string, GenericValidator> {
   return Object.fromEntries(
-    Object.entries(fields).map(([fieldName, field]) => [
-      fieldName,
-      fieldMeta.decode(field) === undefined ? field : v.optional(v.union()),
-    ]),
+    Object.entries(fields).map(([fieldName, field]) => {
+      const merge = fieldMeta.decode(field)?.merge;
+      if (merge === undefined) return [fieldName, field];
+      return [
+        fieldName,
+        v.optional(merge.kind === "text" && merge.marks !== true ? v.string() : v.any()),
+      ];
+    }),
   );
 }
 

@@ -5,7 +5,6 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { WARNING } from "../src/component/meter";
-import { Slice } from "../src/component/slice";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { FOREIGN } from "./linear/tamper";
@@ -28,7 +27,7 @@ const clearTitles = makeFunctionReference<"mutation">("titles:clear");
 const CHUNK = 100;
 /** The ratio of a per-block or per-slice cost at 10N over N past which the reset is not linear. */
 const LINEAR = 1.5;
-const LINE = (Slice.TIME * WARNING) / 1000;
+const LINE = 1000 * WARNING;
 const WORDS = "the quick brown fox jumps over a lazy dog while notes sync offline and merge later";
 
 type Sliced = Awaited<ReturnType<typeof ResetCheck.slices>>;

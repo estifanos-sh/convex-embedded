@@ -5,7 +5,6 @@ import { Domain } from "../../lib/domain";
 import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
 import type { Doc, QueryCtx } from "../server";
-import { decodeEntry } from "../../sequence/op";
 import type { Row } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
@@ -158,50 +157,8 @@ export class Lineage {
       return typeof id === "string" ? [{ table, id, lineage }] : [];
     });
   }
-
-  /** Whether the field `doc` heads is one of `ids`, so may hold a minted id. */
-  static typed(this: void, ids: IdFields, doc: { table?: string; name?: string } | null): boolean {
-    return Lineage.#of(ids, doc) !== undefined;
-  }
-
-  /** The pairs of `pairs` naming a table an id inside the field `doc` heads may name. */
-  static named(
-    this: void,
-    ids: IdFields,
-    doc: { table?: string; name?: string } | null,
-    pairs: readonly Named[],
-  ): Named[] {
-    const tables = Lineage.#of(ids, doc)?.tables;
-    return tables === undefined ? [] : pairs.filter(({ table }) => tables.includes(table));
-  }
-
-  static #of(ids: IdFields, doc: { table?: string; name?: string } | null) {
-    return ids.find(({ table, field }) => table === doc?.table && field === doc.name);
-  }
-
-  /** The values an entry's ops place, assign, add or mark: every value it introduces. */
-  static introduced(this: void, entry: Uint8Array): unknown[] {
-    return decodeEntry(entry).resolved.flatMap(({ form }): unknown[] => {
-      switch (form.kind) {
-        case "mark":
-          return form.op.value === undefined ? [] : [form.op.value];
-        case "list":
-          return form.op.kind === "place" ? form.op.items.map(([, content]) => content.value) : [];
-        case "keyed":
-          return "value" in form.op && typeof form.op.value !== "number" ? [form.op.value] : [];
-        default:
-          return [];
-      }
-    });
-  }
 }
 
 /** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */
 export const namedValidator = v.object({ table: v.string(), id: v.string(), lineage: v.string() });
 export type Named = Infer<typeof namedValidator>;
-
-/** The collaborative fields whose validator types `v.id` anywhere in them, and the tables it may name. */
-export const idFieldsValidator = v.array(
-  v.object({ table: v.string(), field: v.string(), tables: v.array(v.string()) }),
-);
-export type IdFields = Infer<typeof idFieldsValidator>;

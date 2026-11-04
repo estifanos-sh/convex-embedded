@@ -12,7 +12,6 @@ import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { Meter } from "./meter";
-import { readValidator } from "./sequenced/answers";
 import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
@@ -55,11 +54,20 @@ export const countersValidator = v.object({
 });
 export type Counters = Infer<typeof countersValidator>;
 
-/** What a replay's nested calls read of it: its writer, record, clock and the files it stored. */
+/** {@link Join} */
+export const joinFieldValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  ref: v.string(),
+  after: v.bytes(),
+  own: v.array(v.bytes()),
+  ranged: v.boolean(),
+});
+
 export const joinReplayValidator = v.object({
-  writer: v.bytes(),
-  since: v.number(),
   counter: v.number(),
+  fields: v.array(joinFieldValidator),
   mutationTime: v.number(),
   randomSeed: v.string(),
   files: v.array(v.union(carriedValidator, v.null())),
@@ -76,18 +84,12 @@ export const joinRowValidator = v.object({
 });
 export type JoinRow = Infer<typeof joinRowValidator>;
 
-/**
- * The value the run wrote last to one collaborative field of a row: whole, or, when `edit`, as
- * the edit of the field's `B` that makes it (`server/delta.ts`), which every run of the join reads
- * alike.
- */
 export const joinValueValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   order: v.number(),
   value: v.any(),
-  edit: v.optional(v.literal(true)),
 });
 export type JoinValue = Omit<Infer<typeof joinValueValidator>, "value"> & { value: unknown };
 
@@ -103,7 +105,6 @@ export const joinHeadValidator = v.object({
   field: v.string(),
   order: v.number(),
   stamp: v.number(),
-  edit: v.optional(v.literal(true)),
 });
 export type JoinHead = Infer<typeof joinHeadValidator>;
 
@@ -115,24 +116,9 @@ export const joinEffectValidator = v.object({
   checkpoint: v.optional(v.number()),
 });
 
-/** The `B` a join holds of rows, as stored: `protocol.bases` answers it checked as a `Read`. */
-const joinBasesValidator = v.array(
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    lineage: v.string(),
-    fields: v.array(v.object({ field: v.string(), ref: v.string(), base: v.any() })),
-  }),
-);
-
-/**
- * What a run hands its join before a nested call, or a nested call as it returns: what it wrote,
- * and each `B` it read that the join does not hold.
- */
 export const joinFlushValidator = v.object({
   rows: v.array(joinRowValidator),
   values: v.array(joinValueValidator),
-  bases: readValidator,
   stamp: v.number(),
   effects: v.array(joinEffectValidator),
   counters: countersValidator,
@@ -155,16 +141,7 @@ const PART = LIMITS.documentBytes / 2;
 type Reader = QueryCtx["db"];
 type Writer = MutationCtx["db"];
 
-/**
- * A replicated mutation run's join ({@link Join}): what its nested calls
- * share, in rows only its transaction holds. The run writes its replay's bases and checkpoints
- * once, at its first nested call; it and each nested call write what they wrote and the `B` they
- * read since they last wrote here before a nested call starts and as one returns, so a call
- * carries and answers only the join's id and counters, and reads only the rows it reads. A nested
- * call that throws rolls back what it wrote here with the rest of its writes. The run takes the
- * whole ledger back once, as its handler returns, and ends the join before its transaction
- * commits; a pass deletes the rest after it.
- */
+/** {@link Join} */
 export class Joins {
   constructor(private readonly db: Writer) {}
 
@@ -172,24 +149,6 @@ export class Joins {
   static async held(this: void, db: Reader, id: string) {
     const join = db.normalizeId("joins", id);
     return join === null ? null : await db.get(join);
-  }
-
-  /** What the replay carried of each of `refs`, by `fieldRef`: the seq its device's run read it at. */
-  static async fields(
-    this: void,
-    db: Reader,
-    join: Id<"joins">,
-    refs: readonly string[],
-  ): Promise<Map<string, number>> {
-    const bases = new Map<string, number>();
-    for (const ref of refs) {
-      const row = await db
-        .query("joinFields")
-        .withIndex("by_join_and_ref", (q) => q.eq("join", join).eq("ref", ref))
-        .unique();
-      if (row !== null) bases.set(ref, row.seq);
-    }
-    return bases;
   }
 
   static async checkpoint(
@@ -245,50 +204,12 @@ export class Joins {
     return out;
   }
 
-  /** The `B` the join holds of `rows`' named fields, as many rows as a result holds ({@link Whole}). */
-  static async bases(
-    this: void,
-    db: Reader,
-    join: Id<"joins">,
-    rows: readonly { table: string; rowId: string; fields: readonly string[] }[],
-  ): Promise<Infer<typeof joinBasesValidator>> {
-    await Joins.#live(db, join);
-    const out = [];
-    let bytes = DocumentSize.value([]);
-    for (const { table, rowId, fields } of rows) {
-      const wanted = new Set(fields);
-      let lineage: string | undefined;
-      const found = [];
-      for await (const held of db
-        .query("joinBases")
-        .withIndex("by_join_and_row", (q) =>
-          q.eq("join", join).eq("table", table).eq("rowId", rowId),
-        )) {
-        lineage = held.lineage;
-        const parsed = await Joins.#read(db, join, held._id);
-        if (!Array.isArray(parsed)) continue;
-        for (const entry of parsed) {
-          if (!Array.isArray(entry)) continue;
-          const [field, ref, base] = entry;
-          if (typeof field === "string" && typeof ref === "string" && wanted.has(field))
-            found.push({ field, ref, base });
-        }
-      }
-      if (lineage === undefined || found.length === 0) continue;
-      const row = { table, rowId, lineage, fields: found };
-      bytes += DocumentSize.value(row);
-      if (out.length > 0 && bytes > LIMITS.functionResultBytes) break;
-      out.push(row);
-    }
-    return out;
-  }
-
   /** The value whose JSON the join holds in parts under `value`. */
   static async #read(
     this: void,
     db: Reader,
     join: Id<"joins">,
-    value: Id<"joinValues"> | Id<"joinBases">,
+    value: Id<"joinValues">,
   ): Promise<Value> {
     let json = "";
     for await (const { json: part } of db
@@ -337,22 +258,17 @@ export class Joins {
   }
 
   static #head(this: void, head: Doc<"joinValues">): JoinHead {
-    const { _id, table, rowId, field, order, stamp, edit } = head;
-    return { id: _id, table, rowId, field, order, stamp, ...(edit ? { edit } : {}) };
+    const { _id, table, rowId, field, order, stamp } = head;
+    return { id: _id, table, rowId, field, order, stamp };
   }
 
-  /** Opens a join, with its replay's bases and checkpoints when it joins a device's record. */
   async open(
     counters: Counters,
-    replay?: Infer<typeof joinReplayValidator> & {
-      bases: readonly { ref: string; base: number }[];
-      checkpoints: readonly Checkpoint[];
-    },
+    replay?: Infer<typeof joinReplayValidator> & { checkpoints: readonly Checkpoint[] },
   ): Promise<Id<"joins">> {
     if (replay === undefined) return await this.db.insert("joins", { counters });
-    const { bases, checkpoints, ...held } = replay;
+    const { checkpoints, ...held } = replay;
     const join = await this.db.insert("joins", { counters, replay: held });
-    for (const { ref, base } of bases) await this.db.insert("joinFields", { join, ref, seq: base });
     for (const checkpoint of checkpoints)
       await this.db.insert("joinCheckpoints", { join, ordinal: checkpoint.ordinal, checkpoint });
     return join;
@@ -382,7 +298,7 @@ export class Joins {
         });
     }
     const { stamp } = flush;
-    for (const { table, rowId, field, order, value, edit } of flush.values) {
+    for (const { table, rowId, field, order, value } of flush.values) {
       const head = await db
         .query("joinValues")
         .withIndex("by_join_and_field", (q) =>
@@ -398,7 +314,6 @@ export class Joins {
           field,
           order,
           stamp,
-          ...(edit ? { edit } : {}),
         });
       else {
         id = head._id;
@@ -406,29 +321,15 @@ export class Joins {
           .query("joinParts")
           .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
           await db.delete(part._id);
-        await db.patch(id, {
-          order: Math.min(order, head.order),
-          stamp,
-          edit,
-        });
+        await db.patch(id, { order: Math.min(order, head.order), stamp });
       }
       await this.#write(join, id, value);
     }
-    for (const { table, rowId, lineage, fields } of flush.bases)
-      await this.#write(
-        join,
-        await db.insert("joinBases", { join, table, rowId, lineage }),
-        fields.map(({ field, ref, base }) => [field, ref, base]),
-      );
     for (const effect of flush.effects) await db.insert("joinEffects", { join, ...effect });
     await db.patch(join, { counters: flush.counters });
   }
 
-  async #write(
-    join: Id<"joins">,
-    value: Id<"joinValues"> | Id<"joinBases">,
-    held: Value,
-  ): Promise<void> {
+  async #write(join: Id<"joins">, value: Id<"joinValues">, held: Value): Promise<void> {
     const json = new TextEncoder().encode(JSON.stringify(convexToJson(held)));
     // A part may end inside a code point, which the stream carries into the next part.
     const decoder = new TextDecoder();
@@ -456,11 +357,9 @@ export class Joins {
     const tables = [
       () => db.query("joinParts").withIndex("by_join_and_value", (q) => q.eq("join", join)),
       () => db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
-      () => db.query("joinBases").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
       () => db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
-      () => db.query("joinFields").withIndex("by_join_and_ref", (q) => q.eq("join", join)),
     ];
     for (const query of tables)
       for (;;) {

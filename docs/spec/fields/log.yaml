@@ -1,0 +1,257 @@
+# Log: design D, a field as an insert-only log of its writers' rows and an order-independent fold.
+# The application's row holds the rendered value; the component holds what merges it.
+
+Cursor:
+  rule: >-
+    A field's log is read past a cursor `(ts, seq)`, its index `["field", "ts", "seq"]`: `ts` the
+    commit timestamp of the row's transaction and `seq` an insert number within it, unique per field
+    for any writers sharing the transaction: a record's rows take the batch's count up from its
+    first, a hosted row `MIN_SAFE_INTEGER + counter`, below any record's and rising with its counter,
+    so each writer's rows stand in counter order.
+  from: [principles.Deterministic]
+
+Slice:
+  rule: >-
+    A fold takes the rows past the root's cursor at or below its snapshot, in cursor order, as many as
+    its transaction holds in bytes and commands, cut anywhere but after one: one row larger than a
+    slice is a slice, the next starts past it, and the row stands in state.
+  from: [Cursor, Bounded]
+
+Rendered:
+  rule: >-
+    A row's collaborative value is rendered in the application's row, and that value is authoritative:
+    the row renders `R_row`, the root's state `R` and the tail rows its push or settle rendered
+    (`above`). A row is `rendered` in the fold by `t.rendered || t.counter <= R_row[t.writer]`: the
+    stored flag decides only whether the fold reads the row, so a writer mixing deferred and
+    row-writing records is one prefix.
+  from: [principles.Convex, Deferred]
+
+Deferred:
+  rule: >-
+    A record whose sole effect is collaborative fields of one row (no plain write, insert, delete,
+    other row, schedule, upload, revision, nested call or write at head) inserts log rows alone, and
+    one settle renders them; any other record renders into its rows in its own transaction.
+  from: [principles.Cost]
+
+Fence:
+  rule: >-
+    A plain write of a row bumps its fence, a document per row, and a deferred push reads that document
+    in its transaction and the row on its snapshot: a plain write since the row the record read
+    conflicts with the push, and the settle, which never writes the fence, conflicts with neither.
+  from: [Deferred, Snapshot]
+
+Reads:
+  rule: >-
+    A record's run reads what its record names as its device read it: the row's value moved to the
+    frontier the record's row carries, over the rows the record's frontier knows and the row does not,
+    and back over the ones the row renders and the frontier does not. A field its record does not name
+    reads as the row holds it; plain fields read the deployment's state.
+  from: [Rendered, fields/merge.Rooted]
+
+Snapshot:
+  rule: >-
+    A deferred push reads root, rendered and pages on its snapshot, which conflict with no later commit
+    (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
+    in memory: a record the call ran before it hands its rows to the next through the call (`own`), and
+    a row it wrote through `written`, whose reads are the transaction's. Nothing reads its own
+    transaction through a bound at its snapshot, and a nested write hands its rows up.
+  from: [Deferred, mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
+  source:
+    - name: Convex useStaleSnapshot
+      what: a nested query reading the transaction's begin snapshot, outside its read set
+      url: https://docs.convex.dev/functions/internal-functions
+
+Forced:
+  rule: >-
+    A push reads a page at the rows it must place, and a deferred push with nothing past the row's
+    frontier reads no tail page: a view reads only the pages its own rows and the rendered tail touch.
+    A row every known view reads is placed on its pages, so no fold needs a row out of its place.
+  from: [Rendered, Paged]
+
+Intervals:
+  rule: >-
+    A view reads each op's own interval of a page, a range delete or a multi-op record a run of
+    intervals, never their hull, so a record's cost is what its ops touch.
+  from: [principles.Cost, Forced]
+
+Paged:
+  rule: >-
+    A text's state is pages of runs in the engine's order, read by the interval a view names, each a
+    document of at most half Convex's limit, split as it grows; a page holds its own writers, so a page
+    costs what its runs hold.
+  from: [principles.Cost]
+
+Containers:
+  rule: >-
+    An op's path routes it by its schema: a text or rich slot to pages, a map's key, a set's member and
+    a cell to their own documents, a count to the exact sum, a list or tree to its whole fold. A list or
+    tree view costs its list's history.
+  from: [principles.OnePath, Paged, Keyed, Exact]
+
+Keyed:
+  rule: >-
+    A map key, set member or cell is one insert-only document per write, the highest `(stamp, writer,
+    counter)` standing: no order of arrival changes the answer, and a read costs what the key holds.
+  from: [fields/conflicts.Keyed]
+
+Exact:
+  rule: >-
+    A count is the exact sum of its writers' diffs as an arbitrary-precision integer in the root, and
+    a view of it adds its tail: no float accumulates.
+  from: [fields/conflicts.Exact]
+
+Root:
+  rule: >-
+    A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
+    each replica writer, read on a snapshot by a deferred push and in the transaction by a row-writing
+    one. `fieldRendered.above` holds only what the tail renders past `R`, so a writer that stops writing
+    leaves it. Both are the field's size in writers ever: a document holds about 45,000.
+  from: [Cursor, Rendered]
+
+Highest:
+  rule: >-
+    A row's origin above its writer's highest folded clock is not looked up, an id minted by the batch
+    is known in memory, and a lookup's miss is kept for the batch: a push reads ids only where a page
+    splits. The map holds replica writers alone: a Head writer's clock names no record, and its origins
+    are always read.
+  from: [Root, principles.Cost]
+
+Started:
+  rule: >-
+    A field starts in one transaction: its control document, root, rendered tail and first log row,
+    serialized on the control document's unbounded unique read, so concurrent first writes meet there
+    and no read answers a silent `null`.
+  from: [Control]
+
+State:
+  rule: >-
+    The state a fold keeps past its slice is what a later view needs of the rows it folded: a text its
+    page runs with their writers, marks and deletes; a key its standing write; a list its own rows. A
+    refused row keeps its dot readable and folds to nothing, so a counter never leaves a gap.
+  from: [Root, Refused]
+
+Refused:
+  rule: >-
+    A row its device carried that the run did not write stands empty under its dot with the refused
+    flag: the writer's next row's prefix holds, and a feed answers the flag so the device retracts it.
+  from: [principles.NoLoss, Cursor]
+
+Whole:
+  rule: >-
+    A write at head takes the row's whole value and compiles the ops that reach `written` from what
+    the row renders, a record's `head`: it reads the whole text it diffs, in the transaction.
+  from: [Written, fields/kinds.Diff]
+
+Written:
+  rule: >-
+    A record's run decides each field it wrote by what its device's digest names: a written value equal
+    to the record's digest stands as the record's row, any other value is written at head under the
+    record's dot, and a row its device carried that the run did not write is refused. Ids compare by
+    lineage: a different spelling of the same value is a write at head, which is conservative and
+    never loses an edit.
+  from: [fields/merge.Record, Reads, Refused]
+
+Once:
+  rule: >-
+    A mutation writes a field's last value once: each patch, replace or insert of it replaces what the
+    run holds, and later reads in the run return it.
+  from: [principles.Convex]
+
+Hosted:
+  rule: >-
+    A run no device made writes its collaborative values whole into its rows, each a row under the
+    deployment's writer at head compiled from what the row rendered, counter one past `R`'s; its fence
+    moves as any plain write's does.
+  from: [Whole, Cursor, Fence]
+
+Dot:
+  rule: >-
+    A record's rows carry the dot `(writer, counter + 1)`: admission counts a replica's records from
+    0, and a frontier's 0 means it knows none of a writer's rows.
+  from: [mutations/admission.Claim]
+
+Stamped:
+  rule: >-
+    A row is stamped `floor(snapshot / 1000)` of its push's snapshot, so a stamp is past every stamp on
+    its snapshot and ties fall to `(writer, counter, index)`; no device's clock orders a write.
+  from: [fields/conflicts.Keyed, mutations/commit/timestamps.Snapshot]
+
+Bounded:
+  rule: >-
+    A push admits only what a fold fits: a record at most `recordCommands` commands, a row at most a
+    document, a value at most 1 MiB, and an op spanning more than one scalar (a range delete or mark)
+    only while the field's pages hold at most 2 MiB of scalars, since only the pages bound what it
+    reads; past any of them the record is refused `limitExceeded` writing nothing. An insert or a
+    one-scalar op touches its own pages at any state. A slice stops at 2 MiB or 2,048 commands. The
+    row's own document size is checked at the push; concurrent growth past it fails the fold, which
+    is Wedged.
+  from: [principles.OnePath, runtime/limits/fields.Fits]
+
+Answered:
+  rule: >-
+    A record's answer names a field whose row did not stand as authored: with `row`, the row its head
+    write folded under the record's dot; with none, the device's row was refused. A record whose rows
+    stood answers no field.
+  from: [Written, Refused]
+
+Feed:
+  rule: >-
+    A device feeds a field by `(ts, seq)` from `null`, the rows the row renders at or past its cursor,
+    so its frontier never passes the row's save for its own rows, and every anchor it reads is held; the
+    cursor stops before the first row the row does not yet render, so a later read may name the rows
+    after it again. Its capability is minted once for the identity and field, and a page's row carries it.
+  from: [Cursor, Rendered, fields/disclosure.Capability]
+
+Seeded:
+  rule: >-
+    Opening a field no write started seeds it from the row: a row under the deployment's writer that
+    takes the empty value to what the row holds, so a value written before the field existed folds.
+  from: [Hosted, Started]
+
+Control:
+  rule: >-
+    Folds of a row are serialized by OCC on the field's control document, which every fold reads and
+    writes; the root and log reads are bounded by the snapshot and serialize nothing. Every push that
+    inserts log rows schedules a settle. A settle that finds a live owner on a snapshot at or past the
+    transaction's exits writing nothing else; one that finds a failed owner takes over. A committed
+    settle either schedules its successor or commits an idle that read the log past its root unbounded,
+    so no row waits on a wake that never comes while no job has failed. The settle is total (Settled).
+  from: [principles.Events, principles.NoLoss, Slice, Bounded]
+
+Idle:
+  rule: >-
+    A fold with no more at or below its snapshot reads the log past its new cursor unbounded before it
+    commits without a successor: a push committing a row first conflicts it, so the retry folds that
+    row; a push after it has a wake of its own, which finds no owner. An empty fold writes nothing.
+  from: [Control]
+
+Exit:
+  rule: >-
+    A settle reads the control document and its owner's job off the transaction, with
+    `useStaleSnapshot`, and exits when that job is live on a snapshot at or past its own: an owner live
+    there commits after the row that woke this settle, so its unbounded read covers that row. A read off
+    the transaction meets no writer, so a settle with nothing to do takes no conflict.
+  from: [Control, Idle, Snapshot]
+
+Settled:
+  rule: >-
+    A settle folds every row a push admitted (Bounded), writing state and rendering the row in one
+    transaction, a row deleted since taking nothing; no row is refused here, since every refusal of data
+    is the push's.
+  from: [Control, Bounded, Rendered, principles.NoLoss]
+
+Wedged:
+  rule: >-
+    A fold's failure is a bug or a concurrent growth Bounded could not see, and Convex gives it no event:
+    the settle's shell runs the fold in a nested mutation under limits that hold back the failure's own
+    reads, since a failed call's reads stay counted, and catches, recording `EMBEDDED_INVARIANT` on
+    the control document so the wedge is visible, with no retry and no spin; the next wake tries again.
+  from: [Control, Settled, principles.Typed]
+  source:
+    - name: Convex limits
+      what: >-
+        probed by `--race fields` on convex-local-backend precompiled-2026-10-22-1447815: a caller
+        catches a nested mutation's throw, a document past 1 MiB, 16,000 writes, 16 MiB written, a
+        transaction limit it set and the 1 s user timeout, each with the nested writes rolled back
+        and its own commit standing
+      url: https://docs.convex.dev/production/state/limits

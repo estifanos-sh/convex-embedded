@@ -47,6 +47,13 @@ export const write = replicated.internalMutation({
   },
 });
 
+export const put = replicated.mutation({
+  args: { id: v.id("kinds"), field: v.string(), value: v.any() },
+  handler: async (ctx, { id, field, value }) => {
+    await ctx.db.patch(id, { [field]: value } as never);
+  },
+});
+
 /** Writes the run's row and throws: `edit` catches it, and every replica undoes its writes. */
 export const spoil = replicated.internalMutation({
   args: { id: v.id("kinds") },

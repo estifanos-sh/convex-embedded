@@ -221,9 +221,8 @@ Install:
     A snapshot is read from the head's version, a page at a time, each answer reading only the pages
     it returns and the path above the first, never the tree again; the open reads the head, the
     first and the opener's held records on the push's snapshot, and holds the version only while
-    pages are left, until `close` releases the hold, so it meets a batch only by a floor moving past
-    the version it holds (fields/sequencer.yaml, Meets), and a snapshot its open answers whole
-    takes no hold, meets no batch and sends no `close`. An order page carries only the opener's
+    pages are left, until `close` releases the hold, and a snapshot its open answers whole takes no
+    hold and sends no `close`. An order page carries only the opener's
     own writers' overrides and marks.
   from: [Snapshot, principles.Cost, principles.Authorization]
 

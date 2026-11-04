@@ -1,15 +1,12 @@
-import { ConvexError, type Infer, v } from "convex/values";
+import { ConvexError } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
-import type { Sealed } from "../../sequence/op";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
-import type { Gone } from "../../../../../docs/spec/mutations/delete.yaml";
-import type { Based } from "../../../../../docs/spec/mutations/admission.yaml";
 
 /**
  * Why a sequenced read refused the capability it was handed: none, one this deployment did not
@@ -29,10 +26,6 @@ export type CapabilityRefusal = {
   refusal: CapabilityCode;
   message: string;
 };
-
-/** A capability as an answer hands it: the seq it names, and its seal. */
-export const capabilityValidator = v.object({ seq: v.number(), cap: v.string() });
-export type Shown = Infer<typeof capabilityValidator>;
 
 /** Bytes a capability or a handle keeps of its seal. */
 const SEAL = 16;
@@ -115,43 +108,6 @@ export class Capabilities {
   ): void {
     const refusal = this.refusal(identity, field, seq, cap, floor);
     if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal, seq, floor));
-  }
-
-  /** {@link Based}: why a record's write or read of `field` at `base` may not run, or nothing. */
-  based(
-    identity: string | undefined,
-    field: string,
-    base: number,
-    named: number | undefined,
-    shown: Shown | undefined,
-  ): CapabilityRefusal | undefined {
-    if (named !== undefined && named !== base)
-      return Capabilities.#data(
-        "capabilityForeign",
-        `the push names base ${named} for a field its record writes at ${base}`,
-      );
-    if (shown !== undefined && shown.seq > base)
-      return Capabilities.#data(
-        "capabilityForeign",
-        `the capability's seq ${shown.seq} is past the base ${base}`,
-      );
-    const seq = shown?.seq ?? base;
-    const refusal = this.refusal(identity, field, seq, shown?.cap);
-    return refusal === undefined ? undefined : Capabilities.#refused(refusal, seq, 0);
-  }
-
-  static shown(this: void, sealed: Sealed | undefined): Shown | undefined {
-    return sealed === undefined ? undefined : { seq: sealed.seq, cap: Hex.encode(sealed.seal) };
-  }
-
-  /** The refusal of a feed or open of `field` at `seq`, collected with its row ({@link Gone}). */
-  static gone(this: void, field: string, seq: number) {
-    return new ConvexError(
-      Capabilities.#data(
-        "capabilityStale",
-        `the field ${field} at seq ${seq} was collected with its row`,
-      ),
-    );
   }
 
   static #refused(

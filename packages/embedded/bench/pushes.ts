@@ -13,7 +13,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Capability } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Carried, Disclosed, Written } from "../../../docs/spec/fields/pins.yaml";
-import type { Seeded } from "../../../docs/spec/fields/sequencer.yaml";
+import type { Seeded } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");

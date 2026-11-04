@@ -36,13 +36,15 @@ import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|memory|ab
+  --race linear|merge|scale|memory|ab|fields
                             stores on Linear data (default), merge engines on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red, a device's resident and peak
                             memory (crates/bench, printed), or the A/B harness: each
                             case's two sides interleaved operation by operation in one process
                             (bench/ab; iOS and Android: native/diagnose.ts --ab)
+                            or the field log's gates against a private backend, no device
+                            (fields: walker/fieldlog.ts, each function's reads from its log)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend    with --host node, bun or browser: the store alone (default), or
                             replicating with a private local backend (scales are notes, default
@@ -103,7 +105,6 @@ const CHECKS = [
   "revisions",
   "search",
   "search-hosted",
-  "handles",
   "batched",
   "ties",
   "files",
@@ -166,9 +167,7 @@ const CHECKS = [
   "cold",
   "relaunch",
   "written",
-  "collect",
   "sweep",
-  "reap",
   "gone",
   "raw",
   "reread",
@@ -701,6 +700,31 @@ const browserRace = async (prefix: string): Promise<void> => {
  * Deploy an application's functions (the bench's by default) to `backend` from a throwaway
  * project in the build cache.
  */
+const fieldsRace = async (prefix: string): Promise<void> => {
+  await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
+    cwd: workspace.package,
+  });
+  const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
+  await using backend = await Backend.open(
+    `fields-${process.pid}`,
+    workspace.bin("convex"),
+    workspace.package,
+  );
+  const project = await deploy(backend);
+  const log = `${prefix}-functions.jsonl`;
+  const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
+    cwd: project,
+    env: workspace.environment(backend.env),
+    stdio: ["ignore", openSync(log, "w"), "ignore"],
+  });
+  try {
+    await workspace.must("node", ["--no-warnings", walker, "fieldlog", backend.url, log]);
+  } finally {
+    logs.kill();
+    rmSync(project, { recursive: true, force: true });
+  }
+};
+
 const deploy = async (
   backend: Backend,
   functions = join(workspace.package, "bench/linear/convex"),
@@ -1191,68 +1215,6 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 };
 
 /**
- * Hold the deployment's path for fields of other kinds to its devices (`walker/composite.ts`) over
- * the histories that once parted them: every device must end on the head. A plain list's item a
- * Head'ed record retracted, which a later record of its writer moved across a reclaim, took no
- * value on a list opened from its pages until the move carried it. Two writers' 392 steps of ids
- * (seed 3): once a placed record left the head its own copy of a list's order, a leaf a later
- * record asked for filled the version's copy, and the record asked for it again. A writer that
- * stops writing a list keeps no own run there past the floor (`walker/own.ts`). Then a cut call's
- * fold past a record of another field (`Simulation.handed`), which once failed `kinds` untyped.
- */
-const composites = async (runner: string): Promise<void> => {
-  const seeds = Kinds.HISTORIES.map(([seed]) => String(seed));
-  const histories = Kinds.SCHEMAS.filter((schema) => schema !== "text" && schema !== "rich").map(
-    (schema) =>
-      workspace.capture("node", [
-        "--no-warnings",
-        runner,
-        "v2",
-        "kinds3",
-        schema,
-        "4",
-        "250",
-        "3",
-        ...seeds,
-      ]),
-  );
-  const reclaimed = workspace.capture(
-    "node",
-    ["--no-warnings", runner, "v2", "kinds3", "ids", "3", "60", "2", "1", "4", "7"],
-    { EMBEDDED_DIVERGE: "3", EMBEDDED_RECLAIM: "4" },
-  );
-  const refilled = workspace.capture("node", [
-    "--no-warnings",
-    runner,
-    "v2",
-    "kinds3",
-    "ids",
-    "2",
-    "392",
-    "32",
-    "3",
-  ]);
-  const owned = ["list", "tree"].map((schema) =>
-    workspace.capture("node", ["--no-warnings", runner, "v2", "own", schema, "4"]),
-  );
-  const output = (await Promise.all([...histories, reclaimed, refilled, ...owned])).join("");
-  const failures = output
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .flatMap((line) => {
-      const parsed: unknown = JSON.parse(line);
-      return record(parsed) && parsed["agreed"] === true ? [] : [line];
-    });
-  fail("a device parts from the head of a field of another kind", failures);
-  const handed = await workspace.capture("node", ["--no-warnings", runner, "v2", "handed"]);
-  const parsed: unknown = JSON.parse(handed);
-  fail(
-    "a cut call's fold cursor lacks a record its text's base lacks",
-    record(parsed) && parsed["agreed"] === true ? [] : [handed.trim()],
-  );
-};
-
-/**
  * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine,
  * kinds and fold parity between the Rust and TypeScript ports, the composite cases, then each browser
  * (`bench/merge.ts`).
@@ -1276,7 +1238,6 @@ const mergeRace = async (prefix: string): Promise<void> => {
   await engineParity(runner, named, prefix);
   await kindsParity(runner, prefix);
   const gated = await foldParity(runner, prefix);
-  await composites(runner);
   if (browsers.length > 0) {
     await workspace.build("bench");
   }
@@ -1372,8 +1333,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker failover", "node", ["--no-warnings", walker, "failover"]],
     ["walker carry", "node", ["--no-warnings", walker, "carry"]],
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
-    ["walker opens", "node", ["--no-warnings", walker, "opens"]],
-    ["walker renders", "node", ["--no-warnings", walker, "renders"]],
     ["block round trip", bench, ["scale", "block", stores]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {
@@ -1432,8 +1391,12 @@ const main = async (): Promise<void> => {
     await abRace(out("ab"));
     return;
   }
+  if (values.race === "fields") {
+    await fieldsRace(out("fields"));
+    return;
+  }
   if (values.race !== "linear")
-    throw new Error(`--race is linear, merge, scale, memory or ab, not ${values.race}`);
+    throw new Error(`--race is linear, merge, scale, memory, ab or fields, not ${values.race}`);
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

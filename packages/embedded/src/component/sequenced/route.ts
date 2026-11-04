@@ -1,0 +1,42 @@
+import type { Path } from "../../sequence/op";
+import { type Kind, Schema } from "../../sequence/schema";
+import type { Op } from "../../sequence/fold/row";
+import type { Containers } from "../../../../../docs/spec/fields/log.yaml";
+
+/** {@link Containers} */
+export type Route =
+  | { readonly kind: "text"; readonly path: Path; readonly rich: boolean }
+  | { readonly kind: "map" | "set" | "count" | "cell"; readonly path: Path }
+  | { readonly kind: "list"; readonly path: Path; readonly at: Kind };
+
+export class Routes {
+  static slot(this: void, path: Path): string {
+    return JSON.stringify(path.flatMap((step) => ("key" in step ? [step.key] : [])));
+  }
+
+  static of(this: void, kind: Kind, op: Op): Route | undefined {
+    let at: Kind | undefined = kind;
+    for (const [depth, step] of op.path.entries()) {
+      if (at === undefined) return undefined;
+      if (at.kind === "list" || at.kind === "tree")
+        return { kind: "list", path: op.path.slice(0, depth), at };
+      at = "key" in step ? Schema.field(at, step.key) : Schema.item(at);
+    }
+    switch (at?.kind) {
+      case "text":
+        return { kind: "text", path: op.path, rich: false };
+      case "rich":
+        return { kind: "text", path: op.path, rich: true };
+      case "list":
+      case "tree":
+        return { kind: "list", path: op.path, at };
+      case "map":
+      case "set":
+      case "count":
+      case "cell":
+        return { kind: at.kind, path: op.path };
+      default:
+        return undefined;
+    }
+  }
+}

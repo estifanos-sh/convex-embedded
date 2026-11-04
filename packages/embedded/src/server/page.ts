@@ -5,37 +5,29 @@ import {
   type DocumentByName,
   type GenericQueryCtx,
   type GenericDataModel,
-  type GenericMutationCtx,
   type RegisteredMutation,
   type SystemDataModel,
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import type { Usage } from "../lib/limit";
 import { ReplicaId } from "../component/replicas";
+import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_ROWS } from "../contract/generated";
 import { fingerprint, hashDocument } from "../lib/hash";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
-import { LIMITS } from "../lib/limits";
-import { Block } from "../lib/block";
-import { Writer as Codec } from "../lib/writer";
-import { WRITER, Writer } from "../sequence/id";
-import { Heads, type Opened } from "./heads";
+import { Lineage } from "../component/sequenced/lineage";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
-import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import {
-  completeQueryRows,
   invokeQueryCapture,
   pageRowsValidator,
   resultPart,
   resultPartValidator,
-  rowManifest,
   type Boundary,
   type Measured,
   type Minted,
@@ -44,20 +36,15 @@ import {
   type SentRow,
   type Start,
   unplaced,
-  wireManifests,
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
 import { Bounds } from "./bounds";
 import { Identities } from "./identities";
-import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Unread } from "../schema/disclosure";
 import type {
   Fingerprint,
   Lean,
   Owed,
-  Predicted,
   Stateless,
   Watch,
   Withheld,
@@ -65,30 +52,17 @@ import type {
 
 /** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
-const scope = { replicaId: v.string(), runtime: runtimeRequestValidator };
 
 /** {@link Watch} */
 export const openValidator = v.object({
   kind: v.literal("open"),
   runtime: runtimeRequestValidator,
-  /** {@link Carried}: whose writer a carried snapshot opens under, named only where one may be. */
-  replicaId: v.optional(v.string()),
   functionName: v.string(),
   args: v.any(),
   after: v.optional(
     v.object({
       edge: pageInputValidator.fields.edge,
       order: pageInputValidator.fields.order,
-      built: pageInputValidator.fields.built,
-      returned: pageInputValidator.fields.returned,
-      outlined: pageInputValidator.fields.outlined,
-    }),
-  ),
-  predicted: v.optional(
-    v.object({
-      built: pageInputValidator.fields.built,
-      returned: pageInputValidator.fields.returned,
-      outlined: pageInputValidator.fields.outlined,
     }),
   ),
   /** Where a page past the first starts when its cursor was minted on a device, not here. */
@@ -111,8 +85,11 @@ export const rerunValidator = v.object({
   known: v.bytes(),
 });
 
-/** Retires the replica named, a cleared store's leftover, and lets go of its pins. */
-const pageRequestValidator = v.object({ kind: v.literal("remove"), ...scope });
+const pageRequestValidator = v.object({
+  kind: v.literal("remove"),
+  replicaId: v.string(),
+  runtime: runtimeRequestValidator,
+});
 
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
@@ -166,9 +143,6 @@ const splitValidator = v.object({ split: v.literal(true) });
 /** {@link Fingerprint}: each row's, in the page's order. */
 const printed = { fingerprints: v.bytes() };
 
-/** {@link Carried} */
-const carriedValidator = { opened: v.optional(v.bytes()) };
-
 /**
  * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
  * not hold, whole, and the part when its digest moved.
@@ -178,9 +152,8 @@ export const rowsAnsweredValidator = v.union(
     ...printed,
     ...pageRowsValidator.fields,
     ...resultPartValidator.fields,
-    ...carriedValidator,
   }),
-  v.object({ ...printed, ...pageRowsValidator.fields, ...carriedValidator }),
+  v.object({ ...printed, ...pageRowsValidator.fields }),
   /** {@link Watch}: the rows are those the read names, its part standing. */
   v.object({ holds: v.literal(true) }),
   splitValidator,
@@ -199,8 +172,6 @@ export const readValidator = v.union(
   v.object({
     pages: v.array(pageResultValidator),
     spans: v.array(pageInputValidator),
-    /** {@link Carried} */
-    opened: v.optional(v.bytes()),
   }),
   v.object({
     withheld: v.string(),
@@ -210,24 +181,11 @@ export const readValidator = v.union(
 );
 
 type Snapshot = Infer<typeof readValidator>;
-type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type SpanCovered = Pick<
   PageInput,
-  | "query"
-  | "args"
-  | "cursor"
-  | "endCursor"
-  | "order"
-  | "lo"
-  | "hi"
-  | "edge"
-  | "boundary"
-  | "built"
-  | "returned"
-  | "outlined"
+  "query" | "args" | "cursor" | "endCursor" | "order" | "lo" | "hi" | "edge" | "boundary"
 >;
-type Scope = { identity?: string; replicaId: string };
 type Order = "asc" | "desc";
 
 /** Where a run of a page's query starts, and where it ends when it is pinned. */
@@ -242,12 +200,6 @@ interface Span {
   end: { endCursor: string; far: ArrayBuffer; edge: ArrayBuffer | null } | undefined;
   /** A device's boundary the span starts past, while no run has resolved it to `cursor`. */
   boundary?: Boundary;
-  /** The collaborative fields its last run read, which a run builds before its handler reads. */
-  built?: readonly string[];
-  returned?: readonly string[];
-  outlined?: readonly string[];
-  /** {@link Returned} */
-  predicted?: true;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -260,10 +212,6 @@ interface Run {
   count: number;
   continueCursor: string | null;
   isDone: boolean;
-  /** {@link Returned} */
-  unread?: Unread[];
-  returned?: string[];
-  outlined?: string[];
   /** The handler's error, when it threw. */
   refused?: Refused;
   /** Where the span's boundary resolved to, when the run resolved one. */
@@ -283,7 +231,7 @@ type Part = ReturnType<typeof resultPart>;
  * documents of the files they name, by id, as the run read them.
  */
 interface Named {
-  rows: (Omit<SentRow, "row"> & { digests: [string, string | null][] })[];
+  rows: Omit<SentRow, "row">[];
   stored: ReadonlyMap<string, StoredFile | null>;
   /** {@link Fingerprint}: each row's, in order, 8 bytes each. */
   prints: Uint8Array;
@@ -317,15 +265,7 @@ interface Tiled {
   endCursor: string | null;
 }
 
-/**
- * The pages a replica holds, which the deployment keeps none of ({@link Stateless}): `read`
- * (through `embedded:pull`) runs an open or a re-run of one page at the query's snapshot, tiling
- * it into pieces of at most twice `PAGE_ROWS` rows, one run of its handler each, and leaving what
- * the call cannot take as one pending page its device re-runs; `rows` answers a held page's rows'
- * fingerprints as they read now and the rows of it a device does not hold, which Convex runs again
- * whenever what it read changes ({@link Watch}); the `embedded:page` mutation removes a replica a
- * cleared store left.
- */
+/** {@link Stateless}, {@link Watch} */
 export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
@@ -336,36 +276,16 @@ export class Page {
     this.mutation = mutationGeneric({
       args: { request: pageRequestValidator },
       returns: v.null(),
-      handler: async (ctx, { request }) => await this.serve(ctx, request),
+      handler: async (_ctx, { request }) => {
+        currentRuntime(request.runtime);
+        if (ReplicaId.decode(request.replicaId) === undefined)
+          throw hostedError(
+            "EMBEDDED_INVALID_ARGUMENT",
+            "Replica ID must be a nonzero lowercase 32-hex value.",
+          );
+        return null;
+      },
     });
-  }
-
-  /** The replica a request names, under the caller's identity, its runtime checked current. */
-  private static async scope(ctx: Reader, request: PageRequest): Promise<Scope> {
-    currentRuntime(request.runtime);
-    const identity = await Identities.of(ctx);
-    return {
-      ...(identity === undefined ? {} : { identity }),
-      replicaId: Page.replica(request.replicaId),
-    };
-  }
-
-  private static replica(replicaId: string): string {
-    if (ReplicaId.decode(replicaId) === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Replica ID must be a nonzero lowercase 32-hex value.",
-      );
-    return replicaId;
-  }
-
-  private async serve(ctx: Ctx, request: PageRequest): Promise<null> {
-    const replica = await Page.scope(ctx, request);
-    await ctx.runMutation(this.installation.component.rows.remove, {
-      ...replica,
-      ...(await this.installation.search.handed()),
-    });
-    return null;
   }
 
   /**
@@ -401,13 +321,7 @@ export class Page {
     return out;
   }
 
-  /** The pieces an open tiles its page into, read at `ctx`'s snapshot ({@link Predicted}). */
-  private async opened(
-    ctx: Reader,
-    request: OpenRequest,
-    carry: ArrayBuffer | undefined,
-    bounds: Bounds,
-  ) {
+  private async opened(ctx: Reader, request: OpenRequest, bounds: Bounds) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -424,16 +338,6 @@ export class Page {
       cursor === null || request.after === undefined ? undefined : await bounds.open(request.after);
     const near = before?.edge ?? undefined;
     const order = before?.order;
-    const known = before ?? request.predicted;
-    const learned: Pick<Span, "built" | "returned" | "outlined" | "predicted"> =
-      known === undefined
-        ? {}
-        : {
-            ...(known.built === undefined ? {} : { built: known.built }),
-            ...(known.returned === undefined ? {} : { returned: known.returned }),
-            ...(known.outlined === undefined ? {} : { outlined: known.outlined }),
-            predicted: true,
-          };
     const boundary = cursor === null ? request.boundary : undefined;
     const span: Span = {
       query: request.functionName,
@@ -443,18 +347,16 @@ export class Page {
       near,
       end: undefined,
       ...(boundary === undefined ? {} : { boundary }),
-      ...learned,
     };
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
     const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
-    return await this.tile(ctx, span, count, pin ?? undefined, carry);
+    return await this.tile(ctx, span, count, pin ?? undefined);
   }
 
   /** Each piece's answer, its rows the device holds (`known`) named and not sent. */
   private async answers(
     ctx: Reader,
-    runtime: PageRequest["runtime"],
     pieces: ReadonlyArray<Piece>,
     known: ReadonlySet<string>,
   ): Promise<PageResult[]> {
@@ -465,7 +367,7 @@ export class Page {
           ? { pending: true }
           : piece.run.refused !== undefined
             ? Page.refused(piece.run.refused)
-            : await this.paged(ctx, runtime, piece, known),
+            : await this.paged(ctx, piece, known),
       );
     }
     return results;
@@ -474,12 +376,11 @@ export class Page {
   /** {@link Lean} */
   private async paged(
     ctx: Reader,
-    runtime: PageRequest["runtime"],
     piece: { run: Run; named: Named; part: Part },
     known: ReadonlySet<string>,
   ) {
     const { rows } = piece.run;
-    const answer = await this.answer(ctx, runtime, piece, known);
+    const answer = await this.answer(ctx, piece, known);
     return {
       ...(answer.changes.length === rows.length
         ? {}
@@ -522,13 +423,9 @@ export class Page {
     let pieces: Piece[];
     let pages: PageResult[];
     if (request.kind === "open") {
-      const carry =
-        request.replicaId === undefined
-          ? undefined
-          : Writer.replica(Page.replica(request.replicaId)).bytes.slice().buffer;
       try {
-        pieces = await this.opened(ctx, request, carry, bounds);
-        pages = await this.answers(ctx, request.runtime, pieces, new Set());
+        pieces = await this.opened(ctx, request, bounds);
+        pages = await this.answers(ctx, pieces, new Set());
       } catch (error) {
         const why = Page.failed(error);
         if (why === undefined) throw error;
@@ -537,79 +434,10 @@ export class Page {
     } else {
       const covered = Page.covered(await bounds.open(request));
       pieces = await this.tile(ctx, covered, request.rows, request.pin);
-      pages = await this.answers(ctx, request.runtime, pieces, Page.known(request.known));
+      pages = await this.answers(ctx, pieces, Page.known(request.known));
     }
     const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
-    const answer = { pages: await Page.carried(ctx, pages), spans };
-    const opened = Page.opened(answer, Page.carry(pieces));
-    return { ...answer, ...(opened === undefined ? {} : { opened }) };
-  }
-
-  /** {@link Carried} */
-  private static carry(pieces: readonly Piece[]): Map<string, { seq: number; opened: Opened }> {
-    const carried = new Map<string, { seq: number; opened: Opened }>();
-    for (const { run } of pieces)
-      for (const row of run?.rows ?? [])
-        for (const { field, seq, opened } of row.opened ?? [])
-          carried.set(Page.#field(row.table, row.rowId, field), { seq, opened });
-    return carried;
-  }
-
-  static #field(this: void, table: string, rowId: string, field: string): string {
-    return `${memberKey(table, rowId)}\u0000${field}`;
-  }
-
-  /** {@link Carried}: an open's or re-run's carried snapshots. */
-  private static opened(
-    answer: { pages: PageResult[]; spans: PageInput[] },
-    carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
-  ): ArrayBuffer | undefined {
-    return Page.whole(
-      answer.pages.flatMap((page) => ("changes" in page ? page.changes : [])),
-      DocumentSize.value({ ...answer, opened: new ArrayBuffer(0) }),
-      carried,
-    );
-  }
-
-  /** {@link Carried}: `count(n) count(place)* u64(size) block`. */
-  private static whole(
-    changes: readonly Infer<typeof pageRowsValidator>["changes"][number][],
-    bytes: number,
-    carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
-  ): ArrayBuffer | undefined {
-    if (carried.size === 0) return undefined;
-    const places: number[] = [];
-    const raw = new Codec(1024);
-    const left = LIMITS.functionResultBytes - bytes;
-    const seen = new Set<string>();
-    const manifests = changes.flatMap(({ table, rowId, merge }) =>
-      (merge ?? []).map(({ field, seq, cap }) => ({
-        key: Page.#field(table, rowId, field),
-        seq: cap === undefined ? undefined : seq,
-      })),
-    );
-    let named = 0;
-    let size = 0;
-    for (const [at, { key, seq }] of manifests.entries()) {
-      const found = carried.get(key);
-      if (seq === undefined || seq === 0 || found?.seq !== seq || seen.has(key)) continue;
-      const header = named + Codec.width(at) + Codec.width(places.length + 1);
-      const grown = size + found.opened.byteLength;
-      if (header + Codec.width(grown) + Block.bound(grown) > left) break;
-      seen.add(key);
-      places.push(at);
-      named += Codec.width(at);
-      size = grown;
-      raw.raw(new Uint8Array(found.opened));
-    }
-    if (places.length === 0) return undefined;
-    const snapshots = raw.finish();
-    return Codec.encode((out) => {
-      out.count(places.length);
-      for (const at of places) out.count(at);
-      out.count(snapshots.length);
-      out.raw(Block.encode(snapshots));
-    }).slice().buffer;
+    return { pages: await Page.carried(ctx, pages), spans };
   }
 
   private static failed(
@@ -665,7 +493,6 @@ export class Page {
     span: Span,
     rows: number | undefined,
     pin?: Boundary,
-    carry?: ArrayBuffer,
   ): Promise<Piece[]> {
     const pieces: Piece[] = [];
     const meter = new Meter(ctx);
@@ -673,14 +500,9 @@ export class Page {
     let next: Rest | undefined = { span, rows, pin };
     while (next !== undefined) {
       const before = await meter.used();
-      const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin, carry);
+      const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin);
       if (tiled !== undefined) {
-        const part = resultPart(
-          tiled.run.result,
-          tiled.run.rows,
-          tiled.run.unread,
-          tiled.run.minted,
-        );
+        const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.minted);
         const named = await this.named(ctx, tiled.run.rows);
         pieces.push({
           input: this.piece(tiled.span, tiled.run, tiled.endCursor, next),
@@ -694,10 +516,10 @@ export class Page {
         rest !== undefined &&
         (run.journaled === true || !(await meter.reserve(Meter.plus(most, Page.#LATER))))
       ) {
-        pieces.push({ input: this.pending(Page.learned(rest, run)) });
+        pieces.push({ input: this.pending(rest) });
         break;
       }
-      next = rest === undefined ? undefined : Page.learned(rest, run);
+      next = rest;
     }
     return pieces;
   }
@@ -708,14 +530,13 @@ export class Page {
     span: Span,
     rows: number | undefined,
     pin: Boundary | undefined,
-    carry: ArrayBuffer | undefined,
   ): Promise<{ tiled?: Tiled; rest?: Rest; run: Run }> {
     const asked = record(span.args.paginationOpts)?.numItems;
     const most = typeof asked === "number" ? asked : 2 * PAGE_ROWS;
     const size = Math.min(most, PAGE_ROWS);
     if (span.end !== undefined) {
       if (rows === undefined || rows <= 2 * PAGE_ROWS) {
-        const run = await this.run(ctx, span, undefined, { carry });
+        const run = await this.run(ctx, span, undefined);
         const { paged, continueCursor } = run;
         if (
           run.refused !== undefined ||
@@ -737,7 +558,7 @@ export class Page {
         };
       }
       const at: Span = { ...span, end: undefined };
-      const run = await this.run(ctx, at, size, { carry });
+      const run = await this.run(ctx, at, size);
       if (run.refused !== undefined)
         return { tiled: { span, run, endCursor: span.end.endCursor }, run };
       const { paged, continueCursor } = run;
@@ -765,7 +586,7 @@ export class Page {
       pin !== undefined || (rows !== undefined && rows > 2 * PAGE_ROWS)
         ? size
         : Math.min(most, rows ?? 2 * PAGE_ROWS);
-    const run = await this.run(ctx, span, numItems, { measure: pin, carry });
+    const run = await this.run(ctx, span, numItems, pin);
     let pinned = pin;
     const { paged, continueCursor, measured } = run;
     if (pinned !== undefined) {
@@ -808,25 +629,6 @@ export class Page {
     };
   }
 
-  /**
-   * `rest` building the collaborative fields `run`, its predecessor over the same query, read:
-   * a run that reads another goes again with it built (`Disclosure`), so this only spares a
-   * render of fields no run of the span reads.
-   */
-  private static learned(rest: Rest, run: Run): Rest {
-    if (run.refused !== undefined || run.rows.length === 0) return rest;
-    const { predicted: _predicted, ...span } = rest.span;
-    return {
-      ...rest,
-      span: {
-        ...span,
-        built: Page.built(run),
-        returned: Page.returned(run),
-        outlined: Page.outlined(run),
-      },
-    };
-  }
-
   /** `span` in the order a run of it read, or the one it already holds. */
   private static ordered(span: Span, run: Run): Span {
     return { ...span, order: run.paged?.order ?? span.order ?? "asc" };
@@ -864,66 +666,12 @@ export class Page {
       piece.named.rows.every(({ print }) => known.has(print))
     )
       return { holds: true };
-    const answer = {
+    return {
       fingerprints: prints,
-      ...(await this.answer(ctx, request.runtime, piece, known)),
+      ...(await this.answer(ctx, piece, known)),
       ...(piece.part.resultHash === request.result ? {} : Page.part(piece)),
     };
-    const opened = Page.whole(
-      answer.changes,
-      DocumentSize.value({ ...answer, opened: new ArrayBuffer(0) }),
-      await this.started(ctx, piece, known),
-    );
-    return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
-
-  /** {@link Carried} */
-  private async started(
-    ctx: Reader,
-    { run, named }: { run: Run; named: Named },
-    known: ReadonlySet<string>,
-  ): Promise<Map<string, { seq: number; opened: Opened }>> {
-    const asked = new Map<string, { rowId: string; fields: string[]; lineage: string }[]>();
-    for (const [index, row] of run.rows.entries()) {
-      const held = named.rows[index];
-      if (held === undefined || known.has(held.print)) continue;
-      const wired = wireManifests(row, held.merge);
-      const fields = held.merge.flatMap(({ field, seq, cap }, at) =>
-        seq !== undefined &&
-        seq > 0 &&
-        cap !== undefined &&
-        known.has(
-          Hex.encode(
-            fingerprint(
-              row.table,
-              row.rowId,
-              held.plainHash,
-              wired.map((manifest, other) => (other === at ? { ...manifest, seq: 0 } : manifest)),
-              held.digests,
-            ),
-          ),
-        )
-          ? [field]
-          : [],
-      );
-      if (fields.length === 0) continue;
-      const rows = asked.get(row.table) ?? [];
-      rows.push({ rowId: row.rowId, fields, lineage: row.sync?.lineage ?? row.rowId });
-      asked.set(row.table, rows);
-    }
-    const heads = new Heads(ctx, this.installation, Page.#nobody.bytes.slice().buffer);
-    const carried = new Map<string, { seq: number; opened: Opened }>();
-    for (const [table, rows] of asked) {
-      const read = await heads.opened(table, rows);
-      for (const { rowId, fields } of rows)
-        for (const { field, seq, opened } of read.get(rowId)?.fields ?? [])
-          if (seq !== undefined && opened !== undefined && fields.includes(field))
-            carried.set(Page.#field(table, rowId, field), { seq, opened });
-    }
-    return carried;
-  }
-
-  static readonly #nobody = new Writer(new Uint8Array(WRITER));
 
   /** The span's one piece and its fingerprints, or why it answers none. */
   private async spanned(
@@ -955,9 +703,6 @@ export class Page {
       args: record(page.args) ?? {},
       cursor: page.cursor,
       ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
-      ...(page.built === undefined ? {} : { built: page.built }),
-      ...(page.returned === undefined ? {} : { returned: page.returned }),
-      ...(page.outlined === undefined ? {} : { outlined: page.outlined }),
       order: page.order,
       near: order === "asc" ? page.lo : page.hi,
       end:
@@ -980,7 +725,7 @@ export class Page {
     ctx: Reader,
     span: Span,
     numItems: number | undefined,
-    { measure, carry }: { measure?: Boundary; carry?: ArrayBuffer | undefined } = {},
+    measure?: Boundary,
   ): Promise<Run> {
     // A query the deployment does not place as a replicated one (a deployment older or newer than
     // its device's bundle) refuses its page as a run that threw would, so the call answers.
@@ -1011,40 +756,24 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const {
-      rows,
-      reads,
-      refused,
-      start,
-      measured,
-      journaled,
-      unread,
-      returned,
-      outlined,
-      minted,
-      ...ran
-    } = await invokeQueryCapture(
-      ctx,
-      this.installation.component,
-      span.query,
-      args,
-      await new Meter(ctx).residual(Meter.CALL),
-      true,
-      span.boundary,
-      measure,
-      span.built,
-      carry,
-      span.returned,
-      span.outlined,
-    );
+    const { rows, reads, refused, start, measured, journaled, minted, ...ran } =
+      await invokeQueryCapture(
+        ctx,
+        this.installation.component,
+        span.query,
+        args,
+        await new Meter(ctx).residual(Meter.CALL),
+        true,
+        span.boundary,
+        measure,
+      );
     const answered = record(ran.result);
     const continueCursor =
       typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
     const isDone = answered?.isDone !== false;
     let paged: Run["paged"];
     let count = 0;
-    // A pinned run cut short of its pin (`server/hosted.ts`, `rendered`) covers up to its last row,
-    // as an unpinned one does.
+    // A pinned run that stopped at its last row covers up to it, as an unpinned one does.
     const end = continueCursor === span.end?.endCursor ? span.end : undefined;
     for (const read of reads) {
       const { order } = read.page;
@@ -1065,9 +794,6 @@ export class Page {
       count,
       continueCursor,
       isDone,
-      ...(unread === undefined ? {} : { unread }),
-      ...(returned === undefined ? {} : { returned }),
-      ...(outlined === undefined ? {} : { outlined }),
       ...(refused === undefined ? {} : { refused }),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
@@ -1092,9 +818,6 @@ export class Page {
           : {}),
       ...(owed && rows !== undefined ? { rows } : {}),
       ...(owed && pin !== undefined ? { pin } : {}),
-      built: Page.built(run),
-      returned: Page.returned(run),
-      outlined: Page.outlined(run),
       dirty: false,
     };
   }
@@ -1109,9 +832,6 @@ export class Page {
       ...(span.boundary === undefined ? {} : { boundary: span.boundary }),
       endCursor: span.end?.endCursor ?? null,
       ...this.bounds(span, order),
-      ...(span.built === undefined || span.predicted ? {} : { built: [...span.built] }),
-      ...(span.returned === undefined || span.predicted ? {} : { returned: [...span.returned] }),
-      ...(span.outlined === undefined || span.predicted ? {} : { outlined: [...span.outlined] }),
       ...(rows === undefined ? {} : { rows }),
       ...(pin === undefined ? {} : { pin }),
       dirty: true,
@@ -1131,13 +851,9 @@ export class Page {
     };
   }
 
-  /**
-   * The page's rows as the replica receives them: each row whose fingerprint the device does not
-   * hold (`known`, {@link Fingerprint}), whole, with its merge manifest and the files it names.
-   */
+  /** {@link Fingerprint} */
   private async answer(
     ctx: Reader,
-    runtime: PageRequest["runtime"],
     { run, named }: { run: Run; named: Named },
     known: ReadonlySet<string>,
   ) {
@@ -1145,25 +861,42 @@ export class Page {
       const held = named.rows[index];
       return held !== undefined && !known.has(held.print) ? [{ row, ...held }] : [];
     });
+    const fields = sent.flatMap(({ row }) =>
+      row.mergeFields.map((field) => Lineage.ref(row.table, row.rowId, field)),
+    );
+    const identity = await Identities.of(ctx);
+    const caps =
+      fields.length === 0
+        ? []
+        : await ctx.runQuery(this.installation.component.fields.caps, {
+            ...(identity === undefined ? {} : { identity }),
+            fields,
+          });
+    let at = 0;
     return {
-      ...completeQueryRows(runtime, sent),
+      changes: sent.map(({ row, files }) => {
+        const { _id: _named, ...body } = record(row.fields) ?? {};
+        const held = row.mergeFields.flatMap((field) => {
+          const cap = caps[at++];
+          return cap === undefined ? [] : [{ field, cap }];
+        });
+        return {
+          table: row.table,
+          rowId: row.rowId,
+          fields: body,
+          ...(files.length === 0 ? {} : { files }),
+          ...(held.length === 0 ? {} : { caps: held }),
+        };
+      }),
       files: await this.files(ctx, sent, named.stored),
     };
   }
 
-  /**
-   * What the page names of each of `rows`: its body's hash, its merge manifest, and every file it
-   * names where its table's validator types a `v.id("_storage")`, with the fingerprint covering
-   * the row and the three, a file by what the deployment holds of it. Each file is read, which is
-   * what the span depends on: a file deleted later runs it again, and the row naming it changes.
-   */
   private async named(ctx: Reader, rows: readonly QueryRow[]): Promise<Named> {
     const stored = new Map<string, StoredFile | null>();
     const named = [];
     const prints = new Uint8Array(rows.length * 8);
     for (const [at, row] of rows.entries()) {
-      const plainHash = hashDocument(row.fields, row.mergeFields);
-      const merge = rowManifest(row);
       const ids = new Set<string>();
       for (const reference of this.installation.walks.get(row.table)?.references(row.fields) ?? [])
         if (reference.tables.includes("_storage")) ids.add(reference.id);
@@ -1181,15 +914,9 @@ export class Page {
         const file = stored.get(id) ?? null;
         return [id, file === null ? null : Page.sha256(file)];
       });
-      const print = fingerprint(
-        row.table,
-        row.rowId,
-        plainHash,
-        wireManifests(row, merge),
-        digests,
-      );
+      const print = fingerprint(row.table, row.rowId, hashDocument(row.fields), [], digests);
       prints.set(print, at * 8);
-      named.push({ plainHash, print: Hex.encode(print), merge, files, digests });
+      named.push({ print: Hex.encode(print), files });
     }
     return { rows: named, stored, prints };
   }
@@ -1231,27 +958,5 @@ export class Page {
   /** A `_storage` document carries its digest base64; the device keeps it hex. */
   private static sha256(held: StoredFile): string {
     return Hex.encode(unbase64(held.document.sha256));
-  }
-
-  /** The collaborative fields a run read (`memberKey` of table and field), sorted. */
-  private static built({ rows, returned, span }: Run): string[] {
-    const read = new Set<string>();
-    for (const row of rows)
-      for (const field of row.disclosedFields ?? row.mergeFields)
-        read.add(memberKey(row.table, field));
-    for (const key of returned ?? []) read.delete(key);
-    if (span.predicted === undefined) for (const key of span.built ?? []) read.add(key);
-    return [...read].sort();
-  }
-
-  /** {@link Outlined} */
-  private static outlined(run: Run): string[] {
-    const built = new Set(Page.built(run));
-    return (run.outlined ?? []).filter((key) => built.has(key));
-  }
-
-  private static returned(run: Run): string[] {
-    const built = new Set(Page.built(run));
-    return (run.returned ?? []).filter((key) => !built.has(key));
   }
 }

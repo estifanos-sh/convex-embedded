@@ -1,0 +1,139 @@
+import {
+  makeFunctionReference,
+  mutationGeneric,
+  queryGeneric,
+  type DataModelFromSchemaDefinition,
+  type MutationBuilder,
+  type QueryBuilder,
+} from "convex/server";
+import { v } from "convex/values";
+
+import { components } from "../../../../../demos/notes/convex/_generated/api";
+import type schema from "./schema";
+
+type Model = DataModelFromSchemaDefinition<typeof schema>;
+const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
+const query: QueryBuilder<Model, "public"> = queryGeneric;
+
+const SETTLE = "_embedded/transport/_settle:run";
+const HOUR_MS = 3_600_000;
+
+export const owner = mutation({ args: {}, handler: () => null });
+
+export const row = query({
+  args: { id: v.id("notes") },
+  handler: (ctx, { id }) => ctx.db.get(id),
+});
+
+export const kind = query({
+  args: { id: v.id("kinds") },
+  handler: (ctx, { id }) => ctx.db.get(id),
+});
+
+export const busy = query({
+  args: {},
+  handler: async (ctx) => {
+    const running = await Promise.all([
+      ctx.db.system
+        .query("_scheduled_functions")
+        .filter((q) => q.eq(q.field("state.kind"), "pending"))
+        .collect(),
+      ctx.db.system
+        .query("_scheduled_functions")
+        .filter((q) => q.eq(q.field("state.kind"), "inProgress"))
+        .collect(),
+    ]);
+    return running.flat().filter(({ name }) => name.endsWith("_settle.js:run")).length;
+  },
+});
+
+export const hold = mutation({
+  args: { field: v.string() },
+  handler: async (ctx, { field }) => {
+    const control = await ctx.runQuery(components.embedded.fields.control, { field });
+    const job = await ctx.scheduler.runAfter(
+      HOUR_MS,
+      makeFunctionReference<"mutation">("fieldlog:owner"),
+      {},
+    );
+    await ctx.runMutation(components.embedded.fields.hand, {
+      field,
+      term: control?.term ?? 0,
+      job,
+    });
+    return job;
+  },
+});
+
+export const release = mutation({
+  args: {
+    job: v.id("_scheduled_functions"),
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    ref: v.string(),
+  },
+  handler: async (ctx, { job, ...named }) => {
+    await ctx.scheduler.cancel(job);
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), named);
+    return null;
+  },
+});
+
+export const burn = mutation({
+  args: { how: v.string(), run: v.string() },
+  handler: async (ctx, { how, run }) => {
+    await ctx.db.insert("controlRows", { run, n: -1, body: "nested" });
+    if (how === "throw") throw new Error("thrown");
+    if (how === "documents")
+      for (let n = 0; n < 20_000; n += 1) await ctx.db.insert("controlRows", { run, n, body: "" });
+    if (how === "bytes") {
+      const body = "x".repeat(900_000);
+      for (let n = 0; n < 25; n += 1) await ctx.db.insert("controlRows", { run, n, body });
+    }
+    if (how === "document")
+      await ctx.db.insert("controlRows", { run, n: 0, body: "x".repeat(1_100_000) });
+    if (how === "reads") for (let n = 0; n < 5; n += 1) await ctx.db.query("controlRows").collect();
+    if (how === "time") {
+      let spun = 0;
+      for (let n = 0; n < 40_000_000_000; n += 1) spun = (spun + n) % 7;
+      return spun;
+    }
+    return 0;
+  },
+});
+
+export const probe = mutation({
+  args: {
+    how: v.string(),
+    run: v.string(),
+    limited: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { how, run, limited }) => {
+    let caught: string | null = null;
+    try {
+      await ctx.runMutation(
+        makeFunctionReference<"mutation">("fieldlog:burn"),
+        { how, run },
+        limited === true ? { transactionLimits: { documentsWritten: 16, documentsRead: 16 } } : {},
+      );
+    } catch (error) {
+      caught = error instanceof Error ? error.message.slice(0, 200) : String(error);
+    }
+    await ctx.db.insert("controlRows", { run, n: -2, body: "outer" });
+    return caught;
+  },
+});
+
+export const probed = query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("controlRows")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .take(40)
+    ).map(({ n, body }) => [n, body.length]),
+});
+
+export const experimental_reuseContext = true;

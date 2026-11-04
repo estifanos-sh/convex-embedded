@@ -9,12 +9,7 @@ import type { MutationCtx } from "./server";
 const RUN = Reference.make<typeof internal.steps.pass>("steps:pass");
 
 /** The work a pass does, with where its next step resumes. */
-export const workValidator = v.union(
-  // What an ended join held (`Joins`).
-  v.object({ pass: v.literal("sweep"), join: v.id("joins") }),
-  // The heads past `after`, by field, that an audit checks.
-  v.object({ pass: v.literal("audit"), repair: v.boolean(), after: v.optional(v.string()) }),
-);
+export const workValidator = v.object({ pass: v.literal("sweep"), join: v.id("joins") });
 
 export type Work = Infer<typeof workValidator>;
 
@@ -58,13 +53,7 @@ export class Pass {
       .unique();
   }
 
-  /** The one pass a work names: per join, or the audit. */
   static #key(work: Work): string {
-    switch (work.pass) {
-      case "sweep":
-        return `sweep:${work.join}`;
-      case "audit":
-        return "audit";
-    }
+    return `sweep:${work.join}`;
   }
 }

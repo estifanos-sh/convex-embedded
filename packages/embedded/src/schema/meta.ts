@@ -25,8 +25,6 @@ export type EmbeddedMergeMeta =
   | { kind: "doc"; projection: ValidatorJSON; shape?: DocumentShape }
   | { kind: "set"; member: ValidatorJSON };
 
-export type EmbeddedMergeKind = EmbeddedMergeMeta["kind"];
-
 /**
  * A document's nested kinds, key by key, as `e.doc` reads them off its projection validator:
  * the same data `Shape` in `./shape` names, spelled here so the metadata stays plain JSON.

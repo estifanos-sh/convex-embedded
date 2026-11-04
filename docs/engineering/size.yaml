@@ -101,8 +101,8 @@ Deployment:
     An application's deployment modules load only what their functions run, since Convex evaluates
     a module's graph for every call no reused context serves: the replicated builders and the
     deployment's run of a record or a page, never the merge engine or the sequencer's store; a
-    validator they share with the component lives in a file of validators (`sequenced/shown.ts`,
-    `answers.ts`, `handles.ts`).
+    validator they share with the component lives in a file of validators (`sequenced/cut.ts`,
+    `answers.ts`).
   from: [principles.Cost]
 
 Component:

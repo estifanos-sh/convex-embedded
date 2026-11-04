@@ -70,6 +70,17 @@ export const embeddedManifest = {
     post: { kind: "mutation", placement: "replicated", visibility: "public" },
     voided: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
+  fieldlog: {
+    burn: { kind: "mutation", placement: "remote", visibility: "public" },
+    busy: { kind: "query", placement: "remote", visibility: "public" },
+    hold: { kind: "mutation", placement: "remote", visibility: "public" },
+    kind: { kind: "query", placement: "remote", visibility: "public" },
+    owner: { kind: "mutation", placement: "remote", visibility: "public" },
+    probe: { kind: "mutation", placement: "remote", visibility: "public" },
+    probed: { kind: "query", placement: "remote", visibility: "public" },
+    release: { kind: "mutation", placement: "remote", visibility: "public" },
+    row: { kind: "query", placement: "remote", visibility: "public" },
+  },
   folders: {
     list: { kind: "query", placement: "replicated", visibility: "public" },
     nest: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -91,6 +102,7 @@ export const embeddedManifest = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
+    put: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -129,6 +141,7 @@ export const embeddedManifest = {
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
+    setRun: { kind: "mutation", placement: "replicated", visibility: "public" },
     text: { kind: "query", placement: "replicated", visibility: "public" },
     titled: { kind: "query", placement: "replicated", visibility: "public" },
     type: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -209,17 +222,10 @@ export const embeddedManifest = {
     wait: { kind: "action", placement: "remote", visibility: "public" },
   },
   sequencer: {
-    begin: { kind: "mutation", placement: "remote", visibility: "public" },
-    disclose: { kind: "query", placement: "remote", visibility: "public" },
-    handles: { kind: "query", placement: "remote", visibility: "public" },
-    kept: { kind: "query", placement: "remote", visibility: "public" },
     lineages: { kind: "query", placement: "remote", visibility: "public" },
     mark: { kind: "mutation", placement: "remote", visibility: "public" },
     reset: { kind: "mutation", placement: "remote", visibility: "public" },
     standing: { kind: "query", placement: "remote", visibility: "public" },
-    stats: { kind: "query", placement: "remote", visibility: "public" },
-    unpin: { kind: "mutation", placement: "remote", visibility: "public" },
-    versions: { kind: "query", placement: "remote", visibility: "public" },
   },
   settled: {
     approve: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -327,9 +333,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "e7790152abf91408a2b5a715676c56e473796e0f0eafd1295aeec759a50e7ff4";
+export const moduleGraphHash = "845dfdc687cf8f562b0433150f3a33033e92cb9826d1febdb05b6497eba949c8";
 
-export const schemaHash = "9389949d6c25a7339b6b6ccde4f219ed0f4533108bebef51f0e70cd6378a3664";
+export const schemaHash = "4ef209e807df470544b1f7585659d73b63d6ca4fb7f509c78a12644e113e1877";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -6,11 +6,9 @@ import type {
 } from "../schema/define";
 import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
 import type { Placements } from "./query";
-import type { IdFields } from "../component/sequenced/lineage";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
-import { SearchCopy } from "./search";
 
 /**
  * What an installation derives from its schema, each part built the first time a function reads
@@ -21,10 +19,6 @@ class Derived {
   #kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>> | undefined;
   #indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> | undefined;
   #walks: ReadonlyMap<string, Walk> | undefined;
-  #idFields: IdFields | undefined;
-  #searched: ReadonlyMap<string, ReadonlySet<string>> | undefined;
-  #filters: ReadonlyMap<string, ReadonlySet<string>> | undefined;
-  #versioned: ReadonlyMap<string, ReadonlyMap<string, string>> | undefined;
   #analysis: EmbeddedSchemaAnalysis | undefined;
 
   constructor(private readonly schema: EmbeddedSchema) {}
@@ -83,31 +77,6 @@ class Derived {
     );
     return this.#walks;
   }
-
-  get idFields(): IdFields {
-    this.#idFields ??= [...this.mergeFields].flatMap(([table, fields]) => {
-      const walk = this.walks.get(table);
-      return [...fields.keys()]
-        .filter((field) => walk?.declares(field))
-        .map((field) => ({ table, field, tables: [...(walk?.tables(field) ?? [])].sort() }));
-    });
-    return this.#idFields;
-  }
-
-  get searched(): ReadonlyMap<string, ReadonlySet<string>> {
-    this.#searched ??= SearchCopy.searched(this.store);
-    return this.#searched;
-  }
-
-  get filters(): ReadonlyMap<string, ReadonlySet<string>> {
-    this.#filters ??= SearchCopy.filters(this.store);
-    return this.#filters;
-  }
-
-  get versioned(): ReadonlyMap<string, ReadonlyMap<string, string>> {
-    this.#versioned ??= SearchCopy.indexes(this.store);
-    return this.#versioned;
-  }
 }
 
 /**
@@ -122,8 +91,6 @@ export class Installation {
   readonly manifest: Placements | undefined;
   readonly #schema: EmbeddedSchema;
   #derived: Derived | undefined;
-  /** Where its searched texts' versions go, with the handles it makes once a module context. */
-  readonly search: SearchCopy = new SearchCopy(this);
 
   constructor({
     component,
@@ -168,28 +135,5 @@ export class Installation {
   /** Where each replicated table's values hold ids, compiled once from its document validator. */
   get walks(): ReadonlyMap<string, Walk> {
     return this.derived.walks;
-  }
-
-  /** The collaborative fields whose validator types `v.id` anywhere in them. */
-  get idFields(): IdFields {
-    return this.derived.idFields;
-  }
-
-  /**
-   * The collaborative texts a search index names, by table: the only collaborative fields whose
-   * rendered value the app row keeps, as the string Convex's index reads.
-   */
-  get searched(): ReadonlyMap<string, ReadonlySet<string>> {
-    return this.derived.searched;
-  }
-
-  /** The top-level fields a search index naming a collaborative text filters on, by table. */
-  get filters(): ReadonlyMap<string, ReadonlySet<string>> {
-    return this.derived.filters;
-  }
-
-  /** The search indexes naming a collaborative text, by table, each with the text it names. */
-  get versioned(): ReadonlyMap<string, ReadonlyMap<string, string>> {
-    return this.derived.versioned;
   }
 }

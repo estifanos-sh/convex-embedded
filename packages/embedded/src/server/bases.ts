@@ -1,218 +1,157 @@
-import { jsonToConvex, type Value } from "convex/values";
+import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "convex/server";
+import { type Value } from "convex/values";
+import { makeFunctionReference } from "convex/server";
 
-import { Value as Values } from "../client/value";
-
-import type { Based, Read, Rows } from "../component/sequenced/answers";
-import { Heads, type Row, type Source } from "./heads";
+import { inadmissible } from "../lib/error";
+import { Cuts } from "../component/sequenced/cut";
+import { Lineage } from "../component/sequenced/lineage";
+import { View } from "../component/sequenced/view";
+import { fieldValue } from "../schema/field";
+import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
-import type { Absent } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Reads } from "../../../../docs/spec/fields/merge.yaml";
-import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import { Settle } from "./settle";
+import type { Reads, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
-/** One field's `B` as a mutation read it: its `fieldRef`, and the base it compiles against. */
-export interface Base {
-  readonly ref: string;
-  readonly base: Based;
-}
+type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery">;
 
-/** A row's lineage, the `B` of each of its fields read so far, and those its run's join holds. */
-interface Held {
+export interface RecordField {
   readonly table: string;
   readonly rowId: string;
-  readonly lineage: string;
-  readonly fields: Map<string, Base>;
-  readonly handed: Set<string>;
+  readonly field: string;
+  readonly ref: string;
+  readonly after: ArrayBuffer;
+  readonly own: readonly ArrayBuffer[];
+  readonly ranged: boolean;
 }
 
-/** Rows' fields by name, as a join is asked for the `B` it holds of them. */
-export type Wanted = { table: string; rowId: string; fields: string[] }[];
+export interface Based {
+  readonly started: boolean;
+  readonly value: Value | undefined;
+}
 
-/**
- * A mutation's reads of collaborative fields ({@link Reads}): each field's `B`, read
- * once and kept for the write that compiles against it, from what a batch's prepare read ahead (the
- * fields the device's run read, at the seqs it read them) or from the component when the run first
- * reads a field. A read of a row builds every field of it; a field written but never read (a blind
- * patch) is read alone when its write compiles, so a write with no read stands on the same `B` as a
- * read-then-write and reads no other field of its row. Once the run has a join, a field is read
- * from it before the component, and each `B` read from the component is handed to it ({@link Join}).
- */
-export class Bases implements Source {
-  readonly #held = new Map<string, Held>();
-  readonly #parsed = new Map<string, Value>();
-  readonly #hosted = new Map<string, Value>();
+const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
+
+const ROW = makeFunctionReference<"query", { table: string; id: string }, GenericDocument | null>(
+  Settle.ROW,
+);
+
+/** {@link Reads}, {@link Snapshot} */
+export class Bases {
+  readonly #fields = new Map<string, RecordField[]>();
+  readonly #based = new Map<string, Promise<Based>>();
+  readonly #written: ReadonlySet<string>;
+  #entered: boolean;
 
   constructor(
+    private readonly ctx: Ctx,
     private readonly installation: Installation,
-    /** The component read of `rows`' `B`: a replay's, or a hosted mutation's. */
-    private readonly fetch: (rows: Rows) => Promise<Read>,
+    fields: readonly RecordField[],
+    written: readonly { table: string; rowId: string }[],
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
-    ahead: Read = [],
-    /** The `B` the run's join holds of `wanted`, none while it has no join. */
-    private readonly joined: (wanted: Wanted) => Promise<Read> = async () => [],
+    entered: boolean,
   ) {
-    for (const row of ahead) this.#take(row, false);
-  }
-
-  static #key(this: void, table: string, rowId: string): string {
-    return `${table}\u0000${rowId}`;
-  }
-
-  #take(row: Read[number], handed: boolean): void {
-    const key = Bases.#key(row.table, row.rowId);
-    const held = this.#held.get(key) ?? {
-      table: row.table,
-      rowId: row.rowId,
-      lineage: row.lineage,
-      fields: new Map(),
-      handed: new Set(),
-    };
-    this.#held.set(key, held);
-    for (const { field, ref, base } of row.fields) {
-      held.fields.set(field, { ref, base });
-      if (handed) held.handed.add(field);
+    this.#entered = entered;
+    for (const held of fields) {
+      const at = key(held.table, held.rowId);
+      this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
     }
+    this.#written = new Set(written.map(({ table, rowId }) => key(table, rowId)));
   }
 
-  /**
-   * Each `B` read that the run's join does not hold, which the join holds from here on: only what
-   * a read renders of it when the run `compiles` its record ({@link Join}).
-   */
-  hand(compiles: boolean): Read {
-    const out: Read = [];
-    for (const held of this.#held.values()) {
-      const fields = [...held.fields].filter(([field]) => !held.handed.has(field));
-      if (fields.length === 0) continue;
-      for (const [field] of fields) held.handed.add(field);
-      out.push({
-        table: held.table,
-        rowId: held.rowId,
-        lineage: held.lineage,
-        fields: fields.map(([field, { ref, base }]) => ({
-          field,
-          ref,
-          base: compiles && base.token !== "" ? Bases.#shown(base) : base,
-        })),
-      });
-    }
-    return out;
-  }
-
-  static #shown(this: void, based: Based): Based {
-    const { base, needs, token, text, marks, value, json } = based;
-    return {
-      base,
-      needs,
-      token,
-      ...(text === undefined ? {} : { text }),
-      ...(marks === undefined ? {} : { marks }),
-      ...(value === undefined ? {} : { value }),
-      ...(json === undefined ? {} : { json }),
-    };
-  }
-
-  #missing(table: string, wanted: ReadonlyMap<string, readonly string[]>): Rows {
-    const kinds = this.installation.kinds.get(table);
-    const rows: Rows = [];
-    for (const [rowId, fields] of wanted) {
-      const held = this.#held.get(Bases.#key(table, rowId));
-      const missing = fields.filter((field) => held?.fields.has(field) !== true);
-      if (missing.length > 0)
-        rows.push({
-          table,
-          rowId,
-          fields: missing.map((field) => ({ field, kind: kinds?.get(field) })),
-        });
-    }
-    return rows;
-  }
-
-  /** Read the fields `wanted` names of each row of `table` that no read has held yet. */
-  async #fields(table: string, wanted: ReadonlyMap<string, readonly string[]>): Promise<void> {
-    const width = this.installation.kinds.get(table)?.size ?? 1;
-    for (const batch of Heads.batches(this.#missing(table, wanted), width)) {
-      const asked = batch.map(({ table: of, rowId, fields }) => ({
-        table: of,
+  static named(
+    this: void,
+    fields: readonly { table: string; rowId: string; field: string; row: ArrayBuffer }[],
+    own: readonly { field: string; row: ArrayBuffer }[],
+  ): RecordField[] {
+    return fields.map(({ table, rowId, field, row }) => {
+      const ref = Lineage.ref(table, rowId, field);
+      const decoded = Row.decode(new Uint8Array(row));
+      return {
+        table,
         rowId,
-        fields: fields.map(({ field }) => field),
-      }));
-      for (const row of await this.joined(asked)) this.#take(row, true);
-      const rest = this.#missing(table, new Map(asked.map(({ rowId, fields }) => [rowId, fields])));
-      if (rest.length > 0) for (const row of await this.fetch(rest)) this.#take(row, false);
-    }
+        field,
+        ref,
+        after: View.of(decoded.frontier).bytes,
+        own: own.filter((held) => held.field === ref).map((held) => held.row),
+        ranged: decoded.ops.some(({ form }) =>
+          form.kind === "delete" || form.kind === "mark"
+            ? form.first.writer.hex !== form.last.writer.hex || form.first.clock !== form.last.clock
+            : false,
+        ),
+      };
+    });
   }
 
-  /**
-   * Each of `rowIds`' lineage and fields as a mutation reads them, an optional field no write has
-   * started left out ({@link Absent}).
-   */
-  async read(table: string, rowIds: readonly string[]): Promise<ReadonlyMap<string, Row>> {
-    const kinds = this.installation.kinds.get(table);
-    const definitions = this.installation.mergeFields.get(table);
-    const declared = [...(kinds?.keys() ?? [])];
-    await this.#fields(table, new Map(rowIds.map((rowId) => [rowId, declared])));
-    const out = new Map<string, Row>();
-    for (const rowId of rowIds) {
-      const row = this.#held.get(Bases.#key(table, rowId));
-      if (row === undefined) continue;
-      const fields: Row["fields"][number][] = [];
-      for (const field of declared) {
-        const held = row.fields.get(field);
-        if (
-          held === undefined ||
-          (held.base.token === "" && definitions?.get(field)?.optional === true)
-        )
-          continue;
-        fields.push({
-          field,
-          ref: held.ref,
-          value:
-            held.base.json === undefined
-              ? Values.clone(await this.hosted(table, field, held))
-              : jsonToConvex(JSON.parse(held.base.json)),
-          hosted: true,
-        });
-      }
-      out.set(rowId, { lineage: row.lineage, fields });
+  get fields(): readonly RecordField[] {
+    return [...this.#fields.values()].flat();
+  }
+
+  get rows(): readonly { table: string; rowId: string }[] {
+    return [...this.#fields.values()].flatMap((held) =>
+      held[0] === undefined ? [] : [{ table: held[0].table, rowId: held[0].rowId }],
+    );
+  }
+
+  enter(): void {
+    this.#entered = true;
+    this.#based.clear();
+  }
+
+  #stale(table: string, rowId: string): boolean {
+    return !this.#entered && !this.#written.has(key(table, rowId));
+  }
+
+  names(table: string, rowId: string): boolean {
+    return this.#fields.has(key(table, rowId));
+  }
+
+  /** {@link Snapshot} */
+  async read(table: string, rowId: string): Promise<GenericDocument | null> {
+    if (!this.#stale(table, rowId)) {
+      const id = this.ctx.db.normalizeId(table, rowId);
+      return id === null ? null : await this.ctx.db.get(table, id);
+    }
+    return await this.ctx.runQuery(ROW, { table, id: rowId }, { useStaleSnapshot: true });
+  }
+
+  async overlay(table: string, row: GenericDocument): Promise<Record<string, Value>> {
+    const rowId = String(row._id);
+    const out: Record<string, Value> = {};
+    for (const { field } of this.#fields.get(key(table, rowId)) ?? []) {
+      const { value } = await this.based(table, rowId, field, row);
+      if (value !== undefined) out[field] = value;
     }
     return out;
   }
 
-  /** `B` as the run's handler reads it, its ids hosted, read once a field ({@link Shared}). */
-  async hosted(table: string, field: string, based: Base): Promise<Value> {
-    if (based.base.json !== undefined) return this.rendered(based);
-    let hosted = this.#hosted.get(based.ref);
-    if (hosted === undefined) {
-      hosted = await this.hosting(table, field, Heads.value(based.base));
-      this.#hosted.set(based.ref, hosted);
-    }
-    return hosted;
+  async based(table: string, rowId: string, field: string, row: GenericDocument): Promise<Based> {
+    const ref = Lineage.ref(table, rowId, field);
+    const held = this.#based.get(ref);
+    if (held !== undefined) return await held;
+    const named = this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
+    const value = fieldValue(row, field) as Value | undefined;
+    const based =
+      named === undefined ? Promise.resolve({ started: false, value }) : this.#view(named, value);
+    this.#based.set(ref, based);
+    return await based;
   }
 
-  /** {@link Shared} */
-  rendered({ ref, base }: Base): Value {
-    if (base.json === undefined) return Heads.value(base);
-    let parsed = this.#parsed.get(ref);
-    if (parsed === undefined) {
-      parsed = jsonToConvex(JSON.parse(base.json));
-      this.#parsed.set(ref, parsed);
-    }
-    return parsed;
-  }
-
-  /** The `B` of one field of a row, read now when no read of it came first. */
-  async based(table: string, rowId: string, field: string): Promise<Base | undefined> {
-    await this.#fields(table, new Map([[rowId, [field]]]));
-    return this.#held.get(Bases.#key(table, rowId))?.fields.get(field);
-  }
-
-  /** The `B` of one field of a row, when a read already holds it; never read for this. */
-  held(table: string, rowId: string, field: string): Base | undefined {
-    return this.#held.get(Bases.#key(table, rowId))?.fields.get(field);
-  }
-
-  /** A row's lineage id, once a read of it came. */
-  lineage(table: string, rowId: string): string | undefined {
-    return this.#held.get(Bases.#key(table, rowId))?.lineage;
+  async #view(
+    { table, rowId, field, ref, after, own, ranged }: RecordField,
+    value: Value | undefined,
+  ): Promise<Based> {
+    const kind = this.installation.kinds.get(table)?.get(field);
+    const { started, cuts, full } = await this.ctx.runQuery(
+      this.installation.component.fields.view,
+      { field: ref, kind, after, own: [...own] },
+      this.#stale(table, rowId) ? { useStaleSnapshot: true } : {},
+    );
+    if (full && ranged)
+      throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
+    const moved = Cuts.apply(value, cuts);
+    return {
+      started,
+      value: moved === undefined ? undefined : await this.hosting(table, field, moved),
+    };
   }
 }

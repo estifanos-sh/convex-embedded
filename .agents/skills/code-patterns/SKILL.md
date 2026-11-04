@@ -133,7 +133,7 @@ outcome, and every wait ends on its event.
 Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
 (`packages/embedded/src/client/client.ts`). No module-level state, no side table (`WeakMap` from a
 value to its data): what belongs to a value is a field on it. Every component function module
-exports `experimental_reuseContext = true` (`packages/embedded/src/component/rows.ts`), which is
+exports `experimental_reuseContext = true` (`packages/embedded/src/component/fields.ts`), which is
 sound only because no module keeps state.
 
 ## 8. Types are the boundary

@@ -1,0 +1,185 @@
+import { type Infer, v, type Value } from "convex/values";
+
+import { hostedError } from "../../lib/error";
+import { Key } from "../../sequence/key";
+import type { Path } from "../../sequence/op";
+import { Values } from "../../sequence/values";
+import { Scalars } from "./fragment";
+import type { Rendered } from "../../../../../docs/spec/fields/log.yaml";
+
+const stepValidator = v.string();
+
+const stretchValidator = v.object({
+  from: v.number(),
+  to: v.number(),
+  key: v.string(),
+  value: v.any(),
+});
+
+export const cutValidator = v.union(
+  v.object({
+    kind: v.literal("text"),
+    path: v.array(stepValidator),
+    rich: v.boolean(),
+    offset: v.number(),
+    before: v.string(),
+    after: v.string(),
+    marks: v.optional(v.array(stretchValidator)),
+    removed: v.number(),
+  }),
+  v.object({
+    kind: v.literal("key"),
+    path: v.array(stepValidator),
+    key: v.string(),
+    value: v.optional(v.any()),
+  }),
+  v.object({
+    kind: v.literal("member"),
+    path: v.array(stepValidator),
+    member: v.any(),
+    present: v.boolean(),
+  }),
+  v.object({ kind: v.literal("value"), path: v.array(stepValidator), value: v.optional(v.any()) }),
+);
+export type Cut = Infer<typeof cutValidator>;
+
+const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
+
+const object = (value: Value | undefined): Record<string, Value | undefined> =>
+  Values.object(value ?? {}) ?? {};
+
+const memberKey = (value: Value): string => Key.text(value);
+
+/** {@link Rendered} */
+export class Cuts {
+  static steps(this: void, path: Path): string[] {
+    return path.flatMap((step) => ("key" in step ? [step.key] : []));
+  }
+
+  static apply(this: void, value: Value | undefined, cuts: readonly Cut[]): Value | undefined {
+    let out = value;
+    const texts = new Map<string, Extract<Cut, { kind: "text" }>[]>();
+    for (const cut of cuts) {
+      if (cut.kind === "text") {
+        const key = JSON.stringify(cut.path);
+        const held = texts.get(key);
+        if (held === undefined) texts.set(key, [cut]);
+        else held.push(cut);
+        continue;
+      }
+      out = Cuts.#at(out, cut.path, (held) => {
+        switch (cut.kind) {
+          case "key": {
+            const fields = { ...object(held) };
+            if (cut.value === undefined) delete fields[cut.key];
+            else fields[cut.key] = cut.value;
+            return fields;
+          }
+          case "member": {
+            const members = Array.isArray(held) ? [...held] : [];
+            const key = memberKey(cut.member);
+            let at = 0;
+            while (at < members.length && memberKey(members[at] ?? null) < key) at++;
+            const there = at < members.length && memberKey(members[at] ?? null) === key;
+            if (cut.present && !there) members.splice(at, 0, cut.member);
+            else if (!cut.present && there) members.splice(at, 1);
+            return members;
+          }
+          case "value":
+            return cut.value;
+        }
+      });
+    }
+    for (const group of texts.values()) {
+      const path = group[0]?.path ?? [];
+      out = Cuts.#at(out, path, (held) => Cuts.#text(held, group));
+    }
+    return out;
+  }
+
+  static #at(
+    value: Value | undefined,
+    path: readonly string[],
+    change: (held: Value | undefined) => Value | undefined,
+  ): Value | undefined {
+    const [step, ...rest] = path;
+    if (step === undefined) return change(value);
+    const fields = { ...object(value) };
+    const next = Cuts.#at(fields[step], rest, change);
+    if (next === undefined) delete fields[step];
+    else fields[step] = next;
+    return fields;
+  }
+
+  static #text(held: Value | undefined, cuts: readonly Extract<Cut, { kind: "text" }>[]): Value {
+    const rich = cuts[0]?.rich === true;
+    const fields = rich ? object(held) : undefined;
+    let text =
+      typeof (rich ? fields?.text : held) === "string" ? String(rich ? fields?.text : held) : "";
+    let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
+    for (const cut of [...cuts].sort((a, b) => b.offset - a.offset)) {
+      const start = Scalars.unit(text, cut.offset);
+      if (!text.startsWith(cut.before, start))
+        throw broken("a field's rendered value differs from its state");
+      text = text.slice(0, start) + cut.after + text.slice(start + cut.before.length);
+      if (rich)
+        marks = Cuts.#marks(
+          marks,
+          cut.offset,
+          cut.removed,
+          Scalars.count(cut.after),
+          cut.marks ?? [],
+        );
+    }
+    return rich ? { marks, text } : text;
+  }
+
+  static #marks(
+    marks: readonly Value[],
+    offset: number,
+    removed: number,
+    added: number,
+    fresh: readonly { from: number; to: number; key: string; value: unknown }[],
+  ): Value[] {
+    const end = offset + removed;
+    const delta = added - removed;
+    const out: { from: number; to: number; key: string; value: Value }[] = [];
+    const add = (from: number, to: number, key: string, value: Value): void => {
+      if (to <= from) return;
+      const joined = out.find(
+        (held) => held.key === key && held.to === from && Values.equal(held.value, value),
+      );
+      if (joined === undefined) out.push({ from, to, key, value });
+      else joined.to = to;
+    };
+    const held = marks.flatMap((mark) => {
+      const fields = Values.object(mark);
+      return fields === undefined
+        ? []
+        : [
+            {
+              from: Number(fields.from),
+              to: Number(fields.to),
+              key: String(fields.key),
+              value: fields.value ?? null,
+            },
+          ];
+    });
+    const pieces = [
+      ...held.flatMap(({ from, to, key, value }) => [
+        ...(from < offset ? [{ from, to: Math.min(to, offset), key, value }] : []),
+        ...(to > end ? [{ from: Math.max(from, end) + delta, to: to + delta, key, value }] : []),
+      ]),
+      ...fresh.map(({ from, to, key, value }) => ({
+        from: from + offset,
+        to: to + offset,
+        key,
+        value: value as Value,
+      })),
+    ].sort((a, b) => a.from - b.from || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    for (const { from, to, key, value } of pieces) add(from, to, key, value);
+    return out
+      .sort((a, b) => a.from - b.from || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+      .map(({ from, key, to, value }) => ({ from, key, to, value }));
+  }
+}

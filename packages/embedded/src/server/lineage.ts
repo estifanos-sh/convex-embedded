@@ -5,15 +5,9 @@ import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import type { IdReference } from "../schema/id";
 import type { Named } from "../component/sequenced/lineage";
-import type { Unnamed } from "../component/sequenced/unhosted";
 import type { Installation } from "./installation";
 import { Value } from "../client/value";
-import type {
-  Lineage,
-  Rendered,
-  Shared,
-  Unhosted,
-} from "../../../../docs/spec/fields/lineage.yaml";
+import type { Lineage, Rendered, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
@@ -94,30 +88,6 @@ export class Lineages {
     return Lineages.#rewrite(field, value, references, named);
   }
 
-  /** {@link Unhosted} */
-  known<T>(table: string, field: string, value: T): { value: T; unnamed: Unnamed[] } {
-    const references = this.#references(table, field, value);
-    const unnamed: Unnamed[] = [];
-    const named = new Map<string, string>();
-    for (const reference of references) {
-      const key = `${reference.table}\u0000${reference.id}`;
-      const lineage = this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key);
-      if (lineage === undefined) {
-        if (Minted.owner(reference.id) === undefined) unnamed.push(reference);
-      } else if (lineage !== null) named.set(key, lineage);
-    }
-    if (named.size === 0) return { value, unnamed };
-    return {
-      value: Lineages.#rewrite(
-        field,
-        value,
-        references,
-        ({ table: owner, id }) => named.get(`${owner}\u0000${id}`) ?? id,
-      ),
-      unnamed,
-    };
-  }
-
   /**
    * A row and its values as every replica names them: the row by its lineage id, and each id its
    * table's validator types inside the values by its lineage id.
@@ -159,7 +129,7 @@ export class Lineages {
     const found =
       pending.length === 0
         ? []
-        : await this.ctx.runQuery(this.installation.component.sequencer.lineages, {
+        : await this.ctx.runQuery(this.installation.component.fields.lineages, {
             rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
           });
     pending.forEach(({ table: owner, id }, index) => {
@@ -238,6 +208,20 @@ export class Lineages {
     }
   }
 
+  async bindFields<Field extends { table: string; rowId: string }>(
+    fields: readonly Field[],
+  ): Promise<Field[]> {
+    const found = await this.#look(
+      fields
+        .filter(({ rowId }) => Minted.owner(rowId) !== undefined)
+        .map(({ table, rowId }) => ({ table, lineage: rowId })),
+    );
+    return fields.map((field) => {
+      const hosted = found.get(`${field.table}\u0000${field.rowId}`);
+      return typeof hosted === "string" ? { ...field, rowId: hosted } : field;
+    });
+  }
+
   /** Forgets each id no lookup found, which a later insert may name; a found pair never moves. */
   clear(): void {
     for (const [key, found] of this.#found) if (found === null) this.#found.delete(key);
@@ -275,7 +259,7 @@ export class Lineages {
       ).values(),
     ];
     if (pending.length > 0) {
-      const found = await this.ctx.runQuery(this.installation.component.sequencer.named, {
+      const found = await this.ctx.runQuery(this.installation.component.fields.named, {
         rows: pending,
       });
       pending.forEach(({ table, lineage }, at) => {

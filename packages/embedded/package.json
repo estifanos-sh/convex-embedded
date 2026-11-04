@@ -37,12 +37,10 @@
     "dist/component/_generated/component.mjs",
     "dist/component/convex.config.d.mts",
     "dist/component/convex.config.js",
-    "dist/component/audit.d.mts",
-    "dist/component/audit.js",
     "dist/component/contracts.d.mts",
     "dist/component/contracts.js",
-    "dist/component/jobs.d.mts",
-    "dist/component/jobs.js",
+    "dist/component/fields.d.mts",
+    "dist/component/fields.js",
     "dist/component/protocol.d.mts",
     "dist/component/protocol.js",
     "dist/component/receipts.d.mts",
@@ -53,8 +51,6 @@
     "dist/component/rows.js",
     "dist/component/schema.d.mts",
     "dist/component/schema.js",
-    "dist/component/sequencer.d.mts",
-    "dist/component/sequencer.js",
     "dist/component/steps.d.mts",
     "dist/component/steps.js",
     "dist/runtime/**/*.mjs",
@@ -67,6 +63,8 @@
     "dist/internal/platform.mjs",
     "dist/internal/replicated.d.mts",
     "dist/internal/replicated.mjs",
+    "dist/internal/settle.d.mts",
+    "dist/internal/settle.mjs",
     "dist/internal/transport.d.mts",
     "dist/internal/transport.mjs",
     "dist/local.d.mts",
@@ -226,6 +224,10 @@
     "./internal/replicated": {
       "types": "./dist/internal/replicated.d.mts",
       "import": "./dist/internal/replicated.mjs"
+    },
+    "./internal/settle": {
+      "types": "./dist/internal/settle.d.mts",
+      "import": "./dist/internal/settle.mjs"
     },
     "./internal/transport": {
       "types": "./dist/internal/transport.d.mts",

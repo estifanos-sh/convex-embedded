@@ -18,8 +18,8 @@ Mark:
 Exported:
   rule: >-
     `convex/embedded.ts` exports from `defineEmbedded` `embedded:version`, which writes one, and
-    `embedded:retire`, which deletes, reached by handle (search/handles.yaml).
-  from: [Table, search/handles.Kept]
+    `embedded:retire`, which deletes.
+  from: [Table]
 
 Author:
   rule: >-
@@ -92,9 +92,9 @@ Stale:
 Adoption:
   rule: >-
     A `retire` ended unsettled never reruns itself: one refused for a moved handle is `owed` and
-    `revive` reruns it (search/handles.yaml, Revive); any other (failed, cancelled, stale) is adopted by the
+    `revive` reruns it; any other (failed, cancelled, stale) is adopted by the
     row's next filter write or its collection.
-  from: [Stale, search/handles.Revive]
+  from: [Stale]
 
 Collect:
   rule: >-

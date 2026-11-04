@@ -32,17 +32,16 @@ Rules:
 
 ## By code area
 
-### Deployment: `packages/embedded/src/component/sequenced/` (the sequencer)
+### Deployment: `packages/embedded/src/component/sequenced/` (the field log)
 
-| Files                                                                                                          | Law                                                                 |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `compile.ts`, `base.ts`, `branch.ts`, `owns.ts`, `frame.ts`, `overlay.ts`, `composite.ts`, `kinds.ts`, `texts.ts`, `hosted.ts`, `writes.ts`, `reads.ts` | `docs/spec/fields/kinds.yaml`, `base.yaml`, `merge.yaml`, `hosted.yaml`, `cost.yaml` |
-| `place.ts`, `batch.ts`, `driver.ts`, `log.ts`                                                                   | `docs/spec/fields/merge.yaml` (Merged, Unplaceable), `docs/spec/fields/sequencer.yaml` |
-| `standing.ts`, `tracks.ts`                                                                                      | `docs/spec/fields/conflicts.yaml` (Branches, Expiry), `docs/spec/fields/drops.yaml` |
-| `drops.ts`, `sweeps.ts`, `detached.ts`, `floors.ts`, `pins.ts`, `release.ts`, `snapshots.ts`, `held.ts`, `folds.ts`, `retention.ts`, `named.ts`, `ancestry.ts` | `docs/spec/fields/floor.yaml`, `drops.yaml`, `pins.yaml`, `detached.yaml`, `docs/spec/sync/reclaim.yaml` (`ancestry.ts`); `docs/spec/mutations/delete.yaml` for `detached.ts`; `docs/spec/fields/feeds.yaml` (Snapshot) for `snapshots.ts`, `held.ts` |
-| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `reach.ts`, `rendered.ts`, `rope.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `docs/spec/storage/component/`; `docs/spec/search/versions.yaml` for `search.ts`; `docs/spec/fields/lineage.yaml` for `lineage.ts` |
-| `replicas.ts`, `claim.ts`, `answers.ts`, `owns.ts`                                                              | `docs/spec/mutations/admission.yaml`                                  |
-| `capabilities.ts`, `secret.ts`                                                                                  | `docs/spec/fields/disclosure.yaml`, `docs/spec/fields/feeds.yaml` |
+| Files                                                                                     | Law                                                                                                       |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `log.ts`, `field.ts`, `writing.ts`, `view.ts`, `compile.ts`                               | `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`, `docs/spec/fields/merge.yaml`             |
+| `fragment.ts`, `placing.ts`, `tree.ts`, `keys.ts`, `ids.ts`, `route.ts`, `cut.ts`         | `docs/spec/fields/log.yaml` (Paged, Intervals, Forced), `docs/spec/fields/conflicts.yaml`                 |
+| `keyed.ts`, `lists.ts`                                                                    | `docs/spec/fields/log.yaml` (Keyed, Containers, Exact), `docs/spec/fields/kinds.yaml`                     |
+| `replicas.ts`, `claim.ts`, `answers.ts`                                                   | `docs/spec/mutations/admission.yaml`                                                                      |
+| `capabilities.ts`, `secret.ts`                                                            | `docs/spec/fields/disclosure.yaml`, `docs/spec/fields/feeds.yaml`                                         |
+| `lineage.ts`, `ancestry.ts`                                                               | `docs/spec/fields/lineage.yaml`, `docs/spec/sync/reclaim.yaml`                                            |
 
 ### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
 
@@ -50,16 +49,16 @@ Rules:
   `docs/spec/sync/reset.md` (eras), `docs/spec/fields/feeds.yaml` (manifests).
 - `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
+- `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
   `ledger.ts`, `component/protocol.ts` and `component/joins.ts` (joins): `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (joins), `docs/spec/mutations/admission.yaml`,
   `docs/spec/fields/base.yaml`.
-- `server/writes.ts`, `reads.ts`, `kinds.ts`, `heads.ts`: `docs/spec/fields/base.yaml`, `docs/spec/fields/hosted.yaml`, `docs/spec/fields/disclosure.yaml`.
+- `server/writes.ts`, `reads.ts`, `kinds.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/hosted.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:
   `docs/spec/mutations/revisions.yaml`.
 - `server/lineage.ts`, `identities.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
   `docs/spec/fields/lineage.yaml`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.yaml` (owners),
   `docs/spec/runtime/limits/documents.yaml` (table numbers).
-- `server/search.ts`: `docs/spec/search/versions.yaml`, `docs/spec/search/handles.yaml`, `docs/spec/search/hosted.yaml`, `docs/spec/storage/component/searched.md`.
 - `server/expression.ts`: `docs/engineering/shape.yaml` (Filter).
 - `component/uploads.ts`: `docs/spec/files/upload.yaml`; `component/meter.ts`, `bounds.ts`:
   `docs/spec/runtime/limits/`, `docs/spec/errors/codes.yaml`.
@@ -95,8 +94,7 @@ Rules:
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.yaml`, `docs/spec/files/storage.yaml`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
 - `bundler/generated.ts`: `docs/spec/sync/pages.yaml` (Transport) and `docs/spec/mutations/replay.yaml` (Transport, Manifest: the generated `_embedded/` and
-  `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `server/versions.ts`: `docs/spec/search/versions.yaml`,
-  `docs/spec/storage/component/searched.md` (the versions `convex/embedded.ts` exports); `bundler/plugin.ts`,
+  `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.yaml`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`

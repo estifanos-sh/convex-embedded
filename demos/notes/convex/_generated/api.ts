@@ -14,6 +14,7 @@ import type * as _embedded_files from "../_embedded/files.js";
 import type * as _embedded_meta from "../_embedded/meta.js";
 import type * as _embedded_rev from "../_embedded/rev.js";
 import type * as _embedded_review from "../_embedded/review.js";
+import type * as _embedded_transport__settle from "../_embedded/transport/_settle.js";
 import type * as _embedded_transport_blocks from "../_embedded/transport/blocks.js";
 import type * as _embedded_transport_documents from "../_embedded/transport/documents.js";
 import type * as _embedded_transport_files from "../_embedded/transport/files.js";
@@ -46,6 +47,7 @@ const fullApi: ApiFromModules<{
   "_embedded/meta": typeof _embedded_meta;
   "_embedded/rev": typeof _embedded_rev;
   "_embedded/review": typeof _embedded_review;
+  "_embedded/transport/_settle": typeof _embedded_transport__settle;
   "_embedded/transport/blocks": typeof _embedded_transport_blocks;
   "_embedded/transport/documents": typeof _embedded_transport_documents;
   "_embedded/transport/files": typeof _embedded_transport_files;

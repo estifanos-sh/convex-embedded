@@ -1,9 +1,6 @@
 import { v } from "convex/values";
 
-import { declaredValidator } from "./schema";
-import { Owed } from "./sequenced/owed";
 import { Secret } from "./sequenced/secret";
-import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
@@ -44,12 +41,11 @@ export const epoch = query({
  * identity read answers `resetting` calls it, and waits for that read to answer again.
  */
 export const reset = mutation({
-  args: { handles: v.optional(handlesValidator), declared: declaredValidator },
+  args: {},
   returns: v.null(),
-  handler: async (ctx, { handles, declared }) => {
-    await Stamp.begin(ctx, handles, declared);
-    await Stamp.revive(ctx, handles, declared);
-    await new Owed(ctx, handles).check();
+  handler: async (ctx) => {
+    await Stamp.begin(ctx);
+    await Stamp.revive(ctx);
     return null;
   },
 });

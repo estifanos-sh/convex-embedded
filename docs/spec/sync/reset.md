@@ -224,14 +224,6 @@ write of one document as Convex runs one. The `restore` check holds a reset of a
 titles and one of 10N to the same slices, documents and execution per block, and no slice past the
 line.
 
-## Searched
-
-Of the app's tables it empties only searched texts' copies, through the `retire` handle the device's
-`reset` call made and each slice passes on (search/handles.yaml, Passed), never one the cleared state
-names, so a release moving or removing the app's search functions still resets; a restored searched
-text's version is written through that call's `version` handle by each write placing it, so the
-search finds it once the reset ends.
-
 ## Moved
 
 A slice whose handle names no function is refused `EMBEDDED_DEFINITION`, writing nothing: the reset

@@ -13,8 +13,7 @@ const modules: Record<string, () => Promise<unknown>> = {
   "./component/protocol.js": () => import("./component/protocol"),
   "./component/receipts.js": () => import("./component/receipts"),
   "./component/rev.js": () => import("./component/rev"),
-  "./component/rows.js": () => import("./component/rows"),
-  "./component/sequencer.js": () => import("./component/sequencer"),
+  "./component/fields.js": () => import("./component/fields"),
   "./component/steps.js": () => import("./component/steps"),
 };
 

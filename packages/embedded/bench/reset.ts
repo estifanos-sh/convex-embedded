@@ -7,15 +7,11 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import { Meter } from "../src/component/meter";
 import { Lineage } from "../src/component/sequenced/lineage";
-import { Slice as Sliced } from "../src/component/slice";
 import { WIRE_PAGE_ROWS } from "../src/contract/generated";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
-import { Limit } from "../src/lib/limit";
 import { record, text } from "../src/lib/record";
 import { Kinds as KindOf } from "../src/server/kinds";
-import { SearchCopy } from "../src/server/search";
 import schema from "./linear/convex/schema";
 import { Footprint } from "./linear/footprint";
 import type { Row as Measured } from "./linear/measure";
@@ -38,7 +34,6 @@ import type {
   Slices,
   Undeclared,
   Unplaced,
-  Work,
 } from "../../../docs/spec/sync/reset.md";
 import type { Owed, Watch } from "../../../docs/spec/sync/pages.yaml";
 
@@ -767,25 +762,10 @@ export class ResetCheck {
       `${overspent.length} reset steps spent past what they were admitted on: ${JSON.stringify(overspent.slice(0, 8))}`,
     );
     const phases = [detected, rotationSlices, schemaSlices, heldSlices];
-    const unheld = phases.flatMap((slices) => ResetCheck.unheld(slices));
-    check(
-      unheld.length === 0,
-      `${unheld.length} slices spent past their steps' counts and what each holds back: ${JSON.stringify(unheld.slice(0, 4))}`,
-    );
-    const unfit = phases.flatMap((slices) => ResetCheck.unfit(slices));
-    check(
-      unfit.length === 0,
-      `${unfit.length} writes were admitted on more than a fresh slice holds: ${JSON.stringify(unfit.slice(0, 4))}`,
-    );
     const reread = phases.flatMap((slices) => ResetCheck.reread(slices));
     check(
       reread.length === 0,
       `${reread.length} delete steps read rows past each one they take, once and once by its delete, and one past them: ${JSON.stringify(reread.slice(0, 4))}`,
-    );
-    const overworked = phases.flatMap((slices) => ResetCheck.overworked(slices));
-    check(
-      overworked.length === 0,
-      `${overworked.length} slices took on work past a slice's but for one step alone: ${JSON.stringify(overworked.slice(0, 4))}`,
     );
     check(
       mixed.length === 0,
@@ -1033,17 +1013,13 @@ export class ResetCheck {
   }
 
   /** Each collaborative field the bench app's schema declares, as its reset call hands them. */
-  static declared(
-    this: void,
-  ): { table: string; field: string; kind: unknown; searched: boolean }[] {
+  static declared(this: void): { table: string; field: string; kind: unknown }[] {
     const { storeSchema } = schema.analysis;
-    const searched = SearchCopy.searched(storeSchema);
     return storeSchema.tables.flatMap((table) =>
       (table.mergeFields ?? []).map((field) => ({
         table: table.name,
         field: field.field,
         kind: KindOf.of(field),
-        searched: searched.get(table.name)?.has(field.field) === true,
       })),
     );
   }
@@ -1180,39 +1156,6 @@ export class ResetCheck {
     );
   }
 
-  static unheld(
-    this: void,
-    slices: readonly Slice[],
-  ): { slice: number; spent: Counts; held: Counts }[] {
-    return slices.flatMap((slice, at) => {
-      const ran = slice.steps.reduce((sum, step) => sum + step.count, 0);
-      const of = (metric: (typeof COUNTED)[number]) =>
-        slice.steps.reduce((sum, step) => sum + step.admitted[metric], 0) +
-        ran * (Sliced.AHEAD[metric] ?? 0) +
-        (Meter.STEP[metric] ?? 0);
-      const held = ResetCheck.counts(of);
-      const spent = ResetCheck.counts((metric) =>
-        metric === "databaseQueries" ? 0 : slice[metric],
-      );
-      return ran > 0 && COUNTED.some((metric) => spent[metric] > held[metric])
-        ? [{ slice: at, spent, held }]
-        : [];
-    });
-  }
-
-  static unfit(this: void, slices: readonly Slice[]): Step[] {
-    const fresh = ResetCheck.counts(
-      (metric) => Limit.OF[metric] - (Sliced.HELD[metric] ?? 0) - (Sliced.AHEAD[metric] ?? 0),
-    );
-    return slices.flatMap((slice) =>
-      slice.steps.filter(
-        (step) =>
-          (step.step === "place" || step.step === "create") &&
-          COUNTED.some((metric) => step.largest[metric] > fresh[metric]),
-      ),
-    );
-  }
-
   /** {@link Cost}: the delete steps of a slice reading a row they did not take, or one twice. */
   static reread(
     this: void,
@@ -1233,15 +1176,6 @@ export class ResetCheck {
           count: step.count,
         })),
     );
-  }
-
-  /** {@link Work} */
-  static overworked(this: void, slices: readonly Slice[]): { slice: number; work: number }[] {
-    return slices.flatMap((slice, at) => {
-      const work = slice.steps.reduce((sum, step) => sum + step.work, 0);
-      const heaviest = Math.max(0, ...slice.steps.map((step) => step.heaviest));
-      return work > Math.max(Sliced.WORK, heaviest) ? [{ slice: at, work }] : [];
-    });
   }
 
   static placed(

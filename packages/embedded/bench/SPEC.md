@@ -186,7 +186,16 @@ hold the field in one read) and `files` (`file-store` of one large file, then `f
 and `_FILE_READS` (10,000, 8,192 (the bound on an inline field's array), 200, 50 MiB, 20);
 `--workloads` names the ones to run. Turso is a devDependency of the bench alone:
 `no-bench-subject-import` refuses it in shipped code and the demos. `--scales 1000 --operations 20
---trials 1` is a quick race. `run.ts --race merge` is the merge trace race: Joseph Gentle's
+--trials 1` is a quick race. `run.ts --race fields` drives the deployment's field log through
+`embedded:push` and `embedded:pull` on a private backend with no device, `bench/walker/fieldlog.ts`
+authoring records on the engine: a push past a slice (docs/spec/fields/log.yaml, Slice), one writer
+mixing deferred and row-writing records with the settle held by a far owner, all orders (Rendered,
+Exit), a slice cut at a record of two runs and a delete (Forced), a fold at each limit (Bounded), 256
+commands at both ends and a range delete in the tail (Intervals), documents per record (Highest), two
+writers behind each other (Reads), a Head and a refused row (Written), every kind, a push at a tail
+of 500 (Idle), and the failures a nested mutation's caller can catch (Wedged); each section prints
+what its functions read from the function log, and a row that differs from its state fails the race.
+`run.ts --race merge` is the merge trace race: Joseph Gentle's
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
 by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
@@ -256,7 +265,7 @@ one into an unsearched text, its documents per keystroke counted from the functi
 search's documents read at `--scales` edits of a row and at `--scales` rows, then 50 rounds of
 four writes of the title sent at once (two filter moves, two edits) forcing G1's interleaving, and
 the backend's log read for every search mark it committed, none with another in its gap
-(`search marks`), docs/spec/search/versions.yaml, Gaps, `bench/searchhosted.ts`), `handles` (a device types a mark into a title whose every version the bench's versions function refuses, an application's own data failure, with a full batch of keystrokes behind it: the field halves its batch down to that record alone, which is refused and archived on its device as a `rejected` revision coded `EMBEDDED_REJECTED` with no data (an untyped throw), the keystrokes behind it are placed and no batch fails after the refusal, while a second device's 100 offline keystrokes into another title are all placed; then, while a term places a second poisoned record's backlog, a `begin` handing the component handles that name no function starts a term that is refused and stops, and the superseded term starts no batch past its next list and ends without a relay; then a `begin` with the deployment's own handles, and no push, refuses the record, whose versions threw a `ConvexError`, archived `EMBEDDED_REJECTED` with that error's data, and places the rest; every driver call counted from the function log by phase and term, docs/spec/search/handles.yaml, Moved and docs/spec/fields/sequencer.yaml, Halve, Alone, Reject, `bench/handles.ts`), `batched` (one device's offline edits of a `kinds` row, each reading the row in a
+(`search marks`), docs/spec/search/versions.yaml, Gaps, `bench/searchhosted.ts`), `batched` (one device's offline edits of a `kinds` row, each reading the row in a
 nested call, go in a push call of one record and of twelve; the push's documents read per document
 written, from the function log over each call's window, must not grow from the smaller call to the
 larger, printed as a `gate` line, docs/spec/fields/base.yaml, Batched and
@@ -411,22 +420,12 @@ no keystroke naming a block the device has not landed is refused on the device, 
 deciding each though it closes the second device's socket once with its reason while they wait
 behind their barrier, as it closes one whose mutation failed its retries, docs/spec/fields/disclosure.yaml,
 Manifest, docs/spec/mutations/online.yaml, Unheld and Offline and docs/spec/fields/feeds.yaml,
-Snapshot, `bench/copied.ts`), `collect` (a
-hosted mutation deletes notes a device holds whole: once the device releases its pins every document
-of their fields is collected, the kept note's stay, and a retained revision still restores,
-`bench/collect.ts`), `sweep` (hosted mutations insert 512 blocks of a paper and then 5,120, each
+Snapshot, `bench/copied.ts`), `sweep` (hosted mutations insert 512 blocks of a paper and then 5,120, each
 block's text a collaborative field its floor pass moves and owes a sweep: once every floor moved and
 no sweep stands, the `sequencer:collect` slices since, counted from the function log, remove at least
 100 documents each on average, and their slices per 1,000 documents removed at 10N stay within 1.5x
 of N's, each size's most documents written, read and milliseconds of one slice reported,
-docs/spec/fields/floor.yaml, Swept, `bench/sweep.ts`), `reap` (a device deletes 20 blocks of a
-page it holds and then 200: no `jobs:reap` run deletes nothing, and runs per field and documents per
-run at 10N stay within 1.5x of N's; 128 hosted keystrokes past an offline device's pin, then a hosted
-delete, are collected in a run past what one range read takes; a row one hosted and one device
-mutation each insert and delete is collected; 2,160 fields queued while the scheduler is held are
-all placed and none refused, docs/spec/fields/detached.yaml, Waits and Slices,
-docs/spec/mutations/delete.yaml, Collected, docs/spec/fields/sequencer.yaml, Window and Overload,
-`bench/reap.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
+docs/spec/fields/floor.yaml, Swept, `bench/sweep.ts`), `gone` (a device's offline write to a note a hosted mutation deletes and the
 deployment collects, never pushed, pushed before, and Head'ed by its original while a restored copy
 of the store held it unanswered: each device reaches `online` and `idle`, the write ends archived
 `rejected` as it showed it, the note leaves the device and every field of it is collected,

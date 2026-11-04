@@ -1,5 +1,4 @@
 import { v } from "convex/values";
-import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 
 /** One authoritative row as a pull, a commit, and a settlement all carry it. */
 export const changeValidator = v.union(
@@ -14,23 +13,6 @@ export const changeValidator = v.union(
   }),
   v.object({ op: v.literal("del"), table: v.string(), rowId: v.string(), plainHash: v.string() }),
 );
-
-/**
- * A field's manifest as a page carries it ({@link Disclose}): its `fieldRef`, which names
- * the field for its life and every record and entry of it, and, for a field the page's run read,
- * the seq its head stood at and the capability the page discloses, from which a replica follows its
- * feed or opens its snapshot. A `lazy` entry is a field the query did not disclose: its ref
- * alone, so a replica can hold the field and nothing of it.
- */
-export const pullMergeValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  ref: v.string(),
-  lazy: v.literal(true).optional(),
-  seq: v.number().optional(),
-  cap: v.string().optional(),
-});
 
 /**
  * `convex/server`'s `paginationOptsValidator`, restated so a replica running the component in the

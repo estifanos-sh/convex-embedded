@@ -1,0 +1,230 @@
+import {
+  type GenericDataModel,
+  type GenericDocument,
+  type GenericMutationCtx,
+  type GenericQueryCtx,
+  internalMutationGeneric,
+  internalQueryGeneric,
+  makeFunctionReference,
+  type RegisteredMutation,
+  type RegisteredQuery,
+} from "convex/server";
+import { v, type Value } from "convex/values";
+
+import { Meter } from "../component/meter";
+import { Cuts, type Cut } from "../component/sequenced/cut";
+import { Lineage } from "../component/sequenced/lineage";
+import { errorMessage, hostedError } from "../lib/error";
+import { fieldValue } from "../schema/field";
+import type { EmbeddedSchema } from "../schema/define";
+import type { DefineEmbeddedOptions } from "./define";
+import { Installation } from "./installation";
+import { Lineages } from "./lineage";
+import { Transport } from "./transport";
+import type { Exit, Seeded, Settled, Wedged } from "../../../../docs/spec/fields/log.yaml";
+
+type Ctx = GenericMutationCtx<GenericDataModel>;
+
+const settleArgs = {
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  ref: v.string(),
+  term: v.optional(v.number()),
+};
+const foldArgs = { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() };
+const foldReturns = v.object({ more: v.boolean(), term: v.number() });
+const drivingReturns = v.object({
+  live: v.boolean(),
+  term: v.number(),
+  snapshot: v.int64(),
+});
+
+const MODULE = `${Transport.MODULE}/_settle`;
+
+/** {@link Settled}, {@link Exit} */
+export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
+  static readonly ROW = `${MODULE}:row`;
+  readonly #installation: Installation;
+
+  readonly row: RegisteredQuery<
+    "internal",
+    { table: string; id: string },
+    Promise<GenericDocument | null>
+  > = internalQueryGeneric({
+    args: { table: v.string(), id: v.string() },
+    handler: async (ctx: GenericQueryCtx<GenericDataModel>, { table, id }) => {
+      const held = ctx.db.normalizeId(table, id);
+      return held === null ? null : await ctx.db.get(table, held);
+    },
+  });
+
+  /** {@link Exit} */
+  readonly driving: RegisteredQuery<
+    "internal",
+    { ref: string },
+    Promise<{ live: boolean; term: number; snapshot: bigint }>
+  >;
+
+  readonly fold: RegisteredMutation<
+    "internal",
+    { table: string; rowId: string; field: string; ref: string },
+    Promise<{ more: boolean; term: number }>
+  >;
+
+  /** {@link Exit}, {@link Wedged} */
+  readonly run: RegisteredMutation<
+    "internal",
+    { table: string; rowId: string; field: string; ref: string; term?: number },
+    Promise<null>
+  >;
+
+  constructor(options: Omit<DefineEmbeddedOptions<Schema>, "manifest">) {
+    const installation = new Installation(options);
+    this.#installation = installation;
+    const { component } = installation;
+    this.driving = internalQueryGeneric({
+      args: { ref: v.string() },
+      returns: drivingReturns,
+      handler: async (ctx: GenericQueryCtx<GenericDataModel>, { ref }) => {
+        const snapshot = ctx.meta.getSnapshotTs();
+        const control = await ctx.runQuery(component.fields.control, { field: ref });
+        if (control === null) return { live: false, term: 0, snapshot };
+        const { term, job } = control;
+        const id =
+          job === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", job);
+        const held = id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
+        const live = held?.state.kind === "pending" || held?.state.kind === "inProgress";
+        return { live, term, snapshot };
+      },
+    });
+    this.fold = internalMutationGeneric({
+      args: foldArgs,
+      returns: foldReturns,
+      handler: async (ctx: Ctx, { table, rowId, field, ref }) => {
+        const kind = installation.kinds.get(table)?.get(field);
+        if (kind === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", `no field ${table}.${field} is declared`);
+        const { cuts, more, term } = await ctx.runMutation(component.fields.fold, {
+          field: ref,
+          kind,
+        });
+        await this.#render(ctx, table, rowId, field, cuts);
+        return { more, term };
+      },
+    });
+    this.run = internalMutationGeneric({
+      args: settleArgs,
+      returns: v.null(),
+      handler: async (ctx: Ctx, { term, ...held }) => {
+        const { table, rowId, field, ref } = held;
+        const view = await ctx.runQuery(
+          makeFunctionReference<
+            "query",
+            { ref: string },
+            { live: boolean; term: number; snapshot: bigint }
+          >(`${MODULE}:driving`),
+          { ref },
+          { useStaleSnapshot: true },
+        );
+        const mine = term !== undefined && term === view.term;
+        if (!mine && view.live && view.snapshot >= ctx.meta.getSnapshotTs()) return null;
+        let folded: { more: boolean; term: number };
+        try {
+          const limits = await new Meter(ctx).within(Meter.SETTLE, Meter.SETTLE);
+          if (typeof limits === "string") throw hostedError("EMBEDDED_INVARIANT", limits);
+          folded = await ctx.runMutation(
+            makeFunctionReference<
+              "mutation",
+              { table: string; rowId: string; field: string; ref: string },
+              { more: boolean; term: number }
+            >(`${MODULE}:fold`),
+            held,
+            { transactionLimits: limits },
+          );
+        } catch (error) {
+          await ctx.runMutation(component.fields.wedge, {
+            field: ref,
+            message: errorMessage(error),
+          });
+          return null;
+        }
+        if (folded.more) {
+          const job = await ctx.scheduler.runAfter(
+            0,
+            makeFunctionReference<"mutation">(`${MODULE}:run`),
+            { table, rowId, field, ref, term: folded.term },
+          );
+          await ctx.runMutation(component.fields.hand, { field: ref, term: folded.term, job });
+        }
+        return null;
+      },
+    });
+  }
+
+  static async wake(
+    this: void,
+    ctx: Pick<Ctx, "scheduler">,
+    table: string,
+    rowId: string,
+    field: string,
+    ref: string,
+  ): Promise<void> {
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), {
+      table,
+      rowId,
+      field,
+      ref,
+    });
+  }
+
+  /** {@link Seeded} */
+  static async seed(
+    this: void,
+    ctx: Ctx,
+    installation: Installation,
+    fields: readonly { table: string; rowId: string; field: string; cap?: string | undefined }[],
+  ): Promise<void> {
+    const lineages = new Lineages(ctx, installation);
+    const writes = [];
+    const woken = [];
+    for (const { table, rowId, field } of fields) {
+      const id = ctx.db.normalizeId(table, rowId);
+      const row = id === null ? null : await ctx.db.get(table, id);
+      const kind = installation.kinds.get(table)?.get(field);
+      if (row === null || kind === undefined) continue;
+      const held = fieldValue(row, field) as Value | undefined;
+      const ref = Lineage.ref(table, rowId, field);
+      writes.push({
+        field: ref,
+        kind,
+        ...(held === undefined ? {} : { value: await lineages.lineage(table, field, held) }),
+      });
+      woken.push({ table, rowId, field, ref });
+    }
+    if (writes.length === 0) return;
+    await ctx.runMutation(installation.component.fields.seed, { writes });
+    for (const { table, rowId, field, ref } of woken)
+      await Settle.wake(ctx, table, rowId, field, ref);
+  }
+
+  /** {@link Settled} */
+  async #render(
+    ctx: Ctx,
+    table: string,
+    rowId: string,
+    field: string,
+    cuts: readonly Cut[],
+  ): Promise<void> {
+    if (cuts.length === 0) return;
+    const id = ctx.db.normalizeId(table, rowId);
+    const row = id === null ? null : await ctx.db.get(table, id);
+    if (id === null || row === null) return;
+    const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts);
+    const value =
+      moved === undefined
+        ? undefined
+        : await new Lineages(ctx, this.#installation).hosted(table, field, moved);
+    await ctx.db.patch(table, id, { [field]: value });
+  }
+}

@@ -10,9 +10,8 @@ import type {
 import { errorMessage, hostedError } from "../lib/error";
 import { Expression } from "./expression";
 
-import { ConvexError, jsonToConvex, type JSONValue } from "convex/values";
+import { jsonToConvex, type JSONValue } from "convex/values";
 
-import { canonicalJson } from "../lib/hash";
 import { Filter } from "../client/filter";
 import { Value } from "../client/value";
 import { Scan } from "../client/scan";
@@ -26,8 +25,6 @@ import type { Boundary, Measured } from "./query";
 import { Position } from "./position";
 import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
-import { Watch } from "./watch";
-import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Spent } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
@@ -77,7 +74,6 @@ interface Source {
    * unfiltered, to count them as Convex does.
    */
   predicates: readonly ((row: GenericDocument) => boolean)[];
-  steps: readonly unknown[];
 }
 
 /** Builds the query afresh over its index with `range` in place of the one it was given, unfiltered. */
@@ -99,7 +95,6 @@ export class ProjectedQuery implements HostedQuery {
       range: Range.record(undefined),
       order: "asc",
       predicates: [],
-      steps: [],
     },
     /** `null` for a search, whose order no index range bounds. */
     private rebuild: Rebuild | null = (range) =>
@@ -107,56 +102,36 @@ export class ProjectedQuery implements HostedQuery {
   ) {}
 
   fullTableScan(): Query<GenericTableInfo> {
-    return this.next(
-      (query) => query.fullTableScan(),
-      { steps: [...this.source.steps, { scan: true }] },
-      this.rebuild,
-    );
+    return this.next((query) => query.fullTableScan(), {}, this.rebuild);
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
     const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
     const make = this.make;
-    const log: unknown[] = [];
-    const callback = Watch.callback(args[1], log);
-    const next = this.next(
-      (query) => query.withIndex(args[0], callback),
+    return this.next(
+      (query) => query.withIndex(args[0], args[1]),
       { index: args[0], range },
       (bound) => make().withIndex(args[0], bound) as HostedQuery,
     );
-    return this.stepped(next, Watch.step("withIndex", args[0], log));
   }
 
   withSearchIndex(
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
     assertReplicatedIndex(this.capture.placements, this.table, args[0]);
-    const versioned = this.capture.versioned(this.table, args[0], args[1]);
-    if (versioned !== undefined)
-      return this.stepped(
-        this.next(() => versioned.again(), {}, null),
-        Watch.step("search", args[0], [versioned.key]),
-      );
-    const log: unknown[] = [];
-    const callback = Watch.callback(args[1], log);
-    const next = this.next((query) => query.withSearchIndex(args[0], callback), {}, null);
-    return this.stepped(next, Watch.step("search", args[0], log));
+    return this.next((query) => query.withSearchIndex(args[0], args[1]), {}, null);
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
-    return this.next((query) => query.order(order), {
-      order,
-      steps: [...this.source.steps, { order }],
-    });
+    return this.next((query) => query.order(order), { order });
   }
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
     this.inner = this.inner.filter(predicate);
     const make = this.make;
     this.make = () => make().filter(predicate);
-    const serialized = Filter.serialize(predicate);
-    const expression = Expression.decode(serialized);
+    const expression = Expression.decode(Filter.serialize(predicate));
     const test = (row: GenericDocument): boolean => {
       try {
         return expression.passes(row);
@@ -165,7 +140,6 @@ export class ProjectedQuery implements HostedQuery {
       }
     };
     this.source.predicates = [...this.source.predicates, test];
-    this.source.steps = [...this.source.steps, { filter: serialized }];
     return this;
   }
 
@@ -176,11 +150,10 @@ export class ProjectedQuery implements HostedQuery {
     this.capture.seek = undefined;
     const { index, range, order, predicates } = this.source;
     const filtered = predicates.length > 0;
-    const asked = this.asked({ paginate: options });
     const page =
       this.capture.reads === undefined
-        ? await this.capture.paginated(asked, () => this.inner.paginate(options))
-        : await this.sought(boundary, options, asked);
+        ? await this.capture.paginated(() => this.inner.paginate(options))
+        : await this.sought(boundary, options);
     const measure = this.capture.measure;
     if (measure !== undefined) {
       this.capture.measure = undefined;
@@ -196,28 +169,20 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async collect(): Promise<GenericDocument[]> {
-    const rows = await this.capture.documents(this.asked({ collect: true }), () =>
-      this.inner.collect(),
-    );
-    return this.capture.projectRows(this.table, rows);
+    return this.capture.projectRows(this.table, await this.inner.collect());
   }
 
   async take(n: number): Promise<GenericDocument[]> {
-    const rows = await this.capture.documents(this.asked({ take: n }), () => this.inner.take(n));
-    return this.capture.projectRows(this.table, rows);
+    return this.capture.projectRows(this.table, await this.inner.take(n));
   }
 
   async first(): Promise<GenericDocument | null> {
-    const [row = null] = await this.capture.documents(this.asked({ first: true }), async () => {
-      const first = await this.inner.first();
-      return first === null ? [] : [first];
-    });
-    return this.capture.project(this.table, row);
+    return this.capture.project(this.table, await this.inner.first());
   }
 
   /** Convex's `unique`, whose error it repeats. */
   async unique(): Promise<GenericDocument | null> {
-    const rows = await this.capture.documents(this.asked({ take: 2 }), () => this.inner.take(2));
+    const rows = await this.inner.take(2);
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
@@ -231,10 +196,7 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
-    const inner = this.inner;
-    for await (const row of this.capture.stream(this.asked({ walk: true }), () =>
-      inner[Symbol.asyncIterator](),
-    )) {
+    for await (const row of this.inner) {
       const projected = await this.capture.project(this.table, row);
       if (projected !== null) yield projected;
     }
@@ -257,17 +219,16 @@ export class ProjectedQuery implements HostedQuery {
   private async sought(
     boundary: Boundary | undefined,
     options: PaginationOptions,
-    asked: string,
   ): Promise<PaginationResult<GenericDocument>> {
     const first = options.cursor === null;
     const rebuild = this.rebuild;
     if (rebuild === null) {
       this.capture.journaled = true;
       if (boundary === undefined || !first)
-        return await this.capture.paginated(asked, () => this.inner.paginate(options));
+        return await this.capture.paginated(() => this.inner.paginate(options));
       const { fields, near } = await this.position(boundary);
       this.capture.start = { cursor: null, near: near.slice().buffer };
-      return await this.capture.paginated(asked, async () => {
+      return await this.capture.paginated(async () => {
         const skip = await this.before(this.make(), fields, near);
         const read = await this.inner.paginate({ ...options, numItems: options.numItems + skip });
         return { ...read, page: read.page.slice(skip) };
@@ -303,21 +264,9 @@ export class ProjectedQuery implements HostedQuery {
       order: this.source.order,
       ...(end === undefined ? {} : { end }),
     });
-    return await this.capture.paginated(asked, () =>
-      this.staged(seek, rebuild, fields, options, end),
-    );
+    return await this.capture.paginated(() => this.staged(seek, rebuild, fields, options, end));
   }
 
-  /**
-   * The page `options` asks of `seek`'s stages: read in order, each lazily, until the page holds
-   * what it asks or, pinned at `end`, until a row passes it. A full page hands on its last row's
-   * key; a pinned one its pin, or, once its transaction could not take another row, its last
-   * row's key: the page's tiling takes the rest as the next piece, so a held page that grew
-   * between two runs splits rather than carry its run past Convex's limits (`rows.render`).
-   *
-   * An unpinned page stops where Convex's `queryPage` stops one (`Scan`): its rows are read
-   * unfiltered, so each is counted before the read's filters test it.
-   */
   private async staged(
     seek: Seek,
     rebuild: Rebuild,
@@ -365,25 +314,15 @@ export class ProjectedQuery implements HostedQuery {
         pageStatus: scan.status(rows.length),
       };
     };
-    let idle: GenericDocument | undefined;
     /** {@link Spent} */
     const pinned = async (at: Position): Promise<PaginationResult<GenericDocument>> => {
-      const rendered = await this.capture.projectRows(this.table, rows, true);
-      const cut = rendered.length < rows.length;
-      const last = rendered.length > 0 ? rows[rendered.length - 1] : cut ? idle : undefined;
-      if (cut && last === undefined)
-        throw new ConvexError({
-          code: "EMBEDDED_INADMISSIBLE",
-          refusal: "limitExceeded",
-          message: "A page's first row could not be rendered within one transaction.",
-        });
-      rows.length = rendered.length;
+      const last = rows.at(-1);
       return await page(false, last === undefined ? at : key(last));
     };
     for (const range of seek.stages())
       for await (const row of rebuild(range)) {
         if (!seek.past(row)) continue;
-        if (pin !== undefined && this.past(row, fields, pin.near)) return await pinned(pin.end);
+        if (pin !== undefined && this.past(row, fields, pin.near)) return pinned(pin.end);
         scan.read(row);
         this.capture.paged.documentsRead += 1;
         this.capture.paged.bytesRead += DocumentSize.value(row);
@@ -391,12 +330,12 @@ export class ProjectedQuery implements HostedQuery {
           rows.push(row);
           if (end === undefined && rows.length >= options.numItems)
             return await page(false, key(row));
-        } else if (rows.length === 0) idle = row;
+        }
         // Convex reads no further row once a page that is not full spent a limit, whether or not
         // the range holds one (`IndexRange::start_next`), so neither does its stream here.
         if (scan.spent) return await page(false, key(row));
       }
-    if (end !== undefined) return await pinned(end);
+    if (end !== undefined) return pinned(end);
     const last = rows.at(-1);
     return await page(true, last === undefined ? seek.at : key(last));
   }
@@ -412,16 +351,6 @@ export class ProjectedQuery implements HostedQuery {
     if (numItems === 0) return "Must request at least 1 document while paginating";
     if (numItems > LIMITS.documentsRead) return `Requested too many items: ${numItems}`;
     return undefined;
-  }
-
-  private stepped(query: ProjectedQuery, step: unknown): ProjectedQuery {
-    query.source.steps = [...this.source.steps, step];
-    return query;
-  }
-
-  /** {@link Again} */
-  private asked(read: Record<string, unknown>): string {
-    return canonicalJson({ table: this.table, steps: this.source.steps, read });
   }
 
   /** The rows `query` yields before the one past `near`. */

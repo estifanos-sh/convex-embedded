@@ -28,7 +28,7 @@ The push or hosted write starting the field hands its row and field to the head 
 ## Placed
 
 Every placement moving the text calls `version` with it in its transaction, through the handles its
-caller was handed (search/handles.yaml, Passed); the component keeps no handle.
+caller was handed; the component keeps no handle.
 
 ## Declared
 

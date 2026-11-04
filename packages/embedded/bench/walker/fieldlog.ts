@@ -1,0 +1,997 @@
+import { randomBytes } from "node:crypto";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+} from "../../src/contract/wire";
+import { Lineage } from "../../src/component/sequenced/lineage";
+import { Domain } from "../../src/lib/domain";
+import { Writer } from "../../src/sequence/id";
+import type { Edit } from "../../src/sequence/op";
+import { Fold } from "../../src/sequence/fold/field";
+import { type Op, Ops, Row } from "../../src/sequence/fold/row";
+import { PENDING } from "../../src/sequence/fold/rows";
+import type { Kind } from "../../src/sequence/schema";
+import { canonicalJson, hashValue } from "../../src/lib/hash";
+import { Kinds } from "../../src/server/kinds";
+import schema from "../linear/convex/schema";
+import { Marks } from "../marks";
+import type {
+  Bounded,
+  Cursor,
+  Exit,
+  Forced,
+  Highest,
+  Intervals,
+  Rendered,
+  Slice,
+} from "../../../../docs/spec/fields/log.yaml";
+
+const push = makeFunctionReference<"mutation">("embedded:push");
+const pull = makeFunctionReference<"query">("embedded:pull");
+const seedNotes = makeFunctionReference<"mutation">("notes:seed");
+const seedWatch = makeFunctionReference<"mutation">("watch:seed");
+const bumpWatch = makeFunctionReference<"mutation">("watch:bump");
+const seedPlain = makeFunctionReference<"mutation">("controls:seed");
+const bumpPlain = makeFunctionReference<"mutation">("controls:bump");
+const rowsPlain = makeFunctionReference<"query">("controls:rows");
+const row = makeFunctionReference<"query">("fieldlog:row");
+const kindsRow = makeFunctionReference<"query">("fieldlog:kind");
+const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
+const busy = makeFunctionReference<"query">("fieldlog:busy");
+const hold = makeFunctionReference<"mutation">("fieldlog:hold");
+const release = makeFunctionReference<"mutation">("fieldlog:release");
+const probe = makeFunctionReference<"mutation">("fieldlog:probe");
+const probed = makeFunctionReference<"query">("fieldlog:probed");
+
+const TABLE = "notes";
+const FIELD = "plain";
+const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+const SEED_STEP = 64;
+const RECORD_COMMANDS = 256;
+const VALUE_BYTES = 1_048_576 - 1024;
+
+interface Answer {
+  readonly outcome: string;
+  readonly readyThrough: number;
+  readonly stamp?: number;
+  readonly error?: { readonly code?: string; readonly refusal?: string };
+  readonly fields?: readonly { readonly field: string; readonly row?: ArrayBuffer }[];
+}
+
+interface Page {
+  readonly changes?: readonly {
+    readonly table: string;
+    readonly rowId: string;
+    readonly caps?: readonly { readonly field: string; readonly cap: string }[];
+  }[];
+}
+
+interface Spent {
+  runs: number;
+  documents: number;
+  bytes: number;
+  writes: number;
+  occ: number;
+  conflicted: Set<string>;
+}
+
+const name = (event: Record<string, unknown>): string => {
+  const { componentPath, identifier } = event;
+  const id = typeof identifier === "string" ? identifier.replace(/\.js:/, ":") : "?";
+  return typeof componentPath === "string" && componentPath !== "" ? `${componentPath}/${id}` : id;
+};
+
+const number = (value: unknown): number => (typeof value === "number" ? value : 0);
+
+class Author {
+  readonly replicaId = randomBytes(16).toString("hex");
+  readonly writer = Writer.replica(this.replicaId);
+  readonly fold: Fold;
+  counter = 0;
+  clock = 1;
+  acked = -1;
+  #cursor: unknown = null;
+  #mutationTime = 1_000_000;
+
+  constructor(
+    private readonly gate: FieldLog,
+    readonly id: string,
+    readonly cap: string | undefined,
+    readonly table = TABLE,
+    readonly field = FIELD,
+    kind: Kind = { kind: "text" },
+  ) {
+    this.fold = new Fold(kind);
+  }
+
+  get ref(): string {
+    return Lineage.ref(this.table, this.id, this.field);
+  }
+
+  async catchUp(): Promise<void> {
+    for (;;) {
+      const answer = await this.gate.hosted.query(pull, {
+        request: {
+          kind: "feed",
+          runtime: RUNTIME,
+          fields: [
+            {
+              field: this.ref,
+              cursor: this.#cursor,
+              ...(this.cap === undefined ? {} : { cap: this.cap }),
+            },
+          ],
+        },
+      });
+      const tail = (
+        answer as { tails: { rows: { row: ArrayBuffer }[]; cursor: unknown; more: boolean }[] }
+      ).tails[0];
+      if (tail === undefined) return;
+      for (const held of tail.rows) {
+        const decoded = Row.decode(new Uint8Array(held.row));
+        if (!this.fold.holds(decoded.writer, decoded.counter)) this.fold.apply(decoded);
+      }
+      this.#cursor = tail.cursor;
+      if (!tail.more) return;
+    }
+  }
+
+  get text(): string {
+    const value = this.fold.value(undefined);
+    return typeof value === "string" ? value : "";
+  }
+
+  record(
+    functionName: string,
+    args: (written: string) => Record<string, unknown>,
+    author: (frontier: ReturnType<Fold["frontier"]>, counter: number, clock: number) => Op[],
+    ran?: Value,
+  ): Record<string, unknown> {
+    const frontier = this.fold.frontier();
+    const counter = this.counter;
+    const clock = this.clock;
+    const ops = author(frontier, counter + 1, clock);
+    this.counter = counter + 1;
+    const written = this.text;
+    const minted = ops.reduce((sum, op) => sum + Ops.minted(op), 0);
+    this.clock += minted;
+    const encoded = new Row(this.writer, counter + 1, PENDING, frontier, ops).encode();
+    this.#mutationTime += 1;
+    return {
+      functionName,
+      args: args(written),
+      counter,
+      clock,
+      minted,
+      fields: [
+        {
+          table: this.table,
+          rowId: this.id,
+          field: this.field,
+          row: encoded.slice().buffer,
+          digest: hashValue(Domain.PLAIN, ran ?? this.fold.value(undefined)),
+        },
+      ],
+      logicalFingerprint: String(counter),
+      mutationTime: this.#mutationTime,
+      randomSeed: `seed-${counter}`,
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      files: [],
+      revisionCheckpoints: [],
+    };
+  }
+
+  put(written: Value): Record<string, unknown> {
+    return this.record(
+      "kinds:put",
+      () => ({ id: this.id, field: this.field, value: written }),
+      (frontier, counter, clock) =>
+        this.fold.write(frontier, [this.writer, counter], [this.writer, clock], written),
+      written,
+    );
+  }
+
+  whole(written: string, run?: string): Record<string, unknown> {
+    return this.record(
+      run === undefined ? "notes:set" : "notes:setRun",
+      () => ({ id: this.id, plain: written, ...(run === undefined ? {} : { run }) }),
+      (frontier, counter, clock) =>
+        this.fold.write(frontier, [this.writer, counter], [this.writer, clock], written),
+      written,
+    );
+  }
+
+  edits(edits: readonly Edit[], run?: string): Record<string, unknown> {
+    return this.record(
+      run === undefined ? "notes:set" : "notes:setRun",
+      (written) => ({ id: this.id, plain: written, ...(run === undefined ? {} : { run }) }),
+      (frontier, counter, clock) =>
+        this.fold.author(frontier, [this.writer, counter], [this.writer, clock], edits),
+    );
+  }
+
+  async send(records: readonly Record<string, unknown>[]): Promise<Answer[]> {
+    const { answers } = (await this.gate.hosted.mutation(push, {
+      request: {
+        kind: "batch",
+        deployment: this.gate.url,
+        epoch: this.gate.epoch,
+        partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        replicaId: this.replicaId,
+        replicaRoot: this.replicaId,
+        runtime: RUNTIME,
+        acked: this.acked,
+        records,
+      },
+    })) as { answers: Answer[] };
+    for (const [at, answer] of answers.entries()) {
+      const counter = Number(records[at]?.counter ?? 0) + 1;
+      this.acked = Math.max(this.acked, answer.readyThrough);
+      if (answer.outcome === "merge" && answer.stamp !== undefined)
+        this.fold.settle(this.writer, counter, answer.stamp);
+    }
+    for (const [at, answer] of [...answers.entries()].reverse()) {
+      if (answer.outcome === "merge") continue;
+      const counter = Number(records[at]?.counter ?? 0) + 1;
+      this.fold.remove(this.writer, counter);
+      const standing = answer.fields?.find(({ field }) => field === this.ref)?.row;
+      if (standing === undefined) continue;
+      const row = Row.decode(new Uint8Array(standing));
+      if (this.fold.ready(row)) this.fold.apply(row);
+    }
+    return answers;
+  }
+}
+
+/** {@link Rendered}, {@link Cursor}, {@link Slice}, {@link Forced}, {@link Intervals}, {@link Bounded}, {@link Highest}, {@link Exit} */
+export class FieldLog {
+  readonly hosted: ConvexHttpClient;
+  epoch: string | null = null;
+  readonly failures: string[] = [];
+  readonly #marks: Marks;
+  #runs = 0;
+
+  constructor(
+    readonly url: string,
+    log: string,
+  ) {
+    this.hosted = new ConvexHttpClient(url);
+    this.#marks = new Marks(log);
+  }
+
+  static async run(url: string, log: string): Promise<boolean> {
+    const gate = new FieldLog(url, log);
+    const { epoch } = (await gate.hosted.query(pull, {
+      request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
+    })) as { epoch?: { id: string } | null };
+    gate.epoch = epoch?.id ?? null;
+    for (const [label, section] of [
+      ["item 6: a nested mutation's failures", () => gate.probes()],
+      ["reads per change", () => gate.changes()],
+      ["H1: one push past a slice", () => gate.slicePast()],
+      ["H2: deferred and row-writing, all orders, settle held", () => gate.orders()],
+      ["H3: a slice cut at a record that inserts and deletes", () => gate.cuts()],
+      ["H5: a fold at each limit", () => gate.limits()],
+      ["M5: 256 commands at both ends, a range delete in the tail", () => gate.intervals()],
+      ["M1: ids read on pushes, documents per record", () => gate.ids()],
+      ["M3: two writers of one field, concurrent, behind each other", () => gate.exits()],
+      ["item 9: a Head and a refused row", () => gate.heads()],
+      ["every kind, two writers", () => gate.kinds()],
+      ["H4: a push's cost at a tail of 500", () => gate.tail()],
+    ] as const) {
+      FieldLog.print(`\n== ${label}`);
+      try {
+        await section();
+      } catch (error) {
+        gate.fail(
+          `${label}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+        );
+      }
+    }
+    FieldLog.print(`\n${gate.failures.length} failed`);
+    for (const failure of gate.failures) FieldLog.print(`  FAILED ${failure}`);
+    return gate.failures.length === 0;
+  }
+
+  static print(this: void, line: string): void {
+    process.stdout.write(`${line}\n`);
+  }
+
+  fail(what: string): void {
+    this.failures.push(what);
+    FieldLog.print(`  FAILED ${what}`);
+  }
+
+  check(holds: boolean, what: string): void {
+    if (!holds) this.fail(what);
+  }
+
+  #run(label: string): string {
+    this.#runs += 1;
+    return `${label}-${this.#runs}`;
+  }
+
+  async idle(): Promise<void> {
+    for (;;) {
+      if ((await this.hosted.query(busy, {})) === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  async spent(work: () => Promise<void>): Promise<Map<string, Spent>> {
+    const since = await this.#marks.fence(this.hosted);
+    await work();
+    await this.idle();
+    const until = await this.#marks.fence(this.hosted);
+    const out = new Map<string, Spent>();
+    for (const event of this.#marks.lines(since)) {
+      const at = Number(event.timestamp);
+      if (at > until) continue;
+      const id = name(event);
+      if (id.startsWith("sequencer:mark") || id.startsWith("fieldlog:")) continue;
+      const usage =
+        typeof event.usageStats === "object" && event.usageStats !== null
+          ? (event.usageStats as Record<string, unknown>)
+          : {};
+      const held = out.get(id) ?? {
+        runs: 0,
+        documents: 0,
+        bytes: 0,
+        writes: 0,
+        occ: 0,
+        conflicted: new Set<string>(),
+      };
+      held.runs += 1;
+      held.documents += number(usage.databaseReadDocuments);
+      held.bytes += number(usage.databaseReadBytes);
+      held.writes += number(usage.databaseWriteDocuments);
+      if (typeof event.occInfo === "object" && event.occInfo !== null) {
+        held.occ += 1;
+        const table = (event.occInfo as { tableName?: unknown }).tableName;
+        held.conflicted.add(typeof table === "string" ? table : "null");
+      }
+      out.set(id, held);
+    }
+    return out;
+  }
+
+  static table(spent: ReadonlyMap<string, Spent>): void {
+    const rows = [...spent].sort(([a], [b]) => (a < b ? -1 : 1));
+    for (const [id, { runs, documents, bytes, writes, occ, conflicted }] of rows)
+      FieldLog.print(
+        `  ${id.padEnd(46)} runs ${String(runs).padStart(4)}  docs ${String(documents).padStart(6)}  bytes ${String(bytes).padStart(9)}  writes ${String(writes).padStart(5)}${occ > 0 ? `  occ ${occ} on ${[...conflicted].join(",")}` : ""}`,
+      );
+  }
+
+  static reads(spent: ReadonlyMap<string, Spent>): number {
+    let total = 0;
+    for (const [id, { documents }] of spent)
+      if (!id.includes("/") && !id.startsWith("_embedded")) total += documents;
+    return total;
+  }
+
+  async #notes(count: number, run: string): Promise<string[]> {
+    const ids: string[] = [];
+    for (let at = 0; at < count; at += SEED_STEP) {
+      const made = await this.hosted.mutation(seedNotes, {
+        run,
+        count: Math.min(SEED_STEP, count - at),
+      });
+      ids.push(...(made as string[]));
+    }
+    await this.idle();
+    return ids;
+  }
+
+  async #open(run: string, count: number): Promise<{ caps: Map<string, string>; spent: number }> {
+    const caps = new Map<string, string>();
+    let spent = 0;
+    const map = await this.spent(async () => {
+      const answer = (await this.hosted.query(pull, {
+        request: {
+          kind: "open",
+          runtime: RUNTIME,
+          opens: [
+            {
+              functionName: "notes:titled",
+              args: { run, paginationOpts: { numItems: count, cursor: null } },
+            },
+          ],
+        },
+      })) as { pages: Page[] };
+      for (const page of answer.pages)
+        for (const change of page.changes ?? [])
+          for (const { field, cap } of change.caps ?? [])
+            if (field === FIELD) caps.set(change.rowId, cap);
+    });
+    spent = FieldLog.reads(map);
+    return { caps, spent };
+  }
+
+  async #rows(run: string, count: number): Promise<Map<string, Spent>> {
+    const { groups } = (await this.hosted.query(pull, {
+      request: {
+        kind: "open",
+        runtime: RUNTIME,
+        opens: [
+          {
+            functionName: "notes:titled",
+            args: { run, paginationOpts: { numItems: count, cursor: null } },
+          },
+        ],
+      },
+    })) as { groups: { pages?: ({ dirty: boolean } & Record<string, unknown>)[] }[] };
+    const held = groups[0]?.pages?.[0];
+    if (held === undefined) throw new Error("no page opened");
+    const { dirty: _dirty, ...span } = held;
+    const request = { kind: "rows", runtime: RUNTIME, ...span };
+    const first = (await this.hosted.query(pull, {
+      request: { ...request, known: new ArrayBuffer(0) },
+    })) as { fingerprints: ArrayBuffer };
+    return await this.spent(async () => {
+      await this.hosted.query(pull, { request: { ...request, known: first.fingerprints } });
+    });
+  }
+
+  async note(): Promise<Author> {
+    const run = this.#run("note");
+    const [id] = await this.#notes(1, run);
+    if (id === undefined) throw new Error("no note seeded");
+    const { caps } = await this.#open(run, 1);
+    const author = new Author(this, id, caps.get(id));
+    await author.catchUp();
+    return author;
+  }
+
+  async #same(author: Author, label: string): Promise<void> {
+    await this.idle();
+    const held = (await this.hosted.query(row, { id: author.id })) as { plain?: string } | null;
+    await author.catchUp();
+    const want = author.text;
+    this.check(
+      held?.plain === want,
+      `${label}: the row holds ${held?.plain?.length} scalars (${held?.plain?.slice(0, 24)}...), the state ${want.length} (${want.slice(0, 24)}...)`,
+    );
+  }
+
+  async probes(): Promise<void> {
+    for (const [how, limited] of [
+      ["throw", false],
+      ["document", false],
+      ["documents", false],
+      ["documents", true],
+      ["bytes", false],
+      ["reads", true],
+      ["time", false],
+    ] as const) {
+      const run = this.#run(`probe-${how}`);
+      let outcome: string;
+      try {
+        const caught = await this.hosted.mutation(probe, {
+          how,
+          run,
+          ...(limited ? { limited: true } : {}),
+        });
+        const left = (await this.hosted.query(probed, { run })) as number[][];
+        const markers = left.map(([n]) => n).join(",");
+        outcome = `caught: ${String(caught)} | rows left: [${markers}]`;
+      } catch (error) {
+        outcome = `NOT caught, the whole call failed: ${error instanceof Error ? error.message.slice(0, 180) : String(error)}`;
+      }
+      FieldLog.print(`  ${how}${limited ? " (transactionLimits 16 writes)" : ""}: ${outcome}`);
+    }
+  }
+
+  async changes(): Promise<void> {
+    for (const count of [64, 640]) {
+      const run = this.#run(`changes-${count}`);
+      const ids = await this.#notes(count, run);
+      const { caps, spent } = await this.#open(run, count);
+      FieldLog.print(`\n  ${count} rows: open of notes:titled reads ${spent} documents`);
+      const id = ids[Math.floor(count / 2)];
+      if (id === undefined) throw new Error("no note");
+      const author = new Author(this, id, caps.get(id));
+      await author.catchUp();
+      await author.send([author.whole("warm up")]);
+      await this.idle();
+      const record = author.whole("warm up, a collaborative edit");
+      const edit = await this.spent(async () => {
+        await author.send([record]);
+      });
+      FieldLog.print(`  ${count} rows: one collaborative edit, its push and its settle`);
+      FieldLog.table(edit);
+      const fed = await this.spent(async () => {
+        await author.catchUp();
+      });
+      FieldLog.print(`  ${count} rows: the feed a holder of the field reads for it`);
+      FieldLog.table(fed);
+      const watchRun = this.#run(`watch-${count}`);
+      for (let at = 0; at < count; at += SEED_STEP)
+        await this.hosted.mutation(seedWatch, {
+          run: watchRun,
+          count: Math.min(SEED_STEP, count - at),
+          bytes: 16,
+          from: at,
+        });
+      await this.idle();
+      const plain = await this.spent(async () => {
+        await this.hosted.mutation(bumpWatch, { run: watchRun, n: count >> 1, body: "edited" });
+      });
+      FieldLog.print(
+        `  ${count} rows: one plain string edit by a hosted run of a replicated mutation`,
+      );
+      FieldLog.table(plain);
+      const replica = new Author(this, id, undefined);
+      const pushedPlain = await this.spent(async () => {
+        const [answer] = await replica.send([
+          {
+            functionName: "watch:bump",
+            args: { run: watchRun, n: count >> 1, body: "pushed" },
+            counter: 0,
+            clock: 1,
+            minted: 0,
+            fields: [],
+            logicalFingerprint: "0",
+            mutationTime: 1,
+            randomSeed: "seed",
+            inserts: [],
+            schedules: [],
+            uploads: [],
+            files: [],
+            revisionCheckpoints: [],
+          },
+        ]);
+        this.check(answer?.outcome === "none", `a plain record answered ${answer?.outcome}`);
+      });
+      FieldLog.print(`  ${count} rows: one plain string edit a device pushes`);
+      FieldLog.table(pushedPlain);
+      const page = await this.#rows(run, count);
+      FieldLog.print(`  ${count} rows: the standing read of the page that holds the change`);
+      FieldLog.table(page);
+      const controlRun = this.#run(`control-${count}`);
+      await this.hosted.mutation(seedPlain, { run: controlRun, count, bytes: 16 });
+      const control = await this.spent(async () => {
+        await this.hosted.mutation(bumpPlain, { run: controlRun, n: 0, body: "edited" });
+        await this.hosted.query(rowsPlain, {
+          run: controlRun,
+          paginationOpts: { numItems: count, cursor: null },
+        });
+      });
+      FieldLog.print(`  ${count} rows: true plain Convex: one edit and one reread`);
+      FieldLog.table(control);
+    }
+  }
+
+  async slicePast(): Promise<void> {
+    const author = await this.note();
+    const count = 8;
+    const records: Record<string, unknown>[] = [];
+    for (let at = 0; at < count; at += 1)
+      records.push(author.whole(String.fromCharCode(0x41 + at).repeat(400_000)));
+    const spent = await this.spent(async () => {
+      const answers = await author.send(records);
+      this.check(
+        answers.every(({ outcome }) => outcome === "merge"),
+        `H1 outcomes ${answers.map(({ outcome }) => outcome).join(",")}`,
+      );
+    });
+    FieldLog.table(spent);
+    const settles = spent.get("_embedded/transport/_settle:run")?.runs ?? 0;
+    FieldLog.print(
+      `  ${count} records of 400,000 scalars each, 3.2 MB of rows: ${settles} settle runs`,
+    );
+    this.check(settles >= 2, `H1 the fold took ${settles} runs, one slice would be past its bound`);
+    await this.#same(author, "H1 row against state");
+    const next = await author.send([
+      author.edits([
+        { path: [], change: { kind: "insert", rank: 0, text: "after the large push" } },
+      ]),
+    ]);
+    this.check(next[0]?.outcome === "merge", `H1 the next push answered ${next[0]?.outcome}`);
+    await this.#same(author, "H1 the next push");
+  }
+
+  async orders(): Promise<void> {
+    for (let shape = 0; shape < 16; shape += 1) {
+      const together = shape >= 8;
+      const kinds = [shape & 1, shape & 2, shape & 4].map((bit) => bit !== 0);
+      const author = await this.note();
+      const job: unknown = await this.hosted.mutation(hold, { field: author.ref });
+      let rendered: string | undefined;
+      const records: Record<string, unknown>[] = [];
+      for (const [at, writes] of kinds.entries()) {
+        const value = `value ${shape} ${at}`;
+        const record = author.whole(value, writes ? "ordered" : undefined);
+        if (writes) rendered = value;
+        if (together) records.push(record);
+        else {
+          const [answer] = await author.send([record]);
+          this.check(answer?.outcome === "merge", `H2 ${shape}.${at} answered ${answer?.outcome}`);
+        }
+      }
+      if (together) {
+        const answers = await author.send(records);
+        this.check(
+          answers.every(({ outcome }) => outcome === "merge"),
+          `H2 ${shape} answered ${answers.map(({ outcome }) => outcome).join(",")}`,
+        );
+      }
+      const held = (await this.hosted.query(row, { id: author.id })) as { plain?: string } | null;
+      this.check(
+        held?.plain === (rendered ?? ""),
+        `H2 ${shape} held: the row holds "${held?.plain}", the last row-writing record wrote "${rendered}"`,
+      );
+      await this.hosted.mutation(release, {
+        job,
+        table: TABLE,
+        rowId: author.id,
+        field: FIELD,
+        ref: author.ref,
+      });
+      await this.#same(author, `H2 ${shape} released`);
+    }
+    FieldLog.print("  8 orders of 3 records, each one call and three calls: row against state");
+  }
+
+  async cuts(): Promise<void> {
+    for (const before of [2046, 2047, 2048]) {
+      const author = await this.note();
+      const job: unknown = await this.hosted.mutation(hold, { field: author.ref });
+      const base = "0123456789abcdefghijklmnopqrstuvwxyz".repeat(50);
+      await author.send([author.whole(base)]);
+      let left = before - 2;
+      while (left > 0) {
+        const take = Math.min(RECORD_COMMANDS, left);
+        const edits: Edit[] = [];
+        for (let at = 0; at < take; at += 1)
+          edits.push({ path: [], change: { kind: "insert", rank: at * 2, text: "." } });
+        await author.send([author.edits(edits)]);
+        left -= take;
+      }
+      const edits: Edit[] = [
+        { path: [], change: { kind: "insert", rank: 10, text: "<first run>" } },
+        { path: [], change: { kind: "delete", rank: 40, len: 20 } },
+        { path: [], change: { kind: "insert", rank: 400, text: "<second run>" } },
+      ];
+      await author.send([author.edits(edits)]);
+      await author.send([author.whole(`${author.text}!`)]);
+      const spent = await this.spent(async () => {
+        await this.hosted.mutation(release, {
+          job,
+          table: TABLE,
+          rowId: author.id,
+          field: FIELD,
+          ref: author.ref,
+        });
+      });
+      const settles = spent.get("_embedded/transport/_settle:run")?.runs ?? 0;
+      FieldLog.print(`  ${before} commands before the record: ${settles} settle runs`);
+      await this.#same(author, `H3 cut at ${before}`);
+    }
+  }
+
+  async limits(): Promise<void> {
+    const refused = (answer: Answer | undefined): boolean =>
+      answer?.error?.refusal === "limitExceeded";
+    const author = await this.note();
+    const at256: Edit[] = [];
+    for (let at = 0; at < RECORD_COMMANDS; at += 1)
+      at256.push({ path: [], change: { kind: "insert", rank: at, text: "x" } });
+    const fits = await author.send([author.edits(at256)]);
+    this.check(fits[0]?.outcome === "merge", `H5 256 commands answered ${fits[0]?.outcome}`);
+    await this.#same(author, "H5 256 commands");
+    const past = [...at256, { path: [], change: { kind: "insert", rank: 0, text: "y" } } as const];
+    const over = await author.send([author.edits(past)]);
+    this.check(refused(over[0]), `H5 257 commands answered ${JSON.stringify(over[0])}`);
+    await this.#same(author, "H5 257 commands wrote nothing");
+    const value = "v".repeat(VALUE_BYTES);
+    const whole = await author.send([author.whole(value)]);
+    this.check(
+      whole[0]?.outcome === "merge",
+      `H5 1 MiB answered ${whole[0]?.outcome} ${JSON.stringify(whole[0]?.error)}`,
+    );
+    await this.#same(author, "H5 1 MiB");
+    const big = await author.send([
+      author.edits([{ path: [], change: { kind: "insert", rank: 0, text: "w".repeat(4096) } }]),
+    ]);
+    this.check(refused(big[0]), `H5 past 1 MiB answered ${JSON.stringify(big[0])}`);
+    await this.#same(author, "H5 past 1 MiB wrote nothing");
+    const after = await author.send([author.whole("short")]);
+    this.check(after[0]?.outcome === "merge", `H5 the next record answered ${after[0]?.outcome}`);
+    await this.#same(author, "H5 after the refusals");
+    FieldLog.print(
+      `  256 commands merge, 257 refused; ${VALUE_BYTES} scalars merge, past 1 MiB refused; each row equals state`,
+    );
+  }
+
+  async intervals(): Promise<void> {
+    const author = await this.note();
+    const base = "abcdefghij".repeat(30_000);
+    await author.send([author.whole(base)]);
+    await this.idle();
+    const edits: Edit[] = [];
+    for (let at = 0; at < RECORD_COMMANDS / 2; at += 1)
+      edits.push({ path: [], change: { kind: "insert", rank: at * 2, text: "<" } });
+    for (let at = 0; at < RECORD_COMMANDS / 2; at += 1)
+      edits.push({
+        path: [],
+        change: { kind: "insert", rank: 299_000 + at * 2 + RECORD_COMMANDS / 2, text: ">" },
+      });
+    const record = author.edits(edits);
+    const ends = await this.spent(async () => {
+      const [answer] = await author.send([record]);
+      this.check(answer?.outcome === "merge", `M5 ends answered ${answer?.outcome}`);
+    });
+    FieldLog.print("  256 commands at both ends of 300,000 scalars");
+    FieldLog.table(ends);
+    await this.#same(author, "M5 both ends");
+    const job: unknown = await this.hosted.mutation(hold, { field: author.ref });
+    await author.send([
+      author.edits([{ path: [], change: { kind: "delete", rank: 1_000, len: 250_000 } }]),
+    ]);
+    const typed = author.whole(`${author.text}.`, "ranged");
+    const under = await this.spent(async () => {
+      const [answer] = await author.send([typed]);
+      this.check(answer?.outcome === "merge", `M5 under the delete answered ${answer?.outcome}`);
+    });
+    FieldLog.print("  a row-writing push over a 250,000-scalar delete in the tail");
+    FieldLog.table(under);
+    await this.hosted.mutation(release, {
+      job,
+      table: TABLE,
+      rowId: author.id,
+      field: FIELD,
+      ref: author.ref,
+    });
+    await this.#same(author, "M5 range delete in the tail");
+  }
+
+  async ids(): Promise<void> {
+    const author = await this.note();
+    let text = "";
+    await this.idle();
+    for (const [label, count] of [
+      ["1 record a push", 1],
+      ["8 records a push", 8],
+      ["64 records a push", 64],
+    ] as const) {
+      const records: Record<string, unknown>[] = [];
+      for (let at = 0; at < count; at += 1) {
+        text += "t";
+        records.push(author.whole(text));
+      }
+      const spent = await this.spent(async () => {
+        await author.send(records);
+      });
+      FieldLog.print(
+        `  ${label}: ${FieldLog.reads(spent)} documents read by the top functions, ${spent.get("embedded/fields:view")?.documents ?? 0} by views`,
+      );
+      FieldLog.table(spent);
+    }
+    await this.#same(author, "M1 typed");
+  }
+
+  async exits(): Promise<void> {
+    const first = await this.note();
+    const second = new Author(this, first.id, first.cap);
+    await second.catchUp();
+    const types = (author: Author, text: string): Record<string, unknown> =>
+      author.record(
+        "notes:type",
+        () => ({ id: author.id, text, plain: true }),
+        (frontier, counter, clock) =>
+          author.fold.write(
+            frontier,
+            [author.writer, counter],
+            [author.writer, clock],
+            `${author.text}${text}`,
+          ),
+      );
+    let merged = 0;
+    let answered = 0;
+    const spent = await this.spent(async () => {
+      const typing = async (author: Author, text: string, feedEvery: number): Promise<void> => {
+        for (let at = 0; at < 30; at += 1) {
+          const answers = await author.send([types(author, text)]);
+          answered += answers.length;
+          merged += answers.filter(({ outcome }) => outcome === "merge").length;
+          if (at % feedEvery === 0) await author.catchUp();
+        }
+      };
+      await Promise.all([typing(first, "a", 4), typing(second, "b", 7)]);
+    });
+    FieldLog.table(spent);
+    const settle = spent.get("_embedded/transport/_settle:run");
+    const occ = [...spent.values()].reduce((sum, { occ: held }) => sum + held, 0);
+    FieldLog.print(
+      `  60 pushes of one field by two writers behind each other: ${merged} of ${answered} merged, ${settle?.runs ?? 0} settles, ${occ} conflicts`,
+    );
+    this.check(merged === answered, `M3 ${answered - merged} records did not merge`);
+    await this.#same(first, "M3 first writer");
+    await this.#same(second, "M3 second writer");
+  }
+
+  async heads(): Promise<void> {
+    const author = await this.note();
+    await author.send([author.whole("the row before")]);
+    await this.idle();
+    const other = author.record(
+      "notes:set",
+      () => ({ id: author.id, plain: "the deployment wrote this" }),
+      (frontier, counter, clock) =>
+        author.fold.write(
+          frontier,
+          [author.writer, counter],
+          [author.writer, clock],
+          "the device wrote this",
+        ),
+    );
+    const [head] = await author.send([other]);
+    this.check(head?.outcome === "head", `a differing write answered ${head?.outcome}`);
+    await this.#same(author, "Head row against state");
+    const held = (await this.hosted.query(row, { id: author.id })) as { plain?: string } | null;
+    this.check(held?.plain === "the deployment wrote this", `Head: the row holds "${held?.plain}"`);
+    const silent = author.record(
+      "notes:flag",
+      () => ({ run: this.#run("flag") }),
+      (frontier, counter, clock) =>
+        author.fold.write(
+          frontier,
+          [author.writer, counter],
+          [author.writer, clock],
+          "never written",
+        ),
+    );
+    const [refused] = await author.send([silent]);
+    FieldLog.print(
+      `  a differing write: ${head?.outcome}; a row its run did not write: ${refused?.outcome}`,
+    );
+    this.check(
+      refused?.fields?.some(({ row: standing }) => standing === undefined) === true,
+      `a row the run did not write answered ${JSON.stringify(refused)}`,
+    );
+    await this.#same(author, "a refused row renders nothing");
+  }
+
+  async kinds(): Promise<void> {
+    const declared = new Map(
+      (
+        schema.analysis.storeSchema.tables.find(({ name: table }) => table === "kinds")
+          ?.mergeFields ?? []
+      ).map((field) => [field.field, Kinds.of(field)] as const),
+    );
+    const cases: readonly (readonly [string, Value, Value, Value])[] = [
+      ["text", "hello", "hello there", "he there"],
+      [
+        "rich",
+        { text: "hello", marks: [] },
+        { text: "hello there", marks: [{ from: 0, to: 5, key: "b", value: true }] },
+        { text: "hello", marks: [] },
+      ],
+      ["count", 3, 8, 6],
+      ["set", [1, 2], [2, 3], [3]],
+      ["map", { a: 1 }, { a: 2, b: 3 }, { b: 3 }],
+      [
+        "nested",
+        { list: [{ n: 1, v: 1 }], cell: "x", tree: [{ v: 1, children: [] }] },
+        {
+          list: [
+            { n: 1, v: 1 },
+            { n: 2, v: 2 },
+          ],
+          cell: "y",
+          tree: [
+            { v: 1, children: [] },
+            { v: 2, children: [] },
+          ],
+        },
+        { list: [{ n: 3, v: 3 }], cell: 7, tree: [{ v: 3, children: [] }] },
+      ],
+    ];
+    const run = this.#run("kinds");
+    const id = String(await this.hosted.mutation(seedKinds, { run }));
+    await this.idle();
+    const answer = (await this.hosted.query(pull, {
+      request: {
+        kind: "open",
+        runtime: RUNTIME,
+        opens: [{ functionName: "kinds:get", args: { run } }],
+      },
+    })) as { pages: Page[] };
+    const caps = new Map<string, string>();
+    for (const page of answer.pages)
+      for (const change of page.changes ?? [])
+        for (const { field, cap } of change.caps ?? []) caps.set(field, cap);
+    for (const [field, base, one, two] of cases) {
+      const kind = declared.get(field);
+      if (kind === undefined) throw new Error(`no kind declared for ${field}`);
+      const make = async (): Promise<Author> => {
+        const author = new Author(this, id, caps.get(field), "kinds", field, kind);
+        await author.catchUp();
+        return author;
+      };
+      const first = await make();
+      const second = await make();
+      await first.send([first.put(base)]);
+      await this.idle();
+      await second.catchUp();
+      const answers = (
+        await Promise.all([first.send([first.put(one)]), second.send([second.put(two)])])
+      ).flat();
+      const outcomes = answers.map(({ outcome }) => outcome).join(",");
+      this.check(
+        answers.every(({ outcome }) => outcome === "merge"),
+        `${field} answered ${outcomes}`,
+      );
+      await this.idle();
+      await first.catchUp();
+      await second.catchUp();
+      const held = (await this.hosted.query(kindsRow, { id })) as Record<string, Value> | null;
+      const rendered = canonicalJson(held?.[field]);
+      const state = (author: Author): string => {
+        const value = author.fold.value(undefined);
+        if (field !== "nested" || typeof value !== "object" || value === null)
+          return canonicalJson(value);
+        const { ids, ...rest } = value as Record<string, Value>;
+        this.check(canonicalJson(ids) === "[]", `nested.ids holds ${canonicalJson(ids)}`);
+        return canonicalJson(rest);
+      };
+      this.check(
+        rendered === state(first) && rendered === state(second),
+        `${field}: the row holds ${rendered}, the first state ${state(first)}, the second ${state(second)}`,
+      );
+      FieldLog.print(
+        `  ${field}: ${outcomes}, the row and both writers hold ${rendered.slice(0, 80)}`,
+      );
+    }
+  }
+
+  async tail(): Promise<void> {
+    const author = await this.note();
+    const job: unknown = await this.hosted.mutation(hold, { field: author.ref });
+    let text = "";
+    const one = async (label: string): Promise<void> => {
+      text += "t";
+      const record = author.whole(text);
+      const spent = await this.spent(async () => {
+        await author.send([record]);
+      });
+      FieldLog.print(`  ${label}`);
+      FieldLog.table(spent);
+    };
+    await one("a push at a tail of 0");
+    for (let at = 0; at < 50; at += 1) {
+      text += "t";
+      await author.send([author.whole(text)]);
+    }
+    await one("a push at a tail of 51");
+    for (let at = 0; at < 9; at += 1) {
+      const records: Record<string, unknown>[] = [];
+      for (let k = 0; k < 50; k += 1) {
+        text += "t";
+        records.push(author.whole(text));
+      }
+      await author.send(records);
+    }
+    await one("a push at a tail of 502");
+    const spent = await this.spent(async () => {
+      await this.hosted.mutation(release, {
+        job,
+        table: TABLE,
+        rowId: author.id,
+        field: FIELD,
+        ref: author.ref,
+      });
+    });
+    FieldLog.print("  the settle of that tail");
+    FieldLog.table(spent);
+    await this.#same(author, "H4 tail settled");
+  }
+}
