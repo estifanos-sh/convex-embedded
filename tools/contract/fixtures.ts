@@ -43,7 +43,6 @@ interface Fixture {
   };
   files: { storageId: string; file: { sha256: string } | null }[];
   merged: string[];
-  moved: { field: string; from: number; to: number };
 }
 
 interface Registry {
@@ -67,7 +66,7 @@ const { Domain, Keyed } = await load<Registry>("src/lib/domain.ts");
 if (process.argv[3] !== undefined) {
   const { hashDocument, fingerprint } = await load<Hashes>("src/lib/hash.ts");
   const fixture: Fixture = JSON.parse(readFileSync(process.argv[3], "utf8"));
-  const { change, files, merged, moved } = fixture;
+  const { change, files, merged } = fixture;
   const fields: Record<string, unknown> = Object.fromEntries(
     Object.entries(change.fields).map(([name, value]) => [name, jsonToConvex(value)]),
   );
@@ -80,13 +79,7 @@ if (process.argv[3] !== undefined) {
   );
   const named = change.files.map((id) => [id, digests.get(id) ?? null] as const);
   const print = fingerprint(change.table, change.rowId, plain, manifests, named);
-  const after = manifests.map((manifest) =>
-    manifest.field === moved.field && manifest.seq === moved.from
-      ? { ...manifest, seq: moved.to }
-      : manifest,
-  );
-  const shifted = fingerprint(change.table, change.rowId, plain, after, named);
-  process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\nMOVED ${Hex.encode(shifted)}\n`);
+  process.stdout.write(`ROW ${plain} ${Hex.encode(print)}\n`);
   process.exit(0);
 }
 

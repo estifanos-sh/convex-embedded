@@ -26,6 +26,5 @@
     },
     { "storageId": "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f", "file": null }
   ],
-  "merged": ["title", "body", "summary"],
-  "moved": { "field": "title", "from": 3, "to": 4 }
+  "merged": ["title", "body", "summary"]
 }

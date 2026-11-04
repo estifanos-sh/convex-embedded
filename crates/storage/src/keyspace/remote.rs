@@ -415,26 +415,6 @@ impl Keys<'_> {
             .into_bytes()
     }
 
-    /// docs/spec/sync/pages.yaml, Moved: whether `subscription` held `from`, now moved to `to`.
-    pub(crate) fn held_print_move(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-        from: [u8; 8],
-        to: [u8; 8],
-        (table, id): (&str, &str),
-    ) -> Result<bool, StorageError> {
-        let prefix = self.prints_key(identity, subscription)?.into_bytes();
-        let key = |print: &[u8; 8]| [prefix.as_slice(), print].concat();
-        let from = key(&from);
-        if self.read(&from)?.is_none() {
-            return Ok(false);
-        }
-        self.delete(from);
-        self.write(key(&to), Self::held_print(table, id));
-        Ok(true)
-    }
-
     /// `before` and `after` sorted by fingerprint.
     fn held_prints_write(
         &mut self,

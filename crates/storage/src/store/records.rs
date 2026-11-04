@@ -801,24 +801,12 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             let page = keys.membership_enter(IDENTITY, "subscription")?;
             for full in BRANCHES {
                 let id = if full { "hosted" } else { "other" };
-                let fingerprint = full.then(|| {
-                    crate::types::Fingerprint::new(
-                        TABLE,
-                        id,
-                        ::value::Object::from([
-                            ("files", value::Value::Array(Vec::new())),
-                            ("merge", value::Value::Array(vec![value()])),
-                            ("plainHash", value::Value::String("plain".to_owned())),
-                        ]),
-                    )
-                });
                 keys.membership_write(
                     IDENTITY,
                     page,
                     &member(id),
                     &["body".to_owned()],
                     &["title".to_owned()],
-                    fingerprint.as_ref(),
                 )?;
             }
         }

@@ -26,7 +26,7 @@ use crate::keyspace::holders::Mark;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 use crate::types::push::Image;
-use crate::types::{AuthoritativeApplyResult, IdMapping, IdMappingContent, Rejection, Reprint};
+use crate::types::{AuthoritativeApplyResult, Rejection};
 
 /// A resident field's key: its identity, table, row and field.
 pub(crate) type Resident = (Arc<str>, String, String, String);
@@ -1739,7 +1739,6 @@ impl Txn<'_> {
         heads: &BTreeMap<u64, Own>,
         capability: Option<(u64, [u8; 16])>,
         mark: Option<(u64, [u8; 16])>,
-        pages: Option<crate::types::Movable<'_>>,
     ) -> Result<Fed, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -1765,13 +1764,7 @@ impl Txn<'_> {
                 let ready = held.meta().ready();
                 let waited = !held.meta().heads.is_empty();
                 let mut fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
-                let Fed::Applied {
-                    own,
-                    moved,
-                    reprinted,
-                    ..
-                } = &mut fed
-                else {
+                let Fed::Applied { own, moved, .. } = &mut fed else {
                     touched.0.clear();
                     dropped = true;
                     return Ok((fed, Vec::new()));
@@ -1796,10 +1789,6 @@ impl Txn<'_> {
                 }
                 held.finish((keys, &prefix), &mut staged)?;
                 staged.apply(keys);
-                if let Some(pages) = pages.filter(|_| held.meta().seq > before) {
-                    *reprinted =
-                        Self::reprint(keys, &identity, field, (before, held.meta().seq), pages)?;
-                }
                 late.retain(|late| own.contains(&late.unsent.record.counter));
                 for Late { unsent, .. } in &late {
                     let mut unsent = unsent.clone();
@@ -1825,32 +1814,6 @@ impl Txn<'_> {
                 .remove(&Self::resident(&identity, place));
         }
         Ok(fed)
-    }
-
-    /// docs/spec/sync/pages.yaml, Moved
-    fn reprint(
-        keys: &mut Keys<'_>,
-        identity: &str,
-        field: &Field<'_>,
-        seqs: (u64, u64),
-        pages: crate::types::Movable<'_>,
-    ) -> Result<Vec<Reprint>, StorageError> {
-        let (table, row, name) = Self::place(field);
-        let hosted = match keys.id_mapping_read(identity, table, row)? {
-            None => row.to_owned(),
-            Some(IdMapping {
-                mapping: IdMappingContent::Mapped { convex_id },
-                ..
-            }) => convex_id,
-            Some(_) => return Ok(Vec::new()),
-        };
-        keys.membership_reprint(
-            identity,
-            (table, &hosted),
-            (&String::from_utf8_lossy(field.name), name),
-            seqs,
-            pages,
-        )
     }
 
     /// The records a page's Head entries name that their pushes answered merged, with the

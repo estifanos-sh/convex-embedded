@@ -197,7 +197,6 @@ impl PullLane {
                     table: row.0.clone(),
                     server_document_id: row.1.clone(),
                 },
-                fingerprint: (!fields.is_empty()).then_some(change.fingerprint),
                 fields,
                 lazy: merges
                     .iter()

@@ -497,7 +497,6 @@ fn torn_page(
         fields: Vec::new(),
         lazy: Vec::new(),
         files: Vec::new(),
-        fingerprint: None,
     };
     let record = storage::RemoteHeldPage {
         subscription: subscription.clone(),

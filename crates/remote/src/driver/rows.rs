@@ -1656,45 +1656,6 @@ impl RowsLane {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Moved
-    pub(crate) fn reprints(&self, key: &str, from: [u8; 8]) -> bool {
-        let Some(page_id) = Self::page_id(key) else {
-            return false;
-        };
-        self.pages.get(page_id).is_some_and(|held| {
-            held.fresh.is_none()
-                && held.stale.is_empty()
-                && self.landed.contains(page_id)
-                && !self.refusing.contains_key(page_id)
-                && held
-                    .prints
-                    .binary_search_by(|print| print.print.cmp(&from))
-                    .is_ok()
-        })
-    }
-
-    /// docs/spec/sync/pages.yaml, Moved
-    pub(crate) fn reprinted(&mut self, reprinted: &[storage::Reprint]) {
-        for moved in reprinted {
-            let Some(page_id) = Self::page_id(&moved.subscription).map(|id| self.page_key(id))
-            else {
-                continue;
-            };
-            let Some(held) = self.pages.get_mut(&page_id) else {
-                continue;
-            };
-            let mut prints = held.prints.to_vec();
-            if let Ok(at) = prints.binary_search_by(|print| print.print.cmp(&moved.from)) {
-                prints[at].print = moved.to;
-                prints.sort_unstable_by_key(|print| print.print);
-                held.prints = prints.into();
-                if self.watches.contains_key(&page_id) {
-                    self.untaken.insert(page_id);
-                }
-            }
-        }
-    }
-
     /// A page write committed: the write staged as `generation`.
     pub(crate) fn landed(&mut self, key: &str, read_at: Option<Timestamp>, generation: u64) {
         let Some(page_id) = Self::page_id(key) else {

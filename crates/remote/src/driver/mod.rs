@@ -1650,11 +1650,7 @@ impl RemoteDriver {
         let settled = self.pushes.settled();
         tick.merge(self.pulls.feeds.drain(&mut self.session, &settled)?);
         tick.merge(pushed);
-        tick.merge(
-            self.pulls
-                .feeds
-                .take_up(&mut self.session, &settled, &mut self.rows)?,
-        );
+        tick.merge(self.pulls.feeds.take_up(&mut self.session, &settled)?);
         if self.pulls.feeds.owed() {
             tick.merge(self.pulls.feeds.install(&mut self.session, &settled)?);
         }

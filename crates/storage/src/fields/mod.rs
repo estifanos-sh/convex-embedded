@@ -103,8 +103,6 @@ pub enum Fed {
         own: Vec<u64>,
         archived: crate::types::AuthoritativeApplyResult,
         moved: bool,
-        /// docs/spec/sync/pages.yaml, Moved
-        reprinted: Vec<crate::types::Reprint>,
     },
     /// The page does not continue the seq the device holds: it installs a snapshot.
     Gap { holds: u64, answer: u64 },
@@ -120,7 +118,6 @@ impl Fed {
             own,
             archived: crate::types::AuthoritativeApplyResult::default(),
             moved,
-            reprinted: Vec::new(),
         }
     }
 }

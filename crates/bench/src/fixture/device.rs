@@ -357,7 +357,6 @@ impl Device {
                 own: Vec::new(),
                 archived: storage::AuthoritativeApplyResult::default(),
                 moved: false,
-                reprinted: Vec::new(),
             });
         }
         let entries = &deployment.log[seq..end];
@@ -373,7 +372,7 @@ impl Device {
         let fed = self
             .store
             .fields()
-            .answer(&self.field, entries, &heads, None, None, None)?;
+            .answer(&self.field, entries, &heads, None, None)?;
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;

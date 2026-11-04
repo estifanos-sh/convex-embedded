@@ -418,11 +418,10 @@ impl Fields<'_> {
         heads: &BTreeMap<u64, Own>,
         capability: Option<(u64, [u8; 16])>,
         mark: Option<(u64, [u8; 16])>,
-        pages: Option<crate::types::Movable<'_>>,
     ) -> Result<Fed, StorageError> {
         self.store
             .lock()
-            .fields_answer(field, entries, heads, capability, mark, pages)
+            .fields_answer(field, entries, heads, capability, mark)
     }
 
     /// The counters of the field's pending records, oldest first: what `snapshot.open` takes.

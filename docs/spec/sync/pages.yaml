@@ -27,7 +27,7 @@ Watch:
     when its rows are those it names and its part stands, which a page holding a row left out of
     its watch's fingerprints reads again whole; or `split`; a change
     Convex runs it again for answers the changed rows in that round trip. Once the page holds other
-    rows or another part than its watch names (an answer landed, Moved, Untaken, a refused field),
+    rows or another part than its watch names (an answer landed, Untaken, a refused field),
     the device subscribes the read again naming what the page holds and lets go of the one it
     replaces, off the change's path, as a feed answer hands over the next; an answer of a watch
     naming other rows than the page holds is never taken up. An answer is whole at its own
@@ -103,21 +103,6 @@ Unchanged:
     against, as its membership changes, reading none; an open's or a re-run's from those the store
     holds. A write landing another page's part leaves that page's fingerprints to its own write.
   from: [Watch, principles.Cost]
-
-Moved:
-  rule: >-
-    A held row's fingerprint is stored with the row's membership of each page disclosing a field
-    of it, beside what it digests but the row's table and id. A feed answer that installs a field
-    from the seq a row's manifest names moves the row's fingerprint, in the install's transaction,
-    to the one its manifest at the installed seq digests (the seq kept as the wire typed it), in
-    each page whose fingerprints are the store's: no write staged for it, no refused rows, no
-    refused answer. Its watch, naming the fingerprint the row moved from, is held again naming the
-    moved one, whose first answer carries no row; the answer the same commit's run gave the watch
-    it replaces is not taken up, and one taken up before the move lands carries the row as Watch
-    says, leaving the page's fingerprints to its own write. A snapshot install, and a page that is
-    not the store's, moves nothing.
-  from: [Fingerprint, Unchanged, Untaken, fields/feeds.Feed, principles.Cost]
-  checked: [gap]
 
 Untaken:
   rule: >-
@@ -319,7 +304,8 @@ Cost:
     changed, and one run of the watch held again naming them, which carries none; K changes send K
     bodies, never K², since the answer is absolute: the device diffs fingerprints, the deployment
     holds nothing of it. A change that only moves a field the device follows costs the same two
-    runs and the feed's (Moved). So a one-row change to a held page costs the deployment its
+    runs and the feed's: the feed's install leaves the page's fingerprints to the watch's answer,
+    which carries the row at the field's new seq and the Applied floor past its commit. So a one-row change to a held page costs the deployment its
     mutation, the watch's run, which carries the snapshot of a field the change starts
     (fields/feeds.yaml, Carried), the watch held again, and, for each device holding the page, that
     field's first pin (fields/pins.yaml, Carried, Opened): one run each, and nothing that grows with
@@ -334,5 +320,5 @@ Cost:
       fields/pins.Opened,
       fields/feeds.Carried,
       fields/feeds.Snapshot,
-      Moved,
+      Applied,
     ]

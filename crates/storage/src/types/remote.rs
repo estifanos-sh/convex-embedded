@@ -474,130 +474,34 @@ pub enum Membership {
 }
 
 /// A row a page write carries, with the `fieldRef` of each field its page discloses of it
-/// (docs/spec/fields/feeds.yaml, Durable; docs/spec/fields/disclosure.yaml, Absent for `lazy`),
-/// the hosted files it names, and its fingerprint where it discloses a field
-/// (docs/spec/sync/pages.yaml, Moved). A row the write does not carry keeps what it held.
+/// (docs/spec/fields/feeds.yaml, Durable; docs/spec/fields/disclosure.yaml, Absent for `lazy`)
+/// and the hosted files it names. A row the write does not carry keeps what it held.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Holding {
     pub member: RemoteMember,
     pub fields: Vec<String>,
     pub lazy: Vec<String>,
     pub files: Vec<String>,
-    pub fingerprint: Option<Fingerprint>,
 }
 
-/// docs/spec/sync/pages.yaml, Moved
-#[derive(Debug, Clone, PartialEq)]
+/// docs/spec/sync/pages.yaml, Fingerprint
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
     pub print: [u8; 8],
-    digested: value::Value,
 }
 
 impl Fingerprint {
     #[must_use]
-    pub fn new(table: &str, id: &str, digested: value::Object) -> Self {
-        let mut digested = value::Value::Object(digested);
-        let print = Self::digest(table, id, &mut digested);
-        Self { print, digested }
-    }
-
     #[inline(never)]
-    fn digest(table: &str, id: &str, digested: &mut value::Value) -> [u8; 8] {
-        if let value::Value::Object(object) = digested {
-            object.insert("rowId", value::Value::String(id.to_owned()));
-            object.insert("table", value::Value::String(table.to_owned()));
-        }
+    pub fn new(table: &str, id: &str, mut digested: value::Object) -> Self {
+        digested.insert("rowId", value::Value::String(id.to_owned()));
+        digested.insert("table", value::Value::String(table.to_owned()));
         let mut member = value::Hasher::new(value::Domain::MEMBER);
-        member.value(digested);
-        if let value::Value::Object(object) = digested {
-            object.remove("rowId");
-            object.remove("table");
-        }
+        member.value(&value::Value::Object(digested));
         let mut print = [0; 8];
         print.copy_from_slice(&member.finish()[..8]);
-        print
+        Self { print }
     }
-
-    /// docs/spec/sync/pages.yaml, Moved
-    #[must_use]
-    pub fn moved(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        (from, to): (u64, u64),
-    ) -> Option<Self> {
-        let value::Value::Object(mut digested) = self.digested.clone() else {
-            return None;
-        };
-        let Some(value::Value::Array(merge)) = digested.get_mut("merge") else {
-            return None;
-        };
-        let held = merge.iter_mut().find_map(|manifest| match manifest {
-            value::Value::Object(manifest)
-                if manifest.get("field").and_then(value::Value::as_str) == Some(field) =>
-            {
-                manifest.get_mut("seq")
-            }
-            _ => None,
-        })?;
-        let typed = |seq: u64| match held {
-            value::Value::Float64(_) => Self::float(seq).map(value::Value::Float64),
-            value::Value::Int64(_) => i64::try_from(seq).ok().map(value::Value::Int64),
-            _ => None,
-        };
-        let moved = typed(to)?;
-        if from == to || *held != typed(from)? {
-            return None;
-        }
-        *held = moved;
-        Some(Self::new(table, id, digested))
-    }
-
-    /// `seq` as the double the wire carries it as, where one holds it exactly.
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the round trip keeps only a double that holds the seq exactly"
-    )]
-    fn float(seq: u64) -> Option<f64> {
-        let float = seq as f64;
-        (float as u64 == seq).then_some(float)
-    }
-
-    pub(crate) fn record(&self, record: Record) -> Record {
-        record.opt_bytes(Some(&self.print)).value(&self.digested)
-    }
-
-    pub(crate) fn decode(values: &mut Values<'_>) -> Result<Option<Self>, StorageError> {
-        let Some(print) = values.opt_bytes()? else {
-            return Ok(None);
-        };
-        let print = print.try_into().map_err(|_| unprinted())?;
-        let digested = values.value()?;
-        if !matches!(digested, value::Value::Object(_)) {
-            return Err(unprinted());
-        }
-        Ok(Some(Self { print, digested }))
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn unprinted() -> StorageError {
-    StorageError::IncompatibleStore("a held row's fingerprint is not one".to_owned())
-}
-
-/// docs/spec/sync/pages.yaml, Moved
-pub(crate) type Movable<'a> = &'a dyn Fn(&str, [u8; 8]) -> bool;
-
-/// docs/spec/sync/pages.yaml, Moved
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reprint {
-    pub subscription: String,
-    pub from: [u8; 8],
-    pub to: [u8; 8],
 }
 
 /// One indivisible page write: its projections, its membership and its retained result commit

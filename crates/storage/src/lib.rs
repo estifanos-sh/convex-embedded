@@ -76,7 +76,7 @@ pub use types::{
     RemoteIdMapping, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePrint, RemoteRevisionMapping,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, Reprint, ResultEntry, ResultField, ResultRow, ResultSince,
+    RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,
     RetainedRevision, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
     RunFinish, RunFinished, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchRanked, SearchRow, SearchSpec,
