@@ -160,9 +160,11 @@ impl Written<'_> {
                 args,
                 inserts,
                 images,
-            } => call_payload(id, identity, path, args, inserts, out, &mut |out| {
-                out.push_str(images);
-            }),
+            } => {
+                call_head(id, identity, path, out);
+                out.push_str(args);
+                call_tail(inserts, out, &mut |out| out.push_str(images));
+            }
             Self::Base {
                 identity,
                 table,
@@ -360,24 +362,18 @@ fn framed(out: &mut String, payload: &mut dyn FnMut(&mut String)) -> usize {
     at
 }
 
-fn sealed(text: String, starts: &[usize]) -> Result<Vec<u8>, StorageError> {
-    let mut bytes = text.into_bytes();
-    for (index, &at) in starts.iter().enumerate() {
-        let end = starts.get(index + 1).copied().unwrap_or(bytes.len());
-        seal(&mut bytes[at..end])?;
+fn zero(file: &dyn lsm::File, at: u64, length: u64) -> Result<(), lsm::Error> {
+    let zeros = vec![0; usize::try_from(length).unwrap_or(PIECE).min(PIECE)];
+    let mut done = 0;
+    while done < length {
+        let take = usize::try_from(length - done).unwrap_or(PIECE).min(PIECE);
+        file.write(at + done, &zeros[..take])?;
+        done += take as u64;
     }
-    Ok(bytes)
+    Ok(())
 }
 
-fn call_payload(
-    id: &str,
-    identity: &str,
-    path: &str,
-    args: &str,
-    inserts: &[(String, String)],
-    out: &mut String,
-    images: &mut dyn FnMut(&mut String),
-) {
+fn call_head(id: &str, identity: &str, path: &str, out: &mut String) {
     out.push_str("{\"call\":");
     json::write_text(id, out);
     out.push_str(",\"identity\":");
@@ -385,7 +381,9 @@ fn call_payload(
     out.push_str(",\"path\":");
     json::write_text(path, out);
     out.push_str(",\"args\":");
-    out.push_str(args);
+}
+
+fn call_tail(inserts: &[(String, String)], out: &mut String, images: &mut dyn FnMut(&mut String)) {
     out.push_str(",\"inserts\":");
     pairs(inserts, out);
     out.push_str(",\"images\":");
@@ -691,16 +689,23 @@ impl<'f> Writer<'f> {
         payload(&mut self.text);
         let length = u32::try_from(self.text.len()).map_err(|_| oversized())?;
         let at = self.end();
-        let from = self.buffer.len();
-        self.buffer.extend_from_slice(&length.to_be_bytes());
-        self.buffer
-            .extend_from_slice(&checksum(self.text.as_bytes()).to_be_bytes());
-        self.buffer.extend_from_slice(self.text.as_bytes());
+        let mut head = [0; FRAME];
+        head[..4].copy_from_slice(&length.to_be_bytes());
+        head[4..].copy_from_slice(&checksum(self.text.as_bytes()).to_be_bytes());
         if let Some(sum) = &mut self.sum {
-            sum.feed(&self.buffer[from..]);
+            sum.feed(&head);
+            sum.feed(self.text.as_bytes());
         }
-        if self.buffer.len() >= PIECE {
+        self.buffer.extend_from_slice(&head);
+        if self.text.len() >= PIECE {
             self.flush()?;
+            self.file.write(self.at, self.text.as_bytes()).map_err(io)?;
+            self.at += self.text.len() as u64;
+        } else {
+            self.buffer.extend_from_slice(self.text.as_bytes());
+            if self.buffer.len() >= PIECE {
+                self.flush()?;
+            }
         }
         Ok((at, (FRAME + self.text.len()) as u64))
     }
@@ -837,6 +842,7 @@ struct Index {
     bound: FxHashMap<String, String>,
     /// The partitions renames were bound in since the region was written.
     renamed: FxHashSet<String>,
+    rewrites: u64,
     kept: Kept,
     listed: u64,
     /// Bytes of the live calls' frames, the bases they stand on and a kept index naming any
@@ -1013,7 +1019,9 @@ impl Index {
         if pairs.is_empty() {
             return;
         }
-        self.renamed.insert(identity.to_owned());
+        if self.renamed.insert(identity.to_owned()) {
+            self.rewrites = self.rewriting(&self.kept);
+        }
         self.bound.extend(pairs.iter().cloned());
     }
 
@@ -1028,8 +1036,22 @@ impl Index {
         } else {
             self.live += length;
         }
+        self.rewrites = self.rewriting(&kept);
         self.kept = kept;
         self.listed = length;
+    }
+
+    fn rewriting(&self, kept: &Kept) -> u64 {
+        kept.runs
+            .iter()
+            .filter(|run| self.renamed.contains(&run.identity))
+            .map(|run| run.length)
+            .sum()
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn due(&self) -> bool {
+        self.dead >= (self.live + self.rewrites).max(RESERVE as u64)
     }
 }
 
@@ -1175,6 +1197,9 @@ impl Outbox {
             // Frames an earlier run wrote may sit in the page cache alone, so the first fence
             // syncs them.
             outbox.written = outbox.end > HEADER as u64;
+            for (file, retired) in outbox.retired.iter_mut().enumerate() {
+                *retired = outbox.index.kept.runs.is_empty() || file != outbox.index.kept.file;
+            }
             break;
         }
         Ok(outbox)
@@ -1187,9 +1212,8 @@ impl Outbox {
         let Some(last) = last.filter(|&last| last >= self.end) else {
             return Ok(());
         };
-        let zeros = usize::try_from(last + 1 - self.end).unwrap_or(0);
-        let file = &self.files[self.current];
-        file.write(self.end, &vec![0; zeros]).map_err(io)?;
+        let file = self.files[self.current].as_ref();
+        zero(file, self.end, last + 1 - self.end).map_err(io)?;
         file.order().map_err(io)
     }
 
@@ -1199,14 +1223,15 @@ impl Outbox {
     /// of a row with no base in its partition writes the row's base first; every other is written
     /// as what it changed against its row's newest base, which the index holds, so an append reads
     /// nothing back. The write is its last step that can fail, so a failed append takes nothing
-    /// into the index (docs/spec/storage/outbox.md, Withdrawn).
+    /// into the index (docs/spec/storage/outbox.md, Withdrawn); what it answers lies past a kept
+    /// index (Order).
     pub(crate) fn append(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
         if frames.is_empty() && self.naming.is_none() {
             return Ok(self.end);
         }
         if self.end == 0 {
             self.start()?;
-        } else if self.index.dead >= self.index.live.max(RESERVE as u64) {
+        } else if self.index.due() {
             if self.index.live > 0 && !self.durable {
                 self.sync()?;
             }
@@ -1216,29 +1241,33 @@ impl Outbox {
             return Ok(self.end);
         }
         let naming = self.naming.clone();
-        let Staged {
-            text,
-            starts,
+        let (
+            Sealed {
+                bytes,
+                spliced,
+                laid,
+                size,
+            },
             taken,
-            ..
-        } = self.stage(naming.as_ref(), frames)?;
-        let bytes = sealed(text, &starts)?;
-        if let Err(error) = self.files[self.current].write(self.end, &bytes) {
-            return Err(self.withdraw(self.end + bytes.len() as u64, error));
+        ) = self.stage(naming.as_ref(), frames)?.seal()?;
+        let file = self.files[self.current].as_ref();
+        if let Err(error) = lay_pieces(file, self.end, &bytes, &spliced) {
+            return Err(self.withdraw(self.end + size, error));
         }
         self.written = true;
         let base = self.end;
-        for (index, taken) in taken.into_iter().enumerate() {
-            let from = starts[index];
-            let length = (starts.get(index + 1).copied().unwrap_or(bytes.len()) - from) as u64;
-            self.index.taken(taken, base + from as u64, length)?;
+        let first = laid
+            .get(usize::from(naming.is_some()))
+            .map_or(size, |&(at, _)| at);
+        for (taken, &(at, length)) in taken.into_iter().zip(&laid) {
+            self.index.taken(taken, base + at, length)?;
         }
-        self.end = base + bytes.len() as u64;
+        self.end = base + size;
         self.held = self.held.max(self.end);
         if naming.is_some() {
             self.named();
         }
-        Ok(base)
+        Ok(base + first)
     }
 
     fn named(&mut self) {
@@ -1260,7 +1289,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     pub(crate) fn tidy(&mut self) -> Result<(), StorageError> {
-        if self.end == 0 || self.index.dead < self.index.live.max(RESERVE as u64) {
+        if self.end == 0 || !self.index.due() {
             return Ok(());
         }
         if self.index.live > 0 && !self.durable {
@@ -1274,11 +1303,11 @@ impl Outbox {
     #[cold]
     #[inline(never)]
     fn withdraw(&mut self, to: u64, error: lsm::Error) -> StorageError {
-        let zeros = usize::try_from(to.min(self.held).saturating_sub(self.end)).unwrap_or(0);
-        let file = &self.files[self.current];
+        let zeros = to.min(self.held).saturating_sub(self.end);
+        let file = self.files[self.current].as_ref();
         let cut = file
             .truncate(self.held)
-            .and_then(|()| file.write(self.end, &vec![0; zeros]))
+            .and_then(|()| zero(file, self.end, zeros))
             .and_then(|()| file.sync());
         match cut {
             Ok(()) => {
@@ -1293,9 +1322,8 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Order: the index keeps the frames, which only an open reads
     /// again.
     pub(crate) fn retract(&mut self, from: u64) -> Result<(), StorageError> {
-        let zeros = usize::try_from(self.end.saturating_sub(from)).unwrap_or(0);
-        let file = &self.files[self.current];
-        file.write(from, &vec![0; zeros])
+        let file = self.files[self.current].as_ref();
+        zero(file, from, self.end.saturating_sub(from))
             .and_then(|()| file.sync())
             .map_err(|_| indeterminate())
     }
@@ -1309,6 +1337,7 @@ impl Outbox {
         let mut staged = Staged {
             text: String::new(),
             starts: Vec::with_capacity(count),
+            spliced: Vec::new(),
             taken: Vec::with_capacity(count),
             fresh: FxHashMap::default(),
         };
@@ -1327,17 +1356,19 @@ impl Outbox {
                     images,
                 } => {
                     let shown = self.shown(identity, images, &mut staged)?;
-                    staged.frame(&mut |out| {
-                        call_payload(id, identity, path, args, inserts, out, &mut |out| {
-                            out.push('[');
-                            for (index, image) in shown.iter().enumerate() {
-                                if index > 0 {
-                                    out.push(',');
-                                }
-                                image.write(out);
+                    staged.starts.push(framed(&mut staged.text, &mut |out| {
+                        call_head(id, identity, path, out);
+                    }));
+                    staged.splice(args);
+                    call_tail(inserts, &mut staged.text, &mut |out| {
+                        out.push('[');
+                        for (index, image) in shown.iter().enumerate() {
+                            if index > 0 {
+                                out.push(',');
                             }
-                            out.push(']');
-                        });
+                            image.write(out);
+                        }
+                        out.push(']');
                     });
                     staged.taken.push(Taken::Call {
                         id,
@@ -1463,6 +1494,7 @@ impl Outbox {
             .clone()
             .unwrap_or_else(|| self.index.kept.clone());
         let kept = self.rebind(&kept)?.unwrap_or(kept);
+        let (kept, moved) = self.reclaim(kept);
         let other = 1 - self.current;
         let file = Arc::clone(&self.files[other]);
         let (index, region) = match self.lay(file.as_ref(), &kept) {
@@ -1479,9 +1511,10 @@ impl Outbox {
         self.epoch += 1;
         self.end = HEADER as u64 + region;
         self.held = self.end + RESERVE as u64;
-        if self.naming.is_some() {
-            self.named();
+        if let Some(from) = moved {
+            self.retiring[from] = true;
         }
+        self.named();
         self.written = true;
         self.durable = false;
         Ok(())
@@ -1519,7 +1552,7 @@ impl Outbox {
             region,
             sum: writer.sum.as_ref().map_or(0, lsm::Running::finish),
         };
-        file.write(writer.end(), &vec![0; RESERVE]).map_err(io)?;
+        zero(file, writer.end(), RESERVE as u64).map_err(io)?;
         file.write(0, &header.encode()).map_err(io)?;
         Ok((index, region))
     }
@@ -1813,11 +1846,7 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Restored and Compact: the extents `restored` leave the kept
     /// index of `identity`'s partition, which waits to be written.
-    pub(crate) fn shelve(
-        &mut self,
-        identity: &str,
-        restored: &[(u64, u64)],
-    ) -> Result<(), StorageError> {
+    pub(crate) fn shelve(&mut self, identity: &str, restored: &[(u64, u64)]) {
         let kept = self.kept_now().clone();
         let mut restored = restored.to_vec();
         restored.sort_unstable();
@@ -1830,27 +1859,41 @@ impl Outbox {
             }
         }
         self.named += restored.len();
-        let live: u64 = runs.iter().map(|run| run.length).sum();
-        let file = kept.file;
-        self.naming = Some(Kept { file, runs });
-        if live == 0 {
+        let kept = Kept {
+            file: kept.file,
+            runs,
+        };
+        if kept.runs.is_empty() {
+            self.naming = Some(kept);
             self.retiring = [true, true];
-            return Ok(());
+            return;
         }
-        if self.index.kept.file != file
-            || self.filled[file].saturating_sub(live) < live.max(RESERVE as u64)
-        {
-            return Ok(());
+        let (kept, moved) = self.reclaim(kept);
+        if let Some(from) = moved {
+            self.retiring[from] = true;
         }
-        let moved = self.move_runs(file)?;
-        self.naming = Some(moved);
-        self.retiring[file] = true;
-        Ok(())
+        self.naming = Some(kept);
     }
 
-    fn move_runs(&mut self, from: usize) -> Result<Kept, StorageError> {
+    /// docs/spec/storage/outbox.md, Compact
+    fn reclaim(&mut self, kept: Kept) -> (Kept, Option<usize>) {
+        let live: u64 = kept.runs.iter().map(|run| run.length).sum();
+        let from = kept.file;
+        if self.index.kept.file != from
+            || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
+        {
+            return (kept, None);
+        }
+        match self.move_runs(&kept) {
+            Ok(moved) => (moved, Some(from)),
+            Err(_) => (kept, None),
+        }
+    }
+
+    fn move_runs(&mut self, kept: &Kept) -> Result<Kept, StorageError> {
+        let from = kept.file;
         let to = 1 - from;
-        let mut runs = self.kept_now().runs.clone();
+        let mut runs = kept.runs.clone();
         runs.sort_unstable_by(|one, two| (&one.identity, one.at).cmp(&(&two.identity, two.at)));
         let (source, target) = (
             Arc::clone(&self.shelves[from]),
@@ -2095,19 +2138,97 @@ fn subtract(run: Run, restored: &[(u64, u64)], out: &mut Vec<Run>) {
     }
 }
 
-/// The frames an append writes, as text: where each begins, what each takes into the index
-/// once written, and the bases it writes, by row.
+/// The frames an append writes, as text: where each begins, the arguments written from where they
+/// lie, what each takes into the index once written, and the bases it writes, by row.
 struct Staged<'a> {
     text: String,
     starts: Vec<usize>,
+    spliced: Vec<(usize, &'a str)>,
     taken: Vec<Taken<'a>>,
     fresh: FxHashMap<Row, &'a Object>,
 }
 
-impl Staged<'_> {
+struct Sealed<'a> {
+    bytes: Vec<u8>,
+    spliced: Vec<(usize, &'a str)>,
+    laid: Vec<(u64, u64)>,
+    size: u64,
+}
+
+impl<'a> Staged<'a> {
     fn frame(&mut self, payload: &mut dyn FnMut(&mut String)) {
         self.starts.push(framed(&mut self.text, payload));
     }
+
+    fn splice(&mut self, args: &'a str) {
+        if args.len() < PIECE {
+            self.text.push_str(args);
+        } else {
+            self.spliced.push((self.text.len(), args));
+        }
+    }
+
+    fn seal(self) -> Result<(Sealed<'a>, Vec<Taken<'a>>), StorageError> {
+        let Self {
+            text,
+            starts,
+            spliced,
+            taken,
+            ..
+        } = self;
+        let mut bytes = text.into_bytes();
+        let mut laid = Vec::with_capacity(starts.len());
+        let mut next = spliced.iter().peekable();
+        let mut size = 0;
+        for (index, &at) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(bytes.len());
+            let splice = next.next_if(|(place, _)| *place < end);
+            let long = splice.map_or(0, |(_, args)| args.len());
+            let frame = &mut bytes[at..end];
+            let length = frame.len() - FRAME + long;
+            let mut sum = lsm::Running::new();
+            match splice {
+                Some((place, args)) => {
+                    let (head, tail) = frame[FRAME..].split_at(place - at - FRAME);
+                    sum.feed(head);
+                    sum.feed(args.as_bytes());
+                    sum.feed(tail);
+                }
+                None => sum.feed(&frame[FRAME..]),
+            }
+            let written = u32::try_from(length).map_err(|_| oversized())?;
+            frame[..4].copy_from_slice(&written.to_be_bytes());
+            frame[4..FRAME].copy_from_slice(&sum.finish().to_be_bytes());
+            laid.push((size, (FRAME + length) as u64));
+            size += (FRAME + length) as u64;
+        }
+        Ok((
+            Sealed {
+                bytes,
+                spliced,
+                laid,
+                size,
+            },
+            taken,
+        ))
+    }
+}
+
+fn lay_pieces(
+    file: &dyn lsm::File,
+    mut at: u64,
+    bytes: &[u8],
+    spliced: &[(usize, &str)],
+) -> Result<(), lsm::Error> {
+    let mut from = 0;
+    for &(place, args) in spliced {
+        file.write(at, &bytes[from..place])?;
+        at += (place - from) as u64;
+        file.write(at, args.as_bytes())?;
+        at += args.len() as u64;
+        from = place;
+    }
+    file.write(at, &bytes[from..])
 }
 
 /// What an append takes into the index for one frame it wrote.
@@ -2495,6 +2616,106 @@ pub fn grown(n: usize) -> Result<(u64, u64, u64), StorageError> {
     }
     let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
     Ok((tally.extends, tally.truncates, tally.sizes))
+}
+
+#[cfg(feature = "bench")]
+type Opening<'a> = &'a mut dyn FnMut() -> Result<(), StorageError>;
+
+#[cfg(feature = "bench")]
+pub fn reopened(
+    size: usize,
+    calls: usize,
+    measure: &mut dyn FnMut(Opening<'_>) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "reopened", &|file| file);
+    let mut outbox = Outbox::open(files()?)?;
+    let args = format!("{{\"body\":\"{}\"}}", "x".repeat(size));
+    for at in 0..calls {
+        outbox.append(&[Frame::Call {
+            id: format!("call{at:08}"),
+            identity: "probe".to_owned(),
+            path: "notes:put".to_owned(),
+            args: args.clone(),
+            inserts: Vec::new(),
+            images: Vec::new(),
+        }])?;
+    }
+    drop(outbox);
+    measure(&mut || Outbox::open(files()?).map(drop))
+}
+
+#[cfg(feature = "bench")]
+pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
+    let mut outbox = Outbox::open(counted(&memory, "rebound", counts)?)?;
+    let mut fields = Object::new();
+    fields.insert("ref", Value::String("minted".to_owned()));
+    fields.insert("body", Value::String("x".repeat(1024)));
+    let rows: Vec<(String, Object)> = (0..256)
+        .map(|at| (format!("row{at:04}"), fields.clone()))
+        .collect();
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &rows)?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let before = counts.read()[lsm::counted::Class::Outbox as usize];
+    for at in 0..n {
+        let id = format!("call{at:08}");
+        outbox.append(&[Frame::Call {
+            id: id.clone(),
+            identity: "probe".to_owned(),
+            path: "notes:editTitle".to_owned(),
+            args: format!("{{\"id\":\"{id}\",\"title\":\"a title being typed\"}}"),
+            inserts: Vec::new(),
+            images: Vec::new(),
+        }])?;
+        outbox.reserve()?;
+        outbox.append(&[
+            Frame::Bound {
+                identity: "probe".to_owned(),
+                pairs: vec![(format!("minted{at:08}"), format!("hosted{at:08}"))],
+            },
+            Frame::Settled(vec![id]),
+        ])?;
+        outbox.reserve()?;
+        outbox.sync()?;
+    }
+    let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
+    Ok((outbox.filled[0] + outbox.filled[1], tally.bytes))
+}
+
+#[cfg(feature = "bench")]
+pub fn unemptied(n: usize) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "unemptied", &|file| file);
+    let mut outbox = Outbox::open(files()?)?;
+    let mut fields = Object::new();
+    fields.insert("body", Value::String("x".repeat(256 * 1024 / n)));
+    let rows: Vec<(String, Object)> = (0..n)
+        .map(|at| (format!("row{at:04}"), fields.clone()))
+        .collect();
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &rows)?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe kept nothing"))?;
+    let mut restored = Vec::new();
+    while items.next()?.is_some() {
+        restored.push(items.done()?);
+    }
+    restored.pop();
+    outbox.shelve("probe", &restored);
+    outbox.append(&[])?;
+    outbox.order()?;
+    let left = 1 - outbox.kept_now().file;
+    drop(outbox);
+    let mut outbox = Outbox::open(files()?)?;
+    outbox.sync()?;
+    outbox.shelves[left].size().map_err(io)
 }
 
 /// The typing probe's keystrokes, which its caller measures.

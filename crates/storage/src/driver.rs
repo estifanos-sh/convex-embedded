@@ -10,6 +10,11 @@ use crate::keyspace::{engine, Keys, Pages};
 use crate::outbox::{Frame, Outbox, RESERVE};
 use crate::types::OriginKind;
 
+#[cfg(feature = "bench")]
+mod cuts;
+#[cfg(feature = "bench")]
+pub use cuts::{cuts, Cuts};
+
 #[cold]
 #[inline(never)]
 fn not_run() -> StorageError {
@@ -739,13 +744,15 @@ impl Driver {
                 return Err(error);
             }
         };
+        let wrote = !frames.is_empty();
+        drop(frames);
         if settles {
             self.outbox_settled(&mut staged);
         }
         if let Err(error) = staged.commit(self.durable()) {
             self.names.lock().rollback();
             self.set_up(false);
-            return Err(self.withdrawn(&frames, at, error));
+            return Err(self.withdrawn(wrote, at, error));
         }
         self.names.lock().commit();
         self.set_up(true);
@@ -824,15 +831,20 @@ impl Driver {
         if restored.is_empty() {
             return Ok(());
         }
-        self.outbox
-            .lock()
-            .shelve(identity, restored)
-            .map_err(|error| self.outbox_failed(error))?;
+        self.outbox.lock().shelve(identity, restored);
         self.outbox_write(&[], false)?;
         self.outbox
             .lock()
             .tidy()
             .map_err(|error| self.outbox_failed(error))
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn outbox_land(&self) -> Result<(), StorageError> {
+        if self.outbox.lock().naming() {
+            self.outbox_write(&[], false)?;
+        }
+        Ok(())
     }
 
     /// Runs `work` on the outbox as it stands.
@@ -902,8 +914,8 @@ impl Driver {
     /// docs/spec/storage/outbox.md, Order: the frames a failed commit wrote from `at` on.
     #[cold]
     #[inline(never)]
-    fn withdrawn(&self, frames: &[Frame], at: u64, error: lsm::Error) -> StorageError {
-        if frames.is_empty() {
+    fn withdrawn(&self, wrote: bool, at: u64, error: lsm::Error) -> StorageError {
+        if !wrote {
             return self.failed(error);
         }
         let retracted = self.outbox.lock().retract(at);

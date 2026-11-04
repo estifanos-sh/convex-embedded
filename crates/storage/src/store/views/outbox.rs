@@ -49,6 +49,7 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Restored
     pub fn restore(&self) -> Result<usize, StorageError> {
         self.store.read(|txn| {
+            txn.driver.outbox_land()?;
             let identity = txn.identity_key.read().as_ref().to_owned();
             let Some(mut items) = txn
                 .driver
@@ -275,6 +276,8 @@ struct Restoring<'a> {
     remote: WriteBatch<'a>,
     restored: Vec<(u64, u64)>,
     bytes: usize,
+    /// docs/spec/storage/outbox.md, Restored
+    written: FxHashSet<(String, String)>,
 }
 
 impl Txn<'_> {
@@ -465,12 +468,14 @@ impl Txn<'_> {
                 "a kept row's value is not an object".to_owned(),
             ));
         };
-        if self.doc_has(table, id)? {
+        let key = (table.to_owned(), id.to_owned());
+        if !rows.written.contains(&key) && self.doc_has(table, id)? {
             return Ok(Some(0));
         }
         let Some(fields) = self.schema_holds(table, fields)? else {
             return Ok(None);
         };
+        rows.written.insert(key);
         let now = self.store().clock.lock().reading.now_ms();
         let write = DocWrite::listed(&def, id, fields, now);
         rows.bytes += write.data.len();

@@ -92,9 +92,10 @@ removes nothing, so a write costs what it changed.
 ## Renames
 
 An id reads through every rename chaining from it. A rename is bound in the partition whose write
-minted the device id it renames, which only that partition's rows can name; a compaction writes
-each kept row of a partition that bound renames since the region again at the end of its kept file,
-read through them, and names those runs instead.
+minted the device id it renames, and a row of another partition that holds its spelling names no row
+there, as its store's own references leave it; a compaction writes each kept row of a partition that
+bound renames since the region again at the end of its kept file, read through them, and names those
+runs instead.
 
 ## Current
 
@@ -135,19 +136,25 @@ A holding header of another version, or a holding frame of another kind, refuses
 ## Append
 
 A commit appends its frames in one write, O(1) a call, never rewriting the file, so k writes of one
-d-byte row hold k·Δ + d.
+d-byte row hold k·Δ + d; an argument of a piece (64 KiB) or more is written from where it lies, the
+frames around it in writes of their own, and a frame's checksum is taken over it there, so an append
+holds no copy of it, as the log writes a long value from its operation.
 
 ## Compact
 
 Once dead bytes of the current file of calls (settled calls, unused bases, older kept indexes,
-`settled` and `bound` frames) match live ones and a reserve's worth, the next append, or a restore
-once its index lands, first writes the live calls, each after its bases, renames applied, and the
-kept index, as the other file's region under the next epoch, a piece at a time, header last, then
-its own frames after them: at most about twice the live calls and the reserve, each byte copied a
-constant number of times. A compaction that fails leaves the other file empty, synced, since a write
-that failed may have landed whole. Once dead bytes of the kept file match its live ones and a
-reserve's worth, a restore copies its runs, each partition's together, to the other kept file, which
-the index it then writes names; a kept file is emptied once a synced index names none of its bytes.
+`settled` and `bound` frames) match live ones, the kept rows it must write again (Renames) and a
+reserve's worth, the next append, or a restore once its index lands, first writes the live calls,
+each after its bases, renames applied, and the kept index, as the other file's region under the next
+epoch, a piece at a time, header last, then its own frames after them: at most about twice the live
+calls and the reserve, each byte copied a constant number of times. A compaction that fails leaves
+the other file empty, synced, since a write that failed may have landed whole. Once dead bytes of the
+kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, each
+partition's together, to the other kept file, which the index it then writes names; a copy starts
+only from the kept file the current file's index names, once durable, so what it overwrites no index
+a power cut can read names, and a copy that fails leaves the runs where they lie. A kept file is
+emptied once a synced index names none of its bytes, and an open's first sync empties the one its
+index does not name.
 
 ## Withdrawn
 
@@ -169,7 +176,8 @@ flush, a close, a FULL commit) orders the outbox before the log's sync, which ma
 an open treats frames already there as unsynced, so the first fence after it syncs them. A commit
 whose log write fails after its frames were written zeroes them, synced, and ends the instance,
 answered `EMBEDDED_COMMIT_INDETERMINATE`: a reopen reads the outcome the log kept; a failed sync or
-order of the outbox ends it too.
+order of the outbox ends it too. A kept index written ahead of those frames stays: its sync may
+already have emptied the kept file the one before it named.
 
 ## Invariant
 
@@ -211,10 +219,13 @@ written over, synced, by the one before it.
 
 ## Restored
 
-Once the store stands in a partition, after the calls it carries are queued again (Reconcile), each
-live kept row or file of the partition the store does not hold is written under its id, a row's
-values read through every rename and a file awaiting its upload as when it was stored, streamed a
-chunk at a time. Only once a fence made those writes durable does a kept index without each live
+Once the store stands in a partition, after the calls it carries are queued again (Reconcile) and
+any kept index waiting is written, so that nothing moves the runs under it, each live kept row or
+file of the partition the store does not hold is written under its id, a row's values read through
+every rename and a file awaiting its upload as when it was stored, streamed a chunk at a time. A row
+kept twice (a keep whose emptying a crash stopped, kept again before its partition restored) is held
+by its later copy, and a row the store held before the restore stands over every copy. Only once a
+fence made those writes durable does a kept index without each live
 one of the partition the store holds land, synced before any later write: an index a power cut kept
 ahead of its write would drop the item, and a write a power cut kept ahead of its index finds it
 held. An index the outbox cannot take goes ahead of the next frames it writes. A row whose table the schema no longer declares, or

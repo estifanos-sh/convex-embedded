@@ -151,7 +151,7 @@ pub(super) fn json_decode(got: &str) -> StorageError {
 
 /// A queued push record's bytes.
 pub(super) fn push_encode(push: &crate::push::Push) -> Vec<u8> {
-    let mut out = value::Writer::new();
+    let mut out = value::Writer::with_capacity(push.args.size() + 1024);
     push.encode(&mut out);
     out.finish()
 }

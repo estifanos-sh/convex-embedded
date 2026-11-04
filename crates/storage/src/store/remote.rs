@@ -306,6 +306,7 @@ impl Txn<'_> {
         self.queued_hold(&mut record)?;
         record.mutation_id.clear();
         let encoded = push_encode(&record);
+        drop(record);
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
             result.commit_seq,
@@ -317,9 +318,11 @@ impl Txn<'_> {
                 &crate::types::Origin::PushAuthor(author),
             )?;
         }
-        self.origin_record_put(
+        let payload = crate::types::Origin::PushEnvelope(encoded).encode();
+        self.origin_write(
+            crate::types::OriginKind::PushEnvelope,
             mutation_id.as_bytes(),
-            &crate::types::Origin::PushEnvelope(encoded),
+            payload,
         )
     }
 
@@ -328,10 +331,15 @@ impl Txn<'_> {
     /// store maps it to, so it reads the same once the store is gone; an id no hosted id maps yet
     /// is a row a write still queued inserts, which the outbox binds when that write settles.
     pub(super) fn carried(&self, push: &Push) -> Result<crate::outbox::Frame, StorageError> {
-        let mut args = push.args.clone();
-        self.hosted_named(&mut args)?;
-        let mut text = String::new();
-        crate::json::write(&args, &mut text);
+        let hosted = self.hosted_names(&push.args)?;
+        let mut text = String::with_capacity(push.args.size() + 256);
+        if hosted.is_empty() {
+            crate::json::write(&push.args, &mut text);
+        } else {
+            let mut args = push.args.clone();
+            args.rename(&|text| hosted.get(text).cloned());
+            crate::json::write(&args, &mut text);
+        }
         let mut images = Vec::with_capacity(push.after_images.len());
         for image in &push.after_images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;

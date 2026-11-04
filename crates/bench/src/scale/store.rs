@@ -2870,6 +2870,145 @@ pub(super) fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
     Ok(read)
 }
 
+fn body(size: usize) -> Value {
+    Value::String("x".repeat(size))
+}
+
+pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-doubled-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    let fill = storage::STEP;
+    let write = |insert: bool, rank: usize| -> Result<(), StorageError> {
+        start(&store)?;
+        for at in 0..held {
+            let id = crate::fixture::minted(DRAFTS, at);
+            let write = if insert {
+                RunWrite::Insert {
+                    table: DRAFTS.to_owned(),
+                    id,
+                    root: true,
+                }
+            } else {
+                RunWrite::Patch {
+                    table: DRAFTS.to_owned(),
+                    id,
+                    unset: Vec::new(),
+                    time: None,
+                    root: true,
+                }
+            };
+            let mut row = Object::new();
+            row.insert("rank", number(rank));
+            row.insert("body", body(fill));
+            store
+                .run()
+                .write(&write, ROOM, &Value::Object(row).encode())?;
+        }
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        Ok(())
+    };
+    write(true, 1)?;
+    store.outbox().keep()?;
+    write(false, 2)?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    store.outbox().restore()?;
+    let mut older = 0;
+    for at in 0..held {
+        let Some(image) = store
+            .doc()
+            .image(DRAFTS, &crate::fixture::minted(DRAFTS, at))?
+        else {
+            continue;
+        };
+        if let Value::Object(fields) = &image {
+            older += u64::from(fields.get("rank") == Some(&number(1)));
+        }
+    }
+    store.close()?;
+    Ok(older)
+}
+
+pub(super) struct Argued {
+    pub(super) commit: u64,
+    pub(super) open: u64,
+    pub(super) resident: i64,
+}
+
+pub(super) fn argued(
+    dir: &Path,
+    size: usize,
+    calls: usize,
+    row: bool,
+    receipt: bool,
+) -> Result<Argued, StorageError> {
+    let path = fresh(dir, &format!("scale-argued-{size}-{calls}-{row}-{receipt}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&notes())?;
+    let mut commit = 0;
+    for at in 0..calls {
+        let args = Value::Object(Object::from([("body".to_owned(), body(size))]));
+        let mut fields = Object::new();
+        fields.insert("body", body(if row { size } else { 8 }));
+        let encoded = Value::Object(fields).encode();
+        let (usage, done) = HEAP.measure(|| -> Result<(), StorageError> {
+            store.run().start(RunStart {
+                device: false,
+                args: Some(args),
+                call: receipt.then(|| storage::RunCall {
+                    mutation_id: format!("argued{at}"),
+                    name: "notes:put".to_owned(),
+                    owner: "worker".to_owned(),
+                }),
+                push: Some(RunPush {
+                    mutation_id: format!("argued{at}"),
+                    function: "notes:put".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })?;
+            let write = RunWrite::Insert {
+                table: NOTES.to_owned(),
+                id: note(at),
+                root: true,
+            };
+            store.run().write(&write, ROOM, &encoded)?;
+            store.run().finish(RunFinish::Returned {
+                result: receipt.then_some(Value::Null),
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })?;
+            Ok(())
+        });
+        done?;
+        commit = usage.peak;
+    }
+    store.close()?;
+    drop(store);
+    let (usage, opened) = HEAP.measure(|| reopen(&path, false));
+    let store = opened?;
+    store.migration().prepare(&notes())?;
+    store.close()?;
+    Ok(Argued {
+        commit,
+        open: usage.peak,
+        resident: usage.live,
+    })
+}
+
 /// docs/spec/storage/outbox.md, Restored
 pub(super) fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let (path, store, _) = keeper(dir, &format!("scale-retyped-{held}"), held)?;

@@ -26,14 +26,15 @@
 //!   partition: none of them (`Shelved`).
 //! - F16: a file of 1 MiB and one of 10 MiB kept and restored whole, the larger's peak within a
 //!   chunk of the smaller's, its allocations flat, and the bytes and writes of each file class.
+//! - F17 to F21: `Kept`, `Restored`, `Renames`, `Compact`, `Withdrawn`, `Order`, `Append`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
-    cleared as probe_cleared, cut as probe_cut, elsewhere as probe_elsewhere,
-    emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
-    retyping as probe_retyping, stale as probe, unkept as probe_unkept, unplaced as probe_unplaced,
-    unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
+    argued as probe_argued, cleared as probe_cleared, cut as probe_cut, doubled as probe_doubled,
+    elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
+    foreign as probe_foreign, retyping as probe_retyping, stale as probe, unkept as probe_unkept,
+    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -603,6 +604,208 @@ fn filed() -> Result<bool, String> {
     Ok(pass)
 }
 
+fn cuts(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::cuts(n).map_err(fail)?,
+        storage::cuts(10 * n).map_err(fail)?,
+    );
+    println!(
+        "{}",
+        super::gate(
+            "F17",
+            "outbox cuts and failed operations tried",
+            "cuts",
+            (n as u64, 10 * n as u64),
+            (small.cuts, large.cuts),
+            "printed",
+            true
+        )
+    );
+    for (name, one, ten) in [
+        ("bytes compactions laid", small.compacted, large.compacted),
+        ("bytes moves laid", small.moved, large.moved),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "F17",
+                &format!("outbox cuts: {name}"),
+                "bytes",
+                (n as u64, 10 * n as u64),
+                (one, ten),
+                "printed",
+                true
+            )
+        );
+    }
+    let mut pass = true;
+    for (name, one, ten) in [
+        ("items a returned keep kept lost", small.lost, large.lost),
+        (
+            "items a returned restore took out named again",
+            small.twice,
+            large.twice,
+        ),
+        (
+            "opens or reads refused: an index naming bytes gone",
+            small.unreadable,
+            large.unreadable,
+        ),
+        (
+            "rows reading an id a durable rename replaced",
+            small.stale,
+            large.stale,
+        ),
+        (
+            "bytes the kept files hold with nothing kept",
+            small.left,
+            large.left,
+        ),
+    ] {
+        pass &= super::none(
+            "F17",
+            &format!("outbox cut: {name}"),
+            "items",
+            n as u64,
+            one,
+            ten,
+        );
+    }
+    Ok(pass)
+}
+
+fn doubled(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(super::none(
+        "F18",
+        "outbox kept twice: rows a restore left at the older copy",
+        "rows",
+        n as u64,
+        probe_doubled(&dir, n).map_err(fail)?,
+        probe_doubled(&dir, 10 * n).map_err(fail)?,
+    ))
+}
+
+fn rebound(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::rebound(n).map_err(fail)?,
+        storage::rebound(10 * n).map_err(fail)?,
+    );
+    let flat = super::flat(
+        "F19",
+        "outbox rewrites: bytes the kept files hold",
+        "bytes",
+        n as u64,
+        small.0,
+        large.0,
+    );
+    let per = |bytes: u64, rounds: usize| bytes / rounds as u64;
+    Ok(super::flat(
+        "F19",
+        "outbox rewrites: bytes written a round trip",
+        "bytes",
+        n as u64,
+        per(small.1, n),
+        per(large.1, 10 * n),
+    ) && flat)
+}
+
+fn unemptied(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(super::none(
+        "F20",
+        "outbox reopened: bytes the kept file left holds after a sync",
+        "bytes",
+        n as u64,
+        storage::unemptied(n).map_err(fail)?,
+        storage::unemptied(10 * n).map_err(fail)?,
+    ))
+}
+
+fn alone(size: usize, calls: usize) -> Result<u64, storage::StorageError> {
+    let mut peak = 0;
+    storage::reopened(size, calls, &mut |open| {
+        let (usage, done) = crate::HEAP.measure(open);
+        peak = usage.peak;
+        done
+    })?;
+    Ok(peak)
+}
+
+fn argued() -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    for (size, row, receipt, shape) in [
+        (1 << 20, false, false, "argument"),
+        (1 << 20, false, true, "argument and receipt"),
+        (100 << 10, true, false, "argument and row"),
+    ] {
+        let (small, large) = (
+            probe_argued(&dir, size, 2, row, receipt).map_err(fail)?,
+            probe_argued(&dir, 10 * size - 4096, 2, row, receipt).map_err(fail)?,
+        );
+        for (name, one, ten) in [
+            ("commit peak", small.commit, large.commit),
+            ("open peak", small.open, large.open),
+            (
+                "open resident",
+                small.resident.cast_unsigned(),
+                large.resident.cast_unsigned(),
+            ),
+        ] {
+            println!(
+                "{}",
+                super::gate(
+                    "F21",
+                    &format!("outbox {shape}: {name}"),
+                    "bytes",
+                    (size as u64, 10 * size as u64),
+                    (one, ten),
+                    "printed",
+                    true
+                )
+            );
+        }
+    }
+    let (few, many) = (
+        probe_argued(&dir, 1 << 20, 2, false, false).map_err(fail)?,
+        probe_argued(&dir, 1 << 20, 20, false, false).map_err(fail)?,
+    );
+    println!(
+        "{}",
+        super::gate(
+            "F21",
+            "outbox argument of 1 MiB: open peak by live calls",
+            "bytes",
+            (2, 20),
+            (few.open, many.open),
+            "printed",
+            true
+        )
+    );
+    for (name, one, ten) in [
+        (
+            "outbox alone, 2 calls of 1 and 10 MiB: open peak",
+            alone(1 << 20, 2).map_err(fail)?,
+            alone(10 << 20, 2).map_err(fail)?,
+        ),
+        (
+            "outbox alone, 2 and 20 calls of 1 MiB: open peak",
+            alone(1 << 20, 2).map_err(fail)?,
+            alone(1 << 20, 20).map_err(fail)?,
+        ),
+    ] {
+        println!(
+            "{}",
+            super::gate("F21", name, "bytes", (1, 10), (one, ten), "printed", true)
+        );
+    }
+    Ok(true)
+}
+
 pub(crate) fn run() -> ExitCode {
     let n = 1;
     let revived = match (storage::torn(n), storage::torn(10 * n)) {
@@ -629,6 +832,11 @@ pub(crate) fn run() -> ExitCode {
         carry(10),
         elsewhere(10),
         filed(),
+        cuts(10),
+        doubled(1),
+        rebound(1_000),
+        unemptied(8),
+        argued(),
         grown(1_000),
         fenced(),
         stale(n),

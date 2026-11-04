@@ -227,7 +227,10 @@ impl Txn<'_> {
 
     /// Names, at any position in `value`, each id this device minted for a row whose settlement
     /// answered its hosted id by that hosted id.
-    pub(super) fn hosted_named(&self, value: &mut value::Value) -> Result<(), StorageError> {
+    pub(super) fn hosted_names(
+        &self,
+        value: &value::Value,
+    ) -> Result<FxHashMap<String, String>, StorageError> {
         let mut held = Vec::new();
         value.held_minted(&mut |id| held.push(id.to_owned()));
         let mut hosted = FxHashMap::default();
@@ -242,10 +245,7 @@ impl Txn<'_> {
                 hosted.insert(id, named);
             }
         }
-        if !hosted.is_empty() {
-            value.rename(&|text| hosted.get(text).cloned());
-        }
-        Ok(())
+        Ok(hosted)
     }
 
     pub(super) fn id_read(

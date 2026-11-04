@@ -34,7 +34,7 @@ pub use contract::{
     WIRE_RECORD_TAG,
 };
 #[cfg(feature = "bench")]
-pub use driver::{fenced, filled, withdrawn, Filled};
+pub use driver::{cuts, fenced, filled, withdrawn, Cuts, Filled};
 pub use error::{panic_message, StorageError};
 #[cfg(feature = "bench")]
 pub use fields::Parity;
@@ -47,7 +47,7 @@ pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::Carried;
 #[cfg(feature = "bench")]
-pub use outbox::{grown, refused, torn, typed, Appends, Typed};
+pub use outbox::{grown, rebound, refused, reopened, torn, typed, unemptied, Appends, Typed};
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "bench")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -510,15 +510,14 @@ impl Run {
     /// store derives from the commit (its bases, the fields its images' records change), and of
     /// `effects`, the jobs and files it made and the revision checkpoints it takes.
     fn envelope(
-        &self,
+        &mut self,
         effects: &mut RunEffects,
         inserts: Vec<crate::push::Insert>,
         after_images: Vec<crate::push::Image>,
         after_images_commit_ts: bool,
     ) -> Option<CommitPush> {
-        let (Some(push), Some(args)) = (&self.push, &self.args) else {
-            return None;
-        };
+        let push = self.push.as_ref()?;
+        let args = self.args.take()?;
         let local_schedules = effects
             .schedules
             .iter()
@@ -545,7 +544,7 @@ impl Run {
                 },
                 runtime_at: 0,
                 function_name: push.function.clone(),
-                args: args.clone(),
+                args,
                 id_paths: push.id_paths.clone(),
                 mutation_time: crate::clock::float(now_ms),
                 local_schedules,
@@ -1225,6 +1224,11 @@ impl Txn<'_> {
             images_pending,
         } = self.run_batch(&mut run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
+        let receipt_args = if run.push.is_some() && run.call.is_some() && result.is_some() {
+            run.args.clone()
+        } else {
+            None
+        };
         let push = run.envelope(&mut effects, inserts, images, images_pending);
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
@@ -1234,10 +1238,10 @@ impl Txn<'_> {
         for (stage, (metadata, _)) in stages.iter().zip(&effects.files) {
             self.file_store(*stage, metadata)?;
         }
-        let mutation = match (&run.call, &run.args, result) {
+        let mutation = match (&run.call, receipt_args.or_else(|| run.args.take()), result) {
             (Some(call), Some(args), Some(result)) => CommitMutation::Terminal {
                 call: MutationCall {
-                    args: args.clone(),
+                    args,
                     mutation_id: call.mutation_id.clone(),
                     name: call.name.clone(),
                 },
