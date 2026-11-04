@@ -16,14 +16,15 @@
 //! - `full disk`: writes on a full disk until `n` and `10n` appends answered failure, each at the
 //!   compaction it made due or at its own write: a reopen reads none of their calls live
 //!   (`Withdrawn`).
-//! - F6 to F11, `n` and `10n` calls each: `Order`, `Stale`, storage/migration.md Policy,
-//!   sync/auth/partitions.yaml Partition, `Validator`, `Incompatible`.
+//! - F6 to F13, `n` and `10n` calls each: `Order`, `Stale`, storage/migration.md Policy,
+//!   sync/auth/partitions.yaml Partition, `Validator`, `Incompatible`, `Stale` across a clear,
+//!   and a store whose disk fills ending and reopening (`Withdrawn`).
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
     cleared as probe_cleared, cut as probe_cut, foreign as probe_foreign, stale as probe,
-    unplaced as probe_unplaced, unsettled as probe_unsettled, Damage,
+    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped, Damage,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -189,6 +190,65 @@ fn withdrawn(n: usize) -> Result<bool, String> {
         ))
 }
 
+fn filled(n: usize) -> Result<bool, String> {
+    let small = storage::filled(n).map_err(|error| error.to_string())?;
+    let large = storage::filled(10 * n).map_err(|error| error.to_string())?;
+    let item = "F13";
+    for (name, of) in [
+        ("answered success", 0),
+        ("answered failure", 1),
+        ("answered indeterminate", 2),
+    ] {
+        let count = |filled: &storage::Filled| {
+            [filled.answered.0, filled.answered.1, filled.answered.2][of] as u64
+        };
+        println!(
+            "{}",
+            super::gate(
+                item,
+                &format!("store on a full disk: commits {name}"),
+                "commits",
+                (n as u64, 10 * n as u64),
+                (count(&small), count(&large)),
+                "printed",
+                true
+            )
+        );
+    }
+    println!(
+        "{}",
+        super::gate(
+            item,
+            "store on a full disk: the reopen while full served",
+            "runs",
+            (n as u64, 10 * n as u64),
+            (u64::from(small.served), u64::from(large.served)),
+            "printed",
+            true
+        )
+    );
+    let mut pass = each(
+        item,
+        "store on a full disk: instance ended",
+        (small.ended, large.ended),
+    );
+    for (name, small, large) in [
+        ("succeeded writes lost", small.lost, large.lost),
+        ("failed writes kept", small.doubled, large.doubled),
+        ("indeterminate writes split", small.split, large.split),
+    ] {
+        pass &= super::none(
+            item,
+            &format!("store on a full disk, space back: {name}"),
+            "calls",
+            n as u64,
+            small as u64,
+            large as u64,
+        );
+    }
+    Ok(pass)
+}
+
 fn store(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
@@ -241,6 +301,16 @@ fn store(n: usize) -> Result<bool, String> {
             probe_cleared(&dir, 10 * n).map_err(fail)?,
         ),
     );
+    pass &= whole(
+        "F12",
+        "outbox settled frame lost, clear kept before its carry: unsent calls queued again",
+        "calls",
+        n as u64,
+        (
+            probe_wiped(&dir, n).map_err(fail)?,
+            probe_wiped(&dir, 10 * n).map_err(fail)?,
+        ),
+    );
     pass &= super::none(
         "F10",
         "outbox replay into a table no longer replicated: replays refused",
@@ -290,6 +360,7 @@ pub(crate) fn run() -> ExitCode {
     let gates = [
         full(n),
         withdrawn(n),
+        filled(n),
         store(n),
         grown(1_000),
         fenced(),

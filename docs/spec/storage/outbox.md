@@ -41,12 +41,12 @@ checksums the low 32 bits of XXH64 seed 0, a 36-byte header, then frames.
 A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and one UTF-8 JSON
 object of one kind:
 
-| Payload                                                                                        | Holds                                                                                      |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}` | a committed write                                                                          |
-| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                     |
-| `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cancelled by a failed commit, or dropped with a partition |
-| `{"bound":[[FROM,TO],...]}`                                                                    | renames: a device id to its insert's hosted id, or a recorded insert id to its replay's    |
+| Payload                                                                                        | Holds                                                                                    |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}` | a committed write                                                                        |
+| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                   |
+| `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cut by a migration, or found settled by an open (Stale) |
+| `{"bound":[[FROM,TO],...]}`                                                                    | renames: a device id to its insert's hosted id, or a recorded insert id to its replay's  |
 
 ## Args
 
@@ -154,7 +154,9 @@ that position (an older file, the newer one's header or region damaged, or frame
 the recorded end, one damaged in the middle) settles each live call whose push the store does not
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
 too; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
-replays what the older file holds live (Twice).
+replays what the older file holds live (Twice). A clear, whose partition's live calls the store then
+holds none of until its carry replays them, fences first, so no recorded position lies past what
+the outbox holds durably while they wait (sync/auth/partitions.yaml, Partition).
 
 ## Recovery
 

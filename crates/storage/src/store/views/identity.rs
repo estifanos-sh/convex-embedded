@@ -99,6 +99,7 @@ impl Identity<'_> {
     /// Deletes everything under the active identity partition and mints it a new replica, but
     /// for its unsent writes, which its outbox keeps for a carry to replay. The replica it left
     /// is kept as retired, so the deployment can be told to remove its pages.
+    /// docs/spec/storage/outbox.md, Stale.
     pub fn clear(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
@@ -109,6 +110,7 @@ impl Identity<'_> {
                     "cannot clear while a candidate generation is bound".to_owned(),
                 ));
             }
+            txn.driver.fence(false)?;
             let replica_id = txn.store().entropy.lock().uuid();
             let left = txn.read_replica_for_identity(&identity_key)?;
             // The partition keeps its root, so the prefixes its runtime mints under stay its own.

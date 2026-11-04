@@ -2471,6 +2471,39 @@ pub(super) fn cleared(dir: &Path, held: usize) -> Result<u64, StorageError> {
     requeued(&store)
 }
 
+fn outboxes(path: &str) -> Result<Vec<Vec<u8>>, StorageError> {
+    (0..2)
+        .map(|at| std::fs::read(format!("{path}-outbox-{at}")).map_err(|error| io(&error)))
+        .collect()
+}
+
+fn outbox_ordered() -> u64 {
+    let outbox = storage::FILES.read()[lsm::counted::Class::Outbox as usize];
+    outbox.syncs + outbox.orders
+}
+
+/// docs/spec/storage/outbox.md, Stale: the unsent writes queued after a power cut kept the log
+/// through a clear before its carry, and the outbox only as its last order left it.
+pub(super) fn wiped(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-wiped-{held}"), held)?;
+    let seq = put(&store, "done", held)?;
+    store.wal().fence_write()?;
+    let mut kept = outboxes(&path)?;
+    applied(&store, "done", seq)?;
+    let ordered = outbox_ordered();
+    store.identity().clear()?;
+    if outbox_ordered() > ordered {
+        kept = outboxes(&path)?;
+    }
+    let copy = fresh(dir, &format!("scale-wiped-{held}-cut"));
+    image(&path, &copy)?;
+    for (at, bytes) in kept.iter().enumerate() {
+        std::fs::write(format!("{copy}-outbox-{at}"), bytes).map_err(|error| io(&error))?;
+    }
+    store.close()?;
+    requeued(&reopen(&copy, false)?)
+}
+
 /// docs/spec/storage/outbox.md, Validator: the replays refused once notes are no longer replicated.
 pub(super) fn unplaced(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let (path, store, _) = unanswered(dir, &format!("scale-unplaced-{held}"), held)?;

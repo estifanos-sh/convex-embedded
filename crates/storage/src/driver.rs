@@ -708,7 +708,11 @@ impl Driver {
         // The outbox takes the transaction's calls before the log does, and every fence orders
         // it before the log's sync, so a write the log holds durably the outbox holds too.
         let mut staged = staged;
-        let wrote = staged.staged();
+        let settles = self.writable()
+            && frames
+                .iter()
+                .any(|frame| matches!(frame, Frame::Settled(_)));
+        let wrote = staged.staged() || settles;
         let at = match self.outbox_write(&frames, wrote) {
             Ok(at) => at,
             Err(error) => {
@@ -717,11 +721,7 @@ impl Driver {
                 return Err(error);
             }
         };
-        if self.writable()
-            && frames
-                .iter()
-                .any(|frame| matches!(frame, Frame::Settled(_)))
-        {
+        if settles {
             self.outbox_settled(&mut staged);
         }
         if let Err(error) = staged.commit(self.durable()) {
@@ -969,18 +969,21 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
         }))
 }
 
+/// Armed, every write fails, or with `growing` one past the file's size, landing all but a byte.
 #[cfg(feature = "bench")]
 struct Failing {
-    io: lsm::MemoryIo,
-    failing: Arc<AtomicBool>,
+    io: Arc<lsm::MemoryIo>,
+    armed: Arc<AtomicBool>,
+    growing: bool,
 }
 
 #[cfg(feature = "bench")]
 impl lsm::Io for Failing {
     fn open(&self, name: &str) -> Result<Arc<dyn lsm::File>, lsm::Error> {
         Ok(Arc::new(FailingFile {
-            file: lsm::Io::open(&self.io, name)?,
-            failing: Arc::clone(&self.failing),
+            file: lsm::Io::open(self.io.as_ref(), name)?,
+            failing: Arc::clone(&self.armed),
+            growing: self.growing,
         }))
     }
 
@@ -1001,6 +1004,7 @@ impl lsm::Io for Failing {
 struct FailingFile {
     file: Arc<dyn lsm::File>,
     failing: Arc<AtomicBool>,
+    growing: bool,
 }
 
 #[cfg(feature = "bench")]
@@ -1011,6 +1015,14 @@ impl lsm::File for FailingFile {
 
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
         if self.failing.load(Ordering::Acquire) {
+            if self.growing {
+                if at + bytes.len() as u64 <= self.file.size()? {
+                    return self.file.write(at, bytes);
+                }
+                if let Some((_, landed)) = bytes.split_last() {
+                    self.file.write(at, landed)?;
+                }
+            }
             return Err(lsm::Error::Io {
                 file: "log".to_owned(),
                 detail: "an input/output error".to_owned(),
@@ -1050,8 +1062,9 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     };
     let failing = Arc::new(AtomicBool::new(false));
     let io: Arc<dyn lsm::Io> = Arc::new(Failing {
-        io: lsm::MemoryIo::new(),
-        failing: Arc::clone(&failing),
+        io: Arc::new(lsm::MemoryIo::new()),
+        armed: Arc::clone(&failing),
+        growing: false,
     });
     let driver = Driver::named(&io, "withdrawn", Outbox::open(files()?)?)?;
     let write = |key: &str| {
@@ -1089,4 +1102,104 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     drop(driver);
     let outbox = Outbox::open(files()?)?;
     Ok((ids.iter().filter(|id| outbox.holds(id)).count(), ended))
+}
+
+#[cfg(feature = "bench")]
+pub struct Filled {
+    pub lost: usize,
+    pub doubled: usize,
+    pub split: usize,
+    pub answered: (usize, usize, usize),
+    pub ended: bool,
+    pub served: bool,
+}
+
+/// docs/spec/storage/outbox.md, Withdrawn and Order: commits on a filling disk until the instance
+/// ends, reopened full and once space returns, each answer checked against the log and outbox.
+#[cfg(feature = "bench")]
+pub fn filled(calls: usize) -> Result<Filled, StorageError> {
+    let memory = Arc::new(lsm::MemoryIo::new());
+    let full = Arc::new(AtomicBool::new(false));
+    let open = || -> Result<Driver, StorageError> {
+        let io: Arc<dyn lsm::Io> = Arc::new(Failing {
+            io: Arc::clone(&memory),
+            armed: Arc::clone(&full),
+            growing: true,
+        });
+        let names = crate::outbox::names("filled");
+        let files = [
+            io.open(&names[0]).map_err(engine)?,
+            io.open(&names[1]).map_err(engine)?,
+        ];
+        Driver::named(&io, "filled", Outbox::open(files)?)
+    };
+    let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
+        driver.begin()?;
+        if let Some(txn) = driver.open.lock().txn.as_mut() {
+            txn.write(id.as_bytes().to_vec(), vec![1; bytes]);
+        }
+        driver.outbox_stage(Frame::Call {
+            id: id.to_owned(),
+            identity: "probe".to_owned(),
+            path: "probe:write".to_owned(),
+            args: "{}".to_owned(),
+            inserts: Vec::new(),
+            images: Vec::new(),
+        })?;
+        driver.commit()
+    };
+    let driver = open()?;
+    driver.begin_setup()?;
+    if let Some(txn) = driver.open.lock().txn.as_mut() {
+        txn.write(b"setup".to_vec(), vec![1]);
+    }
+    driver.commit()?;
+    let mut answers: Vec<(String, Option<&'static str>)> = Vec::new();
+    for at in 0..calls {
+        let id = format!("call{at}");
+        commit(&driver, &id, 1024)?;
+        answers.push((id, None));
+    }
+    full.store(true, Ordering::Release);
+    let mut answered = (0, 0, 0);
+    for at in 0..64 {
+        if driver.ended() {
+            break;
+        }
+        let id = format!("late{at}");
+        let code = commit(&driver, &id, 4096).err().map(|error| error.code());
+        match code {
+            None => answered.0 += 1,
+            Some("EMBEDDED_COMMIT_INDETERMINATE") => answered.2 += 1,
+            Some(_) => answered.1 += 1,
+        }
+        answers.push((id, code));
+    }
+    let ended = driver.ended();
+    drop(driver);
+    let served = open().is_ok();
+    full.store(false, Ordering::Release);
+    let driver = open()?;
+    driver.begin()?;
+    let (mut lost, mut doubled, mut split) = (0, 0, 0);
+    for (id, code) in &answers {
+        let live = driver.outbox_read(&mut |outbox| outbox.holds(id));
+        let held = match driver.open.lock().txn.as_ref() {
+            Some(txn) => txn.read(id.as_bytes()).map_err(engine)?.is_some(),
+            None => false,
+        };
+        match code {
+            None => lost += usize::from(!(live && held)),
+            Some("EMBEDDED_COMMIT_INDETERMINATE") => split += usize::from(live != held),
+            Some(_) => doubled += usize::from(live || held),
+        }
+    }
+    Ok(Filled {
+        lost,
+        doubled,
+        split,
+        answered,
+        ended,
+        served,
+    })
 }
