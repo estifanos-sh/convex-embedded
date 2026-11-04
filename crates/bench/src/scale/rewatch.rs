@@ -32,7 +32,8 @@
 //!
 //! `left`: `n` watched queries left, then held again: no page closes or opens, each span stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
-//! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing).
+//! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing);
+//! a leave costs what it leaves, whatever later pages wait orphaned.
 //!
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
@@ -906,6 +907,49 @@ fn left(dir: &Path, n: usize) -> Result<Left, String> {
     })
 }
 
+/// The allocations of leaving a page with an end while `m` later pages are orphaned.
+fn orphaned(dir: &Path, m: usize) -> Result<u64, String> {
+    let mut deployment = watching(dir, &format!("orphaned-{m}"), 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let unfinished =
+        Deployment::page(Some(&id), 0, "g", "y").replace(r#""isDone":true"#, r#""isDone":false"#);
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, unfinished)]);
+    deployment.drain()?;
+    let orphans = (0..m)
+        .map(|at| {
+            let mut orphan = (*entry(1 + at)).clone();
+            orphan.cursor = Some(remote::RemoteCursor {
+                path: "/after".to_owned(),
+                boundary: Value::Object(value::Object::new()),
+            });
+            Arc::new(orphan)
+        })
+        .collect();
+    scoped(
+        &mut deployment,
+        3,
+        RemoteScope {
+            hold: orphans,
+            ..RemoteScope::default()
+        },
+    )?;
+    let blocks = deployment.blocks;
+    scoped(
+        &mut deployment,
+        5,
+        RemoteScope {
+            leave: vec![entry(0)],
+            ..RemoteScope::default()
+        },
+    )?;
+    Ok(deployment.blocks - blocks)
+}
+
 fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
     let (small, large) = (left(dir, n)?, left(dir, 10 * n)?);
     let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
@@ -977,6 +1021,16 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
         10 * n,
         large.blocks.0,
         large.blocks.1
+    );
+    let (alone, crowded) = (orphaned(dir, n)?, orphaned(dir, 10 * n)?);
+    held &= super::driver::report(
+        "left: leave beside orphans",
+        "allocations of one page's leave beside n orphaned later pages",
+        n,
+        i64::try_from(alone).unwrap_or(i64::MAX),
+        i64::try_from(crowded).unwrap_or(i64::MAX),
+        "<= 1.2x",
+        crowded * 5 <= alone * 6,
     );
     Ok(held & lulled_gate(dir, n)?)
 }

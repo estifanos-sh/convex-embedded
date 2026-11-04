@@ -1069,8 +1069,10 @@ impl RowsLane {
 
     fn sleep(&mut self, page_id: &Arc<str>) {
         if let Some(page) = self.forget(page_id) {
+            let orphans = std::mem::take(&mut self.orphans);
             self.landed.insert(Arc::clone(page_id));
             self.hold(Arc::clone(page_id), page);
+            self.orphans = orphans;
             self.lulled.push(Arc::clone(page_id));
         }
     }
