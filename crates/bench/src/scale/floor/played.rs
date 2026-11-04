@@ -213,6 +213,27 @@ impl Played {
         text
     }
 
+    pub(super) fn rewatch(&mut self) -> Result<Option<CoreInput<'static>>, String> {
+        let updates = self
+            .served
+            .moved()?
+            .into_iter()
+            .map(|(query, value)| {
+                format!(
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                )
+            })
+            .collect::<Vec<_>>();
+        if updates.is_empty() {
+            return Ok(None);
+        }
+        let text = self.transition(self.query_set, &updates);
+        Ok(Some(CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        }))
+    }
+
     /// Another device's edit of the `at`th document the deployment lists: it moves to the top of
     /// the list, and the watch of each held page listing it answers the change. The frame, once
     /// a held page lists it.
@@ -275,28 +296,13 @@ impl Played {
                             None => continue,
                         },
                         Some("open") => {
-                            let opens = request["opens"].as_array().map_or(&[][..], Vec::as_slice);
-                            let pages: Vec<String> = opens
-                                .iter()
-                                .map(|open| {
-                                    self.page(open["functionName"].as_str().unwrap_or(""), open)
-                                })
-                                .collect();
-                            let groups: Vec<String> = opens
-                                .iter()
-                                .map(|open| {
-                                    format!(
-                                        r#"{{"pages":[{{"at":0,"query":{},"args":{}}}]}}"#,
-                                        open["functionName"], open["args"]
-                                    )
-                                })
-                                .collect();
                             let value = format!(
-                                r#"{{"pages":[{}],"groups":[{}]}}"#,
-                                pages.join(","),
-                                groups.join(",")
+                                r#"{{"pages":[{}],"spans":[{{"at":0,"query":{},"args":{}}}]}}"#,
+                                self.page(request["functionName"].as_str().unwrap_or(""), request),
+                                request["functionName"],
+                                request["args"]
                             );
-                            self.served.keep(&value);
+                            self.served.stand(query, &value);
                             value
                         }
                         other => return Err(format!("the played deployment has no {other:?}")),

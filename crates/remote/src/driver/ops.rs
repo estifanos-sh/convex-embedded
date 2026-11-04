@@ -11,7 +11,9 @@ use storage::{EmbeddedStore, UploadClaim};
 
 use super::clock::{Close, Reconnect};
 use super::uploads::Posted;
-use crate::sync::{QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath};
+use crate::sync::{
+    QueryId, QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath,
+};
 use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
@@ -138,6 +140,9 @@ pub struct Operations {
     host: BTreeMap<OpId, Host>,
     /// Each lane holds at most one round trip, so this is as long as the lanes are many.
     queries: Vec<(SubscriberId, Waiter)>,
+    /// docs/spec/sync/pages.yaml, Cost: found by the stamps of what answered.
+    opens: BTreeMap<QueryId, (SubscriberId, Waiter)>,
+    answered: u64,
     parked: Vec<(SubscriberId, Waiter, u64)>,
     /// The round trips the deployment refused while its state is reset to this build's contract,
     /// in request order, each sent again once an identity read answers that no reset runs.
@@ -204,6 +209,8 @@ impl Operations {
             matches!(host, Host::Post(_) | Host::Lent(_) | Host::Admission { .. })
         });
         self.queries.clear();
+        self.opens.clear();
+        self.answered = 0;
         self.parked.clear();
         self.held.clear();
         self.mutations.clear();
@@ -388,7 +395,11 @@ impl Operations {
     }
 
     pub(crate) fn query(&mut self, subscriber: SubscriberId, waiter: Waiter) {
-        self.queries.push((subscriber, waiter));
+        if matches!(waiter, Waiter::Open { .. }) {
+            self.opens.insert(subscriber.query(), (subscriber, waiter));
+        } else {
+            self.queries.push((subscriber, waiter));
+        }
     }
 
     pub(crate) fn mutation(&mut self, request: SessionRequestSeqNumber, waiter: Waiter) {
@@ -493,11 +504,25 @@ impl Operations {
         results: &QueryResults,
         pages: bool,
     ) -> Option<(SubscriberId, Waiter)> {
-        let at = self.queries.iter().position(|(subscriber, waiter)| {
-            (pages || !matches!(waiter, Waiter::Page | Waiter::Open { .. }))
-                && results.get(subscriber).is_some()
-        })?;
-        Some(self.queries.swap_remove(at))
+        if let Some(at) = self.queries.iter().position(|(subscriber, waiter)| {
+            (pages || !matches!(waiter, Waiter::Page)) && results.get(subscriber).is_some()
+        }) {
+            return Some(self.queries.swap_remove(at));
+        }
+        if !pages {
+            return None;
+        }
+        for (stamp, query) in results.after(self.answered) {
+            self.answered = stamp;
+            if self
+                .opens
+                .get(&query)
+                .is_some_and(|(subscriber, _)| results.get(subscriber).is_some())
+            {
+                return self.opens.remove(&query);
+            }
+        }
+        None
     }
 
     /// The host's calls still waiting on an operation, taken off the table, with the query each
@@ -533,6 +558,7 @@ impl Operations {
     pub(crate) fn len(&self) -> usize {
         self.host.len()
             + self.queries.len()
+            + self.opens.len()
             + self.parked.len()
             + self.held.len()
             + self.mutations.len()

@@ -112,6 +112,8 @@ mod search;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod sign;
 #[cfg(not(target_arch = "wasm32"))]
+mod standing;
+#[cfg(not(target_arch = "wasm32"))]
 mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod tick;

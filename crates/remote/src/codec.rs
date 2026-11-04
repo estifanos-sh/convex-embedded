@@ -60,6 +60,11 @@ impl Object {
         Value::Object(self.0)
     }
 
+    #[must_use]
+    pub(crate) fn fields(self) -> ::value::Object {
+        self.0
+    }
+
     /// The arguments `{ request }` that send this object.
     #[must_use]
     pub(crate) fn request(self) -> ConvexArgs {

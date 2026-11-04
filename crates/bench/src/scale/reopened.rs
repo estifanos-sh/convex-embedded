@@ -235,24 +235,13 @@ impl Played {
                     if add["type"] != "Add" || request["kind"] != "open" {
                         continue;
                     }
-                    let (pages, groups): (Vec<_>, Vec<_>) = request["opens"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|open| {
-                            let function = open["functionName"].as_str().unwrap_or("");
-                            (
-                                self.page(function),
-                                format!(r#"{{"pages":[{{"at":0,"query":"{function}"}}]}}"#),
-                            )
-                        })
-                        .unzip();
+                    let function = request["functionName"].as_str().unwrap_or("");
                     let value = format!(
-                        r#"{{"pages":[{}],"groups":[{}]}}"#,
-                        pages.join(","),
-                        groups.join(",")
+                        r#"{{"pages":[{}],"spans":[{{"at":0,"query":"{function}","args":{}}}]}}"#,
+                        self.page(function),
+                        request["args"]
                     );
-                    self.served.keep(&value);
+                    self.served.stand(query, &value);
                     updates.push(format!(
                         r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
                     ));
@@ -614,7 +603,31 @@ impl Played {
         self.feeds.values().sum()
     }
 
+    fn rewatch(&mut self) -> Result<(), String> {
+        let updates = self
+            .served
+            .moved()?
+            .into_iter()
+            .map(|(query, value)| {
+                format!(
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                )
+            })
+            .collect::<Vec<_>>();
+        let (set, ts) = self.version;
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(ts),
+            super::driver::timestamp(ts + 1),
+            updates.join(",")
+        );
+        self.version = (set, ts + 1);
+        self.feed(&text);
+        self.drain()
+    }
+
     fn move_to(&mut self, seq: u64) -> Result<(), String> {
+        self.rewatch()?;
         self.seq = seq;
         let mut updates = Vec::new();
         for (query, key) in self.served.spans.clone() {
@@ -775,8 +788,7 @@ fn relanded(dir: &Path) -> Result<(usize, usize, usize), String> {
     played.call(4, pull());
     played.drain()?;
     let page = played.page("notes:get");
-    let value =
-        format!(r#"{{"pages":[{page}],"groups":[{{"pages":[{{"at":0,"query":"notes:get"}}]}}]}}"#);
+    let value = format!(r#"{{"pages":[{page}],"spans":[{{"at":0,"query":"notes:get"}}]}}"#);
     let (set, ts) = played.version;
     let text = format!(
         r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{on_wire},"value":{value},"logLines":[]}}]}}"#,

@@ -31,7 +31,7 @@ pub struct Open {
 impl Open {
     /// The open as its request names it.
     #[must_use]
-    pub fn value(&self) -> Value {
+    pub fn fields(&self) -> ::value::Object {
         let mut open = Object::default()
             .text("functionName", &self.function)
             .value("args", self.args.clone());
@@ -47,16 +47,12 @@ impl Open {
         if let Some(Value::Object(end)) = &self.end {
             open = open.value("end", end.get("boundary").cloned().unwrap_or(Value::Null));
         }
-        open.finish()
+        open.fields()
     }
 
-    /// docs/spec/fields/feeds.yaml, Carried: whether the open `value` names may disclose a field,
     /// a first page no earlier page predicts or one naming fields it builds, so its read names the
     /// writer a carried snapshot opens under.
-    fn carries(value: &Value) -> bool {
-        let Value::Object(open) = value else {
-            return true;
-        };
+    fn carries(open: &::value::Object) -> bool {
         let names = |key: &str| match open.get(key) {
             Some(Value::Object(seam)) => ["built", "returned", "outlined"].into_iter().any(
                 |name| matches!(seam.get(name), Some(Value::Array(fields)) if !fields.is_empty()),
@@ -72,9 +68,9 @@ impl Open {
 /// One page request: a read through `embedded:pull`, or the `embedded:page` removal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageRequest {
-    /// Every page the replica opens at once, each as [`Open::value`] names it: the deployment
-    /// reads them at one snapshot, in order, as many as its transaction holds room for.
-    Open { opens: Vec<Value> },
+    Open {
+        open: ::value::Object,
+    },
     Rerun {
         /// docs/spec/sync/pages.yaml, Watch: the page's span as its read answered it.
         span: ::value::Object,
@@ -83,7 +79,9 @@ pub enum PageRequest {
         known: Vec<u8>,
     },
     /// A replica this store left, which the deployment retires and unpins.
-    Remove { replica_id: String },
+    Remove {
+        replica_id: String,
+    },
 }
 
 impl PageRequest {
@@ -101,10 +99,10 @@ impl PageRequest {
         replica_id: &str,
     ) -> RemoteResult<ConvexArgs> {
         let (request, kind, replica_id) = match self {
-            Self::Open { opens } => (
-                Object::default().value("opens", Value::Array(opens.clone())),
+            Self::Open { open } => (
+                Object::of(open.clone()),
                 "open",
-                opens.iter().any(Open::carries).then_some(replica_id),
+                Open::carries(open).then_some(replica_id),
             ),
             Self::Rerun { span, known } => (
                 Object::of(span.clone()).value("known", Value::Bytes(known.clone())),
@@ -125,11 +123,11 @@ impl PageRequest {
 }
 
 /// What `embedded:pull` read for a watching replica's open or re-run: each page's rows as of one
-/// snapshot, and each group's spans, which name each page in order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRead {
     pages: Vec<Value>,
-    groups: Vec<Value>,
+    spans: Vec<Value>,
+    withheld: Option<PageAnswer>,
     /// docs/spec/fields/feeds.yaml, Carried
     opened: BTreeMap<String, Value>,
 }
@@ -137,8 +135,23 @@ pub struct PageRead {
 impl PageRead {
     pub fn decode(value: Value) -> RemoteResult<Self> {
         let mut fields = Fields::open(value, "embedded:pull page read")?;
+        if let Some(refused) = fields.optional_string("withheld")? {
+            let code = fields.string("code")?;
+            let refusal = fields.optional_string("refusal")?;
+            fields.only(&[])?;
+            return Ok(Self {
+                pages: Vec::new(),
+                spans: Vec::new(),
+                withheld: Some(PageAnswer::Withheld {
+                    refused,
+                    code,
+                    refusal,
+                }),
+                opened: BTreeMap::new(),
+            });
+        }
         let pages = fields.array("pages")?;
-        let groups = fields.array("groups")?;
+        let spans = fields.array("spans")?;
         let opened = match fields.optional("opened") {
             None => BTreeMap::new(),
             Some(Value::Bytes(packed)) => carried(&Self::manifests(&pages)?, &packed)?,
@@ -147,7 +160,8 @@ impl PageRead {
         fields.only(&[])?;
         Ok(Self {
             pages,
-            groups,
+            spans,
+            withheld: None,
             opened,
         })
     }
@@ -162,21 +176,6 @@ impl PageRead {
         Ok(merges)
     }
 
-    /// How many answers each group names, in order: one for a refused group, its pages for any
-    /// other. An open's groups are its opens, in the order it named them.
-    pub fn groups(&self) -> RemoteResult<Vec<usize>> {
-        self.groups
-            .iter()
-            .map(|group| match (group.get("pages"), group.get("refused")) {
-                (_, Some(_)) => Ok(1),
-                (Some(Value::Array(pages)), None) => Ok(pages.len()),
-                _ => Err(RemoteError::protocol(
-                    "embedded:pull read group names no pages",
-                )),
-            })
-            .collect()
-    }
-
     pub(crate) fn opened(&mut self) -> BTreeMap<String, Value> {
         std::mem::take(&mut self.opened)
     }
@@ -186,45 +185,26 @@ impl PageRead {
         Self::manifests(&self.pages)
     }
 
-    /// Each page this read answered, named as `mint` names it, in order; a group the read itself
-    /// refused answers its refusal (docs/spec/sync/pages.yaml, Stateless, Withheld).
     pub fn stage(self, mint: &mut dyn FnMut() -> String) -> RemoteResult<Vec<PageAnswer>> {
+        if let Some(withheld) = self.withheld {
+            return Ok(vec![withheld]);
+        }
         let mut answers = Vec::with_capacity(self.pages.len());
         let mut pages = self.pages.into_iter();
-        for group in self.groups {
-            let Value::Object(group) = group else {
+        for registered in &self.spans {
+            let Some(Value::Object(mut answer)) = pages.next() else {
                 return Err(RemoteError::protocol(
-                    "embedded:pull read group names no pages",
+                    "embedded:pull read spans do not name the pages read",
                 ));
             };
-            if group.contains_key("refused") {
-                pages.next();
-                let mut slot = group;
-                slot.insert("pageId".to_owned(), Value::String(String::new()));
-                answers.push(PageAnswer::withheld(Value::Object(slot))?);
-                continue;
-            }
-            let Some(Value::Array(named)) = group.get("pages") else {
-                return Err(RemoteError::protocol(
-                    "embedded:pull read group names no pages",
-                ));
-            };
-            for registered in named {
-                let Some(Value::Object(mut answer)) = pages.next() else {
-                    return Err(RemoteError::protocol(
-                        "embedded:pull read groups do not name the pages read",
-                    ));
-                };
-                answer.insert("pageId".to_owned(), Value::String(mint()));
-                seam(&mut answer, registered);
-                answers.push(PageAnswer::decode_one(Value::Object(answer))?);
-            }
+            answer.insert("pageId".to_owned(), Value::String(mint()));
+            seam(&mut answer, registered);
+            answers.push(PageAnswer::decode_one(Value::Object(answer))?);
         }
         Ok(answers)
     }
 }
 
-/// docs/spec/sync/pages.yaml, Watch: what a read's group names of a page's span, which the device
 /// keeps with the page and its `rows` read and re-run send.
 fn seam(answer: &mut ::value::Object, registered: &Value) {
     let Value::Object(page) = registered else {
@@ -350,10 +330,7 @@ pub enum PageAnswer {
         page_id: String,
         seam: Option<Value>,
     },
-    /// docs/spec/sync/pages.yaml, Withheld: the read refused the open's group, which holds
-    /// nothing; the read's other groups stand.
     Withheld {
-        page_id: String,
         refused: String,
         code: String,
         refusal: Option<String>,
@@ -401,25 +378,9 @@ impl PageAnswer {
         match self {
             Self::Rows { page_id, .. }
             | Self::Pending { page_id, .. }
-            | Self::Refused { page_id, .. }
-            | Self::Withheld { page_id, .. } => page_id,
+            | Self::Refused { page_id, .. } => page_id,
+            Self::Withheld { .. } => "",
         }
-    }
-
-    /// A read's refusal of one open's group (`{ pageId, refused, code, refusal? }`).
-    fn withheld(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "embedded:pull refused group")?;
-        let page_id = fields.string("pageId")?;
-        let refused = fields.string("refused")?;
-        let code = fields.string("code")?;
-        let refusal = fields.optional_string("refusal")?;
-        fields.only(&[])?;
-        Ok(Self::Withheld {
-            page_id,
-            refused,
-            code,
-            refusal,
-        })
     }
 
     /// One page's answer: an open's or a re-run's every member. The device reads a page's rows

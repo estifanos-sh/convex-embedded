@@ -15,7 +15,6 @@ use super::{
     subscription::{Disclosure, HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
-use value::Limits;
 
 use crate::{
     page::{Open, PageAnswer, PageRead, PageRequest, Span, Spanned},
@@ -90,10 +89,10 @@ impl From<RemoteMutationCause> for Refused {
     }
 }
 
-/// A held page's standing `rows` subscription (docs/spec/sync/pages.yaml, Watch), the span and
-/// held state it names, and the answer the lane last took up from it.
+/// docs/spec/sync/pages.yaml, Watch
 struct PageWatch {
     subscriber_id: SubscriberId,
+    open: bool,
     seam: Option<Value>,
     owed: bool,
     prints: Arc<[storage::RemotePrint]>,
@@ -102,8 +101,15 @@ struct PageWatch {
     taken: Option<u64>,
     /// The console output its answers last printed.
     printed: Option<Vec<String>>,
-    /// docs/spec/sync/hosted.yaml, Printed
-    opened: bool,
+    first: First,
+}
+
+/// docs/spec/sync/hosted.yaml, Printed
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    Taken,
+    Run,
+    Change,
 }
 
 impl PageWatch {
@@ -491,25 +497,26 @@ enum Start {
     Orphan,
 }
 
-/// A page request on the wire: the rebase it went after, and what its answer continues.
 struct Asking {
     rebases: u64,
     then: Then,
+    subscriber: Option<SubscriberId>,
 }
 
 /// What a page request's answer continues.
 enum Then {
     /// A retired replica is removed: its record leaves the store.
-    Remove { bytes: Vec<u8> },
-    /// Every page one read opens, in the order it named them, and how many answers each of the
-    /// read's groups names, one group an open: an open past the last group is one the read had no
-    /// room for.
+    Remove {
+        bytes: Vec<u8>,
+    },
     Open {
-        opens: Vec<HeldPage>,
-        groups: Vec<usize>,
+        open: Box<HeldPage>,
+        own: bool,
     },
     /// A re-run of `page_id`, read by `embedded:pull`.
-    Rerun { page_id: Arc<str> },
+    Rerun {
+        page_id: Arc<str>,
+    },
 }
 
 /// Where the lane's pass stands; each stage holds what it has yet to do.
@@ -554,47 +561,7 @@ struct Opening {
 
 /// A page an open reads: the page it holds once answered, the open as the request names it, and
 /// the pin its entry is opened at.
-type Opened = (HeldPage, Value, String);
-
-/// The opens one read gathers, as many as Convex takes as one function's arguments.
-struct Batch {
-    opens: Vec<HeldPage>,
-    values: Vec<Value>,
-    pins: Vec<String>,
-    used: usize,
-    room: usize,
-}
-
-impl Batch {
-    fn open(session: &Session) -> RemoteResult<Self> {
-        let replica = session.replica()?;
-        let mut frame = PageRequest::Open { opens: Vec::new() }
-            .args(&session.config.runtime, replica.as_str())?;
-        frame.insert("replicaId", Value::String(replica.as_str().to_owned()));
-        Ok(Self {
-            opens: Vec::new(),
-            values: Vec::new(),
-            pins: Vec::new(),
-            used: 0,
-            room: Limits::FUNCTION_ARGUMENT_BYTES
-                .saturating_sub(Value::Array(vec![Value::Object(frame)]).size()),
-        })
-    }
-
-    /// Adds `opened`, unless the read is full; the entry it opens when it is.
-    fn add(&mut self, (held, value, pin): Opened) -> Result<(), Arc<str>> {
-        let used = self.used + value.size();
-        if !self.values.is_empty() && (self.values.len() == Limits::ARRAY_ITEMS || used > self.room)
-        {
-            return Err(held.scope);
-        }
-        self.used = used;
-        self.values.push(value);
-        self.pins.push(pin);
-        self.opens.push(held);
-        Ok(())
-    }
-}
+type Opened = (HeldPage, ::value::Object, String);
 
 /// What a take puts on the wire: the page it re-runs.
 struct Work {
@@ -732,13 +699,11 @@ pub(crate) struct RowsLane {
     /// The lane's own page request on the wire, and the pass it belongs to; a
     /// reconcile asked for while one is under way runs once it ends.
     asking: Option<Asking>,
-    /// The interactive reads on the wire beside it, each with its continuation, by the number each went
-    /// under (docs/spec/sync/pages.yaml, Order).
     ahead: BTreeMap<u64, Asking>,
     fronts: u64,
-    /// The interactive read a cut left entries behind, which go once it answers
-    /// (docs/spec/sync/pages.yaml, Cut).
-    cut: Option<u64>,
+    asked: BTreeSet<Arc<str>>,
+    owning: usize,
+    standing: Vec<Arc<str>>,
     /// The reads answered, each numbering the snapshots its disclosures opened.
     reads: u64,
     pass: Pass,
@@ -771,8 +736,7 @@ pub(crate) struct RowsLane {
     /// pages each one's query answers for: pages naming one span and held state share it.
     watches: BTreeMap<Arc<str>, PageWatch>,
     watching: BTreeMap<QueryId, BTreeSet<Arc<str>>>,
-    /// The function and retained result of each open a subscribed read names, by its query.
-    opened: BTreeMap<QueryId, Vec<(String, String)>>,
+    opened: BTreeMap<QueryId, (String, String)>,
     /// docs/spec/sync/hosted.yaml, Printed
     rereads: BTreeMap<QueryId, Arc<str>>,
     reprinted: BTreeMap<Arc<str>, Vec<String>>,
@@ -826,6 +790,14 @@ impl RowsLane {
         let Some(watch) = self.watches.get_mut(page_id) else {
             return true;
         };
+        if watch.open {
+            watch.printed = Some(lines.to_vec());
+            return true;
+        }
+        let first = std::mem::replace(&mut watch.first, First::Taken);
+        if first == First::Change && watch.taken.is_none() {
+            return false;
+        }
         if let Some(lines) = self.reprinted.remove(page_id) {
             watch.printed = Some(lines);
         }
@@ -844,13 +816,12 @@ impl RowsLane {
         if !same {
             watch.printed = Some(lines.to_vec());
         }
-        let opened = std::mem::take(&mut watch.opened) && watch.taken.is_none();
+        let opened = first == First::Run && watch.taken.is_none();
         !(stands && (same || opened))
     }
 
-    /// The application function and retained result of each open the read `query` names.
-    pub(crate) fn opens_of(&self, query: QueryId) -> Option<&[(String, String)]> {
-        self.opened.get(&query).map(Vec::as_slice)
+    pub(crate) fn opens_of(&self, query: QueryId) -> Option<(String, String)> {
+        self.opened.get(&query).cloned()
     }
 
     /// The read `query` was answered and let go of.
@@ -1686,6 +1657,16 @@ impl RowsLane {
         self.stood(page_id, read_at);
     }
 
+    /// docs/spec/queries/watches.yaml, Rewritten
+    pub(crate) fn rewritten(&mut self, key: &str) {
+        let scope = Self::page_id(key)
+            .and_then(|page_id| self.pages.get(page_id))
+            .map(|page| Arc::clone(&page.scope));
+        if let Some(scope) = scope {
+            self.stood.insert(scope);
+        }
+    }
+
     /// `page_id` holds what its watch answered at `read_at`: the page has landed, and has
     /// answered at that deployment time.
     fn stood(&mut self, page_id: &str, read_at: Option<Timestamp>) {
@@ -2020,7 +2001,7 @@ impl RowsLane {
             if !(matches!(self.pass, Pass::Idle) && self.owed) {
                 self.front(session, pulls)?;
             }
-            if self.asking.is_some() {
+            if self.asking.is_some() || self.owning > 0 {
                 break;
             }
             match std::mem::replace(&mut self.pass, Pass::Idle) {
@@ -2172,7 +2153,7 @@ impl RowsLane {
     ) -> RemoteResult<bool> {
         if opening.late.is_none() {
             opening.ready.extend(self.unblocked.drain(..));
-            let mut batch = Batch::open(session)?;
+            let mut sent = false;
             while let Some(key) = opening.ready.pop_front() {
                 if self.front.holds(&key) {
                     self.opening.insert(key);
@@ -2192,25 +2173,20 @@ impl RowsLane {
                     }
                     start => start,
                 };
-                let open = Self::begin(&key, &subscription, start);
-                if let Err(key) = batch.add(open) {
-                    opening.ready.push_front(key);
-                    break;
-                }
+                self.send(session, Self::begin(&key, &subscription, start), true)?;
+                sent = true;
             }
-            if !batch.opens.is_empty() {
-                self.send(session, batch, None)?;
+            if sent {
                 return Ok(false);
             }
             let mut waiting = std::mem::take(&mut opening.waiting);
             waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
             opening.late = Some(waiting.into());
         }
-        // Every late open goes in this request even when it continues another's page, which it
         // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back would
         // cost a round trip for each page of a chain.
         let late = opening.late.get_or_insert_with(VecDeque::new);
-        let mut batch = Batch::open(session)?;
+        let mut sent = false;
         while let Some(key) = late.pop_front() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -2222,33 +2198,18 @@ impl RowsLane {
             match self.start(&subscription) {
                 Start::Orphan => self.abandoned(session, pulls, &key),
                 start => {
-                    let open = Self::begin(&key, &subscription, start);
-                    if let Err(key) = batch.add(open) {
-                        late.push_front(key);
-                        break;
-                    }
+                    self.send(session, Self::begin(&key, &subscription, start), true)?;
+                    sent = true;
                 }
             }
         }
-        if batch.opens.is_empty() {
-            return Ok(true);
-        }
-        self.send(session, batch, None)?;
-        Ok(false)
+        Ok(!sent)
     }
 
-    /// Opens every entry of the interactive class waiting, in one read beside the lane's own
-    /// requests and any such read on the wire. Only once the lane stands on the session's replica,
-    /// which a pass's first stage takes up.
     fn front(&mut self, session: &mut Session, pulls: &PullLane) -> RemoteResult<()> {
-        if self.cut.is_some_and(|cut| self.ahead.contains_key(&cut))
-            || !self.front.waits()
-            || self.retiring.as_deref() != Some(session.replica()?.as_str())
-        {
+        if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
             return Ok(());
         }
-        let mut batch = Batch::open(session)?;
-        let mut cut = false;
         while let Some(key) = self.front.next() {
             let Some(subscription) = self.openable(pulls, &key) else {
                 continue;
@@ -2258,42 +2219,29 @@ impl RowsLane {
                 Start::Lone { .. } if self.awaits(&subscription) => continue,
                 start => start,
             };
-            let open = Self::begin(&key, &subscription, start);
-            if let Err(key) = batch.add(open) {
-                self.front.again(&key);
-                cut = true;
-                break;
-            }
+            self.send(session, Self::begin(&key, &subscription, start), false)?;
         }
-        if batch.opens.is_empty() {
-            return Ok(());
-        }
-        self.fronts += 1;
-        self.cut = cut.then_some(self.fronts);
-        self.send(session, batch, Some(self.fronts))
+        Ok(())
     }
 
-    /// Puts the opens `batch` gathered on the wire as one read, `ahead` of the lane's own requests or
-    /// as one of them.
     fn send(
         &mut self,
         session: &mut Session,
-        batch: Batch,
-        front: Option<u64>,
+        (held, open, pin): Opened,
+        own: bool,
     ) -> RemoteResult<()> {
-        for (held, pin) in batch.opens.iter().zip(batch.pins) {
-            self.pins.insert(Arc::clone(&held.scope), pin);
-        }
+        self.pins.insert(Arc::clone(&held.scope), pin);
+        self.asked.insert(Arc::clone(&held.scope));
+        self.owning += usize::from(own);
+        self.fronts += 1;
         self.ask(
             session,
-            &PageRequest::Open {
-                opens: batch.values,
-            },
+            &PageRequest::Open { open },
             Then::Open {
-                opens: batch.opens,
-                groups: Vec::new(),
+                open: Box::new(held),
+                own,
             },
-            front,
+            Some(self.fronts),
         )
     }
 
@@ -2334,7 +2282,7 @@ impl RowsLane {
             boundary,
             end: subscription.end.clone(),
         }
-        .value();
+        .fields();
         (held, open, pin)
     }
 
@@ -2433,9 +2381,6 @@ impl RowsLane {
         self.ask(session, request, then, None)
     }
 
-    /// Puts `request` on the wire, `ahead` of the lane's own requests or as one of them: a
-    /// watching replica's open or re-run reads through `embedded:pull`, and a removal goes
-    /// through `embedded:page`.
     fn ask(
         &mut self,
         session: &mut Session,
@@ -2446,30 +2391,33 @@ impl RowsLane {
         let replica = session.replica()?;
         let args = request.args(&session.config.runtime, replica.as_str())?;
         let waiter = Self::waiter(front);
-        if request.reads() {
+        let subscriber = if request.reads() {
             let path = protocol::pull_function()?.into_udf_path();
             let args = SyncClient::serialize(args);
-            let subscriber = session.query_args(waiter, path, args)?;
+            let subscriber = if let Then::Open { open, .. } = &then {
+                let subscriber = session.read_args(waiter, path, args)?;
+                self.opened.insert(
+                    subscriber.query(),
+                    (open.function().to_owned(), open.result_key().to_owned()),
+                );
+                subscriber
+            } else {
+                session.query_args(waiter, path, args)?
+            };
             if let Then::Rerun { page_id } = &then {
                 self.rereads.insert(subscriber.query(), Arc::clone(page_id));
             }
-            if let Then::Open { opens, .. } = &then {
-                self.opened.insert(
-                    subscriber.query(),
-                    opens
-                        .iter()
-                        .map(|held| (held.function().to_owned(), held.result_key().to_owned()))
-                        .collect(),
-                );
-            }
+            Some(subscriber)
         } else {
             session.mutation(waiter, protocol::page_function()?, args)?;
-        }
+            None
+        };
         self.slot(
             front,
             Asking {
                 rebases: self.rebases,
                 then,
+                subscriber,
             },
         );
         Ok(())
@@ -2500,13 +2448,13 @@ impl RowsLane {
 
     /// Whether a page request on the wire opens `key`.
     fn opens(&self, key: &str) -> bool {
-        self.asking.iter().chain(self.ahead.values()).any(|asking| {
-            matches!(&asking.then, Then::Open { opens, .. } if opens.iter().any(|held| *held.scope == *key))
-        })
+        self.asked.contains(key)
     }
 
-    /// The deployment answered the page request on the wire `ahead` of the lane's own requests or
-    /// as one of them.
+    pub(crate) fn asks_open(&self, open: u64) -> bool {
+        self.ahead.contains_key(&open)
+    }
+
     pub(crate) fn answered(
         &mut self,
         session: &mut Session,
@@ -2514,31 +2462,98 @@ impl RowsLane {
         result: FunctionResult,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
-        let ahead = front.is_some();
-        let Some(Asking { rebases, then }) = self.unslot(front) else {
+        let Some(Asking {
+            rebases,
+            then,
+            subscriber,
+        }) = self.unslot(front)
+        else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
+        let mut interactive = false;
+        if let Then::Open { open, own } = &then {
+            self.asked.remove(&open.scope);
+            self.owning -= usize::from(*own);
+            interactive = !*own;
+        }
         // An interactive open is watched and settled by the pass it owes.
-        if ahead || !self.repinning.is_empty() {
+        if interactive || !self.repinning.is_empty() {
             self.owed = true;
         }
-        if let Then::Remove { .. } = then {
+        let opens = matches!(then, Then::Open { .. });
+        let tick = self.then(session, pulls, then, result, rebases);
+        if let Some(subscriber) = subscriber.filter(|_| opens) {
+            self.stand(session, subscriber);
+        }
+        tick
+    }
+
+    fn then(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        then: Then,
+        result: FunctionResult,
+        rebases: u64,
+    ) -> RemoteResult<RemoteTick> {
+        if let Then::Remove { bytes } = then {
             if !matches!(result, FunctionResult::Value(_)) {
                 return Err(function_result_error(PAGE_ENDPOINT, &result));
             }
-            return self.then(session, pulls, then, Vec::new(), ahead);
+            session
+                .store
+                .write(move |store| Ok(store.remote().retired().delete(&bytes)?))?;
+            return Ok(RemoteTick::default());
         }
         // The lane let go of its pages since this request went: what it answers holds nothing
         // now (docs/spec/sync/pages.yaml, Order).
         if rebases != self.rebases {
-            self.left(then, ahead);
+            self.left(then);
             return Ok(RemoteTick::default());
         }
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &result));
         };
-        self.read(session, pulls, then, value, ahead)
+        self.read(session, pulls, then, value)
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn stand(&mut self, session: &mut Session, subscriber: SubscriberId) {
+        let stamp = session.base.latest_results().stamp(&subscriber);
+        for page_id in std::mem::take(&mut self.standing) {
+            let page_id = self.page_key(&page_id);
+            let (Some(stamp), Some(page)) = (stamp, self.pages.get(&page_id)) else {
+                continue;
+            };
+            if !self.unwatched.contains(&page_id) || !matches!(page.seam, Some(Value::Object(_))) {
+                continue;
+            }
+            let Some(subscriber_id) = session.base.share(subscriber) else {
+                continue;
+            };
+            let watch = PageWatch {
+                subscriber_id,
+                open: true,
+                seam: page.seam.clone(),
+                owed: page.owed,
+                prints: Arc::clone(&page.prints),
+                stale: page.stale.clone(),
+                part: page.part.clone(),
+                taken: Some(stamp),
+                printed: None,
+                first: First::Taken,
+            };
+            self.unwatched.remove(&page_id);
+            self.printed.remove(&page_id);
+            self.watching
+                .entry(subscriber_id.query())
+                .or_default()
+                .insert(Arc::clone(&page_id));
+            self.watches.insert(Arc::clone(&page_id), watch);
+            self.applied(&page_id);
+        }
+        session.base.unsubscribe(subscriber);
     }
 
     /// Takes up what an open or a re-run read, as of the newest transition, which nothing has
@@ -2552,7 +2567,6 @@ impl RowsLane {
         pulls: &mut PullLane,
         then: Then,
         read: Value,
-        ahead: bool,
     ) -> RemoteResult<RemoteTick> {
         let snapshot = session.results_ts;
         let mut read = PageRead::decode(read)?;
@@ -2574,7 +2588,6 @@ impl RowsLane {
             Then::Rerun { page_id } => Some(page_id.to_string()),
             Then::Open { .. } | Then::Remove { .. } => None,
         };
-        let groups = read.groups()?;
         let merges = read.merges()?;
         let carried = read.opened();
         self.reads += 1;
@@ -2593,121 +2606,63 @@ impl RowsLane {
             .map(|answer| answer.at(snapshot))
             .collect::<Vec<_>>();
         let tick = match then {
-            Then::Open { opens, .. } => {
-                let owned = self.opened(opens, &groups, answers, ahead)?;
+            Then::Open { open, .. } => {
+                let owned = self.opened(*open, answers);
+                self.standing = owned
+                    .iter()
+                    .map(|(answer, _)| Arc::from(answer.page_id()))
+                    .collect();
                 self.apply(session, pulls, owned, None)
             }
-            then => self.then(session, pulls, then, answers, ahead),
+            Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, answers),
+            Then::Remove { .. } => Ok(RemoteTick::default()),
         };
         // docs/spec/fields/feeds.yaml, Snapshot
         pulls.feeds.decided(self.reads);
         tick
     }
 
-    /// A request answered after the lane let go of its pages: the entries an open named open
-    /// again, ahead of the lane's own requests when it went there, and anything else it named left
-    /// with them.
-    fn left(&mut self, then: Then, ahead: bool) {
-        let Then::Open { opens, .. } = then else {
+    fn left(&mut self, then: Then) {
+        let Then::Open { open, own } = then else {
             return;
         };
-        if ahead {
-            for held in opens.iter().rev() {
-                self.front.again(&held.scope);
-            }
+        if own {
+            self.reopen(open.scope);
         } else {
-            for held in opens {
-                self.reopen(held.scope);
-            }
+            self.front.again(&open.scope);
         }
     }
 
-    /// The pages an open's `answers` hold, each group's under its open: a group the read refused
-    /// withholds its entry, and the opens the read had no room for are asked for again.
-    fn opened(
-        &mut self,
-        opens: Vec<HeldPage>,
-        groups: &[usize],
-        answers: Vec<PageAnswer>,
-        ahead: bool,
-    ) -> RemoteResult<Vec<(PageAnswer, HeldPage)>> {
+    fn opened(&mut self, held: HeldPage, answers: Vec<PageAnswer>) -> Vec<(PageAnswer, HeldPage)> {
+        if let Some(PageAnswer::Withheld {
+            refused,
+            code,
+            refusal,
+        }) = answers.first()
+        {
+            let why = Refused::answered(refused, Some(code.clone()), refusal.clone(), None);
+            self.withhold(held.scope, why);
+            return Vec::new();
+        }
+        if !self.standings.contains_key(&held.scope) {
+            return Vec::new();
+        }
         let mut owned = Vec::with_capacity(answers.len());
-        let mut answers = answers.into_iter();
-        let mut opens = opens.into_iter();
-        for &count in groups {
-            let Some(held) = opens.next() else {
-                return Err(RemoteError::protocol(
-                    "embedded:pull answered an open the replica did not ask for",
-                ));
+        for (index, answer) in answers.into_iter().enumerate() {
+            let position = if index == 0 {
+                String::new()
+            } else {
+                self.piece(&held.scope, "", index)
             };
-            let group = answers.by_ref().take(count).collect::<Vec<_>>();
-            if let Some(PageAnswer::Withheld {
-                refused,
-                code,
-                refusal,
-                ..
-            }) = group.first()
-            {
-                let why = Refused::answered(refused, Some(code.clone()), refusal.clone(), None);
-                self.withhold(held.scope, why);
-                continue;
-            }
-            // docs/spec/sync/pages.yaml, Held
-            if !self.standings.contains_key(&held.scope) {
-                continue;
-            }
-            for (index, answer) in group.into_iter().enumerate() {
-                let position = if index == 0 {
-                    String::new()
-                } else {
-                    self.piece(&held.scope, "", index)
-                };
-                owned.push((
-                    answer,
-                    HeldPage {
-                        position,
-                        ..held.clone()
-                    },
-                ));
-            }
+            owned.push((
+                answer,
+                HeldPage {
+                    position,
+                    ..held.clone()
+                },
+            ));
         }
-        // The opens the read had no room for are asked for again: an interactive one at the
-        // front, the others on the turn's pass.
-        let left = opens.collect::<Vec<_>>();
-        if ahead {
-            for held in left.iter().rev() {
-                self.front.again(&held.scope);
-            }
-        } else {
-            for held in left {
-                self.reopen(held.scope);
-            }
-        }
-        Ok(owned)
-    }
-
-    /// What a page request's `answers` continue.
-    fn then(
-        &mut self,
-        session: &mut Session,
-        pulls: &mut PullLane,
-        then: Then,
-        answers: Vec<PageAnswer>,
-        ahead: bool,
-    ) -> RemoteResult<RemoteTick> {
-        match then {
-            Then::Remove { bytes } => {
-                session
-                    .store
-                    .write(move |store| Ok(store.remote().retired().delete(&bytes)?))?;
-                Ok(RemoteTick::default())
-            }
-            Then::Open { opens, groups } => {
-                let owned = self.opened(opens, &groups, answers, ahead)?;
-                self.apply(session, pulls, owned, None)
-            }
-            Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, answers),
-        }
+        owned
     }
 
     /// Takes up a re-run's answers: the page re-run, and each piece its split left, positioned
@@ -2953,13 +2908,18 @@ impl RowsLane {
             subscriber_id: session
                 .base
                 .subscribe(protocol::pull_function()?.into_udf_path(), args),
+            open: false,
             seam: page.seam.clone(),
             owed: page.owed,
             prints: Arc::clone(&page.prints),
             stale: page.stale.clone(),
             part: page.part.clone(),
             taken: None,
-            opened: self.printed.remove(&page_id) || replaced,
+            first: if self.printed.remove(&page_id) || replaced {
+                First::Run
+            } else {
+                First::Taken
+            },
             printed,
         };
         self.watching
@@ -3070,6 +3030,9 @@ impl RowsLane {
             self.fenced.insert((at, Arc::clone(page_id)));
             return Ok(());
         }
+        if watch.open {
+            return self.reopened(session, page_id, &mut answers.0);
+        }
         match results.get(&subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),
@@ -3135,6 +3098,107 @@ impl RowsLane {
         }
         answers.0.push((answer.at(session.results_ts), asked));
         answers.1.push((Arc::clone(page_id), subscriber_id, latest));
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn reopened(
+        &mut self,
+        session: &mut Session,
+        page_id: &Arc<str>,
+        answers: &mut Vec<(PageAnswer, HeldPage)>,
+    ) -> RemoteResult<()> {
+        let Some(subscriber) = self.watches.get(page_id).map(|watch| watch.subscriber_id) else {
+            return Ok(());
+        };
+        let mut pieces = self
+            .watching
+            .get(&subscriber.query())
+            .map_or_else(Vec::new, |pieces| pieces.iter().cloned().collect());
+        pieces.sort_by_key(|piece| self.pages.get(piece).map(|held| held.position.clone()));
+        let mut printed = Vec::with_capacity(pieces.len());
+        for piece in pieces.iter().filter(|piece| *piece != page_id) {
+            printed.push((Arc::clone(piece), self.unwatch(session, piece)));
+        }
+        let result = session.base.take(subscriber);
+        printed.push((Arc::clone(page_id), self.unwatch(session, page_id)));
+        let landed = match result {
+            Some(FunctionResult::Value(value)) => self.lands(session, value, &pieces)?,
+            _ => None,
+        };
+        if let Some(landed) = landed {
+            answers.extend(landed);
+            return Ok(());
+        }
+        for (piece, watch) in printed {
+            self.watch(
+                session,
+                Arc::clone(&piece),
+                true,
+                watch.and_then(|watch| watch.printed),
+            )?;
+            if let Some(watch) = self.watches.get_mut(&piece) {
+                watch.first = First::Change;
+            }
+        }
+        session.need()
+    }
+
+    fn lands(
+        &self,
+        session: &Session,
+        value: Value,
+        pieces: &[Arc<str>],
+    ) -> RemoteResult<Option<Vec<(PageAnswer, HeldPage)>>> {
+        let mut read = PageRead::decode(value)?;
+        let mut opened = read.opened();
+        let mut ids = pieces.iter();
+        let answers =
+            read.stage(&mut || ids.next().map_or_else(String::new, ToString::to_string))?;
+        if answers.len() != pieces.len() {
+            return Ok(None);
+        }
+        let mut landed = Vec::with_capacity(answers.len());
+        for (answer, piece) in answers.into_iter().zip(pieces) {
+            let (Some(held), PageAnswer::Rows { page_id, mut page }) =
+                (self.pages.get(piece), answer)
+            else {
+                return Ok(None);
+            };
+            if page.seam != held.seam || held.owed || !held.stale.is_empty() {
+                return Ok(None);
+            }
+            page.against(&held.prints, held.part.as_deref())?;
+            for merge in &page.merge {
+                if let Some(snapshot) = opened.remove(&merge.reference) {
+                    page.opened.insert(merge.reference.clone(), snapshot);
+                }
+            }
+            let answer = PageAnswer::Rows { page_id, page }.at(session.results_ts);
+            let asked = if answer.stands() {
+                held.standing()
+            } else {
+                held.asked()
+            };
+            landed.push((answer, asked));
+        }
+        Ok(Some(landed))
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    pub(crate) fn connecting(&mut self, session: &mut Session) -> RemoteResult<()> {
+        let standing = self
+            .watches
+            .iter()
+            .filter(|(_, watch)| watch.open)
+            .map(|(page_id, _)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in standing {
+            let printed = self
+                .unwatch(session, &page_id)
+                .and_then(|watch| watch.printed);
+            self.watch(session, page_id, true, printed)?;
+        }
         Ok(())
     }
 

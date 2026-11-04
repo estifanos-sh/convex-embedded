@@ -198,6 +198,38 @@ impl SyncClient {
         subscriber
     }
 
+    /// No later subscriber shares this query: an answer lifted to its digest could not be read.
+    pub(crate) fn read_serialized(&mut self, path: UdfPath, args: SerializedArgs) -> SubscriberId {
+        let id = self.next_query_id;
+        self.next_query_id += 1;
+        self.modify(QuerySetModification::Add(Query {
+            query_id: id,
+            udf_path: path.clone(),
+            args: args.clone(),
+        }));
+        self.queries.insert(
+            id,
+            LocalQuery {
+                path,
+                args,
+                subscribers: 1,
+                issued: 0,
+            },
+        );
+        let subscriber = SubscriberId(id, 0);
+        self.results.subscribers.insert(subscriber);
+        subscriber
+    }
+
+    pub(crate) fn share(&mut self, subscriber: SubscriberId) -> Option<SubscriberId> {
+        let query = self.queries.get_mut(&subscriber.0)?;
+        query.subscribers += 1;
+        query.issued += 1;
+        let shared = SubscriberId(subscriber.0, query.issued);
+        self.results.subscribers.insert(shared);
+        Some(shared)
+    }
+
     /// Drop one subscriber, removing its query from the set with the last one. An unknown
     /// subscriber is already gone.
     pub fn unsubscribe(&mut self, subscriber: SubscriberId) {

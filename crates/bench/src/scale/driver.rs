@@ -23,8 +23,8 @@
 //! - `answers`: a retained query's result of `n` fingerprints arriving and its reader taking it
 //!   up, as the rows lane takes a watch's answer: the allocations of the transition that holds it,
 //!   and of the take-up that reads the prints out of it, stay those of one row whatever `n` is.
-//! - `scope`: a scope of `n` entries opening: the operations outstanding once its first page is
-//!   asked for are one round trip, whatever the scope holds.
+//! - `scope`: a scope of `n` entries opening: the operations outstanding once its first pages are
+//!   asked for are one read an entry, as Convex's client subscribes each query.
 //! - `rows burst`: `n` held pages whose watches all answer twice in two transitions before any
 //!   is taken up: the allocations to read every page's changed row and land it grow with the
 //!   pages (at most 20x for 10x).
@@ -1242,6 +1242,21 @@ pub(super) struct Served {
     reads: BTreeMap<u64, serde_json::Value>,
     /// The `rows` answers that carried a row.
     pub(super) fetches: usize,
+    standing: Vec<(u64, String)>,
+}
+
+fn rerun_moved(standing: Vec<(u64, String)>) -> Result<Vec<(u64, String)>, String> {
+    standing
+        .into_iter()
+        .map(|(query, answer)| {
+            let mut answer: serde_json::Value =
+                serde_json::from_str(&answer).map_err(|error| error.to_string())?;
+            for span in answer["spans"].as_array_mut().into_iter().flatten() {
+                span["moved"] = serde_json::Value::Bool(true);
+            }
+            Ok((query, answer.to_string()))
+        })
+        .collect()
 }
 
 impl Served {
@@ -1260,19 +1275,23 @@ impl Served {
         fields.join(";")
     }
 
-    /// Keeps each page the open's or re-run's `answer` serves, under the span its group names.
     pub(super) fn keep(&mut self, answer: &str) {
         let Ok(answer) = serde_json::from_str::<serde_json::Value>(answer) else {
             return;
         };
-        let named = answer["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|group| group["pages"].as_array().into_iter().flatten());
+        let named = answer["spans"].as_array().into_iter().flatten();
         for (page, named) in answer["pages"].as_array().into_iter().flatten().zip(named) {
             self.pages.insert(Self::key(named), page.clone());
         }
+    }
+
+    pub(super) fn stand(&mut self, query: u64, answer: &str) {
+        self.keep(answer);
+        self.standing.push((query, answer.to_owned()));
+    }
+
+    pub(super) fn moved(&mut self) -> Result<Vec<(u64, String)>, String> {
+        rerun_moved(std::mem::take(&mut self.standing))
     }
 
     /// The answer to the `rows` read `request` subscribed as `query`, if it is one.
@@ -1299,11 +1318,13 @@ impl Served {
     pub(super) fn clear(&mut self) {
         self.spans.clear();
         self.reads.clear();
+        self.standing.clear();
     }
 
     /// The `rows` subscription `query` the device let go of.
     pub(super) fn remove(&mut self, query: u64) {
         self.spans.retain(|(span, _)| *span != query);
+        self.standing.retain(|(span, _)| *span != query);
         self.reads.remove(&query);
     }
 
@@ -1356,6 +1377,7 @@ pub(super) struct Deployment {
     pub(super) version: (u32, u64),
     /// Each `rows` subscription and the page it watches.
     pub(super) watching: Vec<(u64, String)>,
+    pub(super) standing: Vec<(u64, String)>,
     reads: BTreeMap<u64, serde_json::Value>,
     pages: Pages,
     /// The session's `embedded:pull identity` read, once it asks.
@@ -1414,9 +1436,15 @@ pub(super) struct Deployment {
     pub(super) opens: usize,
     pub(super) blocks: u64,
     pub(super) allocated: u64,
+    pub(super) wide: usize,
+    pub(super) results: usize,
 }
 
 impl Deployment {
+    pub(super) fn retire(self) -> Operations {
+        self.driver.retire()
+    }
+
     /// A deployment answering `driver`, whose socket `socket` it has yet to connect.
     pub(super) fn new(driver: RemoteDriver, store: Arc<EmbeddedStore>, socket: u32) -> Self {
         Self {
@@ -1425,6 +1453,7 @@ impl Deployment {
             socket,
             version: (0, 0),
             watching: Vec::new(),
+            standing: Vec::new(),
             reads: BTreeMap::new(),
             pages: BTreeMap::new(),
             identity: None,
@@ -1458,6 +1487,8 @@ impl Deployment {
             opens: 0,
             blocks: 0,
             allocated: 0,
+            wide: 1,
+            results: 0,
         }
     }
 
@@ -1574,6 +1605,44 @@ impl Deployment {
         )
     }
 
+    pub(super) fn wide(at: usize, rows: usize, hash: &str, changed: Option<usize>) -> String {
+        let id = |at_row: usize| {
+            if at_row == 0 {
+                format!("r{at}")
+            } else {
+                format!("r{at}x{at_row}")
+            }
+        };
+        let list =
+            |item: &dyn Fn(usize) -> String| (0..rows).map(item).collect::<Vec<_>>().join(",");
+        let members = list(&|at_row| format!(r#"{{"table":"notes","rowId":"{}"}}"#, id(at_row)));
+        let carried = list(&|at_row| {
+            let title = if changed == Some(at_row) {
+                "changed"
+            } else {
+                "x"
+            };
+            format!(
+                r#"{{"table":"notes","rowId":"{}","fields":{{"body":"x","title":"{title}"}}}}"#,
+                id(at_row)
+            )
+        });
+        let result = list(&|_| "null".to_owned());
+        let listed = list(&|at_row| {
+            format!(
+                r#"{{"path":"/page/{at_row}","table":"notes","rowId":"{}"}}"#,
+                id(at_row)
+            )
+        });
+        format!(
+            r#"{{"members":[{members}],"changes":[{carried}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
+        )
+    }
+
+    pub(super) fn hold_page(&mut self, at: usize, page: &str) {
+        self.keep(at, page);
+    }
+
     /// The socket lost and opened again, as the deployment's queries start over on it.
     pub(super) fn reconnect(&mut self) -> Result<(), String> {
         self.driver.input(
@@ -1594,6 +1663,7 @@ impl Deployment {
             connected(&self.driver.effects()).ok_or("the driver did not connect again")?;
         self.version = (0, 0);
         self.watching.clear();
+        self.standing.clear();
         self.reads.clear();
         self.input(Input::Connected {
             socket: self.socket,
@@ -1627,10 +1697,14 @@ impl Deployment {
                     Effect::Send { frame, .. } => frames.push(frame),
                     Effect::Tick(tick) if tick.pending.is_some() => {
                         self.refusals += Self::refusals(&tick);
+                        self.results += Self::results(&tick);
                         self.pending = tick.pending;
                     }
                     Effect::Log { logged, .. } => self.printed += logged.lines.len(),
-                    Effect::Tick(tick) => self.refusals += Self::refusals(&tick),
+                    Effect::Tick(tick) => {
+                        self.refusals += Self::refusals(&tick);
+                        self.results += Self::results(&tick);
+                    }
                     _ => {}
                 }
             }
@@ -1659,16 +1733,14 @@ impl Deployment {
         }
     }
 
-    /// The pages an open answers and the group that registers them: the entry's first page and
-    /// the pieces its split left.
-    fn group(&mut self, open: &serde_json::Value, hash: &str) -> (String, String) {
+    fn opened(&mut self, open: &serde_json::Value, hash: &str) -> String {
+        self.opens += 1;
         let at = open["args"]["n"].as_u64().unwrap_or(0);
         let at = usize::try_from(at).unwrap_or(0);
         let id = format!("pg{}", at + self.offset);
         if self.withhold.as_deref() == Some(id.as_str()) {
             self.withhold = None;
-            let refused = r#"{"refused":"gone","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
-            return (refused.to_owned(), refused.to_owned());
+            return r#"{"withheld":"gone","code":"EMBEDDED_INVALID_ARGUMENT"}"#.to_owned();
         }
         let count = if self.pieced.contains(&at) {
             self.pieces
@@ -1692,40 +1764,31 @@ impl Deployment {
                 } else {
                     table
                 };
-                let page = Self::page(None, *at, hash, "x").replace(r#""table":"notes""#, table);
+                let page = if self.wide > 1 {
+                    Self::wide(*at, self.wide, hash, None)
+                } else {
+                    Self::page(None, *at, hash, "x")
+                }
+                .replace(r#""table":"notes""#, table);
                 self.keep(*at, &page);
                 self.answered.push(format!("pg{at}"));
                 page
             })
             .collect::<Vec<_>>();
-        (
+        format!(
+            r#"{{"pages":[{}],"spans":[{}]}}"#,
             pages.join(","),
-            format!(
-                r#"{{"pages":[{}]}}"#,
-                ats.iter()
-                    .map(|at| format!(r#"{{"at":{at}}}"#))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
+            ats.iter()
+                .map(|at| format!(r#"{{"at":{at}}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
         )
     }
 
-    /// An open's answer: each entry's pages under `hash`, one group an entry.
-    fn opened(&mut self, request: &serde_json::Value, hash: &str) -> String {
-        let (pages, groups): (Vec<_>, Vec<_>) = request["opens"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|open| {
-                self.opens += 1;
-                self.group(open, hash)
-            })
-            .unzip();
-        format!(
-            r#"{{"pages":[{}],"groups":[{}]}}"#,
-            pages.join(","),
-            groups.join(",")
-        )
+    pub(super) fn moved(&mut self) -> Result<(), String> {
+        let updates = rerun_moved(std::mem::take(&mut self.standing))?;
+        self.transition(self.version.0, &updates);
+        self.drain()
     }
 
     fn refusals(tick: &remote::RemoteTick) -> usize {
@@ -1776,9 +1839,14 @@ impl Deployment {
             self.keep(at, &page);
             page
         };
-        Some(format!(
-            r#"{{"pages":[{page}],"groups":[{{"pages":[{{"at":{at}}}]}}]}}"#
-        ))
+        Some(format!(r#"{{"pages":[{page}],"spans":[{{"at":{at}}}]}}"#))
+    }
+
+    fn results(tick: &remote::RemoteTick) -> usize {
+        tick.events
+            .iter()
+            .filter(|event| matches!(event, remote::TickEvent::Result(_)))
+            .count()
     }
 
     fn served(page: &serde_json::Value, request: &serde_json::Value) -> Result<String, String> {
@@ -1805,6 +1873,7 @@ impl Deployment {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     if add["type"] == "Remove" {
                         self.watching.retain(|(watched, _)| *watched != query);
+                        self.standing.retain(|(standing, _)| *standing != query);
                         self.reads.remove(&query);
                     }
                     if add["type"] != "Add" {
@@ -1812,7 +1881,11 @@ impl Deployment {
                     }
                     let request = &add["args"][0]["request"];
                     match request["kind"].as_str() {
-                        Some("open") => updates.push((query, self.opened(request, "h"))),
+                        Some("open") => {
+                            let answer = self.opened(request, "h");
+                            self.standing.push((query, answer.clone()));
+                            updates.push((query, answer));
+                        }
                         Some("rows") => {
                             let id = format!("pg{}", request["at"]);
                             self.fetched = request.to_string().len();
@@ -2369,6 +2442,7 @@ pub(super) fn split(
     deployment.pieced = split;
     deployment.pieces = extra;
     deployment.drain()?;
+    deployment.moved()?;
     if deployment.watching.len() != pages {
         return Err(format!(
             "{} of {pages} pages are watched",
@@ -2382,7 +2456,7 @@ pub(super) fn split(
     Ok(deployment)
 }
 
-fn entries(
+pub(super) fn entries(
     dir: &Path,
     name: &str,
     n: usize,
@@ -2402,15 +2476,21 @@ fn entries(
 /// A driver over `store` whose scope holds `n` entries, nothing answered yet.
 pub(super) fn entered(
     store: Arc<EmbeddedStore>,
-    mut entropy: value::Entropy,
+    entropy: value::Entropy,
     n: usize,
 ) -> Result<Deployment, String> {
+    carrying(store, entropy, n, Operations::default())
+}
+
+/// As [`entered`], on the table of operations a retired driver left.
+pub(super) fn carrying(
+    store: Arc<EmbeddedStore>,
+    mut entropy: value::Entropy,
+    n: usize,
+    operations: Operations,
+) -> Result<Deployment, String> {
     let reader = Arc::clone(&store);
-    let mut driver = open(
-        store,
-        value::Entropy::new(entropy.read()),
-        Operations::default(),
-    )?;
+    let mut driver = open(store, value::Entropy::new(entropy.read()), operations)?;
     let hold = (0..n)
         .map(|at| RemoteSubscription {
             pull_fn: "notes:list".to_owned(),
@@ -2909,8 +2989,8 @@ fn held(dir: &Path) -> Result<bool, String> {
         1_000,
         as_i64(small),
         as_i64(large),
-        "equal",
-        small == large,
+        "one read an entry",
+        small == 1_001 && large == 10_001,
     );
     held &= followed(dir, n)?;
     let ((received, taken), (received_m, taken_m)) = (answer(1_000)?, answer(10_000)?);
@@ -3166,6 +3246,7 @@ pub(crate) fn run() -> ExitCode {
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
+        let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;
         let headed = super::headwait::run(&dir)?;
         let refused = super::refusal::run(&dir)?;
@@ -3178,6 +3259,7 @@ pub(crate) fn run() -> ExitCode {
             && begun
             && reopened
             && rewatched
+            && standing
             && launched
             && headed
             && refused

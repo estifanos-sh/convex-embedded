@@ -90,37 +90,6 @@ impl Heard {
         }
     }
 
-    /// The lines of a read that opens `opens`, each under the open whose run wrote it.
-    #[must_use]
-    pub fn opened(self, opens: &[(String, String)]) -> Vec<Named> {
-        let mut grouped: Vec<Named> = Vec::new();
-        for line in self.lines {
-            let Some((index, line)) = Self::untagged(&line) else {
-                continue;
-            };
-            let Some((function, key)) = index.parse::<usize>().ok().and_then(|at| opens.get(at))
-            else {
-                continue;
-            };
-            match grouped
-                .iter_mut()
-                .find(|named| named.page.as_deref() == Some(key.as_str()))
-            {
-                Some(named) => named.logged.lines.push(line),
-                None => grouped.push(Named {
-                    logged: Logged {
-                        function: self.function,
-                        path: function.clone(),
-                        lines: vec![line],
-                    },
-                    mutation: None,
-                    page: Some(key.clone()),
-                }),
-            }
-        }
-        grouped
-    }
-
     /// Names the lines: a call's own path, or for a protocol call the application functions its
     /// request carries. A batch's lines go to the record that wrote each, `page` names the
     /// function and retained result of a held page.

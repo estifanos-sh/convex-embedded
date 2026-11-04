@@ -17,8 +17,15 @@ Nested:
 
 Watch:
   rule: >-
-    An open is let go of once it answers, and each page it held is watched once its read's answer
-    lands it, by one standing read of its span (`embedded:pull` `rows`): the query, arguments,
+    A page's open is its subscription until the page first changes: its arguments name nothing the
+    device holds of it, so it costs one run and the rows it reads, and Convex runs it again only on
+    that change. That run is whole, a run being a function of its arguments and its snapshot alone
+    (Stateless), so what the device holds reaches it by no other means. It lands against what the
+    store holds, writing the rows that changed, when every page it answers keeps its span; else it
+    lands nothing and the page's watch answers the change. Either way the open is let go of and each
+    page it held is watched once its read's answer lands it, and a new connection, on which Convex
+    would run the open again, watches it instead. A watch is one standing read of its span
+    (`embedded:pull` `rows`): the query, arguments,
     cursor, pinned end, bounds, fields and owed count the page's record holds, the fingerprints the
     store holds of the page and its part's hash, no replica and no page id, so devices holding the
     same rows of a span hold one subscription key and Convex runs it once for all of them (Caller).
@@ -140,8 +147,8 @@ Stateless:
 
 Withheld:
   rule: >-
-    An open its read refuses typed (an Embedded code: `limitExceeded` where it ran first, an
-    argument or definition refusal) holds nothing. Its query reports the refusal once, and it is
+    An open its read refuses typed (an Embedded code: `limitExceeded`, an argument or definition
+    refusal) holds nothing. Its query reports the refusal once, and it is
     asked again only on a reconnect or a rebase.
   from: [Stateless, Alone, principles.Events, principles.Typed]
   checked: [withheld]
@@ -162,10 +169,10 @@ Owed:
 
 Order:
   rule: >-
-    The lane's own page reads (re-runs, and the pages a pass opens) go one at a time. A query's read
-    goes on the wire in the turn the query arrives, beside them and beside every such read already
-    on the wire, whose answer it never waits for (what a read left entries behind waits for,
-    `Cut`): a later page whose predecessor has not landed opens past its cursor's row, unless a
+    The lane's re-runs go one at a time. A query's read goes on the wire in the turn the query
+    arrives, one read an entry and every entry waiting in one frame, as Convex's client subscribes
+    its queries, beside them and beside every such read already on the wire, whose answer it never
+    waits for: a later page whose predecessor has not landed opens past its cursor's row, unless a
     pending page of its query may yet hold that row. A later page's open names the bounds and the
     fields its predecessor's read answered (fields/disclosure.yaml, Lazy, Again), reading no state
     of a replica's, so an edit to one page never runs the next page's open again; a first page, or
@@ -191,20 +198,6 @@ Predicted:
     result's type holds it (fields/disclosure.yaml, Lazy, Returned). The device keeps one prediction
     a query, nothing on the deployment.
   from: [Order, principles.Cost, principles.Authorization]
-
-Together:
-  rule: >-
-    Every page waiting goes in one `embedded:pull` `open` at one snapshot, read in the order named.
-  from: [Order, principles.Cost]
-
-Cut:
-  rule: >-
-    A request is cut only at Convex's limits, the first open always read: a later open crossing a
-    limit goes first in the next request, never on a clock, and only a first open is refused
-    `limitExceeded`. What a cut leaves of a query read goes once that read answers, so the reads on
-    the wire never grow with the entries waiting.
-  from: [principles.OnePath, principles.Events]
-  checked: [withheld]
 
 Alone:
   rule: A refused open is refused alone, as Convex fails one query of many.
@@ -318,7 +311,9 @@ Cost:
     (fields/feeds.yaml, Carried), the watch held again, and, for each device holding the page, that
     field's first pin (fields/pins.yaml, Carried, Opened): one run each, and nothing that grows with
     the rows the page holds. An open costs its read, and a snapshot `open` for each field it discloses afresh that
-    its answer does not carry, and writes no page on the deployment.
+    its answer does not carry, and writes no page on the deployment; a page that never changes costs
+    only that. Its first change costs the open's whole run before those two (Watch), and one more
+    `rows` run where the change moved its span.
   from:
     [
       Stateless,

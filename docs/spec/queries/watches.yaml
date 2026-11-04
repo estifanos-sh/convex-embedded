@@ -17,6 +17,14 @@ Kept:
     the query runs again (storage/ids.md, Unnamed).
   from: [Online]
 
+Rewritten:
+  rule: >-
+    A page write that changes a row of a retained result answers every watch holding that result
+    again, though the result's own part stands: a run that read nothing of the row, deferring to
+    the deployment's copy, has no other event for it.
+  from: [Online, principles.Deterministic]
+  checked: [withheld]
+
 Connected:
   rule: >-
     A replicating device is connected until replication reports `offline`, `error` or `closed`, since

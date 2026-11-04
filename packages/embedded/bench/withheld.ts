@@ -10,13 +10,14 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Alone, Cut, Stateless, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Order, Stateless, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const enroll = makeFunctionReference<"mutation">("signin:enroll");
 const caller = makeFunctionReference<"query">("signin:read");
 const pull = makeFunctionReference<"query">("embedded:pull");
 const set = makeFunctionReference<"mutation">("refused:set");
+const bump = makeFunctionReference<"mutation">("watch:bump");
 const rows = makeFunctionReference<"query">("refused:rows");
 
 type Json = Record<string, unknown>;
@@ -28,16 +29,12 @@ type Asked = { open?: Json; watch?: Json };
  * The `withheld` product check: {@link Withheld} (an open its read refuses typed), Principles 3,
  * 5 and 8 on one device.
  *
- * 1. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, whose run is
- *    heavier than any before it and than the transaction has left once they are read: the read
- *    drops that open with no group, no query is refused, and the last answers both rows from the
- *    next read, which gives it the whole budget ({@link Cut}).
+ * 1. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, past what one
+ *    Convex transaction may read together: each is its own read with its own budget ({@link Order}),
+ *    so no query is refused, and the 16 reads answer every row.
  * 2. `alone`: the device opens a query whose run alone reads past the 16 MiB a Convex query may,
- *    first, beside two small ones: the first is refused `limitExceeded`, typed, once and with no
- *    rows, and the other two answer every row and no error ({@link Alone}). Each read answers the
- *    opens before the heavy one and cuts the rest, and the read it leads refuses it, having spent
- *    the budget ({@link Cut}): two reads, three where the read's order puts it between the small
- *    ones.
+ *    beside two small ones: the first is refused `limitExceeded`, typed, once and with no rows, and
+ *    the other two answer every row and no error ({@link Alone}): three reads.
  * 3. `idle`: the device writes `operations` rows of its own, each settled: no read or connection
  *    goes out and the refused query answers nothing, for no event reopens it.
  * 4. `fixed`: the deployment shrinks the refused query's rows, and the network drops and returns:
@@ -64,7 +61,6 @@ export class WithheldCheck {
       guardMs,
     );
     let phase = "seed";
-    let aloneOrder: unknown[] | undefined;
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const device = new Replica(join(stores, `withheld-${run}.db`), url, {
@@ -78,10 +74,6 @@ export class WithheldCheck {
             const [first] = (change.args as Json[] | undefined) ?? [];
             const request = first?.request as Json | undefined;
             if (request?.kind === "open" || request?.kind === "rerun") counts.reads += 1;
-            if (request?.kind === "open" && phase === "alone")
-              aloneOrder ??= ((request.opens as Json[] | undefined) ?? []).map(
-                (open) => (open.args as Json | undefined)?.run,
-              );
           }
         },
       },
@@ -168,8 +160,6 @@ export class WithheldCheck {
     await aloneDone;
     await device.idle();
     const atAlone = taken();
-    const at = aloneOrder?.indexOf(over) ?? -1;
-    const aloneReads = at > 0 && at < (aloneOrder?.length ?? 0) - 1 ? 3 : 2;
     const aloneAnswered = aloneRows.get(over);
 
     phase = "idle";
@@ -199,9 +189,9 @@ export class WithheldCheck {
     const failures = [
       ...(heavyErrors.length === 0 ? [] : [`the heavy batch refused ${heavyErrors.join("; ")}`]),
       ...(heavyRows.get(last) === 2 ? [] : [`the last open answered ${heavyRows.get(last)} rows`]),
-      ...(atHeavy.reads === 2
+      ...(atHeavy.reads === fats.length + 1
         ? []
-        : [`the heavy batch took ${JSON.stringify(atHeavy)}, not two reads`]),
+        : [`the heavy opens took ${JSON.stringify(atHeavy)}, not one read each`]),
       ...(aloneErrors.length === 1 &&
       aloneErrors[0]?.run === over &&
       aloneErrors[0]?.code === "EMBEDDED_INADMISSIBLE" &&
@@ -209,11 +199,9 @@ export class WithheldCheck {
       aloneAnswered === undefined
         ? []
         : [`the batch reported ${JSON.stringify(aloneErrors)}, not the first open's refusal once`]),
-      ...(atAlone.reads === aloneReads
+      ...(atAlone.reads === small.length + 1
         ? []
-        : [
-            `the alone batch took ${JSON.stringify(atAlone)}, not ${aloneReads} reads for its first open's order ${JSON.stringify(aloneOrder)}`,
-          ]),
+        : [`the alone opens took ${JSON.stringify(atAlone)}, not one read each`]),
       ...(errorsWhileIdle === 1 && answeredWhileIdle === undefined
         ? []
         : [
@@ -264,6 +252,10 @@ export class WithheldCheck {
     const owner = String(await hosted.mutation(enroll, { run: `${run}-owner` }));
     const other = String(await hosted.mutation(enroll, { run: `${run}-other` }));
     const asked: Asked = {};
+    let watched = (): void => undefined;
+    const following = new Promise<void>((resolve) => {
+      watched = resolve;
+    });
     const signed = new Replica(store, url, {
       taps: {
         sent: (text) => {
@@ -273,13 +265,12 @@ export class WithheldCheck {
             if (change.type !== "Add" || change.udfPath !== "embedded:pull") continue;
             const [first] = (change.args as Json[] | undefined) ?? [];
             const request = first?.request as Json | undefined;
-            const opens = (request?.opens as Json[] | undefined) ?? [];
-            if (
-              request?.kind === "open" &&
-              opens.some((open) => open.functionName === "signin:read")
-            )
+            if (request?.kind === "open" && request.functionName === "signin:read")
               asked.open ??= first;
-            if (request?.kind === "rows" && request.query === "signin:read") asked.watch ??= first;
+            if (request?.kind === "rows" && request.query === "signin:read") {
+              asked.watch ??= first;
+              watched();
+            }
           }
         },
       },
@@ -291,7 +282,11 @@ export class WithheldCheck {
         resolve,
       ),
     );
-    await signed.until(caller, {}, (answer) => JSON.stringify(answer).includes(owner));
+    await signed.hold(caller, {}, (answer) => JSON.stringify(answer).includes(owner));
+    await signed.idle();
+    await hosted.mutation(bump, { run: `${run}-owner`, n: 0, body: "changed" });
+    await signed.until(caller, {}, (answer) => JSON.stringify(answer).includes("changed"));
+    await following;
     await signed.idle();
     await signed.destroy();
     const { open, watch } = asked;
@@ -302,12 +297,12 @@ export class WithheldCheck {
       };
     const rebuilt = (args: Json, request: Json): Value =>
       jsonToConvex(JSON.parse(JSON.stringify({ ...args, request })));
-    const watched = watch.request as Json;
-    const { owed: _owed, known: _known, result: _result, ...span } = watched;
+    const followed = watch.request as Json;
+    const { owed: _owed, known: _known, result: _result, ...span } = followed;
     const requests = {
       open: rebuilt(open, open.request as Json),
       rerun: rebuilt(watch, { ...span, kind: "rerun", known: { $bytes: "" } }),
-      watch: rebuilt(watch, watched),
+      watch: rebuilt(watch, followed),
       rows: rebuilt(watch, { ...span, kind: "rows", known: { $bytes: "" } }),
     };
     const shown = (answer: unknown): string =>

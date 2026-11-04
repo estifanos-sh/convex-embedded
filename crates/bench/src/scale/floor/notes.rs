@@ -533,6 +533,9 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
         })?;
         after = cursor(device, watched)?;
     }
+    if let Some(frame) = played.rewatch()? {
+        device.run(played, vec![frame], &[])?;
+    }
     for round in 0..rounds {
         let frame = played
             .edit(5 + round % 20)

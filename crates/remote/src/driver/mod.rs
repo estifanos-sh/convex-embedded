@@ -703,12 +703,7 @@ impl RemoteDriver {
                 if !self.session.ops.socket(socket)? {
                     return Ok(());
                 }
-                let offline = !self.session.ops.reconnect.online();
-                match self.session.connected(socket, result) {
-                    Some(true) => self.reconnected(offline, tick)?,
-                    Some(false) => tick.connected = Some(false),
-                    None => {}
-                }
+                self.opened(socket, result, tick)?;
             }
             Input::Frame { socket, text } => {
                 if !self.session.ops.socket(socket)? {
@@ -848,6 +843,24 @@ impl RemoteDriver {
             ends.push(Effect::Answer { call, answer });
         }
         ends
+    }
+
+    fn opened(
+        &mut self,
+        socket: u32,
+        result: Result<(), String>,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let offline = !self.session.ops.reconnect.online();
+        self.rows.connecting(&mut self.session)?;
+        match self.session.connected(socket, result) {
+            Some(true) => self.reconnected(offline, tick),
+            Some(false) => {
+                tick.connected = Some(false);
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     /// A socket opened: every query runs again, and, after the network was down, every
@@ -1111,7 +1124,7 @@ impl RemoteDriver {
             let named = match (watched, opened) {
                 (Some((_, page)), _) => vec![heard.held(page)],
                 (None, Some(_)) if heard.again => Vec::new(),
-                (None, Some(opens)) => heard.opened(opens),
+                (None, Some(open)) => vec![heard.held(open)],
                 (None, None) => heard.named(&|page| pages.page_of(page)),
             };
             for named in named {
@@ -1230,7 +1243,12 @@ impl RemoteDriver {
                 if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
                     self.rows.released(subscriber.query());
                 }
-                self.session.base.take(subscriber)
+                match waiter {
+                    Waiter::Open { open } if !self.authenticating && self.rows.asks_open(open) => {
+                        self.session.base.lift(subscriber)
+                    }
+                    _ => self.session.base.take(subscriber),
+                }
             };
             let Some(result) = result else {
                 continue;
@@ -1674,6 +1692,10 @@ impl RemoteDriver {
         let read_at = applied.read_at;
         let generation = applied.generation;
         let committed = applied.result.as_ref().is_ok_and(|result| !result.stale);
+        let rewritten = applied
+            .result
+            .as_ref()
+            .is_ok_and(|result| !result.projection.committed.is_empty());
         let downloads = applied.result.as_ref().is_ok_and(|result| result.downloads);
         let stale = applied.result.as_ref().is_ok_and(|result| result.stale);
         if matches!(
@@ -1713,6 +1735,9 @@ impl RemoteDriver {
         }
         if committed {
             self.rows.landed(&subscription, read_at, generation);
+            if rewritten {
+                self.rows.rewritten(&subscription);
+            }
             self.rows_fence_release();
         } else if stale {
             self.rows.stale(&subscription, generation);

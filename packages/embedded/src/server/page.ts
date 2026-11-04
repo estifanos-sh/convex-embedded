@@ -48,18 +48,15 @@ import {
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unread } from "../schema/disclosure";
 import type {
-  Cut,
   Fingerprint,
   Lean,
   Owed,
   Predicted,
   Stateless,
-  Together,
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
@@ -68,8 +65,12 @@ import type {
 export const PAGE_ROWS = WIRE_PAGE_ROWS;
 const scope = { replicaId: v.string(), runtime: runtimeRequestValidator };
 
-/** One query's first page, or a later page of it, that an open reads. */
-const openingValidator = v.object({
+/** {@link Watch} */
+export const openValidator = v.object({
+  kind: v.literal("open"),
+  runtime: runtimeRequestValidator,
+  /** {@link Carried}: whose writer a carried snapshot opens under, named only where one may be. */
+  replicaId: v.optional(v.string()),
   functionName: v.string(),
   args: v.any(),
   after: v.optional(
@@ -97,18 +98,6 @@ const openingValidator = v.object({
   end: v.optional(v.union(boundaryValidator, v.null())),
 });
 
-/**
- * Every page a replica opens at once, read at one snapshot in order, as many as the transaction
- * holds back as much as the largest one spent, the first always ({@link Together}, {@link Cut}).
- */
-export const openValidator = v.object({
-  kind: v.literal("open"),
-  runtime: runtimeRequestValidator,
-  /** {@link Carried}: whose writer a carried snapshot opens under, named only where one may be. */
-  replicaId: v.optional(v.string()),
-  opens: v.array(openingValidator),
-});
-
 const { dirty: _dirty, ...spanFields } = pageInputValidator.fields;
 
 /** A held page run again over the span the device holds it at ({@link Watch}, {@link Stateless}). */
@@ -119,14 +108,6 @@ export const rerunValidator = v.object({
   /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
   known: v.bytes(),
 });
-
-/** One group an open or a re-run: refused by the read itself ({@link Withheld}), or its pages' spans. */
-const groupsValidator = v.array(
-  v.union(
-    v.object({ refused: v.string(), code: v.string(), refusal: v.optional(v.string()) }),
-    v.object({ pages: v.array(pageInputValidator) }),
-  ),
-);
 
 /** Retires the replica named, a cleared store's leftover, and lets go of its pins. */
 const pageRequestValidator = v.object({ kind: v.literal("remove"), ...scope });
@@ -208,24 +189,23 @@ type RowsRequest = Infer<typeof rowsRequestValidator>;
 type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
 type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
-type Opening = Infer<typeof openingValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
-type Group = Infer<typeof groupsValidator>[number];
-type Read =
-  | Exclude<Group, { pages: PageInput[] }>
-  | { pages: PageInput[]; pieces: readonly Piece[] };
 type PageResult = Infer<typeof pageResultValidator>;
 
-/**
- * What a watching replica's read answers: its pages' rows at the snapshot, and each group's spans
- * the device keeps them by ({@link Stateless}).
- */
-export const readValidator = v.object({
-  pages: v.array(pageResultValidator),
-  groups: groupsValidator,
-  /** {@link Carried} */
-  opened: v.optional(v.bytes()),
-});
+/** {@link Stateless}, {@link Withheld} */
+export const readValidator = v.union(
+  v.object({
+    pages: v.array(pageResultValidator),
+    spans: v.array(pageInputValidator),
+    /** {@link Carried} */
+    opened: v.optional(v.bytes()),
+  }),
+  v.object({
+    withheld: v.string(),
+    code: v.string(),
+    refusal: v.optional(v.string()),
+  }),
+);
 
 type Snapshot = Infer<typeof readValidator>;
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -266,8 +246,6 @@ interface Span {
   outlined?: readonly string[];
   /** {@link Returned} */
   predicted?: true;
-  /** {@link Logs} */
-  tag?: string;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -421,7 +399,7 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot ({@link Predicted}). */
-  private async opened(ctx: Reader, request: Opening, carry: ArrayBuffer | undefined, tag: string) {
+  private async opened(ctx: Reader, request: OpenRequest, carry: ArrayBuffer | undefined) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -457,7 +435,6 @@ export class Page {
       end: undefined,
       ...(boundary === undefined ? {} : { boundary }),
       ...learned,
-      tag,
     };
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
@@ -528,101 +505,40 @@ export class Page {
     };
   }
 
-  /**
-   * An open or re-run a watching replica reads at the query's snapshot: each piece's answer and
-   * each group's spans, which name the pieces in order. It writes nothing, so it never races a
-   * writer of what it reads, and the pages' watches, which start once their answers land, take up
-   * every write past the snapshot ({@link Stateless}).
-   */
+  /** {@link Stateless}, {@link Withheld}: any throw but a typed refusal fails the query. */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     currentRuntime(request.runtime);
-    let read: { groups: Read[]; pages: PageResult[] };
+    let pieces: Piece[];
+    let pages: PageResult[];
     if (request.kind === "open") {
       const carry =
         request.replicaId === undefined
           ? undefined
           : Writer.replica(Page.replica(request.replicaId)).bytes.slice().buffer;
-      read = await this.opens(ctx, request.runtime, request.opens, carry);
+      try {
+        pieces = await this.opened(ctx, request, carry);
+        pages = await this.answers(ctx, request.runtime, pieces, new Set());
+      } catch (error) {
+        const why = Page.failed(error);
+        if (why === undefined) throw error;
+        return why;
+      }
     } else {
-      const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
-      read = {
-        groups: [{ pages: Page.registered(pieces), pieces }],
-        pages: await this.answers(ctx, request.runtime, pieces, Page.known(request.known)),
-      };
+      pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
+      pages = await this.answers(ctx, request.runtime, pieces, Page.known(request.known));
     }
-    const answer = await this.answered(ctx, read.groups, read.pages);
-    const opened = Page.opened(answer, Page.carry(read.groups));
+    const answer = { pages: await Page.carried(ctx, pages), spans: Page.registered(pieces) };
+    const opened = Page.opened(answer, Page.carry(pieces));
     return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
 
-  /**
-   * The pages `request`'s opens read at the query's snapshot, in order: the opens a read leaves
-   * past its transaction's limits, or past the one Convex `paginate` a search spent, are answered
-   * by no group: the replica asks for them in its next read, where the first open has the whole
-   * budget. Only the first can be refused `limitExceeded`, as a lone call is; a later one whose run
-   * crossed a limit may have met only what the opens before it spent. A typed Embedded refusal of
-   * an open is that open's alone; any other throw fails the query as a lone Convex call does when
-   * it is the first open, and defers a later one.
-   */
-  private async opens(
-    ctx: Reader,
-    runtime: PageRequest["runtime"],
-    openings: readonly Opening[],
-    carry: ArrayBuffer | undefined,
-  ): Promise<{ groups: Read[]; pages: PageResult[] }> {
-    const groups: Read[] = [];
-    const pages: PageResult[] = [];
-    const meter = new Meter(ctx);
-    let most: Partial<Usage> = {};
-    for (const [index, opening] of openings.entries()) {
-      if (index > 0 && !(await meter.reserve(Meter.plus(most, Page.#LATER)))) break;
-      const before = await meter.used();
-      let pieces: Piece[];
-      let answered: PageResult[];
-      try {
-        pieces = await this.opened(ctx, opening, carry, String(index));
-        answered = await this.answers(ctx, runtime, pieces, new Set());
-      } catch (error) {
-        const why = Page.failed(error);
-        if (why === undefined) {
-          if (index > 0) break;
-          throw error;
-        }
-        if (index > 0 && why.refusal === "limitExceeded") break;
-        groups.push(why);
-        pages.push(why);
-        most = Meter.most(most, before, await meter.used());
-        continue;
-      }
-      if (index > 0 && pieces.some((piece) => piece.run?.refused?.refusal === "limitExceeded"))
-        break;
-      const group = { pages: Page.registered(pieces), pieces };
-      groups.push(group);
-      pages.push(...answered);
-      most = Meter.most(most, before, await meter.used());
-      if (pieces.some((piece) => piece.run?.journaled === true)) break;
-    }
-    return { groups, pages };
-  }
-
-  private async answered(
-    ctx: Reader,
-    groups: readonly Read[],
-    pages: PageResult[],
-  ): Promise<Omit<Infer<typeof readValidator>, "opened">> {
-    const sent = groups.map((group) => ("refused" in group ? group : { pages: group.pages }));
-    return { pages: await Page.carried(ctx, pages), groups: sent };
-  }
-
   /** {@link Carried} */
-  private static carry(groups: readonly Read[]): Map<string, { seq: number; opened: Opened }> {
+  private static carry(pieces: readonly Piece[]): Map<string, { seq: number; opened: Opened }> {
     const carried = new Map<string, { seq: number; opened: Opened }>();
-    for (const group of groups)
-      if ("pieces" in group)
-        for (const { run } of group.pieces)
-          for (const row of run?.rows ?? [])
-            for (const { field, seq, opened } of row.opened ?? [])
-              carried.set(Page.#field(row.table, row.rowId, field), { seq, opened });
+    for (const { run } of pieces)
+      for (const row of run?.rows ?? [])
+        for (const { field, seq, opened } of row.opened ?? [])
+          carried.set(Page.#field(row.table, row.rowId, field), { seq, opened });
     return carried;
   }
 
@@ -632,7 +548,7 @@ export class Page {
 
   /** {@link Carried}: an open's or re-run's carried snapshots. */
   private static opened(
-    answer: Omit<Infer<typeof readValidator>, "opened">,
+    answer: { pages: PageResult[]; spans: PageInput[] },
     carried: ReadonlyMap<string, { seq: number; opened: Opened }>,
   ): ArrayBuffer | undefined {
     return Page.whole(
@@ -683,18 +599,14 @@ export class Page {
     }).slice().buffer;
   }
 
-  /**
-   * An open's failure as its group's refusal: an Embedded error keeps its code, refusal and text.
-   * Any other throw is no refusal.
-   */
   private static failed(
     error: unknown,
-  ): { refused: string; code: string; refusal?: string } | undefined {
+  ): { withheld: string; code: string; refusal?: string } | undefined {
     const data = error instanceof ConvexError ? record(error.data) : undefined;
     const code = data?.code;
     if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code)) return undefined;
     return {
-      refused: typeof data?.message === "string" ? data.message : "Server Error",
+      withheld: typeof data?.message === "string" ? data.message : "Server Error",
       code,
       ...(typeof data?.refusal === "string" ? { refusal: data.refusal } : {}),
     };
@@ -1094,7 +1006,6 @@ export class Page {
         carry,
         span.returned,
         span.outlined,
-        span.tag,
       );
     const answered = record(ran.result);
     const continueCursor =

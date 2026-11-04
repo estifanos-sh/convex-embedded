@@ -889,7 +889,7 @@ export class PagedCheck {
 /** The frames the device sent and received, counted by what the page protocol asked. */
 class Wire {
   /** Each `embedded:pull` open on the wire, by query id: the pages it opens, in order. */
-  private readonly reads = new Map<number, string[]>();
+  private readonly reads = new Map<number, string>();
   private readonly pages = new Map<
     string,
     { opens: number; carried: number; pinned: number; bytes: number }
@@ -1033,44 +1033,34 @@ class Wire {
       if (change.udfPath === "embedded:pull" && (kind === "snapshot" || kind === "feed"))
         this.count(kind === "feed" ? "feed" : "snapshot read");
       if (change.udfPath !== "embedded:pull" || kind !== "open") continue;
-      const request = Wire.request(change.args);
-      const opens = record(request) && Array.isArray(request.opens) ? request.opens : [];
-      this.note("opens", opens.length);
-      const named: string[] = [];
-      for (const open of opens) {
-        if (!record(open)) continue;
-        const args = record(open.args) ? open.args : {};
-        const options = record(args.paginationOpts) ? args.paginationOpts : {};
-        const boundary = record(open.boundary) ? open.boundary.rowId : undefined;
-        const page = `${String(open.functionName)} ${
-          typeof options.cursor === "string"
-            ? options.cursor.slice(-16)
-            : typeof boundary === "string"
-              ? `after ${boundary.slice(-8)}`
-              : "first"
-        }`;
-        named.push(page);
-        const held = this.pages.get(page) ?? { opens: 0, carried: 0, pinned: 0, bytes: 0 };
-        held.opens += 1;
-        if (open.end !== undefined) held.pinned += 1;
-        const { predicted } = open;
-        if (record(predicted)) {
-          const fields = (name: string) => {
-            const named = predicted[name];
-            return Array.isArray(named) ? named.length : 0;
-          };
-          this.note("opens predicted", 1);
-          this.note("predicted fields", fields("built") + fields("returned") + fields("outlined"));
-        }
-        this.pages.set(page, held);
+      const open = Wire.request(change.args);
+      if (!record(open)) continue;
+      this.note("opens", 1);
+      const args = record(open.args) ? open.args : {};
+      const options = record(args.paginationOpts) ? args.paginationOpts : {};
+      const boundary = record(open.boundary) ? open.boundary.rowId : undefined;
+      const page = `${String(open.functionName)} ${
+        typeof options.cursor === "string"
+          ? options.cursor.slice(-16)
+          : typeof boundary === "string"
+            ? `after ${boundary.slice(-8)}`
+            : "first"
+      }`;
+      const held = this.pages.get(page) ?? { opens: 0, carried: 0, pinned: 0, bytes: 0 };
+      held.opens += 1;
+      if (open.end !== undefined) held.pinned += 1;
+      const { predicted } = open;
+      if (record(predicted)) {
+        const fields = (name: string) => {
+          const named = predicted[name];
+          return Array.isArray(named) ? named.length : 0;
+        };
+        this.note("opens predicted", 1);
+        this.note("predicted fields", fields("built") + fields("returned") + fields("outlined"));
       }
-      this.ask(
-        "read open",
-        opens.flatMap((open) =>
-          record(open) && typeof open.functionName === "string" ? [open.functionName] : [],
-        ),
-      );
-      this.reads.set(change.queryId, named);
+      this.pages.set(page, held);
+      this.ask("read open", typeof open.functionName === "string" ? [open.functionName] : []);
+      this.reads.set(change.queryId, page);
     }
   }
 
@@ -1097,20 +1087,11 @@ class Wire {
           this.note("row bodies", page.changes.length);
       const read = this.reads.get(change.queryId);
       if (read === undefined || change.type !== "QueryUpdated") continue;
-      const groups =
-        record(change.value) && Array.isArray(change.value.groups) ? change.value.groups : [];
-      const answered =
-        record(change.value) && Array.isArray(change.value.pages) ? change.value.pages : [];
-      let at = 0;
-      for (const [index, group] of groups.entries()) {
-        const count = record(group) && Array.isArray(group.pages) ? group.pages.length : 1;
-        const pages = answered.slice(at, at + count);
-        at += count;
-        const held = this.pages.get(read[index] ?? "");
-        if (held === undefined) continue;
-        held.bytes += JSON.stringify(pages).length;
-        if (record(group) && Array.isArray(group.pages)) held.carried += 1;
-      }
+      const held = this.pages.get(read);
+      if (held === undefined || !record(change.value) || !Array.isArray(change.value.pages))
+        continue;
+      held.bytes += JSON.stringify(change.value.pages).length;
+      if (Array.isArray(change.value.spans)) held.carried += 1;
     }
   }
 

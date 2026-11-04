@@ -73,12 +73,10 @@ Logs:
     another tab does; a write whose page is gone (closed or reloaded) prints nowhere, as a Convex
     client's unanswered mutation goes with its page. A protocol call is named by the application
     function it runs: the deployment prefixes what a record's run writes with the wire surface's
-    `recordTag` and the record's mutation id, and what each open of a read writes with the tag and
-    the open's place in the read, as the first argument of `log`, `info`, `warn`, `error`, `debug`
+    `recordTag` and the record's mutation id, as the first argument of `log`, `info`, `warn`, `error`, `debug`
     and `trace` and before the label of `time`, `timeLog` and `timeEnd`, the console Convex's
     runtime has (`udf-runtime/src/02_console.ts`), which the device strips to the line Convex
-    prints, a timer's warning among them, so the opens one read batches print each for its own
-    page's watches; a page is named by the query it holds (a call it cannot name is named by its
+    prints, a timer's warning among them; a page is named by the query it holds (a call it cannot name is named by its
     own path). The native libraries print none, as
     Convex's mobile clients print none until the application asks for their log.
   from: [principles.Convex]
@@ -93,7 +91,9 @@ Printed:
     an answer that changes nothing of its page, a refusal of a page already refused among them, and
     repeats the lines its watch, or a re-run of its page since, last printed prints nothing, as
     Convex sends no transition for a result and lines that hash alike. Only a watch's first answer
-    is taken for that open's or watch's run, whether or not a fence leaves it untaken.
+    is taken for that open's or watch's run, whether or not a fence leaves it untaken; an open's
+    run of a page's first change prints as that change's, its watch's first answer then printing
+    nothing.
   from: [Logs, sync/pages.Watch, principles.Convex]
   source:
     - name: Convex sync worker

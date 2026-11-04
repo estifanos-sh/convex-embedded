@@ -21,7 +21,8 @@
 //!   the entry arrives, then stops, the field held for the page to follow on from
 //!   (docs/spec/sync/pages.yaml, Closing).
 //! - `read`: the note's page is left while a mutation that only read the field waits; the feed
-//!   stops once the mutation is answered.
+//!   stops once the mutation is answered, merged, rejected or with nothing to do, and a record
+//!   whose bases name two fields keeps and then stops both.
 //! - `early`: the feed brings the entry before the answer; it waits for the answer, then resolves
 //!   `c`.
 //! - `reopened`: the store reopens under a fresh driver while `c` waits; the entry still resolves it.
@@ -58,6 +59,8 @@ use crate::fixture::device::schema;
 
 const ROW: &str = "r0";
 const HELD: &str = "notes-r0-body";
+const OTHER_ROW: &str = "r1";
+const OTHER: &str = "notes-r1-body";
 const UNHELD: &str = "notes-r9-body";
 const CAP: &str = "00112233445566778899aabbccddeeff";
 const WRITTEN: &str = "h";
@@ -65,6 +68,14 @@ static TEXT: sequence::Kind = sequence::Kind::Text;
 
 fn field() -> Field<'static> {
     Field::new(FieldAt::new("notes", ROW, "body"), HELD.as_bytes(), &TEXT)
+}
+
+fn other() -> Field<'static> {
+    Field::new(
+        FieldAt::new("notes", OTHER_ROW, "body"),
+        OTHER.as_bytes(),
+        &TEXT,
+    )
 }
 
 fn subscription(function: &str) -> Arc<RemoteSubscription> {
@@ -127,6 +138,19 @@ impl Played {
     /// seq 1 installs the field's snapshot there (docs/spec/fields/feeds.yaml, Snapshot), which
     /// holds an empty text; its feed is followed from seq 1.
     fn open(dir: &Path, name: &str, refusing: bool) -> Result<Self, String> {
+        Self::holding(dir, name, refusing, &[field()])
+    }
+
+    fn pair(dir: &Path, name: &str) -> Result<Self, String> {
+        Self::holding(dir, name, false, &[field(), other()])
+    }
+
+    fn holding(
+        dir: &Path,
+        name: &str,
+        refusing: bool,
+        fields: &[Field<'static>],
+    ) -> Result<Self, String> {
         let path = dir.join(name);
         std::fs::remove_dir_all(&path).ok();
         std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
@@ -141,7 +165,9 @@ impl Played {
         (|| {
             store.migration().prepare(&schema())?;
             store.deployment().epoch_write(&Epoch::Before)?;
-            store.fields().create(&field())
+            fields
+                .iter()
+                .try_for_each(|field| store.fields().create(field))
         })()
         .map_err(|error| error.to_string())?;
         Self::attach(store, entropy.read(), refusing, Served::default())
@@ -263,6 +289,9 @@ impl Played {
             })?;
             if reading {
                 run.track("notes", ROW)?;
+                if self.paired() {
+                    run.track("notes", OTHER_ROW)?;
+                }
             }
             run.finish(RunFinish::Returned {
                 result: None,
@@ -355,9 +384,25 @@ impl Played {
         }
     }
 
-    fn page() -> String {
+    fn paired(&self) -> bool {
+        self.store.fields().held(&other()).unwrap_or(false)
+    }
+
+    fn page(&self) -> String {
+        let change = |row: &str, reference: &str| {
+            format!(
+                r#"{{"table":"notes","rowId":"{row}","fields":{{}},"merge":[{{"field":"body","ref":"{reference}","seq":1,"cap":"{CAP}"}}]}}"#
+            )
+        };
+        if self.paired() {
+            let changes = format!("{},{}", change(ROW, HELD), change(OTHER_ROW, OTHER));
+            return format!(
+                r#"{{"members":[{{"table":"notes","rowId":"{ROW}"}},{{"table":"notes","rowId":"{OTHER_ROW}"}}],"changes":[{changes}],"files":[],"result":[null,null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}},{{"path":"/1","table":"notes","rowId":"{OTHER_ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+            );
+        }
+        let changes = change(ROW, HELD);
         format!(
-            r#"{{"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{{"table":"notes","rowId":"{ROW}","fields":{{}},"merge":[{{"field":"body","ref":"{HELD}","seq":1,"cap":"{CAP}"}}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
+            r#"{{"members":[{{"table":"notes","rowId":"{ROW}"}}],"changes":[{changes}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{ROW}"}}],"resultFields":[],"resultHash":"notes:get"}}"#
         )
     }
 
@@ -397,13 +442,9 @@ impl Played {
                             }
                         }
                         Some("open") => {
-                            let opens = request["opens"].as_array().map_or(0, Vec::len);
-                            let value = format!(
-                                r#"{{"pages":[{}],"groups":[{}]}}"#,
-                                vec![Self::page(); opens].join(","),
-                                vec![r#"{"pages":[{"at":0}]}"#; opens].join(",")
-                            );
-                            self.served.keep(&value);
+                            let value =
+                                format!(r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#, self.page());
+                            self.served.stand(query, &value);
                             updates.push(format!(
                                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
                             ));
@@ -485,6 +526,18 @@ impl Played {
         )
     }
 
+    fn none(counter: u64) -> String {
+        format!(
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        )
+    }
+
+    fn rejected(counter: u64) -> String {
+        format!(
+            r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"no","data":"x"}}}}"#
+        )
+    }
+
     /// One record's answer: `counter` Head'ed, naming `heads`.
     fn headed(counter: u64, heads: &[&str]) -> String {
         let heads = heads
@@ -514,9 +567,10 @@ impl Played {
     /// The snapshot open on the wire answered with the deployment's field at `seq`, holding the
     /// replica's records `counters`; whether one was on the wire.
     fn install(&mut self, counters: &[u64], seq: u64) -> Result<bool, String> {
-        let Some((id, _)) = self.opens.pop() else {
+        let Some((id, request)) = self.opens.pop() else {
             return Ok(false);
         };
+        let fields = request["fields"].as_array().map_or(1, Vec::len);
         let (_, pages, tops, root, _) =
             crate::fixture::deployment::Deployment::new().snapshot(Writer([0; 17]));
         let held = counters
@@ -528,14 +582,15 @@ impl Played {
             .map(|page| format!(r#"{{"$bytes":"{}"}}"#, base64(page)))
             .collect::<Vec<_>>();
         let opened = format!(
-            r#"{{"opened":[{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"held":[{}],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}]}}"#,
+            r#"{{"hold":"h1","seq":{seq},"root":{{"$bytes":"{}"}},"tops":{{"$bytes":"{}"}},"held":[{}],"capability":{{"seq":{seq},"cap":"{CAP}"}},"page":{{"pages":[{}],"next":{{"$bytes":""}},"done":true}},"named":[]}}"#,
             base64(&root),
             base64(&tops),
             held.join(","),
             pages.join(",")
         );
         self.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{opened}}}"#
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"opened":[{}]}}}}"#,
+            vec![opened; fields].join(",")
         ));
         self.drain()?;
         Ok(true)
@@ -553,6 +608,19 @@ impl Played {
     /// The held page's watch answers its row at a later seq, which has its field join its feed
     /// (docs/spec/fields/feeds.yaml, Parked).
     fn moved(&mut self) -> Result<(), String> {
+        let query_set = self.version.0;
+        let reruns = self
+            .served
+            .moved()?
+            .into_iter()
+            .map(|(query, value)| {
+                format!(
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+                )
+            })
+            .collect::<Vec<_>>();
+        self.transition(query_set, &reruns);
+        self.drain()?;
         let (query, _) = self
             .served
             .spans
@@ -608,8 +676,12 @@ impl Played {
 
     /// Whether the field's feed subscription is still on the session.
     fn following(&self) -> bool {
+        self.followed(HELD)
+    }
+
+    fn followed(&self, reference: &str) -> bool {
         self.feeds
-            .get(HELD)
+            .get(reference)
             .is_some_and(|(query, _)| !self.removed.contains(query))
     }
 
@@ -974,8 +1046,12 @@ fn left(dir: &Path) -> Result<bool, String> {
     Ok(held && played.ended.is_none())
 }
 
-fn read(dir: &Path) -> Result<bool, String> {
-    let mut played = Played::open(dir, "headwait-read", false)?;
+fn floored(
+    mut played: Played,
+    name: &str,
+    fields: &[&str],
+    answer: &dyn Fn(u64) -> String,
+) -> Result<bool, String> {
     let (_, counter) = played.queued(true)?;
     played.call(
         3,
@@ -986,22 +1062,52 @@ fn read(dir: &Path) -> Result<bool, String> {
     );
     played.call(4, pull());
     played.drain()?;
+    let following =
+        |played: &Played| count(fields.iter().filter(|field| played.followed(field)).count());
     let mut held = report(
         "P4",
-        "read floor: left while the mutation waits",
+        &format!("read floor: {name}, left while the mutation waits"),
         "feeds kept",
-        i64::from(played.following()),
-        1,
+        following(&played),
+        count(fields.len()),
     );
-    played.answered(&[Played::merged(counter)])?;
+    played.answered(&[answer(counter)])?;
     held &= report(
         "P4",
-        "read floor: left, the mutation answered",
+        &format!("read floor: {name}, left, the mutation answered"),
         "feeds followed",
-        i64::from(played.following()),
+        following(&played),
         0,
     );
     Ok(held && played.ended.is_none())
+}
+
+fn read(dir: &Path) -> Result<bool, String> {
+    let mut held = floored(
+        Played::open(dir, "headwait-read", false)?,
+        "merged",
+        &[HELD],
+        &Played::merged,
+    )?;
+    held &= floored(
+        Played::open(dir, "headwait-read-rejected", false)?,
+        "rejected",
+        &[HELD],
+        &Played::rejected,
+    )?;
+    held &= floored(
+        Played::open(dir, "headwait-read-none", false)?,
+        "none",
+        &[HELD],
+        &Played::none,
+    )?;
+    held &= floored(
+        Played::pair(dir, "headwait-read-pair")?,
+        "two fields",
+        &[HELD, OTHER],
+        &Played::merged,
+    )?;
+    Ok(held)
 }
 
 fn early(dir: &Path) -> Result<bool, String> {

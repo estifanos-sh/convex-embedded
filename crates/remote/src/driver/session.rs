@@ -609,6 +609,18 @@ impl Session {
         self.query_args(waiter, path.into_udf_path(), SyncClient::serialize(args))
     }
 
+    pub(crate) fn read_args(
+        &mut self,
+        waiter: Waiter,
+        path: UdfPath,
+        args: SerializedArgs,
+    ) -> RemoteResult<SubscriberId> {
+        let subscriber = self.base.read_serialized(path, args);
+        self.ops.query(subscriber, waiter);
+        self.need()?;
+        Ok(subscriber)
+    }
+
     pub(crate) fn query_args(
         &mut self,
         waiter: Waiter,

@@ -215,7 +215,7 @@ impl Deployment {
                     let request = &add["args"][0]["request"];
                     let value = match request["kind"].as_str() {
                         Some("open") => {
-                            self.opens += request["opens"].as_array().map_or(0, Vec::len);
+                            self.opens += 1;
                             self.opened(request)
                         }
                         Some("rerun") => {
@@ -226,7 +226,7 @@ impl Deployment {
                                 }
                             }
                             format!(
-                                r#"{{"pages":[{}],"groups":[{{"pages":[{span}]}}]}}"#,
+                                r#"{{"pages":[{}],"spans":[{span}]}}"#,
                                 self.spanned(request)?
                             )
                         }
@@ -268,33 +268,21 @@ impl Deployment {
         }
     }
 
-    /// An open's pages, each with the span its group names it by: the note a query reads by id,
-    /// else the note its page ends at.
-    fn opened(&self, request: &serde_json::Value) -> String {
-        let mut pages = Vec::new();
-        let mut groups = Vec::new();
-        for open in request["opens"].as_array().into_iter().flatten() {
-            let function = open["functionName"].as_str().unwrap_or("");
-            if let Some(at) = open["args"]["id"]
-                .as_str()
-                .and_then(|id| self.index.get(id).copied())
-            {
-                pages.push(Self::note(at));
-                groups.push(format!(
-                    r#"{{"pages":[{{"at":0,"query":"{function}","note":{at}}}]}}"#
-                ));
-                continue;
-            }
-            let end = self.end(open);
-            pages.push(self.page(function, end));
-            groups.push(format!(
-                r#"{{"pages":[{{"at":0,"query":"{function}","end":{end}}}]}}"#
-            ));
+    fn opened(&self, open: &serde_json::Value) -> String {
+        let function = open["functionName"].as_str().unwrap_or("");
+        if let Some(at) = open["args"]["id"]
+            .as_str()
+            .and_then(|id| self.index.get(id).copied())
+        {
+            return format!(
+                r#"{{"pages":[{}],"spans":[{{"at":0,"query":"{function}","note":{at}}}]}}"#,
+                Self::note(at)
+            );
         }
+        let end = self.end(open);
         format!(
-            r#"{{"pages":[{}],"groups":[{}]}}"#,
-            pages.join(","),
-            groups.join(",")
+            r#"{{"pages":[{}],"spans":[{{"at":0,"query":"{function}","end":{end}}}]}}"#,
+            self.page(function, end)
         )
     }
 }

@@ -121,7 +121,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
     })
 }
 
-fn entry(at: usize) -> Arc<RemoteSubscription> {
+pub(super) fn entry(at: usize) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
         pull_fn: "notes:list".to_owned(),
         pull_args: Value::Object(
@@ -853,7 +853,11 @@ struct Left {
     blocks: (u64, u64),
 }
 
-fn scoped(deployment: &mut Deployment, call: u64, scope: RemoteScope) -> Result<(), String> {
+pub(super) fn scoped(
+    deployment: &mut Deployment,
+    call: u64,
+    scope: RemoteScope,
+) -> Result<(), String> {
     deployment.input(Input::Call {
         call,
         command: Command::Scope(scope),

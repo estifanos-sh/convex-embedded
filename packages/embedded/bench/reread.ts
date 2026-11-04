@@ -87,7 +87,7 @@ export class RereadCheck {
           if (!order.writing) return;
           if (text.includes('"type":"MutationResponse"') && text.includes('"inserts"'))
             order.settled = true;
-          else if (!order.settled && text.includes('"groups"') && text.includes('"result":[]'))
+          else if (!order.settled && text.includes('"spans"') && text.includes('"result":[]'))
             order.readBefore = true;
         },
       },
@@ -227,7 +227,7 @@ export class RereadCheck {
     const device = new Replica(path, via, {
       taps: {
         received: (text) => {
-          if (counts.cut || !text.includes('"groups"')) return;
+          if (counts.cut || !text.includes('"spans"')) return;
           counts.cut = true;
           hop.cut();
         },

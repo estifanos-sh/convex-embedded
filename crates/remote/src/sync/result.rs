@@ -133,6 +133,12 @@ impl QueryResults {
             .map(|(_, query)| *query)
     }
 
+    pub(crate) fn after(&self, stamp: u64) -> impl Iterator<Item = (u64, QueryId)> + '_ {
+        self.stamped
+            .range(stamp.saturating_add(1)..)
+            .map(|(stamp, query)| (*stamp, *query))
+    }
+
     /// Holds `result` as the query's latest. A result equal to the one held keeps its stamp: a
     /// new connection's query set is answered again from scratch, and an unchanged answer is no
     /// new result.

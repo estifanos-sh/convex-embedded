@@ -1059,14 +1059,10 @@ impl Played {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     if add["type"] == "Add" && request["kind"] == "open" {
-                        let opens = request["opens"].as_array().map_or(0, Vec::len);
-                        self.opens += u64::try_from(opens).unwrap_or(u64::MAX);
-                        let pages = (0..opens).map(|_| self.page()).collect::<Vec<_>>();
-                        let groups = vec![r#"{"pages":[{"at":0}]}"#; opens];
+                        self.opens += 1;
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"groups":[{}]}},"logLines":[]}}"#,
-                            pages.join(","),
-                            groups.join(",")
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"spans":[{{"at":0}}]}},"logLines":[]}}"#,
+                            self.page()
                         ));
                     }
                     if add["type"] == "Add" && request["kind"] == "rows" {

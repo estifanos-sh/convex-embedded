@@ -107,6 +107,7 @@ const pages = (cache: Cache) =>
     [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: store settled and closed`, "ms"],
     [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: deployment runs`, "runs"],
     [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: documents read`, "documents"],
+    [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: bytes received`, "bytes"],
     [`${LARGE} string-field rows, ${PAGE} a page, ${cache}: answers from Convex's cache`, "runs"],
   ] as const;
 
@@ -133,6 +134,14 @@ const MEASURES = [
   ...pages(CACHES[0]),
   ...pages(CACHES[1]),
   [`read while offline: ${SMALL} rows`, "ms"],
+  [`first change to ${SMALL} held rows: shown`, "ms"],
+  [`first change to ${LARGE} held rows: shown`, "ms"],
+  [`first change to ${SMALL} held rows: bytes received`, "bytes"],
+  [`first change to ${LARGE} held rows: bytes received`, "bytes"],
+  [`first change to ${SMALL} held rows: deployment runs`, "runs"],
+  [`first change to ${LARGE} held rows: deployment runs`, "runs"],
+  [`first change to ${SMALL} held rows: documents read`, "documents"],
+  [`first change to ${LARGE} held rows: documents read`, "documents"],
   [`one-row change to ${SMALL} held rows: bytes received`, "bytes"],
   [`one-row change to ${LARGE} held rows: bytes received`, "bytes"],
   [`one-row change to ${SMALL} held rows: deployment runs`, "runs"],
@@ -615,15 +624,21 @@ export class GapCheck {
         ]),
       );
       stage = "start";
-      for (const [, lists, name] of sizes)
-        for (const side of SIDES)
-          await change(
+      for (const [rows, lists, name] of sizes)
+        for (const side of SIDES) {
+          const { ms, bytes, cost } = await change(
             side,
             at(side, name),
             row(lists[side].ids, 0),
             `steady ${side} start`,
             false,
           );
+          samples.add(`first change to ${rows} held rows: shown`, side, ms);
+          samples.add(`first change to ${rows} held rows: bytes received`, side, bytes);
+          samples.add(`first change to ${rows} held rows: deployment runs`, side, cost.runs);
+          samples.tally(`first change to ${rows} held rows: deployment runs`, side, cost.by);
+          samples.add(`first change to ${rows} held rows: documents read`, side, cost.documents);
+        }
       const keystroke = async (rich: boolean) => {
         stage = `keystroke ${rich ? "rich" : "string"}`;
         const since = await work.mark();
@@ -892,6 +907,7 @@ export class GapCheck {
                 | "store settled and closed"
                 | "deployment runs"
                 | "documents read"
+                | "bytes received"
                 | "answers from Convex's cache",
             ) => `${LARGE} string-field rows, ${PAGE} a page, ${cache}: ${what}` as const;
             const since = await work.mark();
@@ -927,9 +943,13 @@ export class GapCheck {
             if (paging instanceof Device) {
               const closing = performance.now();
               await bounded("the paging device to settle", paging.settle());
+              samples.add(whole("bytes received"), side, paging.wire.received);
               await paging.replica.close();
               samples.add(whole("store settled and closed"), side, performance.now() - closing);
-            } else await paging.close();
+            } else {
+              samples.add(whole("bytes received"), side, paging.wire.received);
+              await paging.close();
+            }
             const cost = await work.since(since);
             samples.add(whole("deployment runs"), side, cost.runs);
             samples.tally(whole("deployment runs"), side, cost.by);
@@ -1026,11 +1046,13 @@ export class GapCheck {
     if (ours === undefined || plain === undefined || ours >= plain)
       failures.push(`${bytes}: ${ours} bytes, not below plain Convex's ${plain}`);
     for (const [measure] of MEASURES)
-      for (const side of sidesOf(measure))
-        if (samples.count(measure, side) < ROUNDS)
+      for (const side of sidesOf(measure)) {
+        const expected = measure.startsWith("first change") ? 1 : ROUNDS;
+        if (samples.count(measure, side) < expected)
           failures.push(
-            `${measure}: ${side} measured ${samples.count(measure, side)} of ${ROUNDS} rounds`,
+            `${measure}: ${side} measured ${samples.count(measure, side)} of ${expected} rounds`,
           );
+      }
     console.log(await GapCheck.machine(url, started));
     console.log(GapCheck.render(table.filter(({ measure }) => measure.startsWith("floor:"))));
     console.log(GapCheck.render(table.filter(({ measure }) => !measure.startsWith("floor:"))));
@@ -1072,11 +1094,12 @@ export class GapCheck {
 
   /** Each function's runs, documents and execution ms in a measure, per round. */
   static spent(by: Record<string, Record<string, Spent>>): string {
+    const rounds = (key: string) => (key.startsWith("first change") ? 1 : ROUNDS);
     const lines = Object.entries(by).flatMap(([key, functions]) =>
       Object.entries(functions).map(
         ([identifier, { runs, documents, ms }]) =>
-          `${key.replace("|", " (")}) ${identifier}: ${(runs / ROUNDS).toFixed(1)} runs, ` +
-          `${(documents / ROUNDS).toFixed(0)} documents, ${(ms / ROUNDS).toFixed(1)} ms`,
+          `${key.replace("|", " (")}) ${identifier}: ${(runs / rounds(key)).toFixed(1)} runs, ` +
+          `${(documents / rounds(key)).toFixed(0)} documents, ${(ms / rounds(key)).toFixed(1)} ms`,
       ),
     );
     return ["per round, by function:", ...lines].join("\n");

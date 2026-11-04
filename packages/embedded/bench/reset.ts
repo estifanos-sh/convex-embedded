@@ -198,14 +198,8 @@ class Reads {
     for (const change of parsed.modifications) {
       const updated = record(change);
       if (updated?.type !== "QueryUpdated" || !this.#asked.delete(updated.queryId)) continue;
-      const groups = record(updated.value)?.groups;
-      if (!Array.isArray(groups)) continue;
-      this.pages.push(
-        groups.reduce<number>((sum, group) => {
-          const pages = record(group)?.pages;
-          return sum + (Array.isArray(pages) ? pages.length : 0);
-        }, 0),
-      );
+      const pages = record(updated.value)?.pages;
+      if (Array.isArray(pages)) this.pages.push(pages.length);
     }
   };
 }

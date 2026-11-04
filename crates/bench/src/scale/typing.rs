@@ -158,22 +158,10 @@ impl Deployment {
                     let request = &add["args"][0]["request"];
                     let value = match request["kind"].as_str() {
                         Some("open") => {
-                            let opens = request["opens"].as_array().map_or(&[][..], Vec::as_slice);
-                            let pages =
-                                opens.iter().map(|open| self.page(open)).collect::<Vec<_>>();
-                            let groups = opens
-                                .iter()
-                                .map(|open| {
-                                    format!(
-                                        r#"{{"pages":[{{"at":0,"cursor":{}}}]}}"#,
-                                        open["args"]["paginationOpts"]["cursor"]
-                                    )
-                                })
-                                .collect::<Vec<_>>();
                             let value = format!(
-                                r#"{{"pages":[{}],"groups":[{}]}}"#,
-                                pages.join(","),
-                                groups.join(",")
+                                r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
+                                self.page(request),
+                                request["args"]["paginationOpts"]["cursor"]
                             );
                             self.served.keep(&value);
                             value

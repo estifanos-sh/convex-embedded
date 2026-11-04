@@ -133,26 +133,17 @@ impl Played {
             for add in frame["modifications"].as_array().into_iter().flatten() {
                 let request = &add["args"][0]["request"];
                 if add["type"] == "Add" && request["kind"] == "open" {
-                    let (pages, groups): (Vec<&str>, Vec<&str>) = request["opens"]
-                        .as_array()
-                        .map_or(&[][..], Vec::as_slice)
-                        .iter()
-                        .map(|open| match open["functionName"].as_str() {
-                            Some("deferred:logged") => (
-                                r#"{"pageId":"","refused":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED","removed":[]}"#,
-                                r#"{"refused":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED"}"#,
-                            ),
-                            _ => (
-                                r#"{"members":[],"changes":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}"#,
-                                r#"{"pages":[{"at":0}]}"#,
-                            ),
-                        })
-                        .unzip();
+                    let value = match request["functionName"].as_str() {
+                        Some("deferred:logged") => {
+                            r#"{"withheld":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED"}"#
+                        }
+                        _ => {
+                            r#"{"pages":[{"members":[],"changes":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}],"spans":[{"at":0}]}"#
+                        }
+                    };
                     updates.push(format!(
-                        r#"{{"type":"QueryUpdated","queryId":{},"value":{{"pages":[{}],"groups":[{}]}},"logLines":[]}}"#,
+                        r#"{{"type":"QueryUpdated","queryId":{},"value":{value},"logLines":[]}}"#,
                         add["queryId"].as_u64().unwrap_or(0),
-                        pages.join(","),
-                        groups.join(","),
                     ));
                 }
                 if add["type"] == "Add" && request["kind"] == "rows" {

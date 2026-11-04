@@ -45,7 +45,7 @@ class Tally {
       const size = JSON.stringify(modification).length;
       const kind = !Tally.record(value)
         ? "other"
-        : "groups" in value
+        : "spans" in value
           ? "open"
           : "fingerprints" in value
             ? "watch"

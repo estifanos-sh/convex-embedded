@@ -494,6 +494,58 @@ impl PullPage {
 
     /// The page the result fields `fields` hold beside the rows `listed` names. Only a `rows`
     /// answer may leave its part standing (docs/spec/sync/pages.yaml, Lean).
+    pub(crate) fn against(
+        &mut self,
+        held: &std::sync::Arc<[storage::RemotePrint]>,
+        part: Option<&str>,
+    ) -> RemoteResult<()> {
+        let carried = self
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    (change.row.table.as_str(), change.row.id.as_str()),
+                    change.fingerprint.print,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut prints = Vec::with_capacity(self.members.len() * 8);
+        for member in &self.members {
+            let print = carried
+                .get(&(&*member.table, &*member.id))
+                .ok_or_else(|| RemoteError::protocol("an open's member carries no row"))?;
+            prints.extend_from_slice(print);
+        }
+        self.changes.retain(|change| {
+            held.binary_search_by(|row| row.print.cmp(&change.fingerprint.print))
+                .is_err()
+        });
+        let rows = self
+            .changes
+            .iter()
+            .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
+            .collect::<std::collections::BTreeSet<_>>();
+        self.merge
+            .retain(|merge| rows.contains(&(merge.table.as_str(), merge.id.as_str())));
+        let files = self
+            .changes
+            .iter()
+            .flat_map(|change| change.files.iter().map(String::as_str))
+            .collect::<std::collections::BTreeSet<_>>();
+        self.files
+            .retain(|file| files.contains(file.storage_id.as_str()));
+        let (members, removed) = Self::listed(&self.changes, &prints, held)?;
+        self.members = members;
+        self.removed = Some((removed, std::sync::Arc::clone(held)));
+        self.prints = Some(prints);
+        if let Some(PullPart::Whole(result)) = &self.result {
+            if part.is_some() && result.hash.as_deref() == part {
+                self.result = Some(PullPart::Stands);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn fields(mut fields: Fields, listed: Listed<'_>) -> RemoteResult<Self> {
         let seam = fields.optional("seam");
         fields.only(&[
