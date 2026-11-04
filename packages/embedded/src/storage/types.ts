@@ -406,7 +406,7 @@ export interface FunctionsSurface {
   install(pack: Placed): Promise<void>;
   /** Calls `listener` with each unit of a migration an install runs: its phase, and what it moved. */
   migrated(listener: (phase: string, records: number) => void): () => void;
-  /** Every function of the pack: its path, kind, visibility, placement and validators. */
+  /** Every function of the pack: its name, kind and placement. */
   read(): Promise<unknown[]>;
 }
 

@@ -1,7 +1,13 @@
 import { WsDialer } from "./socket";
 import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { EmbeddedInvariantError, storageError } from "../lib/error";
+import {
+  EmbeddedDefinitionError,
+  EmbeddedError,
+  EmbeddedInvariantError,
+  errorMessage,
+  storageError,
+} from "../lib/error";
 import { Artifact, type Dialed } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
 import { record, text } from "../lib/record";
@@ -84,8 +90,13 @@ export class NativeHost implements ThreadHost {
   }
 
   async schema(): Promise<StoreSchema> {
-    const { Application } = await import("./application");
-    return await (await Application.open(this.data.application)).storeSchema();
+    try {
+      const { Application } = await import("./application");
+      return await (await Application.open(this.data.application)).storeSchema();
+    } catch (error) {
+      if (error instanceof EmbeddedError) throw error;
+      throw new EmbeddedDefinitionError(errorMessage(error), { cause: error });
+    }
   }
 
   dial(deployment: string, header?: string): Dialed | undefined {
