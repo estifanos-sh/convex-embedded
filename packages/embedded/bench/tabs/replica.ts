@@ -32,8 +32,8 @@ export interface Observed {
   readonly state: ConnectionState;
 }
 
-/** How a leader tab ends: it closes, or its renderer crashes, which Chromium alone offers. */
-export type Ending = "close" | "crash";
+/** How a leader tab ends; suspending is Chromium's lifecycle freeze or WebKit's back-forward cache. */
+export type Ending = "close" | "crash" | "suspend";
 
 /** One failover: how the leader tab ended, and whether the tab that followed it took the store. */
 export interface Promotion {
@@ -300,15 +300,18 @@ export class BrowserReplica implements ReplicaPort {
     const follower = this.tabs.at(-1);
     if (leader === undefined || follower === undefined || leader === follower)
       throw new Error("a failover needs a leader tab and a tab following it");
-    const how: Ending = ending === "crash" && this.browser === "chromium" ? "crash" : "close";
-    this.ending.add(leader);
-    if (how === "crash") {
-      const crashed = leader.waitForEvent("crash");
-      const session = await (await this.launch()).newCDPSession(leader);
-      void session.send("Page.crash").catch(() => undefined);
-      await crashed;
+    const how: Ending = ending === "crash" && this.browser !== "chromium" ? "close" : ending;
+    if (how === "suspend") await this.freeze(leader, true);
+    else {
+      this.ending.add(leader);
+      if (how === "crash") {
+        const crashed = leader.waitForEvent("crash");
+        const session = await (await this.launch()).newCDPSession(leader);
+        void session.send("Page.crash").catch(() => undefined);
+        await crashed;
+      }
+      await leader.close({ runBeforeUnload: false });
     }
-    await leader.close({ runBeforeUnload: false });
     this.forget(leader);
     const from = performance.now();
     let error: string | undefined;
@@ -324,13 +327,27 @@ export class BrowserReplica implements ReplicaPort {
       await this.end(follower, true);
       await this.add(true);
     }
-    await this.add(true);
+    if (how === "suspend") {
+      await this.freeze(leader, false);
+      this.tabs.push(leader);
+    } else await this.add(true);
     return {
       ending: how,
       promoted: error === undefined,
       ...(error === undefined ? {} : { error }),
       ms,
     };
+  }
+
+  private async freeze(page: Page, frozen: boolean): Promise<void> {
+    if (this.browser === "chromium") {
+      const session = await (await this.launch()).newCDPSession(page);
+      await session.send("Page.setWebLifecycleState", { state: frozen ? "frozen" : "active" });
+      return;
+    }
+    await page.evaluate((frozen) => {
+      dispatchEvent(new Event(frozen ? "pagehide" : "pageshow"));
+    }, frozen);
   }
 
   private async add(online: boolean, unreachable = false): Promise<void> {

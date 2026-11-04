@@ -476,8 +476,10 @@ application as a production build makes it (`bench/tabs.config.ts`, `bench/tabs/
 by the check's device process (`bench/tabs/replica.ts`). They run `converge`; `offline`, `drain`
 with the returning device's network going down and up (`context.setOffline`) while its store stays
 open, which it must report as `offline`; `failover`, a device of two tabs whose leader tab ends
-every 25 keystrokes (closing, and in Chromium crashing in turn) while the tab that types follows
-it, which must take the store with every write in flight (`docs/spec/runtime/tabs.yaml`, Failover, Handoff), each
+every 25 keystrokes (closing, in Chromium crashing, and suspending, in turn: Chromium's lifecycle
+freeze, WebKit's page hidden into its back-forward cache, the page resuming as the tab that types
+once its follower took the store) while the tab that types follows
+it, which must take the store with every write in flight (`docs/spec/runtime/tabs.yaml`, Failover, Handoff, Leave), each
 promotion reported with whether its store opened and why not; `reload`, a device holding 2,997 rows
 whose last write stored a file ending its page six ways (a reload offline, a reload online, a
 navigation, a hidden and shown page, a navigation after which the page signs out and another

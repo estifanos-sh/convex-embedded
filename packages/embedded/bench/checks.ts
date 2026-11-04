@@ -84,7 +84,7 @@ import { ReloadCheck } from "./reload";
 import { SessionCheck } from "./session";
 import { EditorCheck } from "./editor";
 import { Device } from "./device";
-import { BrowserReplica, type Promotion } from "./tabs/replica";
+import { BrowserReplica, type Ending, type Promotion } from "./tabs/replica";
 import { WrittenCheck } from "./written";
 import { Verdict } from "./verdict";
 import type {
@@ -110,6 +110,7 @@ import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml
 import type {
   Failover as FailoverRule,
   Handoff as HandoffRule,
+  Leave as LeaveRule,
 } from "../../../docs/spec/runtime/tabs.yaml";
 import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Bound, Named } from "../../../docs/spec/storage/ids.md";
@@ -305,9 +306,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   the backend and starts it on the same ports and storage): each must lose it and reconnect on
  *   its backoff, and every keystroke lands.
  * - `failover` (browsers): two devices, the first holding two tabs: every `FAILOVER`th keystroke
- *   its leader tab ends (closing, or in Chromium crashing in turn) while the tab it types in
- *   follows it, which must take the store and keep its writes, {@link FailoverRule} and
- *   {@link HandoffRule}. A promotion whose open failed is counted with its error, and the device opens again
+ *   its leader tab ends (closing, in Chromium crashing, or suspending, in turn) while the tab it
+ *   types in follows it, which must take the store and keep its writes, {@link FailoverRule},
+ *   {@link HandoffRule} and {@link LeaveRule}; a suspended tab resumes as the one it types in. A promotion whose open failed is counted with its error, and the device opens again
  *   in fresh tabs so the rest still run.
  * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
  *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and
@@ -377,6 +378,7 @@ const host = browser ?? "node";
 const built = env.EMBEDDED_CHECKS_PAGE;
 /** Keystrokes of `failover`'s first device between the ends of its leader tab. */
 const FAILOVER = 25;
+const ENDINGS: readonly Ending[] = ["close", "crash", "suspend"];
 
 /** How each check's devices type. */
 interface Spec {
@@ -1080,8 +1082,8 @@ async function device(index: number): Promise<void> {
         reopened += 1;
       }
       if (failover !== undefined && index === 0 && at % failover === failover - 1) {
-        // Closing and crashing in turn; the keystrokes in flight cross the failover.
-        const ending = promotions.length % 2 === 0 ? "close" : "crash";
+        // Closing, crashing and suspending in turn; the keystrokes in flight cross the failover.
+        const ending = ENDINGS[promotions.length % ENDINGS.length] ?? "close";
         promotions.push(
           await me.within(
             () => "the leader tab's failover",
@@ -1549,6 +1551,7 @@ async function parent(): Promise<void> {
       count: promotions.length,
       failed: unpromoted.length,
       crashed: promotions.filter((promotion) => promotion.ending === "crash").length,
+      suspended: promotions.filter((promotion) => promotion.ending === "suspend").length,
       ms: quantiles(promotions.map((promotion) => promotion.ms)),
       errors: [...new Set(unpromoted.map((promotion) => promotion.error))].slice(0, 3),
     };

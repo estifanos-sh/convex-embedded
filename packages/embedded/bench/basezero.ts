@@ -16,6 +16,7 @@ import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
 import type { Shown } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Forward } from "../../../docs/spec/sync/push.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
+import type { Closing } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
@@ -53,7 +54,9 @@ type Case = "absent" | "collected" | "pulled";
  * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
  * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note. Then ({@link Shown}), B holds a late note's row by a page that reads no note, writes the
+ * note. A late note B writes offline is Head'ed and its placement swept while B is closed, B
+ * closing once with its watch of the note's row released and once holding it ({@link Closing}):
+ * reopened, B archives the write. Then ({@link Shown}), B holds a late note's row by a page that reads no note, writes the
  * note offline while only a device-only query reads it, and comes back: that query shows B's write
  * from then on, never loading, through its placement and let-go, and reopened, then its forwarded
  * write's ({@link Forward}); a copy of B restored after a twin spent its counters shows it until its
@@ -319,75 +322,81 @@ export class BasezeroCheck {
         "B offline",
         device.replication(({ status }) => status !== "online").then(() => true),
       );
-    stage = "late";
-    const nLate = n + 1;
-    const lateId = String(await hosted.mutation(lateSeed, { n: nLate }));
-    const lateField = Lineage.ref("lates", lateId, "note");
-    const holdLate = b.watch<unknown>(lateHeld, { n: nLate }, () => undefined);
-    await bounded(
-      "B to hold the late note",
-      b.until<unknown>(lateHeld, { n: nLate }, (answer) => answer !== null),
-    );
-    const lateWrite = async (name: string, device: Replica, value: string) => {
-      try {
-        await device.mutation(lateSet, { n: nLate, note: value });
-      } catch (error) {
-        failures.push(`late: ${name}'s write of ${JSON.stringify(value)} threw ${String(error)}`);
-      }
-    };
-    const latePlaced = (value: string) =>
-      bounded(
-        `the late note ${JSON.stringify(value)} placed`,
-        new Promise<true>((resolve) => {
-          const stop = live.onUpdate(lateOne, { n: nLate }, (answer) => {
-            if (note(answer) === value) {
-              stop();
-              resolve(true);
-            }
-          });
-        }),
+    const lateCases: Record<string, unknown> = {};
+    for (const holding of [false, true]) {
+      stage = holding ? "late-held" : "late";
+      const nLate = n + (holding ? 3 : 1);
+      const lateId = String(await hosted.mutation(lateSeed, { n: nLate }));
+      const lateField = Lineage.ref("lates", lateId, "note");
+      const holdLate = b.watch<unknown>(lateHeld, { n: nLate }, () => undefined);
+      await bounded(
+        "B to hold the late note",
+        b.until<unknown>(lateHeld, { n: nLate }, (answer) => answer !== null),
       );
-    b.network.cut();
-    await offline(b);
-    await lateWrite("A", a, "hello");
-    await latePlaced("hello");
-    const at =
-      ((await hosted.query(stats, { field: lateField })) as { seq: number } | null)?.seq ?? 0;
-    await lateWrite("B", b, `world${POISON}`);
-    const beforeLate = b.retained.length;
-    const answered = b.holding(b.settled, b.settled.length + 1);
-    b.network.raise();
-    await bounded(
-      "B's push answered",
-      answered.then(() => true),
-    );
-    holdLate();
-    await b.close();
-    const unarchived = b.retained.length === beforeLate;
-    let swept = false;
-    let lateWritten = "hello";
-    for (let round = 0; !swept && round < 2 * ROUNDS; round += 1) {
-      lateWritten = `${lateWritten}!`;
-      await lateWrite("A", a, lateWritten);
-      await latePlaced(lateWritten);
-      const placed = (
-        (await hosted.query(stats, { field: lateField })) as { placed: number | null } | null
-      )?.placed;
-      swept = placed !== null && placed !== undefined && placed > at + 1;
+      const lateWrite = async (name: string, device: Replica, value: string) => {
+        try {
+          await device.mutation(lateSet, { n: nLate, note: value });
+        } catch (error) {
+          failures.push(
+            `${stage}: ${name}'s write of ${JSON.stringify(value)} threw ${String(error)}`,
+          );
+        }
+      };
+      const latePlaced = (value: string) =>
+        bounded(
+          `the late note ${JSON.stringify(value)} placed`,
+          new Promise<true>((resolve) => {
+            const stop = live.onUpdate(lateOne, { n: nLate }, (answer) => {
+              if (note(answer) === value) {
+                stop();
+                resolve(true);
+              }
+            });
+          }),
+        );
+      b.network.cut();
+      await offline(b);
+      await lateWrite("A", a, "hello");
+      await latePlaced("hello");
+      const at =
+        ((await hosted.query(stats, { field: lateField })) as { seq: number } | null)?.seq ?? 0;
+      await lateWrite("B", b, `world${POISON}`);
+      const beforeLate = b.retained.length;
+      const answered = b.holding(b.settled, b.settled.length + 1);
+      b.network.raise();
+      await bounded(
+        "B's push answered",
+        answered.then(() => true),
+      );
+      if (!holding) holdLate();
+      await b.close();
+      const unarchived = b.retained.length === beforeLate;
+      let swept = false;
+      let lateWritten = "hello";
+      for (let round = 0; !swept && round < 2 * ROUNDS; round += 1) {
+        lateWritten = `${lateWritten}!`;
+        await lateWrite("A", a, lateWritten);
+        await latePlaced(lateWritten);
+        const placed = (
+          (await hosted.query(stats, { field: lateField })) as { placed: number | null } | null
+        )?.placed;
+        swept = placed !== null && placed !== undefined && placed > at + 1;
+      }
+      if (!swept) failures.push(`${stage}: B's placement was not swept after ${2 * ROUNDS} writes`);
+      await b.open(true);
+      await bounded(
+        "B to archive its write the batch Head'ed",
+        b.holding(b.retained, beforeLate + 1).then(() => true),
+      );
+      lateCases[stage] = {
+        unarchived,
+        swept,
+        archived: b.retained.length - beforeLate,
+        stats: await hosted.query(stats, { field: lateField }),
+      };
+      if (!unarchived)
+        failures.push(`${stage}: B archived its write before it closed, so swept nothing`);
     }
-    if (!swept) failures.push(`late: B's placement was not swept after ${2 * ROUNDS} writes`);
-    await b.open(true);
-    await bounded(
-      "B to archive its write the batch Head'ed",
-      b.holding(b.retained, beforeLate + 1).then(() => true),
-    );
-    const lateCase = {
-      unarchived,
-      swept,
-      archived: b.retained.length - beforeLate,
-      stats: await hosted.query(stats, { field: lateField }),
-    };
-    if (!unarchived) failures.push("late: B archived its write before it closed, so swept nothing");
 
     stage = "local";
     const nLocal = n + 2;
@@ -545,7 +554,7 @@ export class BasezeroCheck {
 
     for (const failure of failures) console.error(`basezero: ${failure}`);
     console.log(
-      `basezero: ${JSON.stringify({ ...counts, headed, late: { ...lateCase, stats: undefined }, local: localCase })}`,
+      `basezero: ${JSON.stringify({ ...counts, headed, late: Object.keys(lateCases), local: localCase })}`,
     );
     const row: Row = {
       browser: "node",
@@ -562,7 +571,7 @@ export class BasezeroCheck {
       browser: "node",
       rows: [row],
       scale,
-      counts: { ...counts, headed, late: lateCase, local: localCase },
+      counts: { ...counts, headed, ...lateCases, local: localCase },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {
