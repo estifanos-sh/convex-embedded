@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, RemoteOptions, Reply};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Reply};
 use kernel::Core;
 use value::{Object, Value};
 
@@ -345,17 +345,12 @@ impl Device {
         if !online {
             inputs.push(CoreInput::Network { online });
         }
+        let options = crate::scale::device::remote_options(root)?;
         inputs.extend([
             CoreInput::Jobs { local: true },
             CoreInput::Start {
                 call: start,
-                options: RemoteOptions {
-                    url: "http://127.0.0.1:9".to_owned(),
-                    convex_client_header: None,
-                    schema_hash: String::new(),
-                    module_graph_hash: String::new(),
-                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                },
+                options,
             },
         ]);
         device.drive(inputs, deployment)?;

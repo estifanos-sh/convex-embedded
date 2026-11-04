@@ -10,7 +10,7 @@ use super::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::engine;
-use crate::outbox::{names, Filed, Frame, Keep, Outbox};
+use crate::outbox::{names, Filed, Frame, Keep, Outbox, COPY};
 
 const LOG: usize = 4;
 const TABLE: &str = "drafts";
@@ -622,6 +622,11 @@ pub struct Cuts {
     pub damaged_refused: u64,
     pub damaged_lost: u64,
     pub damaged_items: u64,
+    pub copy: u64,
+    pub copy_refused: u64,
+    pub copy_lost: u64,
+    pub copy_items: u64,
+    pub copy_twice: u64,
     items_damaged: u64,
 }
 
@@ -634,12 +639,35 @@ fn check(images: &[Vec<u8>; 4], marks: &[(usize, Mark)], at: usize, tally: &mut 
 }
 
 fn damaged(images: &[Vec<u8>; 4], marks: &[(usize, Mark)], at: usize, tally: &mut Cuts) {
+    let flip = |rotted: &mut [Vec<u8>; 4], file: usize, at: usize| {
+        if let Some(byte) = rotted[file].get_mut(at) {
+            *byte ^= 0x40;
+        }
+    };
+    for (files, copies) in [
+        (&[0][..], &[0][..]),
+        (&[1], &[COPY]),
+        (&[0], &[COPY]),
+        (&[0, 1], &[0]),
+    ] {
+        let mut rotted = images.clone();
+        for &file in files {
+            for &copy in copies {
+                flip(&mut rotted, file, copy + 20);
+            }
+        }
+        let mut seen = Cuts::default();
+        tally.copy += 1;
+        tally.copy_refused += u64::from(verify(&rotted, marks, at, &mut seen).is_err());
+        tally.copy_lost += seen.lost;
+        tally.copy_items += seen.items_damaged;
+        tally.copy_twice += seen.twice;
+    }
     for files in [&[0][..], &[1], &[0, 1]] {
         let mut rotted = images.clone();
         for &file in files {
-            if let Some(byte) = rotted[file].get_mut(20) {
-                *byte ^= 0x40;
-            }
+            flip(&mut rotted, file, 20);
+            flip(&mut rotted, file, COPY + 20);
         }
         let mut seen = Cuts::default();
         tally.damaged += 1;
@@ -742,7 +770,7 @@ fn turning(ops: &[Op]) -> Vec<usize> {
         .enumerate()
         .filter(|(_, op)| match op {
             Op::Sync { file } | Op::Order { file } => *file < LOG,
-            Op::Write { file, at, .. } => *file < 2 && *at == 0,
+            Op::Write { file, at, .. } => *file < 2 && (*at == 0 || *at == COPY as u64),
             Op::Truncate { file, .. } => *file >= 2,
         })
         .flat_map(|(at, _)| [at, at + 1])

@@ -47,8 +47,9 @@ pub use lsm::STEP;
 pub use objects::{Document, Objects};
 #[cfg(feature = "bench")]
 pub use outbox::{
-    appended, compacted, grown, moved, rebased, rebound, refused, reopened, rotted, torn, typed,
-    unemptied, unkept_moved, Appends, Rotted, Typed,
+    appended, compacted, extents, grown, moved, rebased, rebound, refused, reopened, resynced,
+    rewritten, rotted, torn, typed, unemptied, unkept_moved, unlaid, unread_page, withdrawn_pinned,
+    Appends, Extents, Rotted, Typed, Unlaid, COPY, FRAMES,
 };
 pub use outbox::{Carried, Restored};
 /// docs/spec/storage/outbox.md, Restored

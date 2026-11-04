@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use binding::{CallKind, CoreAnswer, CoreInput, RemoteOptions};
+use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
 
 use super::played::{Played, SEED, WORDS};
@@ -59,22 +59,14 @@ fn call(call: u32, name: &str, args: &Value) -> CoreInput<'static> {
 }
 
 /// What replication starts with: the played deployment, jobs run here, the device online.
-fn start(device: &mut dyn Device) -> Vec<CoreInput<'static>> {
+fn start(device: &mut dyn Device, root: &str) -> Result<Vec<CoreInput<'static>>, String> {
     let call = device.next();
-    vec![
+    let options = crate::scale::device::remote_options(root)?;
+    Ok(vec![
         CoreInput::Jobs { local: true },
-        CoreInput::Start {
-            call,
-            options: RemoteOptions {
-                url: "http://127.0.0.1:9".to_owned(),
-                convex_client_header: None,
-                schema_hash: String::new(),
-                module_graph_hash: String::new(),
-                contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-            },
-        },
+        CoreInput::Start { call, options },
         CoreInput::Network { online: true },
-    ]
+    ])
 }
 
 fn install(device: &mut dyn Device, played: &mut Played, root: &str) -> Result<Sample, String> {
@@ -108,7 +100,7 @@ pub(super) fn seed(run: &mut Run, root: &str) -> Result<(PathBuf, Played), Strin
     let device = device.as_mut();
     let mut played = Played::holding(run.n, run.blocks);
     install(device, &mut played, root)?;
-    let inputs = start(device);
+    let inputs = start(device, root)?;
     device.run(&mut played, inputs, &[])?;
     let chunks = usize::try_from(run.n).unwrap_or(0).div_ceil(SEED);
     for first in (0..chunks).step_by(32) {
@@ -190,7 +182,7 @@ fn cold(
     run.table
         .add(&format!("{named}: pack load and install"), &installed);
     Profile::label(label(&format!("{named}: first run (list landed)")));
-    let mut inputs = start(device.as_mut());
+    let mut inputs = start(device.as_mut(), root)?;
     inputs.push(watch(
         LIST,
         "documents:list",
@@ -278,7 +270,7 @@ fn relaunch(dir: &Path, root: &str, played: &mut Played) -> Result<Launched, Str
         key: None,
         cache: None,
     }];
-    inputs.extend(start(&mut driver));
+    inputs.extend(start(&mut driver, root)?);
     let installed = driver.run(played, inputs, &[Until::Settled(call)])?;
     let runs = driver.runs();
     let inputs = vec![
@@ -607,7 +599,7 @@ pub(super) fn held(
     let (mut driver, _) = super::kernel::Driver::open(&dir.join("store"))?;
     let mut played = seeded.clone();
     install(&mut driver, &mut played, root)?;
-    let mut inputs = start(&mut driver);
+    let mut inputs = start(&mut driver, root)?;
     inputs.push(watch(
         LIST,
         "documents:list",

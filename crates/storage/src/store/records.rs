@@ -474,6 +474,7 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
         }
         .encode(),
     ));
+    records.push((bootstrap::carried_key(IDENTITY), vec![1]));
     for full in BRANCHES {
         let policy = super::migration::policy::QueuePolicyCursor {
             origin: cursor.clone(),

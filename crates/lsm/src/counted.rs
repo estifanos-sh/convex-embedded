@@ -101,8 +101,9 @@ const SIZES: usize = 8;
 
 /// The counters of every class.
 pub struct Counts {
-    counts: [[AtomicU64; 9]; 5],
+    classes: [[AtomicU64; 9]; 5],
     full: AtomicU64,
+    failing: AtomicU64,
 }
 
 impl Default for Counts {
@@ -115,8 +116,9 @@ impl Counts {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            counts: [const { [const { AtomicU64::new(0) }; 9] }; 5],
+            classes: [const { [const { AtomicU64::new(0) }; 9] }; 5],
             full: AtomicU64::new(0),
+            failing: AtomicU64::new(0),
         }
     }
 
@@ -125,10 +127,31 @@ impl Counts {
         self.full.store(bytes, Ordering::Relaxed);
     }
 
+    pub fn fail_after(&self, operations: Option<u64>) {
+        self.failing.store(
+            operations.map_or(0, |operations| operations.saturating_add(1)),
+            Ordering::Relaxed,
+        );
+    }
+
+    fn operate(&self, class: Class) -> Result<(), Error> {
+        match self.failing.load(Ordering::Relaxed) {
+            0 => Ok(()),
+            1 => Err(Error::Io {
+                file: class.label().to_owned(),
+                detail: "the disk failed".to_owned(),
+            }),
+            left => {
+                self.failing.store(left - 1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+    }
+
     /// Each class's tally so far, in [`Class::ALL`]'s order.
     #[must_use]
     pub fn read(&self) -> [Tally; 5] {
-        self.counts.each_ref().map(|class| {
+        self.classes.each_ref().map(|class| {
             let at = |field: usize| class[field].load(Ordering::Relaxed);
             Tally {
                 writes: at(WRITES),
@@ -145,7 +168,7 @@ impl Counts {
     }
 
     fn add(&self, class: Class, field: usize, count: u64) {
-        self.counts[class as usize][field].fetch_add(count, Ordering::Relaxed);
+        self.classes[class as usize][field].fetch_add(count, Ordering::Relaxed);
     }
 }
 
@@ -223,6 +246,7 @@ impl File for CountedFile {
     }
 
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        self.counts.operate(self.class)?;
         let mut size = self.size.load(Ordering::Relaxed);
         if size == UNKNOWN {
             self.counts.add(self.class, SIZES, 1);
@@ -247,11 +271,13 @@ impl File for CountedFile {
     }
 
     fn sync(&self) -> Result<(), Error> {
+        self.counts.operate(self.class)?;
         self.counts.add(self.class, SYNCS, 1);
         self.file.sync()
     }
 
     fn order(&self) -> Result<(), Error> {
+        self.counts.operate(self.class)?;
         self.counts.add(self.class, ORDERS, 1);
         self.file.order()
     }
@@ -262,6 +288,7 @@ impl File for CountedFile {
     }
 
     fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.counts.operate(self.class)?;
         self.counts.add(self.class, TRUNCATES, 1);
         self.file.truncate(size)?;
         self.size.store(size, Ordering::Relaxed);

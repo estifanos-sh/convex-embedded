@@ -27,16 +27,18 @@
 //! - F16: a file of 1 MiB and one of 10 MiB kept and restored whole, the larger's peak within a
 //!   chunk of the smaller's, its allocations flat, and the bytes and writes of each file class.
 //! - F17 to F24: `Kept`, `Restored`, `Renames`, `Compact`, `Withdrawn`, `Order`, `Append`, `Damaged`.
+//! - F25-F30: a failed lay and a withdrawal (`Compact`), rewrites over damage and a scan of a run's
+//!   rest (`Damaged`), `latest` after a rewrite and a failing disk (`Restored`), an uncarried name (`Stale`).
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
 use super::store::{
-    argued as probe_argued, cleared as probe_cleared, cut as probe_cut, doubled as probe_doubled,
-    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
-    filed as probe_filed, foreign as probe_foreign, retyping as probe_retyping,
-    revived as probe_revived, rotted as probe_rotted, stale as probe, stranded as probe_stranded,
-    unkept as probe_unkept, unplaced as probe_unplaced, unsettled as probe_unsettled,
-    wiped as probe_wiped, Carry, Damage,
+    argued as probe_argued, carry_failing, cleared as probe_cleared, cut as probe_cut,
+    doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
+    emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
+    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted, stale as probe,
+    stranded as probe_stranded, uncarried as probe_uncarried, unkept as probe_unkept,
+    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -622,34 +624,96 @@ fn cuts(n: usize) -> Result<bool, String> {
         storage::cuts(n).map_err(fail)?,
         storage::cuts(10 * n).map_err(fail)?,
     );
-    println!(
-        "{}",
-        super::gate(
-            "F17",
-            "outbox cuts and failed operations tried",
-            "cuts",
-            (n as u64, 10 * n as u64),
-            (small.cuts, large.cuts),
-            "printed",
-            true
-        )
+    printed_cuts(
+        n,
+        &[
+            ("cuts and failed operations tried", small.cuts, large.cuts),
+            ("bytes compactions laid", small.compacted, large.compacted),
+            ("bytes moves laid", small.moved, large.moved),
+            ("cuts in a second life", small.second, large.second),
+            (
+                "cuts under one bad copy of a header",
+                small.copy,
+                large.copy,
+            ),
+            (
+                "cuts under both copies of a header bad",
+                small.damaged,
+                large.damaged,
+            ),
+            (
+                "items both bad copies' fallback no longer reaches",
+                small.damaged_lost,
+                large.damaged_lost,
+            ),
+            (
+                "items both bad copies' fallback names that do not read",
+                small.damaged_items,
+                large.damaged_items,
+            ),
+        ],
     );
-    for (name, one, ten) in [
-        ("bytes compactions laid", small.compacted, large.compacted),
-        ("bytes moves laid", small.moved, large.moved),
-        ("cuts in a second life", small.second, large.second),
-        ("cuts under a damaged header", small.damaged, large.damaged),
-        (
-            "items a damaged header's fallback no longer reaches",
-            small.damaged_lost,
-            large.damaged_lost,
-        ),
-        (
-            "items a damaged header's fallback names that do not read",
-            small.damaged_items,
-            large.damaged_items,
-        ),
-    ] {
+    Ok(held_cuts(
+        n,
+        &[
+            ("items a returned keep kept lost", small.lost, large.lost),
+            (
+                "items a returned restore took out named again",
+                small.twice,
+                large.twice,
+            ),
+            (
+                "opens refused or items not reading, no header damaged",
+                small.unreadable,
+                large.unreadable,
+            ),
+            (
+                "rows reading an id a durable rename replaced",
+                small.stale,
+                large.stale,
+            ),
+            ("calls a returned fence held lost", small.calls, large.calls),
+            (
+                "calls answered a failure live",
+                small.refused,
+                large.refused,
+            ),
+            (
+                "opens refused under both copies of a header bad",
+                small.damaged_refused,
+                large.damaged_refused,
+            ),
+            (
+                "opens refused under one bad copy",
+                small.copy_refused,
+                large.copy_refused,
+            ),
+            (
+                "items one bad copy leaves unreached",
+                small.copy_lost,
+                large.copy_lost,
+            ),
+            (
+                "items one bad copy names that do not read",
+                small.copy_items,
+                large.copy_items,
+            ),
+            (
+                "items one bad copy names again after a restore",
+                small.copy_twice,
+                large.copy_twice,
+            ),
+            (
+                "bytes the kept files hold with nothing kept",
+                small.left,
+                large.left,
+            ),
+        ],
+    ))
+}
+
+fn printed_cuts(n: usize, rows: &[(&str, u64, u64)]) {
+    for (name, one, ten) in rows {
         println!(
             "{}",
             super::gate(
@@ -657,57 +721,27 @@ fn cuts(n: usize) -> Result<bool, String> {
                 &format!("outbox cuts: {name}"),
                 "counts",
                 (n as u64, 10 * n as u64),
-                (one, ten),
+                (*one, *ten),
                 "printed",
                 true
             )
         );
     }
+}
+
+fn held_cuts(n: usize, rows: &[(&str, u64, u64)]) -> bool {
     let mut pass = true;
-    for (name, one, ten) in [
-        ("items a returned keep kept lost", small.lost, large.lost),
-        (
-            "items a returned restore took out named again",
-            small.twice,
-            large.twice,
-        ),
-        (
-            "opens refused or items not reading, no header damaged",
-            small.unreadable,
-            large.unreadable,
-        ),
-        (
-            "rows reading an id a durable rename replaced",
-            small.stale,
-            large.stale,
-        ),
-        ("calls a returned fence held lost", small.calls, large.calls),
-        (
-            "calls answered a failure live",
-            small.refused,
-            large.refused,
-        ),
-        (
-            "opens refused under a damaged header",
-            small.damaged_refused,
-            large.damaged_refused,
-        ),
-        (
-            "bytes the kept files hold with nothing kept",
-            small.left,
-            large.left,
-        ),
-    ] {
+    for (name, one, ten) in rows {
         pass &= super::none(
             "F17",
             &format!("outbox cut: {name}"),
             "items",
             n as u64,
-            one,
-            ten,
+            *one,
+            *ten,
         );
     }
-    Ok(pass)
+    pass
 }
 
 fn doubled(n: usize) -> Result<bool, String> {
@@ -755,6 +789,272 @@ fn moves(n: usize) -> Result<bool, String> {
         storage::rebased(n).map_err(fail)?,
         storage::rebased(10 * n).map_err(fail)?,
     ))
+}
+
+fn pins(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::unlaid(n).map_err(fail)?,
+        storage::unlaid(10 * n).map_err(fail)?,
+    );
+    let mut pass = each(
+        "F25",
+        "outbox a compaction's move ran before its lay failed",
+        (small.moved == 1, large.moved == 1),
+    );
+    pass &= super::none(
+        "F25",
+        "outbox a failed lay: bytes its move's target holds after the next fence",
+        "bytes",
+        n as u64,
+        small.left,
+        large.left,
+    );
+    pass &= super::none(
+        "F25",
+        "outbox a failed lay, power cut: items the durable index names unread",
+        "items",
+        n as u64,
+        small.cut,
+        large.cut,
+    );
+    pass &= super::none(
+        "F25",
+        "outbox a failed lay, retried: items its index names unread",
+        "items",
+        n as u64,
+        small.retried,
+        large.retried,
+    );
+    let (small, large) = (
+        storage::withdrawn_pinned(n).map_err(fail)?,
+        storage::withdrawn_pinned(10 * n).map_err(fail)?,
+    );
+    pass &= super::none(
+        "F25",
+        "outbox a withdrawn append, power cut: items the durable index names unread",
+        "items",
+        n as u64,
+        small.0,
+        large.0,
+    );
+    pass &= super::none(
+        "F25",
+        "outbox a landing after a withdrawal, no fence, power cut: items unread",
+        "items",
+        n as u64,
+        small.1,
+        large.1,
+    );
+    Ok(pass)
+}
+
+fn extents(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::extents(n).map_err(fail)?,
+        storage::extents(10 * n).map_err(fail)?,
+    );
+    let mut pass = true;
+    for (name, one, ten) in [
+        ("runs overlapping", small.overlap, large.overlap),
+        (
+            "damaged bytes no longer named",
+            small.unnamed,
+            large.unnamed,
+        ),
+        (
+            "items that read before no longer reading",
+            small.unread,
+            large.unread,
+        ),
+        (
+            "abandoned files no longer named",
+            small.abandoned,
+            large.abandoned,
+        ),
+    ] {
+        pass &= super::none(
+            "F26",
+            &format!("outbox a rewrite over damage: {name}"),
+            "items",
+            n as u64,
+            one,
+            ten,
+        );
+    }
+    Ok(pass)
+}
+
+fn rewritten(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::rewritten(n).map_err(fail)?,
+        storage::rewritten(10 * n).map_err(fail)?,
+    );
+    Ok(super::none(
+        "F27",
+        "outbox rows rewritten to the end: rows whose latest copy is not the newest",
+        "rows",
+        n as u64,
+        small.0,
+        large.0,
+    ) & super::none(
+        "F27",
+        "outbox a move after: rows whose latest copy is not the newest",
+        "rows",
+        n as u64,
+        small.1,
+        large.1,
+    ) & super::none(
+        "F27",
+        "outbox rows rewritten to the end: copies no longer read",
+        "rows",
+        n as u64,
+        small.2,
+        large.2,
+    ))
+}
+
+fn resynced(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::resynced(n).map_err(fail)?,
+        storage::resynced(10 * n).map_err(fail)?,
+    );
+    let rounds = (n as u64, 10 * n as u64);
+    println!(
+        "{}",
+        super::gate(
+            "F28",
+            "outbox length rot: items reached as it ships",
+            "items",
+            rounds,
+            (small.0, large.0),
+            "printed",
+            true
+        )
+    );
+    println!(
+        "{}",
+        super::gate(
+            "F28",
+            "outbox length rot: bytes a resync would scan",
+            "bytes",
+            rounds,
+            (small.2, large.2),
+            "printed",
+            true
+        )
+    );
+    let pass = small.0 + small.1 == rounds.0 - 1 && large.0 + large.1 == rounds.1 - 1;
+    println!(
+        "{}",
+        super::gate(
+            "F28",
+            "outbox length rot: items a resync of the format as it is would reach too",
+            "items",
+            rounds,
+            (small.1, large.1),
+            "with those reached, n - 1",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+fn unread_page(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::unread_page(n).map_err(fail)?,
+        storage::unread_page(10 * n).map_err(fail)?,
+    );
+    Ok(super::none(
+        "F26",
+        "outbox a kept page answering a failed read: appends refused",
+        "appends",
+        n as u64,
+        small.0,
+        large.0,
+    ) & super::none(
+        "F26",
+        "outbox a kept page answering a failed read, then reading: items unread",
+        "items",
+        n as u64,
+        small.1,
+        large.1,
+    ))
+}
+
+fn uncarried(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(whole(
+        "F29",
+        "outbox a position past the outbox, the partition named and not carried: calls queued",
+        "calls",
+        n as u64,
+        (
+            probe_uncarried(&dir, n).map_err(fail)?,
+            probe_uncarried(&dir, 10 * n).map_err(fail)?,
+        ),
+    ))
+}
+
+fn failing(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        carry_failing(&dir, n).map_err(fail)?,
+        carry_failing(&dir, 10 * n).map_err(fail)?,
+    );
+    let rounds = (n as u64, 10 * n as u64);
+    for (name, one, ten) in [
+        ("operations failed at", small.runs, large.runs),
+        ("carries the disk failed", small.failed, large.failed),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "F30",
+                &format!("outbox a failing disk: {name}"),
+                "runs",
+                rounds,
+                (one, ten),
+                "printed",
+                true
+            )
+        );
+    }
+    let mut pass = true;
+    for (name, one, ten) in [
+        (
+            "failures of a code no store failure answers",
+            small.codes,
+            large.codes,
+        ),
+        (
+            "calls the next open's carry leaves unqueued",
+            small.calls,
+            large.calls,
+        ),
+        (
+            "rows the next open's restore does not hold",
+            small.rows,
+            large.rows,
+        ),
+        ("rows held twice", small.twice, large.twice),
+    ] {
+        pass &= super::none(
+            "F30",
+            &format!("outbox a failing disk: {name}"),
+            "items",
+            n as u64,
+            one,
+            ten,
+        );
+    }
+    Ok(pass)
 }
 
 fn damaged_store(
@@ -1085,6 +1385,13 @@ pub(crate) fn run() -> ExitCode {
     );
     let corrupt = super::corrupt::run(&std::env::temp_dir().join("device-harness"));
     let gates = [
+        pins(10),
+        extents(10),
+        rewritten(10),
+        resynced(10),
+        unread_page(10),
+        uncarried(n),
+        failing(4),
         full(n),
         withdrawn(n),
         filled(n),

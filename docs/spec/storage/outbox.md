@@ -25,14 +25,17 @@ store leaves them.
 
 ## Version
 
-This version reads and writes format 5 alone (1 to 4 were never released): big-endian integers,
-checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header, then frames; a kept
-file is frames alone, read in the format of the file of calls whose kept index names them.
+This version reads and writes format 6 alone (1 to 5 were never released): big-endian integers,
+checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
+header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
+read in the format of the file of calls whose kept index names them. The copy is what orders the two
+files once a header goes bad, since only the header holds the epoch; 16 KiB apart, no page of the
+flash or of a 16 KiB kernel's cache holds both.
 
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x05`                                                |
+| 8     | the version, `0x06`                                                |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
@@ -75,9 +78,12 @@ file, and a restore reads only its partition's runs.
 ## Damaged
 
 A kept item that does not read (its length or checksum fails, its payload is no item of its
-partition, or a file's chunks fail or do not make its size) is passed by its length, or with the rest
-of its run when its length cannot be trusted, and never stops what reads: every other item restores,
-every later write lands. Its bytes stay named, a compaction and a copy carrying them as they lie, and
+partition, a file's chunks fail or do not make its size, or the read of it fails) is passed by its
+length, or with the rest of its run when its length cannot be trusted, and never stops what reads:
+every other item restores, every later write lands. A rewrite carries the rest of a run unread, and a
+frame inside it may be a row newer than a copy the rewrite moved past it, read by no later open
+either; the format holds what a scan past the damage would need, each frame's length and checksum
+and an item's payload, and no version scans. Its bytes stay named, a compaction and a copy carrying them as they lie, and
 each restore of the partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
 
 ## Args
@@ -108,9 +114,11 @@ runs instead.
 ## Current
 
 The current file is the file of calls of the higher epoch whose header and region checksums hold; a
-header that does not hold is no file. An open reads both headers and then, a window at a time, only
-the files from the newest down to the first whose region holds, so the file a compaction left behind
-costs no open.
+header holds when either copy does, and one of which neither does is no file. An open reads both
+files' headers and then, a window at a time, only the files from the newest down to the first whose
+region holds, so the file a compaction left behind costs no open. It writes again a copy of the
+current file's header that does not hold, before the first sync covers it, since a crash between the
+copies or rot would otherwise leave one for as long as the file stays current.
 
 ## Tail
 
@@ -162,7 +170,8 @@ kept file match its live ones and a reserve's worth, a restore or a compaction c
 partition's together, to the other kept file, which the index it then writes names. A copy overwrites
 only a kept file no index a power cut can read may name: from an open until its first fence that is
 neither, and after a fence every kept file an index since names stays so until the next; a copy that
-cannot run, or fails, leaves the runs where they lie. A kept file is emptied once a synced index names
+cannot run, or fails, leaves the runs where they lie, and what it wrote, or what a compaction that
+then failed left of its copy, goes at the next fence, since no index names it. A kept file is emptied once a synced index names
 none of its bytes, and an open's first sync, of all its current file holds, header too, empties the
 one its index does not name.
 
@@ -204,10 +213,11 @@ outlive the outbox frames written before it. An open that reads the outbox behin
 that position (an older file, the newer one's header or region damaged, or frames ending before
 the recorded end, one damaged in the middle) settles each live call whose push the store does not
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
-too; a partition the store names no identity for holds none of its calls and is left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
+too; only a partition whose carry has run holds its calls, the store recording that in its bootstrap table once the carry's replays commit, so any other partition's calls are left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
 replays what the older file holds live (Twice). A clear, whose partition's live calls the store then
 holds none of until its carry replays them, fences first, so no recorded position lies past what
-the outbox holds durably while they wait (sync/auth/partitions.yaml, Partition).
+the outbox holds durably while they wait, and takes the record of its carry
+(sync/auth/partitions.yaml, Partition).
 
 ## Recovery
 

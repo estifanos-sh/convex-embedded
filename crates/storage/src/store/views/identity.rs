@@ -129,6 +129,7 @@ impl Identity<'_> {
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key)?;
+                    keys.bootstrap_delete(&crate::keyspace::bootstrap::carried_key(&identity_key));
                     for replica in &retired {
                         keys.retired_write(&identity_key, replica)?;
                     }

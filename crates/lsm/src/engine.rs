@@ -200,9 +200,10 @@ struct Run {
 }
 
 /// A log frozen for a fold under way: commits land in the next log while this one's memtable is
-/// written into a segment in slices, and reads see it between the two.
+/// written into a segment in slices, and reads see it between the two; a close's has none
+/// (docs/spec/storage/close.md, Steps).
 struct Frozen {
-    log: Log,
+    log: Option<Log>,
     mem: Mem,
     generation: u64,
     /// The newest segments the fold takes in, which its segment replaces.
@@ -300,7 +301,7 @@ impl Engine {
                 )
                 .map(|log| Frozen {
                     left: mem.memtable.work(),
-                    log,
+                    log: Some(log),
                     mem,
                     generation,
                     taken: 0,
@@ -314,8 +315,8 @@ impl Engine {
             manifest.first,
             &mut |op| Self::replay(&mut live, op, &mut stamp),
         )?;
-        if let Some(frozen) = &frozen {
-            log.inherit(&frozen.log);
+        if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
+            log.inherit(frozen);
         }
         let next = manifest
             .segments
@@ -612,7 +613,8 @@ impl Engine {
         let pay = if state.log.size() <= self.options.backlog || state.failed {
             None
         } else if let Some(frozen) = &state.frozen {
-            let room = (REPLAYED * self.options.backlog).saturating_sub(frozen.log.size() + before);
+            let frozen = frozen.log.as_ref().map_or(0, Log::size);
+            let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + before);
             Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
         } else {
             // The step that freezes the log is queued behind this commit: it freezes it now.
@@ -1183,7 +1185,7 @@ impl Engine {
         let mem = std::mem::take(&mut state.live);
         Ok(state.frozen.replace(Frozen {
             left: mem.memtable.work(),
-            log: std::mem::replace(&mut state.log, log),
+            log: Some(std::mem::replace(&mut state.log, log)),
             mem,
             generation: retired.generation,
             taken: 0,
@@ -1209,11 +1211,22 @@ impl Engine {
         let planned = {
             let mut state = self.state()?;
             if state.frozen.is_none() && self.called(&state) {
-                // A freeze's syncs are a step's worth of work: the fold starts at the next.
-                let segments = state.manifest.segments.clone();
-                self.freeze(&mut state, segments)?;
+                if state.phase == Phase::Open {
+                    // A freeze's syncs are a step's worth of work: the fold starts at the next.
+                    let segments = state.manifest.segments.clone();
+                    self.freeze(&mut state, segments)?;
+                    self.publish(&mut state);
+                    return Ok((0, Progress::Pending));
+                }
+                let mem = std::mem::take(&mut state.live);
+                state.frozen = Some(Frozen {
+                    left: mem.memtable.work(),
+                    log: None,
+                    mem,
+                    generation: state.manifest.generation,
+                    taken: 0,
+                });
                 self.publish(&mut state);
-                return Ok((0, Progress::Pending));
             }
             if state.frozen.is_none() {
                 return Ok((0, Progress::Done));
@@ -1250,6 +1263,13 @@ impl Engine {
                     match job.builder.finish(&self.cache) {
                         Ok(segment) => match self.fold_publish(&mut state, segment) {
                             Ok(retired) => {
+                                let retired = retired.filter(|frozen| {
+                                    let own = frozen.log.is_some();
+                                    if !own {
+                                        state.log.empty();
+                                    }
+                                    own
+                                });
                                 drop(state);
                                 if let Some(frozen) = retired {
                                     self.io.retire(&Log::name(&self.name, frozen.generation))?;
@@ -1313,16 +1333,25 @@ impl Engine {
     /// fold is frozen in the same publish, saving its sync.
     fn fold_publish(&self, state: &mut State, segment: Segment) -> Result<Option<Frozen>, Error> {
         let taken = state.frozen.as_ref().map_or(0, |frozen| frozen.taken);
+        let first = if state
+            .frozen
+            .as_ref()
+            .is_some_and(|frozen| frozen.log.is_none())
+        {
+            state.log.next()
+        } else {
+            state.manifest.first
+        };
         let segments = std::iter::once(segment.id)
             .chain(state.manifest.segments[taken..].iter().copied())
             .collect();
-        let published = if self.called(state) {
+        let published = if state.phase == Phase::Open && self.called(state) {
             self.freeze(state, segments)
         } else {
             let next = Manifest {
                 version: state.manifest.version + 1,
                 generation: state.manifest.generation,
-                first: state.manifest.first,
+                first,
                 frozen: None,
                 segments,
             };

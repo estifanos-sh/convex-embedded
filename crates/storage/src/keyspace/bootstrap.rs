@@ -27,6 +27,11 @@ pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
 pub(crate) const OUTBOX_KEY: &str = "outbox";
 
+/// docs/spec/storage/outbox.md, Stale: the key that holds that `identity`'s partition was carried.
+pub(crate) fn carried_key(identity: &str) -> String {
+    format!("carried:{identity}")
+}
+
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
 /// each one a store can hold.

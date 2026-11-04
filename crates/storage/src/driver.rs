@@ -1,13 +1,11 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
-
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::keyspace::bootstrap::{Synced, OUTBOX_KEY};
-use crate::keyspace::names::{Kind, Names};
+use crate::keyspace::bootstrap::{carried_key, Synced, OUTBOX_KEY};
+use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys, Pages};
 use crate::outbox::{Frame, Outbox, Restored, Restoring, RESERVE};
 use crate::types::OriginKind;
@@ -538,10 +536,9 @@ impl Driver {
         }
         let calls = self.outbox.lock().calls();
         let settled = self.keys(&mut |keys| {
-            let held: FxHashSet<String> = keys.names_of(Kind::Identity)?.into_iter().collect();
             let mut settled = Vec::new();
             for (id, identity) in &calls {
-                if held.contains(identity)
+                if keys.bootstrap_read(&carried_key(identity))?.is_some()
                     && !keys.origin_live(
                         identity,
                         OriginKind::PushEnvelope as i64,

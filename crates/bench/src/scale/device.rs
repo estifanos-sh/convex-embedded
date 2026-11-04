@@ -47,10 +47,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, RemoteOptions, Reply, Stand,
-    WatchEdit,
-};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Stand, WatchEdit};
 use kernel::{Core, Time};
 use value::{Object, Value};
 
@@ -134,22 +131,14 @@ impl Driven {
         with: Vec<CoreInput<'static>>,
     ) -> Result<Self, String> {
         let (mut driven, root) = Self::prepared(pack, None, path, plays, prepare)?;
+        let options = remote_options(&root)?;
         if let Some(failure) = driven.install(root, None, with)? {
             return Err(format!("install: {}", failure.message));
         }
         let call = driven.next_call();
         driven.drive(vec![
             CoreInput::Jobs { local: true },
-            CoreInput::Start {
-                call,
-                options: RemoteOptions {
-                    url: "http://127.0.0.1:9".to_owned(),
-                    convex_client_header: None,
-                    schema_hash: String::new(),
-                    module_graph_hash: String::new(),
-                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                },
-            },
+            CoreInput::Start { call, options },
         ])?;
         Ok(driven)
     }
@@ -1665,4 +1654,18 @@ pub(crate) fn fan(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+pub(super) fn remote_options(root: &str) -> Result<binding::RemoteOptions, String> {
+    let (folder, file) = pack::Folder::of(root).map_err(|error| error.to_string())?;
+    let pack = pack::Installed::open(std::rc::Rc::new(folder), &file, &runtime::ENGINE)
+        .map_err(|error| error.to_string())?;
+    let manifest = pack.manifest();
+    Ok(binding::RemoteOptions {
+        url: "http://127.0.0.1:9".to_owned(),
+        convex_client_header: None,
+        schema_hash: manifest.schema.hex(),
+        module_graph_hash: manifest.graph.hex(),
+        contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
+    })
 }

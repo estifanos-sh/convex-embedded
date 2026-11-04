@@ -256,6 +256,15 @@ impl Log {
         self.file.order().map_err(|_| Error::Indeterminate)
     }
 
+    /// docs/spec/storage/close.md, Steps: a failure here is the next open's to pass over.
+    pub(crate) fn empty(&mut self) {
+        if self.file.truncate(0).is_ok() {
+            self.end = 0;
+            self.held = 0;
+            self.synced = Some(0);
+        }
+    }
+
     pub(crate) fn sync(&mut self) -> Result<(), Error> {
         if self.synced == Some(self.end) {
             return Ok(());

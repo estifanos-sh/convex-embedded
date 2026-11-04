@@ -38,6 +38,7 @@ impl Handlers {
                 module_graph_hash: self.module_graph_hash.clone(),
             })?;
         }
+        store.outbox().carried()?;
         let restored = store.outbox().restore()?;
         Ok((queued || restored.written > 0, restored))
     }

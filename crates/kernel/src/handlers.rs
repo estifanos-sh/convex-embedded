@@ -26,7 +26,7 @@ pub(crate) mod tracker;
 
 use std::collections::VecDeque;
 
-use binding::{Failure, WatchChange, WatchedDoc};
+use binding::{Failure, RemoteOptions, WatchChange, WatchedDoc};
 use runtime::{Kind, Now, Run, RunId};
 use rustc_hash::FxHashMap;
 use storage::{
@@ -410,6 +410,16 @@ fn definition(message: &str) -> Failure {
     Failure::coded("EMBEDDED_DEFINITION", message)
 }
 
+/// docs/spec/runtime/handlers.yaml, Skew
+fn skewed(schema: &str, graph: &str, options: &RemoteOptions) -> Result<(), Failure> {
+    if schema == options.schema_hash && graph == options.module_graph_hash {
+        return Ok(());
+    }
+    Err(definition(
+        "the pack installed is not the build the replication options name",
+    ))
+}
+
 /// The state a seeded `Math.random` starts from, as the deployment's `seedEntropy` derives it
 /// from a replicated mutation's seed.
 fn seed_of(seed: &str) -> [u8; 16] {
@@ -524,13 +534,21 @@ fn pending(value: &Value) -> bool {
 
 impl Handlers {
     /// Opens the application's installed pack, rooted at `root`, in a warm engine.
-    pub(crate) fn open(root: &Root, entropy: &mut Entropy, now: Time) -> Result<Self, Failure> {
+    pub(crate) fn open(
+        root: &Root,
+        entropy: &mut Entropy,
+        now: Time,
+        options: Option<&RemoteOptions>,
+    ) -> Result<Self, Failure> {
         let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
         let registry = runtime::functions(&mut pack)
             .map_err(|error| definition(&error.to_string()))
             .and_then(|described| Registry::decode(&described).map_err(Failure::from))?;
         let manifest = pack.manifest();
         let (schema_hash, module_graph_hash) = (manifest.schema.hex(), manifest.graph.hex());
+        if let Some(options) = options {
+            skewed(&schema_hash, &module_graph_hash, options)?;
+        }
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
@@ -561,6 +579,11 @@ impl Handlers {
     /// The hashes of the schema and the module graph a replicated mutation's push names.
     pub(crate) fn hashes(&self) -> (&str, &str) {
         (&self.schema_hash, &self.module_graph_hash)
+    }
+
+    /// docs/spec/runtime/handlers.yaml, Skew
+    pub(crate) fn skew(&self, options: &RemoteOptions) -> Result<(), Failure> {
+        skewed(&self.schema_hash, &self.module_graph_hash, options)
     }
 
     /// The push a call of `name` carries when it names a replicated mutation: the core mints its

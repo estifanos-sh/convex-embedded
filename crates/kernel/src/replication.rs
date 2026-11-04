@@ -118,6 +118,13 @@ impl Core {
         if let Err(failure) = RemoteConfig::try_from(options.clone()) {
             return self.outbox.settle(call, failed(&failure));
         }
+        if let Some(Err(failure)) = self
+            .handlers
+            .as_ref()
+            .map(|handlers| handlers.skew(&options))
+        {
+            return self.outbox.settle(call, failed(&failure));
+        }
         self.replication.terminal = None;
         self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {
@@ -133,6 +140,10 @@ impl Core {
             self.replication.terminal = None;
             self.hosted.stir();
         }
+    }
+
+    pub(crate) const fn options(&self) -> Option<&RemoteOptions> {
+        self.replication.options.as_ref()
     }
 
     /// The failure replication ended by, which every answer that waits on the deployment is.

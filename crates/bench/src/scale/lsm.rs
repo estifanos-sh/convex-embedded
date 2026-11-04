@@ -23,12 +23,16 @@
 //! - A scan parses about the entries it returns: over a store of `n` and `10n` rows at rest, a
 //!   scan of limit 1, 16 and 64 from a key parses entries and allocates within twice at `10n`
 //!   what it does at `n`.
+//! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it.
+use std::collections::BTreeMap;
 use std::ops::{Bound, ControlFlow};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
-use lsm::counted::{Counted, Counts};
-use lsm::{Engine, Error, Io, MemoryIo, Next, Options, Order, Wake};
+use lsm::counted::{Class, Counted, Counts};
+use lsm::{Engine, Error, File, FsIo, Io, MemoryIo, Next, Options, Order, Phase, PoolIo, Wake};
 
 use crate::HEAP;
 
@@ -441,6 +445,571 @@ fn scans(n: u32) -> Result<bool, Error> {
     Ok(pass)
 }
 
+struct Closed {
+    syncs: u64,
+    orders: u64,
+    log: u64,
+    manifest: u64,
+    segment: u64,
+    replayed: u64,
+    cut: u64,
+}
+
+fn closed(commits: u32) -> Result<Closed, Error> {
+    let counts: &'static Counts = Box::leak(Box::default());
+    let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let engine = Arc::new(Engine::open(Arc::clone(&shared), "closed")?);
+    for at in 0..commits {
+        let mut txn = engine.transaction();
+        txn.write(key(at), vec![1; VALUE]);
+        txn.commit(false)?;
+    }
+    let before = counts.read();
+    engine.close()?;
+    let after = counts.read();
+    drop(engine);
+    let took = |class: Class| after[class as usize].since(before[class as usize]);
+    let ops = |class: Class| class_ops(&took(class));
+    let opened = counts.read();
+    drop(Engine::open(Arc::clone(&shared), "closed")?);
+    let log = counts.read()[Class::Log as usize].since(opened[Class::Log as usize]);
+    Ok(Closed {
+        syncs: Class::ALL.iter().map(|&at| took(at).syncs).sum(),
+        orders: Class::ALL.iter().map(|&at| took(at).orders).sum(),
+        log: ops(Class::Log),
+        manifest: ops(Class::Manifest),
+        segment: ops(Class::Segment),
+        replayed: log.fetched,
+        cut: log.truncates + log.orders,
+    })
+}
+
+const fn class_ops(tally: &lsm::counted::Tally) -> u64 {
+    tally.syncs + tally.orders
+}
+
+fn close_time(commits: u32, stores: u32) -> Result<(u64, u64), Error> {
+    let dir = std::env::temp_dir().join("device-harness").join("closing");
+    let (mut whole, mut first) = (0, 0);
+    for store in 0..stores {
+        let at = dir.join(format!("store-{commits}-{store}"));
+        std::fs::remove_dir_all(&at).ok();
+        let names: Vec<String> = (0..16).map(|slot| format!("slot-{slot}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let pool = PoolIo::open(FsIo::open(&at)?.files(&names)?)?;
+        let engine = Arc::new(Engine::open(Arc::new(pool), "closed")?);
+        for at in 0..commits {
+            let mut txn = engine.transaction();
+            txn.write(key(at), vec![1; VALUE]);
+            txn.commit(false)?;
+        }
+        let maintenance = engine.maintenance();
+        let started = Instant::now();
+        maintenance.close()?;
+        first += u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        while maintenance.read()?.phase != Phase::Closed {
+            maintenance.step(lsm::STEP)?;
+        }
+        whole += u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        drop(engine);
+        std::fs::remove_dir_all(&at).ok();
+    }
+    Ok((whole, first))
+}
+
+enum Taped {
+    Write {
+        file: String,
+        at: u64,
+        bytes: Vec<u8>,
+    },
+    Truncate {
+        file: String,
+        size: u64,
+    },
+    Delete {
+        file: String,
+    },
+    Order,
+    Sync {
+        file: String,
+    },
+}
+
+#[derive(Default)]
+struct Tape {
+    ops: Mutex<Vec<Taped>>,
+    fail: AtomicUsize,
+}
+
+impl Tape {
+    fn push(&self, op: Taped) {
+        self.ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(op);
+    }
+
+    fn len(&self) -> usize {
+        self.ops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    fn failing(&self) -> bool {
+        self.fail
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                (left > 0).then(|| left - 1)
+            })
+            == Ok(1)
+    }
+}
+
+struct TapedIo {
+    io: MemoryIo,
+    tape: Arc<Tape>,
+}
+
+struct TapedFile {
+    file: Arc<dyn File>,
+    name: String,
+    tape: Arc<Tape>,
+}
+
+fn refused() -> Error {
+    Error::Io {
+        file: "tape".to_owned(),
+        detail: "the probe's failure".to_owned(),
+    }
+}
+
+impl Io for TapedIo {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        Ok(Arc::new(TapedFile {
+            file: self.io.open(name)?,
+            name: name.to_owned(),
+            tape: Arc::clone(&self.tape),
+        }))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        self.tape.push(Taped::Delete {
+            file: name.to_owned(),
+        });
+        self.io.delete(name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, Error> {
+        self.io.has(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        self.io.names()
+    }
+}
+
+impl File for TapedFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        if self.tape.failing() {
+            return Err(refused());
+        }
+        self.tape.push(Taped::Write {
+            file: self.name.clone(),
+            at,
+            bytes: bytes.to_vec(),
+        });
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.tape.push(Taped::Sync {
+            file: self.name.clone(),
+        });
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), Error> {
+        self.tape.push(Taped::Order);
+        self.file.order()
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.tape.push(Taped::Truncate {
+            file: self.name.clone(),
+            size,
+        });
+        self.file.truncate(size)
+    }
+}
+
+/// A fate: 2 landed, 1 torn in half, 0 lost.
+fn fates(ops: &[Taped], seed: u64) -> Vec<u8> {
+    let last_order = ops
+        .iter()
+        .rposition(|op| matches!(op, Taped::Sync { .. }))
+        .map_or(0, |sync| {
+            ops[..sync]
+                .iter()
+                .rposition(|op| matches!(op, Taped::Order))
+                .map_or(0, |order| order + 1)
+        });
+    let mut durable = vec![false; ops.len()];
+    durable[..last_order].fill(true);
+    for (at, op) in ops.iter().enumerate() {
+        if let Taped::Sync { file } = op {
+            for (before, fate) in durable.iter_mut().enumerate().take(at) {
+                let (Taped::Write { file: of, .. }
+                | Taped::Truncate { file: of, .. }
+                | Taped::Delete { file: of }) = &ops[before]
+                else {
+                    continue;
+                };
+                *fate |= of == file;
+            }
+        }
+    }
+    let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut broken = false;
+    let mut lost = false;
+    ops.iter()
+        .zip(durable)
+        .map(|(op, durable)| {
+            if matches!(op, Taped::Order) {
+                broken |= lost;
+            }
+            if durable {
+                return 2;
+            }
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            let fate = match (broken, seed) {
+                (true, _) | (_, 0) => 0,
+                (_, 1) => 2,
+                _ => [0, 1, 2, 2][(random % 4) as usize],
+            };
+            lost |= fate < 2 && !matches!(op, Taped::Order | Taped::Sync { .. });
+            fate
+        })
+        .collect()
+}
+
+fn cut_image(ops: &[Taped], seed: u64) -> Result<MemoryIo, Error> {
+    let io = MemoryIo::new();
+    for (op, fate) in ops.iter().zip(fates(ops, seed)) {
+        match op {
+            Taped::Write { file, at, bytes } => {
+                let file = io.open(file)?;
+                let landed = match fate {
+                    2 => bytes.as_slice(),
+                    1 => &bytes[..bytes.len() / 2],
+                    _ => &[],
+                };
+                if !landed.is_empty() {
+                    file.write(*at, landed)?;
+                }
+            }
+            Taped::Truncate { file, size } if fate > 0 => io.open(file)?.truncate(*size)?,
+            Taped::Delete { file } if fate > 0 => io.delete(file)?,
+            _ => {}
+        }
+    }
+    Ok(io)
+}
+
+type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+
+fn apply(commit: u32, keys: u32, txn: &mut lsm::Transaction, rows: &mut Rows) {
+    let at = key(commit % keys);
+    match commit % 7 {
+        5 => {
+            txn.delete(at.clone());
+            rows.remove(&at);
+        }
+        6 => {
+            let upper = key(commit % keys + 2);
+            txn.delete_range(at.clone(), upper.clone());
+            rows.retain(|key, _| *key < at || *key >= upper);
+        }
+        _ => {
+            let value = commit.to_le_bytes().to_vec();
+            txn.write(at.clone(), value.clone());
+            rows.insert(at, value);
+        }
+    }
+}
+
+struct Script {
+    tape: Arc<Tape>,
+    states: Vec<Rows>,
+    committed: Vec<usize>,
+    fences: Vec<(usize, usize)>,
+    closed: usize,
+    failed: bool,
+}
+
+fn script(commits: u32, folding: bool, fail: usize) -> Result<Script, Error> {
+    let tape = Arc::new(Tape::default());
+    let io: Arc<dyn Io> = Arc::new(TapedIo {
+        io: MemoryIo::new(),
+        tape: Arc::clone(&tape),
+    });
+    let options = Options {
+        backlog: if folding { 512 } else { BACKLOG },
+        ..Options::default()
+    };
+    let engine = Arc::new(Engine::open_with(io, "cut", options)?);
+    tape.fail.store(fail, Ordering::Relaxed);
+    let keys = (commits / 2).max(4);
+    let mut rows = Rows::new();
+    let mut made = Script {
+        tape: Arc::clone(&tape),
+        states: vec![Rows::new()],
+        committed: vec![0],
+        fences: Vec::new(),
+        closed: usize::MAX,
+        failed: false,
+    };
+    for commit in 0..commits {
+        let mut txn = engine.transaction();
+        let mut next = rows.clone();
+        apply(commit, keys, &mut txn, &mut next);
+        if txn.commit(false).is_err() {
+            made.failed = true;
+            continue;
+        }
+        rows = next;
+        made.states.push(rows.clone());
+        made.committed.push(tape.len());
+        if commit == commits / 2 && engine.flush(false).is_ok() {
+            made.fences.push((tape.len(), made.states.len() - 1));
+        }
+        if folding {
+            let maintenance = engine.maintenance();
+            if let Ok(Next::Step { budget }) = maintenance.wake(Wake::Commit) {
+                made.failed |= maintenance.step(budget).is_err();
+            }
+        }
+    }
+    let maintenance = engine.maintenance();
+    if maintenance.close().is_ok() {
+        made.fences.push((tape.len(), made.states.len() - 1));
+    } else {
+        made.failed = true;
+    }
+    for _ in 0..16_384 {
+        match maintenance.read() {
+            Ok(load) if load.phase != Phase::Closed => {
+                made.failed |= maintenance.step(lsm::STEP).is_err();
+            }
+            Ok(_) => {
+                made.closed = tape.len();
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(made)
+}
+
+#[derive(Default)]
+struct CutTally {
+    cuts: u64,
+    lost: u64,
+    doubled: u64,
+    unopened: u64,
+    again: u64,
+    failed: u64,
+}
+
+fn rows_of(engine: &Arc<Engine>) -> Result<Rows, Error> {
+    Ok(engine
+        .transaction()
+        .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)?
+        .into_iter()
+        .collect())
+}
+
+fn cut_once(made: &Script, ops: &[Taped], seed: u64, tally: &mut CutTally) -> Result<(), Error> {
+    tally.cuts += 1;
+    let at = ops.len();
+    let last = made
+        .committed
+        .partition_point(|&committed| committed <= at)
+        .min(made.states.len() - 1);
+    let first = made
+        .fences
+        .iter()
+        .take_while(|(fenced, _)| *fenced <= at)
+        .last()
+        .map_or(0, |&(_, state)| state);
+    let io: Arc<dyn Io> = Arc::new(cut_image(ops, seed)?);
+    let Ok(engine) = Engine::open(Arc::clone(&io), "cut").map(Arc::new) else {
+        tally.unopened += 1;
+        return Ok(());
+    };
+    let read = rows_of(&engine)?;
+    if !made.states[first..=last.max(first)].contains(&read) {
+        let newest = &made.states[last.max(first)];
+        if read.keys().any(|key| !newest.contains_key(key)) {
+            tally.doubled += 1;
+        } else {
+            tally.lost += 1;
+        }
+    }
+    let mut txn = engine.transaction();
+    txn.write(b"after".to_vec(), vec![1]);
+    txn.commit(false)?;
+    engine.close()?;
+    drop(engine);
+    let engine = Arc::new(Engine::open(io, "cut")?);
+    let mut expected = read;
+    expected.insert(b"after".to_vec(), vec![1]);
+    tally.again += u64::from(rows_of(&engine)? != expected);
+    Ok(())
+}
+
+fn cuts(commits: u32) -> Result<CutTally, Error> {
+    let mut tally = CutTally::default();
+    for folding in [false, true] {
+        let made = script(commits, folding, 0)?;
+        if made.failed || made.closed == usize::MAX {
+            tally.failed += 1;
+        }
+        let ops = made.tape.ops.lock().unwrap_or_else(PoisonError::into_inner);
+        for at in 0..=ops.len() {
+            for seed in 0..4 {
+                cut_once(&made, &ops[..at], seed, &mut tally)?;
+            }
+        }
+        let writes = ops
+            .iter()
+            .filter(|op| matches!(op, Taped::Write { .. }))
+            .count();
+        drop(ops);
+        for fail in (1..=writes).rev().take(64) {
+            let made = script(commits, folding, fail)?;
+            let ops = made.tape.ops.lock().unwrap_or_else(PoisonError::into_inner);
+            for seed in 0..2 {
+                cut_once(&made, &ops, seed, &mut tally)?;
+            }
+        }
+    }
+    Ok(tally)
+}
+
+fn closing(n: u32) -> Result<bool, Error> {
+    let (small, large) = (closed(n)?, closed(10 * n)?);
+    let printed = |name: &str, unit: &str, one: u64, ten: u64| {
+        println!(
+            "{}",
+            super::gate(
+                "close",
+                name,
+                unit,
+                (u64::from(n), 10 * u64::from(n)),
+                (one, ten),
+                "printed",
+                true
+            )
+        );
+    };
+    printed("close: syncs", "syncs", small.syncs, large.syncs);
+    printed("close: barriers", "orders", small.orders, large.orders);
+    printed("close: log's", "syncs and orders", small.log, large.log);
+    printed(
+        "close: manifest's",
+        "syncs and orders",
+        small.manifest,
+        large.manifest,
+    );
+    printed(
+        "close: segment's",
+        "syncs and orders",
+        small.segment,
+        large.segment,
+    );
+    let (one, ten) = (close_time(n, 32)?, close_time(10 * n, 32)?);
+    printed("close: 32 closes on real files", "us", one.0, ten.0);
+    printed("close: their first fences alone", "us", one.1, ten.1);
+    let total = |closed: &Closed| closed.syncs + closed.orders;
+    let bound = total(&small) <= 3 && total(&large) <= 3;
+    println!(
+        "{}",
+        super::gate(
+            "close",
+            "close: syncs and barriers",
+            "operations",
+            (u64::from(n), 10 * u64::from(n)),
+            (total(&small), total(&large)),
+            "<= 3: the first fence, the segment, the manifest",
+            bound
+        )
+    );
+    let mut pass = bound;
+    pass &= super::none(
+        "close",
+        "close: bytes the next open reads of the log",
+        "bytes",
+        u64::from(n),
+        small.replayed,
+        large.replayed,
+    );
+    pass &= super::none(
+        "close",
+        "close: cuts and barriers the next open makes of the log",
+        "operations",
+        u64::from(n),
+        small.cut,
+        large.cut,
+    );
+    let (small, large) = (cuts(n)?, cuts(10 * n)?);
+    printed(
+        "close: cuts and failed writes tried",
+        "cuts",
+        small.cuts,
+        large.cuts,
+    );
+    for (name, one, ten) in [
+        (
+            "a script's close that did not end",
+            small.failed,
+            large.failed,
+        ),
+        ("opens refused", small.unopened, large.unopened),
+        (
+            "a commit past the last fence's prefix lost",
+            small.lost,
+            large.lost,
+        ),
+        ("a deleted row revived", small.doubled, large.doubled),
+        (
+            "a commit and close after, read otherwise",
+            small.again,
+            large.again,
+        ),
+    ] {
+        pass &= super::none(
+            "close",
+            &format!("close: {name}"),
+            "cuts",
+            u64::from(n),
+            one,
+            ten,
+        );
+    }
+    Ok(pass)
+}
+
 pub(crate) fn run() -> ExitCode {
     let (small, large) = match (deletions(1_000), deletions(10_000)) {
         (Ok(small), Ok(large)) => (small, large),
@@ -456,6 +1025,13 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    match closing(40) {
+        Ok(pass) => flat &= pass,
+        Err(error) => {
+            eprintln!("scale: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     for (name, small, large) in [("delete", small.0, large.0), ("read", small.1, large.1)] {
         flat &= super::flat(
             11,

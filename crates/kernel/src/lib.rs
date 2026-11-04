@@ -1656,7 +1656,8 @@ impl Core {
 
     /// Installs the application's functions from the pack whose manifest is `root`.
     fn installed(&mut self, now: Time, call: u32, root: &Root) {
-        let answer = Handlers::open(root, &mut self.entropy, now)
+        let options = self.options().cloned();
+        let answer = Handlers::open(root, &mut self.entropy, now, options.as_ref())
             .map(|handlers| self.handlers = Some(handlers));
         self.carry();
         self.outbox.settle(call, done(answer));

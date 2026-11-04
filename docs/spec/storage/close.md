@@ -37,6 +37,11 @@ A store's close captures its target, the log's end as it begins, refusing later 
 
 It fences up to the target in its first unit, folds the log to the target, never past, and finishes
 the merges under way, one `lsm::STEP` per unit, holding the core no longer than a maintenance step.
+The fold freezes no log, since no commit follows: the memtable goes straight to a segment, and one
+manifest names it and moves the log's first sequence past the log's frames, so the sync of the fence,
+the segment's barrier and the manifest's are all a close makes and the next open replays nothing. A
+power cut before that manifest replays the log; after it, whatever the log still holds is frames no
+open reads, cut by the open that finds them.
 
 ## Settled
 

@@ -2269,6 +2269,7 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&notes())?;
+    store.outbox().carried()?;
     let mut seqs = Vec::with_capacity(held);
     for at in 0..held {
         seqs.push(put(&store, &format!("held{at}"), at)?);
@@ -2295,19 +2296,21 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
     drop(store);
     let (name, mut bytes) = newer(&path)?;
     let at = match damage {
-        Damage::Header => 0,
+        Damage::Header => vec![0, storage::COPY],
         Damage::Frame => {
             let region = bytes
                 .get(20..28)
                 .and_then(|region| <[u8; 8]>::try_from(region).ok())
                 .map_or(0, u64::from_be_bytes);
-            usize::try_from(36 + region + 8).unwrap_or(usize::MAX)
+            vec![usize::try_from(storage::FRAMES as u64 + region + 8).unwrap_or(usize::MAX)]
         }
     };
-    let byte = bytes.get_mut(at).ok_or_else(|| {
-        StorageError::Invariant("the probe's damage lies past the file".to_owned())
-    })?;
-    *byte ^= 0xff;
+    for at in at {
+        let byte = bytes.get_mut(at).ok_or_else(|| {
+            StorageError::Invariant("the probe's damage lies past the file".to_owned())
+        })?;
+        *byte ^= 0xff;
+    }
     std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
     let copy = fresh(dir, &format!("scale-stale-{label}-{held}-emptied"));
     for entry in
@@ -2376,6 +2379,7 @@ fn unanswered(
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&notes())?;
+    store.outbox().carried()?;
     let seqs = (0..held)
         .map(|at| put(&store, &format!("held{at}"), at))
         .collect::<Result<_, _>>()?;
@@ -2426,7 +2430,6 @@ pub(super) fn unsettled(dir: &Path, held: usize) -> Result<u64, StorageError> {
     requeued(&reopen(&copy, false)?)
 }
 
-/// docs/spec/storage/outbox.md, Stale
 pub(super) fn stranded(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let (path, store, _) = unanswered(dir, &format!("scale-stranded-{held}"), held)?;
     store.close()?;
@@ -2447,6 +2450,118 @@ pub(super) fn stranded(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.close()?;
     drop(store);
     requeued(&reopen(&copy, false)?)
+}
+
+/// docs/spec/storage/outbox.md, Stale
+pub(super) fn uncarried(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-uncarried-{held}"), held)?;
+    store.close()?;
+    drop(store);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store =
+        EmbeddedStore::open_emptied(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&notes())?;
+    store.outbox().carried()?;
+    let fenced = outboxes(&path)?;
+    let seq = put(&store, "mine", held)?;
+    applied(&store, "mine", seq)?;
+    store.identity().write("identity", None)?;
+    store.wal().fence_write()?;
+    let copy = fresh(dir, &format!("scale-uncarried-{held}-cut"));
+    image(&path, &copy)?;
+    for (at, bytes) in fenced.iter().enumerate() {
+        std::fs::write(format!("{copy}-outbox-{at}"), bytes).map_err(|error| io(&error))?;
+    }
+    store.close()?;
+    drop(store);
+    requeued(&reopen(&copy, false)?)
+}
+
+pub(super) struct Failing {
+    pub(super) runs: u64,
+    pub(super) failed: u64,
+    pub(super) codes: u64,
+    pub(super) calls: u64,
+    pub(super) rows: u64,
+    pub(super) twice: u64,
+}
+
+fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageError> {
+    for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
+        let inserts = call
+            .inserts
+            .iter()
+            .map(|(table, _)| crate::fixture::minted(table, held + at))
+            .collect();
+        store.outbox().replay(storage::Replayed {
+            id: call.id,
+            id_paths: Vec::new(),
+            inserts,
+            schema_hash: "1".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        })?;
+    }
+    store.outbox().carried()?;
+    store.outbox().restore().map(|restored| restored.written)
+}
+
+pub(super) fn carry_failing(dir: &Path, held: usize) -> Result<Failing, StorageError> {
+    let (path, store, _) = keeper(dir, &format!("scale-carrying-{held}"), held)?;
+    for at in 0..held {
+        put(&store, &format!("live{at}"), held + at)?;
+    }
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let reset = fresh(dir, &format!("scale-carrying-{held}-reset"));
+    image(&path, &reset)?;
+    let store = reopen(&reset, true)?;
+    store.close()?;
+    drop(store);
+    let mut tally = Failing {
+        runs: 0,
+        failed: 0,
+        codes: 0,
+        calls: 0,
+        rows: 0,
+        twice: 0,
+    };
+    for after in 0.. {
+        let copy = fresh(dir, &format!("scale-carrying-{held}-cut"));
+        image(&reset, &copy)?;
+        let store = reopen(&copy, false)?;
+        store.migration().prepare(&keeping())?;
+        storage::FILES.fail_after(Some(after));
+        let carried = carrying(&store, held);
+        storage::FILES.fail_after(None);
+        tally.runs += 1;
+        let failed = match carried {
+            Ok(_) => false,
+            Err(error) => {
+                tally.failed += 1;
+                tally.codes += u64::from(!matches!(
+                    error.code(),
+                    "EMBEDDED_STORAGE" | "EMBEDDED_STORE_ENDED" | "EMBEDDED_COMMIT_INDETERMINATE"
+                ));
+                true
+            }
+        };
+        store.close().ok();
+        drop(store);
+        let store = reopen(&copy, false)?;
+        store.migration().prepare(&keeping())?;
+        carrying(&store, held)?;
+        let queued = store.remote().pending().queued()?.count as u64;
+        let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or(u64::MAX);
+        tally.calls += store.outbox().carry()?.len() as u64 + (held as u64).saturating_sub(queued);
+        tally.rows += (held as u64).saturating_sub(rows);
+        tally.twice += rows.saturating_sub(held as u64) + queued.saturating_sub(held as u64);
+        store.close()?;
+        if !failed {
+            break;
+        }
+    }
+    Ok(tally)
 }
 
 /// docs/spec/sync/auth/partitions.yaml, Partition: the unsent writes a carry queues after a clear.
@@ -2556,7 +2671,7 @@ pub(super) fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageErr
     drop(store);
     let (name, bytes) = newer(&path)?;
     let mut later = bytes.clone();
-    later[8] = 6;
+    later[8] = 7;
     let sum = lsm::checksum(&later[..32]).to_be_bytes();
     later[32..36].copy_from_slice(&sum);
     std::fs::write(&name, &later).map_err(|error| io(&error))?;

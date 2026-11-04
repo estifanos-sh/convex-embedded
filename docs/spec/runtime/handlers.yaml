@@ -35,3 +35,11 @@ Action:
     An action's `setTimeout` is a store deadline, never a host timer, and its `fetch` the host's;
     no gate is held between its effects.
   from: [principles.Events]
+
+Skew:
+  rule: >-
+    A push names the schema and module graph hashes of the pack installed, and a feed or page the
+    replication options' hashes: an install or a start whose hashes differ from the other's is
+    refused `EMBEDDED_DEFINITION` (errors/codes.yaml, Definition), since a deployment would answer
+    its reads and its writes as two different builds.
+  from: [principles.Typed]

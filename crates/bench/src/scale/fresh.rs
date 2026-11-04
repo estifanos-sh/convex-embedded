@@ -73,7 +73,7 @@ const CASES: [&str; 14] = [
 ];
 
 /// The inputs `case` hands the core before the install, its call numbered `call`.
-fn first(case: &str, call: u32) -> Vec<CoreInput<'static>> {
+fn first(case: &str, call: u32, options: &RemoteOptions) -> Vec<CoreInput<'static>> {
     let empty = || Value::Object(Object::new());
     match case {
         "after a reachability turn" => vec![CoreInput::Network { online: true }],
@@ -88,13 +88,7 @@ fn first(case: &str, call: u32) -> Vec<CoreInput<'static>> {
         "after a start" => vec![
             CoreInput::Start {
                 call,
-                options: RemoteOptions {
-                    url: "http://127.0.0.1:9".to_owned(),
-                    convex_client_header: None,
-                    schema_hash: String::new(),
-                    module_graph_hash: String::new(),
-                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                },
+                options: options.clone(),
             },
             CoreInput::Network { online: true },
         ],
@@ -123,7 +117,7 @@ fn first(case: &str, call: u32) -> Vec<CoreInput<'static>> {
         "after a turn of each" => (ASKED..)
             .zip(CASES)
             .filter(|(_, case)| *case != "after a turn of each")
-            .flat_map(|(call, case)| first(case, call))
+            .flat_map(|(call, case)| first(case, call, options))
             .collect(),
         _ => Vec::new(),
     }
@@ -143,11 +137,62 @@ fn unset(answer: &CoreAnswer) -> Option<&str> {
     owed.then_some(failure.message.as_str())
 }
 
+fn skew(pack: &str, dir: &Path) -> Result<bool, String> {
+    let definition = |answer: Option<binding::Failure>| {
+        answer.is_some_and(|failure| failure.code.as_deref() == Some("EMBEDDED_DEFINITION"))
+    };
+    let other = |root: &str| -> Result<RemoteOptions, String> {
+        let mut options = crate::scale::device::remote_options(root)?;
+        options.module_graph_hash = "0".repeat(64);
+        Ok(options)
+    };
+    let started =
+        |driven: &mut Driven, options: RemoteOptions| -> Result<Option<CoreAnswer>, String> {
+            let call = driven.next_call();
+            driven.drive(vec![CoreInput::Start { call, options }])?;
+            Ok(driven.settled(call))
+        };
+    let failed = |answer: Option<CoreAnswer>| match answer {
+        Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => Some(failure),
+        _ => None,
+    };
+    let (mut before, root) = Driven::fresh(pack, &dir.join("skew-before"))?;
+    let wrong = other(&root)?;
+    started(&mut before, wrong)?;
+    let refused_install = definition(before.install(root, None, Vec::new())?);
+    let (mut after, root) = Driven::fresh(pack, &dir.join("skew-after"))?;
+    let (wrong, right) = (other(&root)?, crate::scale::device::remote_options(&root)?);
+    let installed = after.install(root, None, Vec::new())?;
+    let refused_start = installed.is_none() && definition(failed(started(&mut after, wrong)?));
+    let taken = failed(started(&mut after, right)?).is_none();
+    let mut pass = true;
+    for (name, held) in [
+        (
+            "an install under another build's options is refused",
+            refused_install,
+        ),
+        (
+            "a start under another build's options is refused",
+            refused_start,
+        ),
+        ("a start under the pack's own hashes is taken", taken),
+    ] {
+        let count = u64::from(held);
+        println!(
+            "{}",
+            gate("skew", name, "answers", (1, 1), (count, count), "= 1", held)
+        );
+        pass &= held;
+    }
+    Ok(pass)
+}
+
 fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
-    let mut held = true;
+    let mut held = skew(pack, dir)?;
     for (call, case) in (ASKED..).zip(CASES) {
         let (mut driven, root) = Driven::fresh(pack, &dir.join(case.replace(' ', "-")))?;
-        let inputs = first(case, call);
+        let options = crate::scale::device::remote_options(&root)?;
+        let inputs = first(case, call, &options);
         let mut refusals = Vec::new();
         if !inputs.is_empty() {
             if let Err(error) = driven.drive(inputs).and_then(|()| driven.connect()) {

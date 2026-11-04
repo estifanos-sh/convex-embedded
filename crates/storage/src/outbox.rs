@@ -6,7 +6,7 @@
 //! writes the format, and it reads nothing of the store. It is the store's outbox of unsent
 //! writes, not the core's queue of answers (`crates/kernel/src/outbox.rs`).
 //!
-//! A file of calls is a header and then frames. The header names the format's version, the file's
+//! A file of calls is two headers, then frames. The header names the format's version, the file's
 //! epoch and the region of frames a compaction wrote, with that region's checksum; the frames
 //! after the region are appends, each with its own checksum, read until the first that does not
 //! hold. The current file is the one with the highest epoch whose header and region hold. What an
@@ -24,10 +24,21 @@ use crate::json;
 use crate::push::Image;
 
 /// The format's version this build writes and reads.
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// Magic, version, three zero bytes, epoch, region length, region checksum, header checksum.
 const HEADER: usize = 36;
+/// docs/spec/storage/outbox.md, Version
+#[cfg_attr(
+    not(feature = "bench"),
+    expect(unreachable_pub, reason = "the bench alone reads it")
+)]
+pub const COPY: usize = 16 * 1024;
+#[cfg_attr(
+    not(feature = "bench"),
+    expect(unreachable_pub, reason = "the bench alone reads it")
+)]
+pub const FRAMES: usize = COPY + HEADER;
 /// A frame's length and checksum, before its payload.
 const FRAME: usize = 8;
 /// Bytes of zeros the current file holds past its last frame, so an append grows no file
@@ -511,7 +522,6 @@ fn pairs_decode(raw: &str) -> Result<Vec<(String, String)>, StorageError> {
         .collect()
 }
 
-/// A file's header, as its first [`HEADER`] bytes hold it.
 struct Header {
     epoch: u64,
     region: u64,
@@ -531,7 +541,42 @@ impl Header {
         out
     }
 
-    /// The header `bytes` begin with: `None` for a file that holds none (empty, torn, or never
+    fn write(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
+        let bytes = self.encode();
+        file.write(0, &bytes)?;
+        file.write(COPY as u64, &bytes)
+    }
+
+    /// docs/spec/storage/outbox.md, Current
+    fn read(file: &dyn lsm::File) -> Result<Option<Self>, StorageError> {
+        let mut failed = None;
+        for at in [0, COPY as u64] {
+            let mut head = [0; HEADER];
+            match file.read(at, &mut head) {
+                Ok(read) => {
+                    if let Some(header) = Self::decode(&head[..read])? {
+                        return Ok(Some(header));
+                    }
+                }
+                Err(error) => failed = Some(error),
+            }
+        }
+        failed.map_or(Ok(None), |error| Err(io(error)))
+    }
+
+    /// docs/spec/storage/outbox.md, Current
+    fn mend(&self, file: &dyn lsm::File) {
+        let bytes = self.encode();
+        for at in [0, COPY as u64] {
+            let mut head = [0; HEADER];
+            let whole = file.read(at, &mut head).is_ok_and(|read| read == HEADER);
+            if !whole || head != bytes {
+                file.write(at, &bytes).ok();
+            }
+        }
+    }
+
+    /// The header `bytes` begin with: `None` for a copy that holds none (empty, torn, or never
     /// written), and a refusal for one of a version this build does not read.
     fn decode(bytes: &[u8]) -> Result<Option<Self>, StorageError> {
         let Some(head) = bytes.get(..HEADER) else {
@@ -564,6 +609,8 @@ struct Reader {
     from: u64,
     start: usize,
     limit: u64,
+    /// docs/spec/storage/outbox.md, Damaged: a kept file's failed read is damage.
+    kept: bool,
 }
 
 impl Reader {
@@ -574,6 +621,7 @@ impl Reader {
             from: at,
             start: 0,
             limit,
+            kept: false,
         }
     }
 
@@ -607,10 +655,11 @@ impl Reader {
         let left = usize::try_from(self.limit - at).unwrap_or(usize::MAX);
         let held = self.buffer.len();
         self.buffer.resize(need.max(PIECE).min(left), 0);
-        let read = self
-            .file
-            .read(at + held as u64, &mut self.buffer[held..])
-            .map_err(io)?;
+        let read = match self.file.read(at + held as u64, &mut self.buffer[held..]) {
+            Ok(read) => read,
+            Err(_) if self.kept => 0,
+            Err(error) => return Err(io(error)),
+        };
         self.buffer.truncate(held + read);
         Ok(self.buffer.len() >= need)
     }
@@ -832,8 +881,10 @@ pub(crate) struct Items {
 
 impl Items {
     fn new(file: Arc<dyn lsm::File>, runs: Vec<(u64, u64)>, identity: &str) -> Self {
+        let mut reader = Reader::new(file, 0, 0);
+        reader.kept = true;
         Self {
-            reader: Reader::new(file, 0, 0),
+            reader,
             runs,
             identity: identity.to_owned(),
             whole: true,
@@ -1187,8 +1238,8 @@ fn scan(
     header: &Header,
     size: u64,
 ) -> Result<Option<Scanned>, StorageError> {
-    let region = (HEADER as u64).saturating_add(header.region);
-    let mut reader = Reader::new(Arc::clone(file), HEADER as u64, size);
+    let region = (FRAMES as u64).saturating_add(header.region);
+    let mut reader = Reader::new(Arc::clone(file), FRAMES as u64, size);
     let mut index = Index::default();
     let mut sum = lsm::Running::new();
     let mut refused = None;
@@ -1315,9 +1366,7 @@ impl Outbox {
         let shelves = [kept, other];
         let mut headers = Vec::with_capacity(2);
         for (index, file) in files.iter().enumerate() {
-            let mut head = [0; HEADER];
-            let read = file.read(0, &mut head).map_err(io)?;
-            if let Some(header) = Header::decode(&head[..read])? {
+            if let Some(header) = Header::read(file.as_ref())? {
                 headers.push((index, header));
             }
         }
@@ -1355,6 +1404,7 @@ impl Outbox {
             outbox.end = scanned.end;
             outbox.held = size;
             outbox.index = scanned.index;
+            header.mend(outbox.files[index].as_ref());
             outbox.cut(scanned.last)?;
             // docs/spec/storage/outbox.md, Order
             outbox.written = true;
@@ -1629,12 +1679,14 @@ impl Outbox {
             region: 0,
             sum: checksum(&[]),
         };
-        let mut bytes = header.encode().to_vec();
-        bytes.resize(HEADER + RESERVE, 0);
+        let head = header.encode();
+        let mut bytes = vec![0; FRAMES + RESERVE];
+        bytes[..HEADER].copy_from_slice(&head);
+        bytes[COPY..FRAMES].copy_from_slice(&head);
         let file = &self.files[self.current];
         file.truncate(0).map_err(io)?;
         file.write(0, &bytes).map_err(io)?;
-        self.end = HEADER as u64;
+        self.end = FRAMES as u64;
         self.held = bytes.len() as u64;
         self.written = true;
         Ok(())
@@ -1675,6 +1727,9 @@ impl Outbox {
         let (index, region) = match self.lay(file.as_ref(), &kept) {
             Ok(laid) => laid,
             Err(error) => {
+                if let Some(from) = moved {
+                    self.retired[1 - from] = true;
+                }
                 return Err(match file.truncate(0).and_then(|()| file.sync()) {
                     Ok(()) => error,
                     Err(_) => indeterminate(),
@@ -1684,7 +1739,7 @@ impl Outbox {
         self.index = index;
         self.current = other;
         self.epoch += 1;
-        self.end = HEADER as u64 + region;
+        self.end = FRAMES as u64 + region;
         self.held = self.end + RESERVE as u64;
         if let Some(from) = moved {
             self.retiring[from] = true;
@@ -1697,7 +1752,7 @@ impl Outbox {
 
     fn lay(&self, file: &dyn lsm::File, kept: &Kept) -> Result<(Index, u64), StorageError> {
         file.truncate(0).map_err(io)?;
-        let mut writer = Writer::new(file, HEADER as u64, true);
+        let mut writer = Writer::new(file, FRAMES as u64, true);
         let mut index = Index::default();
         let mut rows = Laying::new(self.index.bases.len());
         for call in self.index.calls.iter().flatten() {
@@ -1723,14 +1778,14 @@ impl Outbox {
             index.take(frame, at, length)?;
         }
         writer.flush()?;
-        let region = writer.end() - HEADER as u64;
+        let region = writer.end() - FRAMES as u64;
         let header = Header {
             epoch: self.epoch + 1,
             region,
             sum: writer.sum.as_ref().map_or(0, lsm::Running::finish),
         };
         zero(file, writer.end(), RESERVE as u64).map_err(io)?;
-        file.write(0, &header.encode()).map_err(io)?;
+        header.write(file).map_err(io)?;
         Ok((index, region))
     }
 
@@ -2085,9 +2140,11 @@ impl Outbox {
         {
             return (kept, None);
         }
-        match self.move_runs(&kept) {
-            Ok(moved) => (moved, Some(from)),
-            Err(_) => (kept, None),
+        if let Ok(moved) = self.move_runs(&kept) {
+            (moved, Some(from))
+        } else {
+            self.retired[1 - from] = true;
+            (kept, None)
         }
     }
 
@@ -3291,4 +3348,497 @@ pub fn typed(
         fetched: tally.fetched,
         written: tally.bytes,
     })
+}
+
+#[cfg(feature = "bench")]
+struct Armed {
+    file: Arc<dyn lsm::File>,
+    index: usize,
+    bits: Arc<std::sync::atomic::AtomicU8>,
+}
+
+#[cfg(feature = "bench")]
+impl Armed {
+    const fn failure() -> &'static str {
+        "the probe's failure"
+    }
+}
+
+#[cfg(feature = "bench")]
+impl lsm::File for Armed {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
+        if self.bits.load(std::sync::atomic::Ordering::Acquire) & (1 << (self.index + 4)) != 0 {
+            return Err(lsm::Error::Io {
+                file: "outbox".to_owned(),
+                detail: Self::failure().to_owned(),
+            });
+        }
+        self.file.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
+        let bit = 1 << self.index;
+        if self
+            .bits
+            .fetch_and(!bit, std::sync::atomic::Ordering::AcqRel)
+            & bit
+            != 0
+        {
+            return Err(lsm::Error::Io {
+                file: "outbox".to_owned(),
+                detail: Self::failure().to_owned(),
+            });
+        }
+        self.file.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        self.file.sync()
+    }
+
+    fn order(&self) -> Result<(), lsm::Error> {
+        self.file.order()
+    }
+
+    fn size(&self) -> Result<u64, lsm::Error> {
+        self.file.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
+        self.file.truncate(size)
+    }
+}
+
+#[cfg(feature = "bench")]
+type Arming = Arc<std::sync::atomic::AtomicU8>;
+
+#[cfg(feature = "bench")]
+fn armed(memory: &lsm::MemoryIo, name: &str) -> Result<(Outbox, Arming), StorageError> {
+    let armed = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let index = std::sync::atomic::AtomicUsize::new(0);
+    let outbox = Outbox::open(probed(memory, name, &|file| {
+        Arc::new(Armed {
+            file,
+            index: index.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            bits: Arc::clone(&armed),
+        })
+    })?)?;
+    Ok((outbox, armed))
+}
+
+#[cfg(feature = "bench")]
+fn images(outbox: &Outbox) -> Result<Vec<Vec<u8>>, StorageError> {
+    outbox
+        .files
+        .iter()
+        .map(|file| {
+            let mut bytes = vec![0; usize::try_from(file.size().map_err(io)?).unwrap_or(0)];
+            file.read(0, &mut bytes).map_err(io)?;
+            Ok(bytes)
+        })
+        .collect()
+}
+
+#[cfg(feature = "bench")]
+fn power_cut(outbox: &Outbox, images: &[Vec<u8>]) -> Result<(), StorageError> {
+    for (file, bytes) in outbox.files.iter().zip(images) {
+        file.truncate(0).map_err(io)?;
+        file.write(0, bytes).map_err(io)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "bench")]
+fn bound_to(identity: &str, from: &str, to: &str) -> Frame {
+    Frame::Bound {
+        identity: identity.to_owned(),
+        pairs: vec![(from.to_owned(), to.to_owned())],
+    }
+}
+
+#[cfg(feature = "bench")]
+pub struct Unlaid {
+    pub moved: u64,
+    pub left: u64,
+    pub cut: u64,
+    pub retried: u64,
+}
+
+#[cfg(feature = "bench")]
+pub fn unlaid(n: usize) -> Result<Unlaid, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let (mut outbox, arming) = armed(&memory, "unlaid")?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, (1 << 20) / n, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let durable = images(&outbox)?;
+    let from = outbox.index.kept.file;
+    outbox.append(&[bound_to("probe", "minted", "hosted")])?;
+    let (mut at, mut refused) = (0, 0);
+    while !outbox.due() {
+        churned(&mut outbox, &mut at, &mut refused);
+    }
+    arming.store(
+        1 << (1 - outbox.current),
+        std::sync::atomic::Ordering::Release,
+    );
+    let failed = outbox
+        .append(&[Frame::Settled(vec!["none".to_owned()])])
+        .is_err();
+    arming.store(0, std::sync::atomic::Ordering::Release);
+    let moved = u64::from(outbox.shelves[1 - from].size().map_err(io)? > 0);
+    if !failed {
+        return Err(unreadable("the probe's lay did not fail"));
+    }
+    outbox.sync()?;
+    let left = outbox.shelves[1 - from].size().map_err(io)?;
+    let survivor = images(&outbox)?;
+    power_cut(&outbox, &durable)?;
+    let cut = Outbox::open(probed(&memory, "unlaid", &|file| file)?)?;
+    let cut_read = readable(&cut).0;
+    drop(cut);
+    power_cut(&outbox, &survivor)?;
+    outbox.append(&[Frame::Settled(vec!["none".to_owned()])])?;
+    outbox.sync()?;
+    Ok(Unlaid {
+        moved,
+        left,
+        cut: (n as u64).saturating_sub(cut_read),
+        retried: (n as u64).saturating_sub(readable(&outbox).0),
+    })
+}
+
+#[cfg(feature = "bench")]
+pub fn withdrawn_pinned(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let (mut outbox, arming) = armed(&memory, "pinned")?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, (1 << 20) / n, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let durable = images(&outbox)?;
+    let shelve = |outbox: &mut Outbox, skip: usize| -> Result<(), StorageError> {
+        let mut items = outbox
+            .items("probe")
+            .ok_or_else(|| unreadable("the probe kept nothing"))?;
+        let (mut restored, mut index) = (Vec::new(), 0);
+        while items.next()?.is_some() {
+            index += 1;
+            if index > skip {
+                restored.push(items.done()?);
+            }
+        }
+        outbox.shelve("probe", &restored);
+        Ok(())
+    };
+    let cut_read = |outbox: &Outbox| -> Result<u64, StorageError> {
+        let held = images(outbox)?;
+        power_cut(outbox, &durable)?;
+        let cut = Outbox::open(probed(&memory, "pinned", &|file| file)?)?;
+        let read = readable(&cut).0;
+        drop(cut);
+        power_cut(outbox, &held)?;
+        Ok((n as u64).saturating_sub(read))
+    };
+    shelve(&mut outbox, (n / 2).max(1))?;
+    arming.store(1 << outbox.current, std::sync::atomic::Ordering::Release);
+    if outbox.append(&[]).is_ok() {
+        return Err(unreadable("the probe's append did not fail"));
+    }
+    arming.store(0, std::sync::atomic::Ordering::Release);
+    let withdrawn = cut_read(&outbox)?;
+    outbox.append(&[])?;
+    shelve(&mut outbox, 1)?;
+    outbox.append(&[])?;
+    Ok((withdrawn, cut_read(&outbox)?))
+}
+
+#[cfg(feature = "bench")]
+pub struct Extents {
+    pub overlap: u64,
+    pub unnamed: u64,
+    pub unread: u64,
+    pub abandoned: u64,
+}
+
+#[cfg(feature = "bench")]
+fn kept_chunks(
+    outbox: &mut Outbox,
+    id: &str,
+    chunks: usize,
+    size: usize,
+) -> Result<(), StorageError> {
+    let mut left = chunks;
+    let filed = Filed {
+        id,
+        content_type: None,
+        source: None,
+        created: 0,
+        size: (chunks * size) as u64,
+    };
+    outbox.keep_file("probe", &filed, &mut |into| {
+        if left == 0 {
+            return Ok(false);
+        }
+        left -= 1;
+        into.resize(into.len() + size, 7);
+        Ok(true)
+    })
+}
+
+#[cfg(feature = "bench")]
+fn flip(file: &dyn lsm::File, at: u64, mask: u8) -> Result<(), StorageError> {
+    let mut byte = [0; 1];
+    file.read(at, &mut byte).map_err(io)?;
+    byte[0] ^= mask;
+    file.write(at, &byte).map_err(io)
+}
+
+#[cfg(feature = "bench")]
+pub fn extents(n: usize) -> Result<Extents, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let (mut outbox, _) = armed(&memory, "extents")?;
+    let row = 1024;
+    let at_of = |outbox: &Outbox| outbox.filled[outbox.index.kept.file];
+    outbox.keep_begin()?;
+    let good = at_of(&outbox);
+    outbox.keep_rows("probe", "drafts", &drafts(n, row, "minted"))?;
+    let rotted_file = at_of(&outbox);
+    kept_chunks(&mut outbox, "rotted-file", 3, 4096)?;
+    let cut_row = at_of(&outbox);
+    outbox.keep_rows("probe", "drafts", &drafts(n, row, "minted"))?;
+    outbox.keep_rows("other", "drafts", &drafts(n, row, "minted"))?;
+    let cut_file = at_of(&outbox);
+    kept_chunks(&mut outbox, "cut-file", 3, 4096)?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, row, "minted"))?;
+    outbox.keep_rows("other", "drafts", &drafts(n, row, "minted"))?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, row, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let shelf = Arc::clone(&outbox.shelves[outbox.index.kept.file]);
+    let frame_end = |at: u64| -> Result<u64, StorageError> {
+        let mut head = [0; 4];
+        shelf.read(at, &mut head).map_err(io)?;
+        Ok(at + FRAME as u64 + u64::from(u32::from_be_bytes(head)))
+    };
+    let mut second = good;
+    for _ in 0..n / 2 {
+        second = frame_end(second)?;
+    }
+    flip(shelf.as_ref(), second + FRAME as u64 + 8, 0x40)?;
+    let chunk = frame_end(rotted_file)?;
+    flip(shelf.as_ref(), chunk + FRAME as u64 + 8, 0x40)?;
+    flip(shelf.as_ref(), cut_row, 0x40)?;
+    let chunk = frame_end(frame_end(cut_file)?)?;
+    flip(shelf.as_ref(), chunk, 0x40)?;
+    let damaged_bytes = |outbox: &Outbox| -> Result<u64, StorageError> {
+        let mut items = outbox
+            .items("probe")
+            .ok_or_else(|| unreadable("the probe's index named nothing"))?;
+        while items.next()?.is_some() {}
+        Ok(items.damaged.iter().map(|&(_, length)| length).sum())
+    };
+    let before = damaged_bytes(&outbox)?;
+    outbox.append(&[bound_to("probe", "minted", "hosted")])?;
+    let (mut at, mut refused) = (0, 0);
+    while !outbox.due() {
+        churned(&mut outbox, &mut at, &mut refused);
+    }
+    outbox.append(&[Frame::Settled(vec!["none".to_owned()])])?;
+    outbox.sync()?;
+    let overlaps = |outbox: &Outbox| -> u64 {
+        let mut runs: Vec<(u64, u64)> = outbox
+            .index
+            .kept
+            .runs
+            .iter()
+            .map(|run| (run.at, run.at + run.length))
+            .collect();
+        runs.sort_unstable();
+        runs.windows(2).filter(|pair| pair[0].1 > pair[1].0).count() as u64
+    };
+    let mut overlap = overlaps(&outbox);
+    let unnamed = before.saturating_sub(damaged_bytes(&outbox)?);
+    let unread = (2 * n as u64 + 1).saturating_sub(readable(&outbox).0);
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe's rewrite named nothing"))?;
+    let mut taken = Vec::new();
+    let mut failures = 0;
+    while let Some(keep) = items.next()? {
+        if matches!(keep, Keep::File { .. }) {
+            while let Ok(Some(_)) = items.chunk() {}
+            items.abandon()?;
+            failures += 1;
+        } else {
+            taken.push(items.done()?);
+        }
+    }
+    drop(items);
+    outbox.shelve("probe", &taken);
+    outbox.append(&[])?;
+    outbox.sync()?;
+    overlap += overlaps(&outbox);
+    let mut rest = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe's restore named nothing"))?;
+    let mut files = 0;
+    while let Some(keep) = rest.next()? {
+        files += u64::from(matches!(keep, Keep::File { .. }));
+    }
+    let left: u64 = rest.damaged.iter().map(|&(_, length)| length).sum();
+    Ok(Extents {
+        overlap,
+        unnamed: unnamed + before.saturating_sub(left),
+        unread,
+        abandoned: failures - files.min(failures),
+    })
+}
+
+#[cfg(feature = "bench")]
+pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
+    let wrong = |outbox: &Outbox,
+                 newest: &dyn Fn(usize) -> &'static str|
+     -> Result<u64, StorageError> {
+        let latest = outbox.latest("probe")?;
+        let mut items = outbox
+            .items("probe")
+            .ok_or_else(|| unreadable("the probe kept nothing"))?;
+        let mut wrong = 0;
+        while let Some(keep) = items.next()? {
+            let Keep::Row { table, id, value } = keep else {
+                continue;
+            };
+            let at = items.done()?.0;
+            if latest.get(&(table, id.clone())) != Some(&at) {
+                continue;
+            }
+            let row: usize = id
+                .strip_prefix("row")
+                .and_then(|at| at.parse().ok())
+                .unwrap_or(usize::MAX);
+            let Value::Object(fields) = &value else {
+                continue;
+            };
+            wrong += u64::from(fields.get("ref") != Some(&Value::String(newest(row).to_owned())));
+        }
+        Ok(wrong)
+    };
+    let memory = lsm::MemoryIo::new();
+    let (mut outbox, _) = armed(&memory, "rewritten")?;
+    let each = (1 << 20) / n;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, each, "one"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, each, "two"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let copies = 2 * n as u64;
+    outbox.append(&[bound_to("probe", "unrelated", "renamed")])?;
+    let (mut at, mut refused) = (0, 0);
+    while !outbox.due() {
+        churned(&mut outbox, &mut at, &mut refused);
+    }
+    outbox.append(&[Frame::Settled(vec!["none".to_owned()])])?;
+    outbox.sync()?;
+    let rewrite = wrong(&outbox, &|_| "two")?;
+    let unread = copies.saturating_sub(readable(&outbox).0);
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n / 2, each, "three"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe kept nothing"))?;
+    let latest = outbox.latest("probe")?;
+    let mut older = Vec::new();
+    while let Some(keep) = items.next()? {
+        if let Keep::Row { table, id, .. } = keep {
+            let extent = items.done()?;
+            if latest.get(&(table, id)) != Some(&extent.0) {
+                older.push(extent);
+            }
+        }
+    }
+    let half = n / 2;
+    outbox.shelve("probe", &older);
+    outbox.append(&[])?;
+    outbox.sync()?;
+    let moved = wrong(&outbox, &|row| if row < half { "three" } else { "two" })?;
+    Ok((rewrite, moved, unread))
+}
+
+#[cfg(feature = "bench")]
+pub fn resynced(n: usize) -> Result<(u64, u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let (mut outbox, _) = armed(&memory, "resynced")?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, 1024, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let shelf = Arc::clone(&outbox.shelves[outbox.index.kept.file]);
+    let mut at = 0;
+    for _ in 0..n / 2 {
+        let mut head = [0; 4];
+        shelf.read(at, &mut head).map_err(io)?;
+        at += FRAME as u64 + u64::from(u32::from_be_bytes(head));
+    }
+    flip(shelf.as_ref(), at, 0x40)?;
+    let (reached, _, _) = readable(&outbox);
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe kept nothing"))?;
+    while items.next()?.is_some() {}
+    let mut found = 0;
+    let mut scanned = 0;
+    for &(from, length) in &items.damaged {
+        let mut bytes = vec![0; usize::try_from(length).unwrap_or(0)];
+        shelf.read(from, &mut bytes).map_err(io)?;
+        scanned += length;
+        let mut cursor = 0;
+        while cursor + FRAME < bytes.len() {
+            let word = |at: usize| {
+                u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+            };
+            let payload = cursor + FRAME;
+            let size = word(cursor) as usize;
+            let holds = size > 0
+                && payload + size <= bytes.len()
+                && bytes[payload] == b'{'
+                && checksum(&bytes[payload..payload + size]) == word(cursor + 4)
+                && Keep::decode(&bytes[payload..payload + size], "probe", true).is_ok();
+            if holds {
+                found += 1;
+                cursor = payload + size;
+            } else {
+                cursor += 1;
+            }
+        }
+    }
+    Ok((reached, found, scanned))
+}
+
+#[cfg(feature = "bench")]
+pub fn unread_page(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let (mut outbox, arming) = armed(&memory, "unread")?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, (1 << 20) / n, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    outbox.append(&[bound_to("probe", "minted", "hosted")])?;
+    arming.store(
+        1 << (4 + 2 + outbox.index.kept.file),
+        std::sync::atomic::Ordering::Release,
+    );
+    let (mut at, mut refused) = (0, 0);
+    for _ in 0..128 {
+        churned(&mut outbox, &mut at, &mut refused);
+    }
+    arming.store(0, std::sync::atomic::Ordering::Release);
+    outbox.sync()?;
+    Ok((refused, (n as u64).saturating_sub(readable(&outbox).0)))
 }
