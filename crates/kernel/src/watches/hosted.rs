@@ -198,6 +198,8 @@ pub(super) struct Hosts {
     /// The uploads the replication client last held: one that leaves maps or drops its file,
     /// which writes no row a turn reports.
     uploads: usize,
+    #[cfg(feature = "bench")]
+    written: (u64, u64),
 }
 
 impl Hosts {
@@ -444,9 +446,19 @@ impl Watches {
             return;
         }
         let scope = self.hosts.scope.write(whole);
-        if whole || !scope.hold.is_empty() || !scope.release.is_empty() {
+        #[cfg(feature = "bench")]
+        {
+            self.hosts.written.0 += scope.release.len() as u64;
+            self.hosts.written.1 += scope.leave.len() as u64;
+        }
+        if whole || !scope.hold.is_empty() || !scope.release.is_empty() || !scope.leave.is_empty() {
             client.scope(scope);
         }
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn written(&self) -> (u64, u64) {
+        self.hosts.written
     }
 
     /// Whether the client owes a scope write the watches moved.
@@ -485,7 +497,7 @@ impl Watches {
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
         for watch in watches {
             let was = self.hosts.scoped.contains(&watch);
-            let scoped = self.rescope(watch);
+            let scoped = self.rescope(watch, false);
             self.keep(watch, None);
             let healing = self
                 .watched
@@ -505,14 +517,14 @@ impl Watches {
     /// The host moved whether `watch` reads the deployment's copy: whether it reads that copy
     /// from now on where it did not, `None` for a watch it does not run. A watch that does
     /// publishes its next answer, whatever it last published, which was not that copy.
-    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) -> Option<bool> {
+    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool, left: bool) -> Option<bool> {
         let entry = self.watched.get_mut(&watch)?;
         if entry.view.hosted == hosted {
             return Some(false);
         }
         entry.view.hosted = hosted;
         let was = self.hosts.scoped.contains(&watch);
-        let scoped = self.rescope(watch);
+        let scoped = self.rescope(watch, left);
         if scoped == was {
             return Some(false);
         }
@@ -531,17 +543,17 @@ impl Watches {
     }
 
     /// Whether `watch` reads the deployment's copy now, enrolling it accordingly.
-    pub(super) fn rescope(&mut self, watch: Watch) -> bool {
+    pub(super) fn rescope(&mut self, watch: Watch, left: bool) -> bool {
         let scoped = self.hosts.replicates
             && self
                 .watched
                 .get(&watch)
                 .is_some_and(|entry| entry.view.hosted);
-        self.enroll(watch, scoped);
+        self.enroll(watch, scoped, left);
         scoped
     }
 
-    fn enroll(&mut self, watch: Watch, scoped: bool) {
+    fn enroll(&mut self, watch: Watch, scoped: bool, left: bool) {
         if scoped == self.hosts.scoped.contains(&watch) {
             return;
         }
@@ -584,7 +596,7 @@ impl Watches {
             .and_then(|entry| entry.view.described.as_ref())
             .and_then(|described| described.held.as_ref())
         {
-            self.hosts.scope.release(watch, held);
+            self.hosts.scope.release(watch, held, left);
         }
     }
 
@@ -605,7 +617,7 @@ impl Watches {
         let unmoved = matches!((old, new), (Some(old), Some(new)) if old.same(new));
         if scoped && !unmoved {
             if let Some(held) = old {
-                self.hosts.scope.release(watch, held);
+                self.hosts.scope.release(watch, held, false);
             }
         }
         let Some(described) = &entry.view.described else {
@@ -907,7 +919,7 @@ impl Watches {
         let Some((done, value, reads)) = outcome else {
             return Shown::Loading;
         };
-        let scoped = self.rescope(watch);
+        let scoped = self.rescope(watch, false);
         // Replication ended with a failure no restart outlives: that is the copy a watch that
         // reads one answers, as Convex's client answers a query the deployment failed.
         if let Some(failure) = self.hosts.terminal.as_ref().filter(|_| scoped) {
@@ -1541,7 +1553,7 @@ impl Watches {
     }
 
     /// Takes `watch` out of the hosted scope as it closes.
-    pub(super) fn retire(&mut self, watch: Watch) {
+    pub(super) fn retire(&mut self, watch: Watch, left: bool) {
         self.anchor(watch, &[]);
         let Some(entry) = self.watched.get(&watch) else {
             return;
@@ -1564,7 +1576,7 @@ impl Watches {
                 self.hosts.starts.remove(&page);
             }
         }
-        self.enroll(watch, false);
+        self.enroll(watch, false, left);
         for (table, id) in filed {
             let Some(moving) = self.hosts.moving.get_mut(&table) else {
                 continue;

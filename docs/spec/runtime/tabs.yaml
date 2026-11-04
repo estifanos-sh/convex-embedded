@@ -34,6 +34,16 @@ Request:
     dropped.
   from: [principles.NoLoss]
 
+Leave:
+  rule: >-
+    A page leaves its store's leader in one of three ways, each told to the leader as its worker's
+    end: it closes its client; it suspends (freeze, pagehide: its worker departs while the page
+    lives); or it dies (closed, crashed, discarded, evicted from the back-forward cache). Its
+    watches leave without a drop (sync/pages.yaml, Closing). Only the application's own unwatch
+    drops a query.
+  from: [Leader, principles.Deterministic]
+  checked: [failover]
+
 Handoff:
   rule: >-
     Every request settles once: under its answering term, replayed to the next when safe, else

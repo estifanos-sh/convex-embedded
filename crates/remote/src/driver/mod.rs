@@ -123,6 +123,8 @@ pub struct RemoteCursor {
 pub struct RemoteScope {
     pub hold: Vec<Arc<RemoteSubscription>>,
     pub release: Vec<Arc<RemoteSubscription>>,
+    /// docs/spec/sync/pages.yaml, Closing
+    pub leave: Vec<Arc<RemoteSubscription>>,
 }
 
 /// A subscription's identity: the digest of its function, arguments and cursor, whose binary
@@ -1732,12 +1734,17 @@ impl RemoteDriver {
     }
 
     pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
-        let mut released = BTreeSet::new();
-        for subscription in &scope.release {
-            let key = Arc::<str>::from(remote_subscription_key(subscription));
-            self.pulls.scope.remove(&key);
-            released.insert(key);
-        }
+        let mut gone = |subscriptions: &[Arc<RemoteSubscription>]| {
+            let mut keys = BTreeSet::new();
+            for subscription in subscriptions {
+                let key = Arc::<str>::from(remote_subscription_key(subscription));
+                self.pulls.scope.remove(&key);
+                keys.insert(key);
+            }
+            keys
+        };
+        let mut released = gone(&scope.release);
+        let mut left = gone(&scope.leave);
         let mut held = BTreeSet::new();
         for subscription in scope.hold {
             if subscription.pull_fn.is_empty() {
@@ -1745,11 +1752,14 @@ impl RemoteDriver {
             }
             let key = Arc::<str>::from(remote_subscription_key(&subscription));
             released.remove(&key);
+            left.remove(&key);
             self.pulls.scope.insert(Arc::clone(&key), subscription);
             held.insert(key);
         }
         self.scope_written = true;
-        let dropped = self.rows.rescope(&released, &held, &mut self.pulls);
+        let dropped = self
+            .rows
+            .rescope((&released, &left), &held, &mut self.pulls);
         if dropped.is_empty() {
             return Ok(());
         }

@@ -94,7 +94,7 @@ impl Watches {
                 request,
                 hosted,
             } => self.watch(watch, provider, request, hosted),
-            CoreInput::Unwatch { watch } => self.unwatch(watch, outbox),
+            CoreInput::Unwatch { watch } => self.unwatch(watch, false, outbox),
             _ => {}
         }
     }
@@ -115,7 +115,7 @@ impl Watches {
                 kept: None,
             }),
         );
-        self.rescope(watch);
+        self.rescope(watch, false);
         self.again(watch);
     }
 
@@ -126,14 +126,21 @@ impl Watches {
             .map(|watched| watched.request.clone())
     }
 
-    fn unwatch(&mut self, watch: Watch, outbox: &mut Outbox) {
-        self.retire(watch);
+    /// docs/spec/sync/pages.yaml, Closing
+    pub(crate) fn leave(&mut self, watch: Watch, outbox: &mut Outbox) {
+        self.unwatch(watch, true, outbox);
+    }
+
+    fn unwatch(&mut self, watch: Watch, left: bool, outbox: &mut Outbox) {
+        self.retire(watch, left);
         let Some(gone) = self.watched.remove(&watch) else {
             return;
         };
         self.queued.remove(&watch);
         self.readers.delete(watch, &gone.reads);
-        self.unshow(&gone.reads);
+        if !left {
+            self.unshow(&gone.reads);
+        }
         outbox.pay(watch);
     }
 

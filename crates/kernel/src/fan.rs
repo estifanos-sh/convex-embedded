@@ -1,7 +1,7 @@
 //! The host's subscribers of the watched queries (docs/spec/queries/watches.yaml, Fan). A store
 //! reopened under the core opens the same watches again under the same ids.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{CallRequest, CoreAnswer, CoreInput, Writer};
 use value::{Digest, Domain};
@@ -92,6 +92,7 @@ pub(crate) struct Fan {
     early_of: BTreeMap<u32, u32>,
     /// The provider of the client each subscriber is, whatever identity its watch reads as.
     clients: BTreeMap<u32, u32>,
+    by_client: BTreeSet<(u32, u32)>,
 }
 
 impl Fan {
@@ -107,6 +108,7 @@ impl Fan {
             return Joined::Held;
         }
         self.clients.insert(subscriber, client);
+        self.by_client.insert((client, subscriber));
         let key = key(provider, request);
         if let Some(&watch) = self.by_key.get(&key) {
             self.by_subscriber.insert(subscriber, watch);
@@ -182,7 +184,9 @@ impl Fan {
         if let Some(provider) = self.early_of.remove(&subscriber) {
             self.early.remove(&(provider, subscriber));
         }
-        self.clients.remove(&subscriber);
+        if let Some(client) = self.clients.remove(&subscriber) {
+            self.by_client.remove(&(client, subscriber));
+        }
         let Some(watch) = self.by_subscriber.remove(&subscriber) else {
             return Left::Unknown;
         };
@@ -199,6 +203,20 @@ impl Fan {
         shared.hosted -= usize::from(hosted);
         let scoped = (hosted && shared.hosted == 0).then_some(false);
         Left::Stays { watch, scoped }
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Leave
+    pub(crate) fn depart(&mut self, client: u32) -> Vec<Left> {
+        let mut left = Vec::new();
+        while let Some(&(_, subscriber)) = self
+            .by_client
+            .range((client, 0)..=(client, u32::MAX))
+            .next()
+        {
+            self.by_client.remove(&(client, subscriber));
+            left.push(self.leave(subscriber));
+        }
+        left
     }
 
     /// The answer `subscriber`'s watch last published, which the subscriber that just joined it

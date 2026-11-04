@@ -223,6 +223,7 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
             command: Command::Scope(RemoteScope {
                 hold,
                 release: Vec::new(),
+                leave: Vec::new(),
             }),
         },
     );
@@ -364,6 +365,7 @@ pub(super) fn scoped(
                 command: Command::Scope(RemoteScope {
                     hold,
                     release: Vec::new(),
+                    leave: Vec::new(),
                 }),
             },
         );
@@ -1360,6 +1362,8 @@ pub(super) struct Deployment {
     /// The bytes of the last `rows` read's arguments.
     fetched: usize,
     pub(super) added: usize,
+    pub(super) removed: usize,
+    pub(super) opens: usize,
     pub(super) blocks: u64,
     pub(super) allocated: u64,
 }
@@ -1394,6 +1398,8 @@ impl Deployment {
             reasked: std::collections::BTreeSet::new(),
             fetched: 0,
             added: 0,
+            removed: 0,
+            opens: 0,
             blocks: 0,
             allocated: 0,
         }
@@ -1565,6 +1571,12 @@ impl Deployment {
                         add["type"] == "Add" && add["args"][0]["request"]["kind"] != "identity"
                     })
                     .count();
+                self.removed += frame["modifications"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|modification| modification["type"] == "Remove")
+                    .count();
                 self.answer(&frame)?;
             }
         }
@@ -1627,7 +1639,10 @@ impl Deployment {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|open| self.group(open, hash))
+            .map(|open| {
+                self.opens += 1;
+                self.group(open, hash)
+            })
             .unzip();
         format!(
             r#"{{"pages":[{}],"groups":[{}]}}"#,
@@ -2299,6 +2314,7 @@ pub(super) fn entered(
             command: Command::Scope(RemoteScope {
                 hold,
                 release: Vec::new(),
+                leave: Vec::new(),
             }),
         },
     );

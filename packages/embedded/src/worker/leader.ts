@@ -359,9 +359,9 @@ export class Leader {
       return;
     }
     if (this.runners.get(runner.id) !== runner) return;
+    this.runtime.store.scope.gone(runner.id, runner.provider);
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     if (runner.provider !== undefined) this.providers.delete(runner.provider);
-    this.runtime.store.scope.gone(runner.id, runner.provider);
     runner.provider = undefined;
     for (const [id, pending] of this.tokens) {
       if (pending.runner !== runner) continue;

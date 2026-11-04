@@ -333,6 +333,7 @@ fn scope(hold: &[&str], release: &[&str]) -> Command {
             .iter()
             .map(|function| subscription(function))
             .collect(),
+        leave: Vec::new(),
     })
 }
 
@@ -583,6 +584,7 @@ fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
         Command::Scope(RemoteScope {
             hold: held.iter().map(Arc::clone).collect(),
             release: Vec::new(),
+            leave: Vec::new(),
         }),
     );
     played.call(4, pull());

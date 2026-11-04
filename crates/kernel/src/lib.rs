@@ -660,6 +660,12 @@ impl Core {
         self.store.maintenance().spared()
     }
 
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn scope_written(&self) -> (u64, u64) {
+        self.watches.written()
+    }
+
     /// The watch runs the core took so far, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]
@@ -875,6 +881,7 @@ impl Core {
             CoreInput::Gone { worker } => {
                 let (provider, clear) = self.scope.gone(&worker);
                 if let Some(provider) = provider {
+                    self.depart(provider);
                     self.leave(provider);
                 }
                 if clear {
@@ -1109,7 +1116,7 @@ impl Core {
                         hosted,
                     },
                     Joined::Shared { watch, scoped } => {
-                        if scoped.is_some_and(|hosted| self.scoped(watch, hosted)) {
+                        if scoped.is_some_and(|hosted| self.scoped(watch, hosted, false)) {
                             self.outbox.rescoped(subscriber);
                         } else {
                             self.outbox.joined(subscriber);
@@ -1124,7 +1131,7 @@ impl Core {
                     Left::Closed(watch) => CoreInput::Unwatch { watch },
                     Left::Stays { watch, scoped } => {
                         if let Some(hosted) = scoped {
-                            self.scoped(watch, hosted);
+                            self.scoped(watch, hosted, false);
                         }
                         return;
                     }
@@ -1139,10 +1146,34 @@ impl Core {
     /// A watch's subscribers moved whether it reads the deployment's copy: whether it reads that
     /// copy from now on where it did not. A watch waiting to be routed takes its subscribers'
     /// scope as it opens (`route`).
-    fn scoped(&mut self, watch: u32, hosted: bool) -> bool {
+    fn scoped(&mut self, watch: u32, hosted: bool, left: bool) -> bool {
         self.watches
-            .scoped(watch, hosted)
+            .scoped(watch, hosted, left)
             .unwrap_or_else(|| hosted && self.routing() && self.watches.replicating())
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Leave
+    fn depart(&mut self, provider: u32) {
+        for left in self.outbox.fan.depart(provider) {
+            match left {
+                Left::Closed(watch) if self.routing() => {
+                    self.unrouted.push(CoreInput::Unwatch { watch });
+                }
+                Left::Closed(watch) if self.hosted.unwatch(watch) => {
+                    if let ClientState::Active(client) = &mut self.client {
+                        client.unsubscribe(watch);
+                    }
+                }
+                Left::Closed(watch) => self.watches.leave(watch, &mut self.outbox),
+                Left::Stays {
+                    watch,
+                    scoped: Some(hosted),
+                } => {
+                    self.scoped(watch, hosted, true);
+                }
+                Left::Stays { scoped: None, .. } | Left::Unknown => {}
+            }
+        }
     }
 
     /// A watch opens or closes: one of the deployment's query joins the session's query set, any

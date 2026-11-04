@@ -205,10 +205,7 @@ export class WorkerRunner extends PortRunner<Link> {
   suspend(): void {
     if (this.state !== "active") return;
     this.state = "suspended";
-    for (const [watchId, watch] of this.watches) {
-      if (this.link && watch.started) this.closeWatch(this.link, watchId);
-      watch.started = false;
-    }
+    for (const watch of this.watches.values()) watch.started = false;
     // A frozen page's tasks may never run again, so nothing is awaited here: the worker is told to
     // leave rather than terminated, so it fences and closes the store's files before its store
     // lock goes (`depart`).

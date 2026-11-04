@@ -221,16 +221,20 @@ Held:
     nothing. A drop is the device's alone (Stateless): its pages' records are marked closing in the
     scope write's own turn and let go of there, connected or not, and a store reopened before they
     left lets them go as it restores, never holding one unwatched. A read's answer for an entry
-    dropped while it was on the wire lands nothing.
+    dropped while it was on the wire lands nothing. A scope that lets a query leave (Closing) drops
+    nothing.
   from: [Stateless]
   checked: [paged, gone]
 
 Closing:
   rule: >-
-    Closing the client drops no query, and a closing watch keeps its result, so a query never
-    subscribed again keeps its rows until the partition resets.
-  from: [Held]
-  checked: [converge]
+    Closing the client, or its page leaving (closed, suspended, dead: runtime/tabs.yaml, Leave),
+    drops no query: each watch it held leaves, and a query no other client of the store holds goes
+    dormant as a reopened store's pages stand (CatchUp). Its pages stay held and unwatched, and its
+    rows and retained result are kept, until a client subscribes it again, which catches it up by
+    its span with no open, or until the partition resets. A closing watch keeps its result.
+  from: [Held, CatchUp]
+  checked: [converge, failover]
 
 Release:
   rule: >-
@@ -282,8 +286,9 @@ Adopt:
 
 CatchUp:
   rule: >-
-    A held page not watched (offline, reopened) is caught up by its span once watched again, and its
-    fields by their feeds from the stored seq, or a snapshot. A page is watched, and its fields
+    A held page not watched (offline, reopened, or left by every client that held it) is caught
+    up by its span once watched again, and its fields by their feeds from the stored seq, or a
+    snapshot. A page is watched, and its fields
     followed, only once a scope written this session names its query, as Convex runs only the
     queries its client holds: a store reopened holds every page it held, but a launch watches the
     pages of the queries the app subscribes and nothing else, and a page whose query it has not

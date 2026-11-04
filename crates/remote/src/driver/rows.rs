@@ -958,7 +958,11 @@ impl RowsLane {
                 self.lasts.insert((last, Arc::clone(&page_id)));
             }
         }
-        self.unheld.remove(&page_id);
+        if dormant && self.watches.contains_key(&page_id) {
+            self.unheld.insert(Arc::clone(&page_id));
+        } else {
+            self.unheld.remove(&page_id);
+        }
         // A pending page is re-run, never spanned (docs/spec/sync/pages.yaml, Watch).
         if !dormant {
             let watch = self.watches.get(&page_id);
@@ -1011,7 +1015,7 @@ impl RowsLane {
     }
 
     /// Drops a held page; an entry in the scope left with no page opens one again.
-    fn forget(&mut self, page_id: &str) -> bool {
+    fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
         self.landed.remove(page_id);
         if let Some((page_id, at)) = self.answered.remove_entry(page_id) {
@@ -1019,9 +1023,7 @@ impl RowsLane {
         }
         self.current.remove(page_id);
         self.printed.remove(page_id);
-        let Some((page_id, held)) = self.pages.remove_entry(page_id) else {
-            return false;
-        };
+        let (page_id, held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
         self.unfile(held.result_key());
         self.unwatched.remove(page_id);
@@ -1045,9 +1047,30 @@ impl RowsLane {
                 .get(&held.scope)
                 .is_some_and(|standing| standing.opens())
         {
-            self.opening.insert(held.scope);
+            self.opening.insert(Arc::clone(&held.scope));
         }
-        true
+        Some(held)
+    }
+
+    /// docs/spec/sync/pages.yaml, Closing
+    fn lull(&mut self, key: &str) {
+        if !self.subscribed.remove(key) {
+            return;
+        }
+        let pages = self
+            .entry_pages(key)
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in pages {
+            self.sleep(&page_id);
+        }
+    }
+
+    fn sleep(&mut self, page_id: &Arc<str>) {
+        if let Some(page) = self.forget(page_id) {
+            self.landed.insert(Arc::clone(page_id));
+            self.hold(Arc::clone(page_id), page);
+        }
     }
 
     /// The scope's own key for the entry `key`, which every set of entries shares.
@@ -1123,7 +1146,7 @@ impl RowsLane {
     /// scope held.
     pub(crate) fn rescope(
         &mut self,
-        released: &BTreeSet<Arc<str>>,
+        (released, left): (&BTreeSet<Arc<str>>, &BTreeSet<Arc<str>>),
         held: &BTreeSet<Arc<str>>,
         pulls: &mut PullLane,
     ) -> Vec<String> {
@@ -1131,15 +1154,20 @@ impl RowsLane {
         self.scoped = true;
         self.unread.append(&mut scope.unread());
         let mut dropped = Vec::new();
-        for key in released {
+        for key in released.iter().chain(left) {
             let standing = self.standings.remove(key);
             self.count(standing, None);
             self.opening.remove(key);
             self.front.remove(key);
             self.orphans.remove(key);
             self.unreread(key);
-            self.pins.remove(key);
             self.repinning.remove(key);
+        }
+        for key in left {
+            self.lull(key);
+        }
+        for key in released {
+            self.pins.remove(key);
             // The key stays named: pages of it that restore finds later are let go of there.
             if self.subscribed.contains(key) {
                 let pages = self
@@ -1148,7 +1176,7 @@ impl RowsLane {
                     .collect::<Vec<_>>();
                 for page_id in pages {
                     let key = Self::key(&page_id);
-                    if self.forget(&page_id) {
+                    if self.forget(&page_id).is_some() {
                         self.superseded.push(key.clone());
                     }
                     dropped.push(key);
@@ -2410,7 +2438,7 @@ impl RowsLane {
             .then(|| self.backlog.pop_front())
             .flatten()
         {
-            if self.pages.contains_key(&page_id) {
+            if self.pages.contains_key(&page_id) && !self.dormant.contains(&page_id) {
                 rerun = Some(page_id);
                 break;
             }

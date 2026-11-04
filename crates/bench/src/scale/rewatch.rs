@@ -30,6 +30,9 @@
 //! `untaken`: a `rows` answer the store takes nothing of, then the next; the page lands whole,
 //! held once, in the session and reopened (docs/spec/sync/pages.yaml, Untaken).
 //!
+//! `left`: `n` watched queries left, then held again: no page closes or opens, each span stops
+//! and runs once again (docs/spec/sync/pages.yaml, Closing).
+//!
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
 //! docs/spec/sync/pages.yaml, `CatchUp`
@@ -142,6 +145,7 @@ fn relaunch(
             Command::Scope(RemoteScope {
                 hold: (0..opens).map(entry).collect(),
                 release: Vec::new(),
+                leave: Vec::new(),
             }),
         ),
         (
@@ -198,6 +202,7 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
             Command::Scope(RemoteScope {
                 hold,
                 release: Vec::new(),
+                leave: Vec::new(),
             }),
         ),
         (
@@ -288,6 +293,7 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
             Command::Scope(RemoteScope {
                 hold,
                 release: Vec::new(),
+                leave: Vec::new(),
             }),
         ),
         (
@@ -396,7 +402,11 @@ fn unread(dir: &Path) -> Result<usize, String> {
     for (call, (hold, release)) in (3..).step_by(2).zip(writes) {
         deployment.input(Input::Call {
             call,
-            command: Command::Scope(RemoteScope { hold, release }),
+            command: Command::Scope(RemoteScope {
+                hold,
+                release,
+                leave: Vec::new(),
+            }),
         });
         deployment.input(Input::Call {
             call: call + 1,
@@ -825,9 +835,154 @@ fn untaken_gate(dir: &Path) -> Result<bool, String> {
     Ok(landed)
 }
 
+struct Left {
+    held: usize,
+    closing: usize,
+    stopped: usize,
+    commits: u64,
+    opens: usize,
+    spans: usize,
+    fetches: usize,
+    blocks: (u64, u64),
+}
+
+fn scoped(deployment: &mut Deployment, call: u64, scope: RemoteScope) -> Result<(), String> {
+    deployment.input(Input::Call {
+        call,
+        command: Command::Scope(scope),
+    });
+    deployment.input(Input::Call {
+        call: call + 1,
+        command: Command::Pull {
+            local_progress: false,
+        },
+    });
+    deployment.drain()
+}
+
+fn left(dir: &Path, n: usize) -> Result<Left, String> {
+    let mut deployment = watching(dir, &format!("left-{n}"), n, None)?;
+    let store = Arc::clone(&deployment.store);
+    let (before, removed) = (commits(&store)?, deployment.removed);
+    scoped(
+        &mut deployment,
+        3,
+        RemoteScope {
+            leave: (0..n).map(entry).collect(),
+            ..RemoteScope::default()
+        },
+    )?;
+    let commits = commits(&store)? - before;
+    let records = store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?;
+    let closing = records.iter().filter(|page| page.closing).count();
+    let (stopped, leaving) = (deployment.removed - removed, deployment.blocks);
+    let (opens, spans, fetches) = (
+        deployment.opens,
+        deployment.watching.len(),
+        deployment.fetches,
+    );
+    scoped(
+        &mut deployment,
+        5,
+        RemoteScope {
+            hold: (0..n).map(entry).collect(),
+            ..RemoteScope::default()
+        },
+    )?;
+    Ok(Left {
+        held: records.len() - closing,
+        closing,
+        stopped,
+        commits,
+        opens: deployment.opens - opens,
+        spans: deployment.watching.len() - spans,
+        fetches: deployment.fetches - fetches,
+        blocks: (leaving, deployment.blocks - leaving),
+    })
+}
+
+fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let (small, large) = (left(dir, n)?, left(dir, 10 * n)?);
+    let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+    let mut held = true;
+    for (name, unit, at, at_m, bound, holds) in [
+        (
+            "left: pages held",
+            "pages the store holds after every client left",
+            small.held,
+            large.held,
+            "= n",
+            small.held == n && large.held == 10 * n,
+        ),
+        (
+            "left: records closing",
+            "page records marked closing by the leave",
+            small.closing,
+            large.closing,
+            "= 0",
+            small.closing == 0 && large.closing == 0,
+        ),
+        (
+            "left: spans stopped",
+            "span watches the leave stopped",
+            small.stopped,
+            large.stopped,
+            "= n",
+            small.stopped == n && large.stopped == 10 * n,
+        ),
+        (
+            "left: commits",
+            "store commits of the leave",
+            usize::try_from(small.commits).unwrap_or(usize::MAX),
+            usize::try_from(large.commits).unwrap_or(usize::MAX),
+            "= 0",
+            small.commits == 0 && large.commits == 0,
+        ),
+        (
+            "left: opens on hold again",
+            "pages opened when held again",
+            small.opens,
+            large.opens,
+            "= 0",
+            small.opens == 0 && large.opens == 0,
+        ),
+        (
+            "left: spans on hold again",
+            "span watches run when held again",
+            small.spans,
+            large.spans,
+            "= n",
+            small.spans == n && large.spans == 10 * n,
+        ),
+        (
+            "left: rows reads on hold again",
+            "rows reads of unchanged pages when held again",
+            small.fetches,
+            large.fetches,
+            "= 0",
+            small.fetches == 0 && large.fetches == 0,
+        ),
+    ] {
+        held &= super::driver::report(name, unit, n, count(at), count(at_m), bound, holds);
+    }
+    println!(
+        "left: allocations of {n} pages: {} leaving, {} held again; of {}: {} leaving, {} held again",
+        small.blocks.0,
+        small.blocks.1,
+        10 * n,
+        large.blocks.0,
+        large.blocks.1
+    );
+    Ok(held)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let mut held = untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)?;
+    let mut held = left_gate(dir, n)? & untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()

@@ -79,6 +79,7 @@ fn scope(hold: &[&str], release: &[&str]) -> Command {
             .iter()
             .map(|function| subscription(function))
             .collect(),
+        leave: Vec::new(),
     })
 }
 
