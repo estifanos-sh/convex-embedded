@@ -337,9 +337,9 @@ impl Core {
             let providers: Vec<Option<u32>> = match owner {
                 Owner::Provider(provider) => vec![provider],
                 Owner::Record {
-                    worker: Some(worker),
+                    worker: Some(client),
                     ..
-                } => self.scope.provider(&worker).map(Some).into_iter().collect(),
+                } => self.scope.provider(&client).map(Some).into_iter().collect(),
                 Owner::Record {
                     mutation,
                     worker: None,
@@ -375,9 +375,13 @@ impl Core {
             exit,
             unsent,
             logs,
+            answers,
         } = report;
         self.hosted.unsent(unsent);
         self.print(logs);
+        for (mutation, client, answer) in answers {
+            self.receipts(&mut |store| crate::handlers::keep(store, &client, &mutation, &answer));
+        }
         let replication = &mut self.replication;
         replication.connections = replication.connections.saturating_add(connections);
         if let Some(tick) = tick {

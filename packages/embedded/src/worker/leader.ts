@@ -25,10 +25,13 @@ import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
 import type { Shown } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
+import type { Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   readonly id: string;
+  readonly client: string;
+  readonly generation: number;
   /** The core's number for the page's provider, once its attach was answered. */
   provider?: number;
   /**
@@ -61,10 +64,9 @@ export interface LeaderAddress {
   storagePath: string;
 }
 
-/** What a leader asks of its host: its end, and a worker's end the core asks to be told of. */
 export interface LeaderHost {
   dead(error: Error): void;
-  attend(worker: string): void;
+  attend(client: string): void;
 }
 
 type Attach = Extract<Message, { op: "attach" }>;
@@ -80,6 +82,7 @@ export class Leader {
   readonly identity: RuntimeIdentity;
   readonly storagePath: string;
   readonly runners = new Map<string, RunnerState>();
+  private readonly clients = new Map<string, RunnerState>();
   /** Each page's runner by the core's number for its provider. */
   private readonly providers = new Map<number, RunnerState>();
   /** The token requests a page has yet to answer, by id. */
@@ -113,7 +116,7 @@ export class Leader {
     runtime.store.identity.held((provider) =>
       this.own(provider === undefined ? undefined : this.providers.get(provider)?.id),
     );
-    runtime.store.scope.attended((worker) => host.attend(worker));
+    runtime.store.scope.attended((client) => host.attend(client));
     runtime.store.scope.deposed((error) => host.dead(error));
     runtime.supervise((error) => {
       runtime.abandon();
@@ -126,21 +129,33 @@ export class Leader {
    * `runner` attaches to this term carrying `held`, every request it has not settled: the core
    * numbers its page's provider and judges each one, `attached` is told once it has, and each is
    * then run, answered or settled as its fate says, before anything that reached the leader since.
+   * An older worker of its client hands the core nothing more ({@link Superseded}).
    */
   async attach(
     runner: RunnerState,
     held: readonly Held[],
-    attach: { local: boolean; held: boolean; reset: boolean },
+    attach: { carries: boolean; held: boolean; reset: boolean },
     attached: () => void = () => undefined,
   ): Promise<void> {
+    const older = this.clients.get(runner.client);
+    this.clients.set(runner.client, runner);
+    if (older !== undefined && older !== runner) {
+      older.queued = undefined;
+      this.disconnect(older);
+    }
     if (runner.gone.signal.aborted) runner.gone = new AbortController();
     runner.queued = [];
     this.runners.set(runner.id, runner);
     const { provider, fates } = await this.runtime.store.scope.attach(runner.id, {
+      client: runner.client,
       hosted: runner.remoteConfigured,
       ...attach,
       carried: held.map(({ request, sent }) => carry(request, sent)),
     });
+    if (this.runners.get(runner.id) !== runner) {
+      this.runtime.store.scope.gone(runner.id, provider);
+      return;
+    }
     runner.provider = provider;
     this.providers.set(provider, runner);
     attached();
@@ -163,6 +178,13 @@ export class Leader {
   /** Admits a follower's attach over `peer`, or throws the refusal to send it. */
   admit(message: Attach, peer: Peer): RunnerState {
     assertSameRuntimeIdentity(message.identity, this.identity);
+    const newest = this.clients.get(message.client);
+    if (newest !== undefined && newest.generation > message.generation) {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "A newer worker of this ConvexEmbeddedClient already attached.",
+      );
+    }
     if (message.storagePath !== this.storagePath) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
@@ -178,6 +200,8 @@ export class Leader {
     }
     if (remote !== undefined) this.ensureRemote(remote);
     return {
+      client: message.client,
+      generation: message.generation,
       gone: new AbortController(),
       id: message.workerId,
       observed: false,
@@ -258,6 +282,7 @@ export class Leader {
         case "close":
           this.disconnect(runner);
           return Promise.resolve(undefined);
+        case "ack":
         case "depart":
         case "init":
         case "owner":
@@ -301,7 +326,7 @@ export class Leader {
   }
 
   /**
-   * A call made as the provider of its page; a mutation names its worker, whose receipt keeps its
+   * A call made as the provider of its page; a mutation names its client, whose receipt keeps its
    * answer where the core says it may be replayed.
    */
   private call(runner: RunnerState, request: Extract<WorkerRequest, { op: "call" }>) {
@@ -321,7 +346,7 @@ export class Leader {
         ...record(args.at(-1)),
         provider: this.provider(runner),
       };
-      if (path === "mutation") options.receipt = runner.id;
+      if (path === "mutation") options.receipt = runner.client;
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];
     }
@@ -369,20 +394,24 @@ export class Leader {
       pending.reject(left());
     }
     this.runners.delete(runner.id);
+    if (this.clients.get(runner.client) === runner) this.clients.delete(runner.client);
     runner.gone.abort();
     runner.peer?.close();
   }
 
-  /** A worker the core attended ended: the runner it served, or one only its receipts name. */
   ended(worker: string): void {
     const runner = this.runners.get(worker);
-    if (runner === undefined) this.runtime.store.scope.gone(worker, undefined);
-    else this.disconnect(runner);
+    if (runner !== undefined) this.disconnect(runner);
   }
 
-  /** `worker` handed its page these mutations' answers. */
+  lost(client: string): void {
+    if (!this.runtime.abandoned) this.runtime.store.scope.ended(client);
+  }
+
   acknowledge(worker: string, mutationIds: readonly string[]): void {
-    if (!this.runtime.abandoned) this.runtime.store.scope.ack(worker, mutationIds);
+    const runner = this.runners.get(worker);
+    if (runner !== undefined && !this.runtime.abandoned)
+      this.runtime.store.scope.ack(runner.client, mutationIds);
   }
 
   /** The leader heard the term `term`, which the core judges against its own. */
@@ -408,6 +437,7 @@ export class Leader {
       runner.peer?.close();
     }
     this.runners.clear();
+    this.clients.clear();
     await this.runtime.close();
   }
 

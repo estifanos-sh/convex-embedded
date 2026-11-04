@@ -22,9 +22,12 @@ import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
+import type { Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+import { randomId } from "../lib/random";
 import {
   deserializeError,
   serializeError,
+  type Held,
   type SerializedError,
   type WatchAnswer,
   type WorkerRequest,
@@ -47,7 +50,11 @@ export interface Link {
 
 interface PendingRequest {
   reject(error: unknown): void;
-  link: Link;
+  link: Link | undefined;
+  /** {@link Suspended} */
+  kept: boolean;
+  mutationId: string | undefined;
+  posted: boolean;
   request: WorkerRequest;
   resolve(value: unknown): void;
 }
@@ -74,9 +81,6 @@ export type Frame = WorkerRequest extends infer R
     : never
   : never;
 
-const mutation = (request: WorkerRequest): boolean =>
-  request.op === "call" && request.path === "mutation";
-
 /**
  * The runner a page holds over the worker that runs its store, on every host that runs the device
  * in a worker (a browser page, Node's or Bun's main thread): every method crosses as
@@ -91,6 +95,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   /** What ended the current generation, when it was not a suspension. */
   protected error: Error | undefined;
   protected nextId = 1;
+  protected ending = false;
+  protected readonly client = randomId("client");
   private nextWatchId = 1;
   protected observed = false;
   private readonly pending = new Map<number, PendingRequest>();
@@ -104,8 +110,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   /**
    * One port call, answered by the worker's runner. The frame around the result crossed the
    * worker boundary typed by this build; the value inside is the port's own. It settles by its
-   * answer or by its worker's end, however long it takes; a mutation posted to the worker settles
-   * indeterminate when the worker ends unanswered, since the worker may have run it.
+   * answer or by its worker's end, however long it takes.
    */
   async invoke<P extends RunnerPath>(
     path: P,
@@ -131,8 +136,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.invoke("flush", []);
   }
 
-  hosted(name: string) {
-    return this.invoke("hosted", [name]);
+  async hosted(name: string): Promise<boolean> {
+    return (await this.keep({ args: [name], op: "call", path: "hosted" })) === true;
   }
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
@@ -144,12 +149,41 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     args: Record<string, unknown> = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const name = functionName(ref);
-    return await this.invoke("mutation", [
-      name,
-      args,
-      { mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}` },
-    ]);
+    const mutationId = options.mutationId ?? `${this.client}:${this.nextId}`;
+    return await this.keep(
+      { args: [functionName(ref), args, { mutationId }], op: "call", path: "mutation" },
+      mutationId,
+    );
+  }
+
+  /** {@link Suspended} */
+  private keep(frame: Frame, mutationId?: string): Promise<unknown> {
+    const link = this.keeping ? undefined : this.current();
+    return new Promise((resolve, reject) => {
+      const request: WorkerRequest = { ...frame, id: this.nextId++ };
+      const pending: PendingRequest = {
+        kept: true,
+        link,
+        mutationId,
+        posted: false,
+        reject,
+        request,
+        resolve,
+      };
+      this.pending.set(request.id, pending);
+      void link?.ready.then(
+        () => {
+          if (pending.link === link && !pending.posted && link.ended === undefined)
+            this.post(pending);
+        },
+        () => undefined,
+      );
+    });
+  }
+
+  private get keeping(): boolean {
+    this.ensureOpen();
+    return this.link === undefined && !this.ending && this.carries(this.error);
   }
 
   action(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
@@ -274,15 +308,28 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (link.ended) return Promise.reject(link.ended);
     return new Promise((resolve, reject) => {
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
-      const pending: PendingRequest = { link, reject, request, resolve };
+      const pending: PendingRequest = {
+        kept: false,
+        link,
+        mutationId: undefined,
+        posted: false,
+        reject,
+        request,
+        resolve,
+      };
       this.pending.set(request.id, pending);
-      try {
-        link.port.postMessage(request);
-      } catch (error) {
-        this.pending.delete(request.id);
-        reject(error);
-      }
+      this.post(pending);
     });
+  }
+
+  private post(pending: PendingRequest): void {
+    pending.posted = true;
+    try {
+      pending.link?.port.postMessage(pending.request);
+    } catch (error) {
+      this.pending.delete(pending.request.id);
+      pending.reject(error);
+    }
   }
 
   protected current(): L {
@@ -311,20 +358,62 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   /**
    * Ends the generation: every request still waiting on it settles, a posted mutation as
-   * indeterminate, since the worker may have run it.
+   * indeterminate, since the worker may have run it, unless the next generation takes it
+   * ({@link Suspended}).
    */
   protected dispose(link: L, error: Error): void {
     link.ended = error;
     this.release(link, error);
-    for (const [id, pending] of this.pending) {
-      if (pending.link !== link) continue;
-      this.pending.delete(id);
-      pending.reject(mutation(pending.request) ? new IndeterminateMutationError() : error);
+    const carries = !this.ending && this.carries(error);
+    for (const pending of this.pending.values()) {
+      if (pending.link !== link || (carries && pending.kept)) continue;
+      this.reject(pending, error);
     }
+  }
+
+  private reject(pending: PendingRequest, error: Error): void {
+    this.pending.delete(pending.request.id);
+    pending.reject(
+      pending.mutationId !== undefined && pending.posted ? new IndeterminateMutationError() : error,
+    );
+  }
+
+  protected carries(_error: Error | undefined): boolean {
+    return false;
+  }
+
+  protected adopt(link: L): void {
+    for (const pending of this.pending.values())
+      if (pending.link === undefined || pending.link.ended !== undefined) pending.link = link;
+  }
+
+  protected handed(link: L): Held[] {
+    const held: Held[] = [];
+    for (const pending of this.pending.values()) {
+      if (pending.link !== link || !pending.kept) continue;
+      held.push({ request: pending.request, sent: pending.posted });
+      pending.posted = true;
+    }
+    return held;
+  }
+
+  forgo(): void {
+    this.ending = true;
+    this.abandon(new EmbeddedClosedError());
+  }
+
+  protected abandon(error: Error): void {
+    for (const pending of this.pending.values())
+      if (pending.link === undefined || pending.link.ended !== undefined)
+        this.reject(pending, error);
   }
 
   /** The runner whose page's provider holds the replication session, if any does. */
   protected owned(_runner: string | undefined): void {}
+
+  protected get acknowledges(): boolean {
+    return false;
+  }
 
   /** The worker holds its own lock from now until it dies, where a lock tells its death. */
   protected leased(_link: L): void {}
@@ -332,7 +421,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "result":
-        return this.settle(message.id, message.error, message.result);
+        return this.settle(link, message.id, message.error, message.result);
       case "watches":
         return this.land(message.answers);
       case "span":
@@ -352,12 +441,14 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  private settle(id: number, error: SerializedError | undefined, result: unknown): void {
+  private settle(link: L, id: number, error: SerializedError | undefined, result: unknown): void {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
     if (error) pending.reject(deserializeError(error));
     else pending.resolve(result);
+    if (pending.mutationId !== undefined && this.acknowledges)
+      link.port.postMessage({ id: this.nextId++, mutationIds: [pending.mutationId], op: "ack" });
   }
 
   /** Lands a transition's answers in their watches, which hear them once all have landed. */

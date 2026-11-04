@@ -63,6 +63,9 @@ export interface RemoteInit {
 }
 
 export interface InitRequest {
+  client: string;
+  generation: number;
+  carried?: Held[];
   id: number;
   identity?: RuntimeIdentity;
   op: "init";
@@ -94,6 +97,7 @@ export type WorkerRequest =
     }
   | { id: number; op: "watch.close"; watchId: number }
   | { id: number; op: "observe"; spans: boolean }
+  | { id: number; mutationIds: string[]; op: "ack" }
   | { id: number; online: boolean; op: "network" }
   | {
       authRequestId: number;

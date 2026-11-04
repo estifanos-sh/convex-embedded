@@ -230,7 +230,7 @@ export class Performer {
         this.host.hold(effect.provider);
         return;
       case "attend":
-        this.host.attend(effect.worker);
+        this.host.attend(effect.client);
         return;
       case "deposed":
         this.host.depose(embeddedFailure(effect.failure));

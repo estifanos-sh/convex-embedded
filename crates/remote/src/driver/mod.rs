@@ -186,8 +186,8 @@ pub enum Command {
     /// again on each new connection while unanswered, and answered once the session's queries
     /// read its commit. One numbered `request` by an earlier driver of the core's session goes
     /// again under it, which the deployment answers with that request's outcome when it ran it.
-    /// One that a worker may replay (`receipt`: its mutation id and that worker) is kept as the
-    /// worker's receipt before it is sent. A driver that ends first
+    /// One that a client may replay (`receipt`: its mutation id and that client) is kept as the
+    /// client's receipt before it is sent. A driver that ends first
     /// answers it `Answered::Unanswered`, for the next to send again.
     Mutation {
         path: String,

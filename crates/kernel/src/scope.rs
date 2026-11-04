@@ -1,8 +1,9 @@
-//! The workers of one storage scope, as the core of its leader sees them (docs/spec/runtime/tabs.yaml, Judge). A
-//! host's workers are pipes: each carries its page's requests to the term it follows and, when a
-//! term ends, every request it has not settled to the next, with what it knows of each (whether
-//! it reached a term before). Every decision is made here, on the leader's one thread: whose term
-//! stands, what each carried request's fate is, which answers the store keeps as receipts and
+//! The workers and clients of one storage scope, as the core of its leader sees them
+//! (docs/spec/runtime/tabs.yaml, Judge). A host's workers are pipes: each carries its page's
+//! requests to the term it follows and, when a term ends, every request it has not settled to the
+//! next, with what it knows of each (whether it reached a term before). A client outlives its
+//! workers and owns their receipts. Every decision is made here, on the leader's one thread: whose
+//! term stands, what each carried request's fate is, which answers the store keeps as receipts and
 //! when they go. Nothing here waits: a worker's end, a lock's release, is an input.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,43 +16,53 @@ struct Term {
     leader: String,
 }
 
-/// A worker this term serves, or one whose receipts the store keeps from an earlier term.
-#[derive(Default)]
 struct Worker {
+    client: String,
+    provider: u32,
+}
+
+#[derive(Default)]
+struct Client {
+    carries: bool,
     provider: Option<u32>,
-    /// The leader's own worker, whose calls never cross a pair: its answers are kept only for the
-    /// mutations it carried from a term before.
-    local: bool,
-    /// The mutations it carried under their receipts, not yet called again.
     replays: BTreeSet<String>,
-    /// The mutations whose answers this term keeps as its receipts, until it acknowledges them.
-    kept: BTreeSet<String>,
-    /// Its calls that keep a receipt and have not settled.
-    running: u32,
-    gone: bool,
+    running: BTreeMap<String, u32>,
+    ended: bool,
     /// The host was asked to tell its end.
     attended: bool,
 }
 
-/// An attach judged: the fate of each request carried, and the mutations whose receipts stay.
 pub(crate) struct Judged {
     pub(crate) fates: Vec<Fate>,
-    pub(crate) kept: Vec<String>,
-    /// Whether the host is to tell this worker's end.
     pub(crate) attend: bool,
+}
+
+/// docs/spec/runtime/tabs.yaml, Receipt.
+pub(crate) enum Claim {
+    Bare,
+    Keeps(Replay),
+    Joins(u32),
+}
+
+pub(crate) struct Attaching<'a> {
+    pub(crate) worker: &'a str,
+    pub(crate) client: &'a str,
+    pub(crate) provider: u32,
+    pub(crate) carries: bool,
+    pub(crate) held: bool,
+    pub(crate) reset: bool,
+    pub(crate) carried: &'a [Carried],
 }
 
 #[derive(Default)]
 pub(crate) struct Scope {
     term: Option<Term>,
     workers: BTreeMap<String, Worker>,
-    /// The calls that keep a receipt, by call, with the worker that keeps it.
-    running: BTreeMap<u32, String>,
+    clients: BTreeMap<String, Client>,
+    running: BTreeMap<u32, (String, String)>,
 }
 
 impl Scope {
-    /// The term `fence` of `leader` begins. Each worker a receipt names (`owners`) is attended:
-    /// its receipts go once it ends, at once for one already gone. Answers the workers to attend.
     pub(crate) fn begin(
         &mut self,
         fence: String,
@@ -60,17 +71,12 @@ impl Scope {
     ) -> Vec<String> {
         let mut attended = Vec::new();
         for owner in owners {
-            if owner == leader || self.workers.contains_key(&owner) {
-                continue;
+            let entry = self.clients.entry(owner.clone()).or_default();
+            if !entry.attended {
+                entry.attended = true;
+                entry.carries = true;
+                attended.push(owner);
             }
-            self.workers.insert(
-                owner.clone(),
-                Worker {
-                    attended: true,
-                    ..Worker::default()
-                },
-            );
-            attended.push(owner);
         }
         self.term = Some(Term { fence, leader });
         attended
@@ -87,102 +93,94 @@ impl Scope {
         }
     }
 
-    /// `worker` attaches as `provider`, carrying `carried`: each request's fate, and the receipts
-    /// it still awaits, which alone stay.
-    pub(crate) fn attach(
-        &mut self,
-        worker: &str,
-        provider: u32,
-        local: bool,
-        held: bool,
-        reset: bool,
-        carried: &[Carried],
-    ) -> Judged {
-        let entry = self.workers.entry(worker.to_owned()).or_default();
-        let attend = !local && !entry.attended;
+    pub(crate) fn attach(&mut self, attaching: &Attaching<'_>) -> Judged {
+        self.workers.insert(
+            attaching.worker.to_owned(),
+            Worker {
+                client: attaching.client.to_owned(),
+                provider: attaching.provider,
+            },
+        );
+        let entry = self.clients.entry(attaching.client.to_owned()).or_default();
+        let attend = attaching.carries && !entry.attended;
         entry.attended |= attend;
-        entry.provider = Some(provider);
-        entry.local = local;
-        entry.gone = false;
-        let mut kept = Vec::new();
-        let fates = carried
+        entry.carries = attaching.carries;
+        entry.provider = Some(attaching.provider);
+        let fates = attaching
+            .carried
             .iter()
             .map(|request| {
-                let fate = fate(request, held, reset);
+                let fate = fate(request, attaching.held, attaching.reset);
                 if let (Fate::Receipt, Some(mutation)) = (fate, &request.mutation_id) {
                     entry.replays.insert(mutation.clone());
-                    kept.push(mutation.clone());
                 }
                 fate
             })
             .collect();
-        kept.sort_unstable();
-        Judged {
-            fates,
-            kept,
-            attend,
-        }
+        Judged { fates, attend }
     }
 
-    /// Whether the answer of the mutation `replay` names, asked as call `call`, is kept as its
-    /// worker's receipt: a worker that crossed a pair may replay any, the leader's own only those
-    /// it carried from a term before. Answers the replay the call runs under.
-    pub(crate) fn receipt(&mut self, call: u32, replay: Option<Replay>) -> Option<Replay> {
-        let replay = replay?;
-        let worker = self.workers.get_mut(&replay.owner)?;
-        if worker.gone || worker.local && !worker.replays.remove(&replay.mutation_id) {
-            return None;
+    /// docs/spec/runtime/tabs.yaml, Superseded.
+    pub(crate) fn receipt(&mut self, call: u32, replay: Option<Replay>) -> Claim {
+        let Some(mut replay) = replay else {
+            return Claim::Bare;
+        };
+        let Some(client) = self.clients.get_mut(&replay.owner) else {
+            return Claim::Bare;
+        };
+        if client.ended || !client.carries {
+            return Claim::Bare;
         }
-        worker.replays.remove(&replay.mutation_id);
-        worker.kept.insert(replay.mutation_id.clone());
-        worker.running += 1;
-        self.running.insert(call, replay.owner.clone());
-        Some(replay)
+        replay.carried |= client.replays.remove(&replay.mutation_id);
+        if replay.carried {
+            if let Some(original) = client.running.get(&replay.mutation_id) {
+                return Claim::Joins(*original);
+            }
+        }
+        client.running.insert(replay.mutation_id.clone(), call);
+        self.running
+            .insert(call, (replay.owner.clone(), replay.mutation_id.clone()));
+        Claim::Keeps(replay)
     }
 
-    /// The call `call` settled: answers the worker whose receipts go now, one that ended while it
+    /// The call `call` settled: answers the client whose receipts go now, one that ended while it
     /// ran.
     pub(crate) fn settled(&mut self, call: u32) -> Option<String> {
-        let owner = self.running.remove(&call)?;
-        let worker = self.workers.get_mut(&owner)?;
-        worker.running = worker.running.saturating_sub(1);
-        if worker.gone && worker.running == 0 {
-            self.workers.remove(&owner);
+        let (owner, mutation) = self.running.remove(&call)?;
+        let client = self.clients.get_mut(&owner)?;
+        client.running.remove(&mutation);
+        if client.ended && client.running.is_empty() {
+            self.clients.remove(&owner);
             return Some(owner);
         }
         None
     }
 
-    /// `worker` handed its page these answers: the receipts this term keeps of them go.
-    pub(crate) fn ack(&mut self, worker: &str, mutation_ids: Vec<String>) -> Vec<String> {
-        let Some(entry) = self.workers.get_mut(worker) else {
-            return Vec::new();
-        };
-        mutation_ids
-            .into_iter()
-            .filter(|mutation| entry.kept.remove(mutation))
-            .collect()
+    pub(crate) fn provider(&self, client: &str) -> Option<u32> {
+        self.clients.get(client)?.provider
     }
 
-    /// The provider `worker` attaches as now, while it is attached.
-    pub(crate) fn provider(&self, worker: &str) -> Option<u32> {
-        self.workers.get(worker)?.provider
-    }
-
-    /// `worker` ended, after every call it made: answers the provider that retires, and whether
-    /// its receipts go now, with no call that keeps one running.
-    pub(crate) fn gone(&mut self, worker: &str) -> (Option<u32>, bool) {
-        let Some(entry) = self.workers.get_mut(worker) else {
-            return (None, false);
-        };
-        let provider = entry.provider.take();
-        entry.gone = true;
-        entry.replays.clear();
-        let clear = entry.running == 0;
-        if clear {
-            self.workers.remove(worker);
+    pub(crate) fn gone(&mut self, worker: &str) -> Option<u32> {
+        let Worker { client, provider } = self.workers.remove(worker)?;
+        if let Some(entry) = self.clients.get_mut(&client) {
+            if entry.provider == Some(provider) {
+                entry.provider = None;
+            }
         }
-        (provider, clear)
+        Some(provider)
+    }
+
+    pub(crate) fn ended(&mut self, client: &str) -> bool {
+        let Some(entry) = self.clients.get_mut(client) else {
+            return true;
+        };
+        entry.ended = true;
+        entry.replays.clear();
+        let clear = entry.running.is_empty();
+        if clear {
+            self.clients.remove(client);
+        }
+        clear
     }
 }
 

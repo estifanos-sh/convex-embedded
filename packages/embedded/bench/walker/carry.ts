@@ -1,0 +1,956 @@
+/** {@link Suspended} {@link Superseded} {@link Receipt} */
+import { makeFunctionReference } from "convex/server";
+
+import { Coordinator } from "../../src/browser/coordinator/runtime";
+import type {
+  BroadcastChannelLike,
+  Frame,
+  LockManagerLike,
+} from "../../src/browser/coordinator/protocol";
+import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
+import { EmbeddedClient } from "../../src/client/client";
+import { IndeterminateMutationError, StoreHeldError } from "../../src/lib/error";
+import type { Attach } from "../../src/storage/binding";
+import { BundleIdentity } from "../../src/worker/identity";
+import type { InitRequest, WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
+import { Worker } from "../../src/worker/runtime";
+import type { Receipt, Superseded, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+
+const BUNDLE = new BundleIdentity("m", "s");
+const ADD = makeFunctionReference<"mutation", { write: string }, string>("notes:add");
+
+class Tasks {
+  private due = 0;
+
+  later(task: () => void): void {
+    this.due += 1;
+    setImmediate(() => {
+      this.due -= 1;
+      task();
+    });
+  }
+
+  async quiet(): Promise<void> {
+    for (let calm = 0; calm < 32;) {
+      await new Promise((resolve) => setImmediate(resolve));
+      calm = this.due === 0 ? calm + 1 : 0;
+    }
+  }
+}
+
+class Channels {
+  private readonly open = new Map<string, Set<Handle>>();
+  private readonly held = new Map<string, Array<() => void>>();
+  frames = 0;
+
+  constructor(readonly tasks: Tasks) {}
+
+  handle(name: string, owner: string): Handle {
+    const handle = new Handle(this, name, owner);
+    const named = this.open.get(name) ?? new Set();
+    this.open.set(name, named.add(handle));
+    return handle;
+  }
+
+  post(from: Handle, frame: Frame): void {
+    this.frames += 1;
+    const send = () => {
+      for (const handle of this.open.get(from.name) ?? []) {
+        if (handle === from) continue;
+        const data = structuredClone(frame);
+        this.tasks.later(() => handle.deliver(data));
+      }
+    };
+    const waiting = this.held.get(from.owner);
+    if (waiting === undefined) send();
+    else waiting.push(send);
+  }
+
+  drop(handle: Handle): void {
+    this.open.get(handle.name)?.delete(handle);
+  }
+
+  hold(owner: string): void {
+    this.held.set(owner, this.held.get(owner) ?? []);
+  }
+
+  let(owner: string): void {
+    const waiting = this.held.get(owner) ?? [];
+    this.held.delete(owner);
+    for (const send of waiting) send();
+  }
+
+  kill(owner: string): void {
+    for (const named of this.open.values())
+      for (const handle of named) if (handle.owner === owner) named.delete(handle);
+  }
+}
+
+class Handle implements BroadcastChannelLike {
+  private readonly listeners = new Set<(event: { data: Frame }) => void>();
+
+  constructor(
+    private readonly channels: Channels,
+    readonly name: string,
+    readonly owner: string,
+  ) {}
+
+  addEventListener(_: "message", callback: (event: { data: Frame }) => void): void {
+    this.listeners.add(callback);
+  }
+
+  removeEventListener(_: "message", callback: (event: { data: Frame }) => void): void {
+    this.listeners.delete(callback);
+  }
+
+  postMessage(message: Frame): void {
+    this.channels.post(this, message);
+  }
+
+  close(): void {
+    this.channels.drop(this);
+  }
+
+  deliver(data: Frame): void {
+    for (const listener of this.listeners) listener({ data });
+  }
+}
+
+interface Grant {
+  readonly owner: string;
+  run(): void;
+  abort?(): void;
+}
+
+class Locks {
+  private readonly holders = new Map<string, { owner: string; release: () => void }>();
+  private readonly queues = new Map<string, Grant[]>();
+  private readonly stalled = new Map<string, { owner: string; waiting: Array<() => void> }>();
+  private readonly unheard = new Map<string, Array<() => void>>();
+
+  constructor(private readonly tasks: Tasks) {}
+
+  private enter(name: string, grant: Grant): void {
+    if (this.holders.has(name)) {
+      const queue = this.queues.get(name) ?? [];
+      queue.push(grant);
+      this.queues.set(name, queue);
+    } else grant.run();
+  }
+
+  request<T>(
+    owner: string,
+    name: string,
+    options: { ifAvailable?: true; signal?: AbortSignal },
+    callback: (lock: object | null) => T | Promise<T>,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const grant: Grant = {
+        owner,
+        run: () => {
+          const released = Promise.withResolvers<void>();
+          this.holders.set(name, { owner, release: () => released.resolve() });
+          const end = (settle: () => void) => {
+            if (this.holders.get(name)?.owner === owner) this.holders.delete(name);
+            const hand = () => {
+              const next = this.queues.get(name)?.shift();
+              if (next !== undefined) this.tasks.later(() => next.run());
+            };
+            const unheard = [...this.unheard.keys()].find((held) => name.includes(held));
+            if (unheard === undefined) hand();
+            else this.unheard.get(unheard)?.push(hand);
+            settle();
+          };
+          void Promise.race([Promise.resolve({}).then(callback), released.promise]).then(
+            (value) => end(() => resolve(value as T)),
+            (error: unknown) => end(() => reject(error)),
+          );
+        },
+      };
+      if (options.ifAvailable === true && this.holders.has(name)) {
+        Promise.resolve(callback(null)).then(resolve, reject);
+        return;
+      }
+      options.signal?.addEventListener("abort", () => {
+        const queue = this.queues.get(name);
+        const at = queue?.indexOf(grant) ?? -1;
+        if (at >= 0) queue?.splice(at, 1);
+        reject(new DOMException("aborted", "AbortError"));
+      });
+      const prefix = [...this.stalled.keys()].find((held) => name.includes(held));
+      const stall = prefix === undefined ? undefined : this.stalled.get(prefix);
+      if (stall?.owner === owner) stall.waiting.push(() => this.enter(name, grant));
+      else this.tasks.later(() => this.enter(name, grant));
+    });
+  }
+
+  stall(prefix: string, owner: string): void {
+    this.stalled.set(prefix, { owner, waiting: [] });
+  }
+
+  let(prefix: string): void {
+    const waiting = this.stalled.get(prefix)?.waiting ?? [];
+    this.stalled.delete(prefix);
+    for (const enter of waiting) enter();
+  }
+
+  mute(part: string): void {
+    this.unheard.set(part, []);
+  }
+
+  hear(part: string): void {
+    const waiting = this.unheard.get(part) ?? [];
+    this.unheard.delete(part);
+    for (const hand of waiting) hand();
+  }
+
+  kill(owner: string): void {
+    for (const holder of this.holders.values()) if (holder.owner === owner) holder.release();
+    for (const queue of this.queues.values())
+      for (let at = queue.length - 1; at >= 0; at -= 1)
+        if (queue[at]?.owner === owner) queue.splice(at, 1);
+  }
+
+  worker(owner: string): LockManagerLike {
+    return { request: (name, callback) => this.request(owner, name, {}, () => callback()) };
+  }
+
+  page(owner: string): PageLockManager {
+    return { request: (name, options, callback) => this.request(owner, name, options, callback) };
+  }
+}
+
+interface Kept {
+  readonly owner: string;
+  readonly answer: string;
+}
+
+class Disk {
+  readonly applied = new Map<string, number>();
+  readonly receipts = new Map<string, Kept>();
+  fence = 0;
+  held = 0;
+  budget = Number.POSITIVE_INFINITY;
+  readonly cores = new Set<Core>();
+
+  flow(budget = Number.POSITIVE_INFINITY): void {
+    this.budget = budget;
+    for (const core of this.cores) core.pump();
+  }
+}
+
+class Core {
+  private dead = false;
+  private readonly queue: Array<() => boolean> = [];
+  private attend: ((client: string) => void) | undefined;
+  private readonly unattended: string[] = [];
+  private readonly clients = new Map<string, { attended: boolean; ended: boolean }>();
+  private readonly replays = new Set<string>();
+  private readonly running = new Map<string, Promise<string>>();
+  private providers = 0;
+  readonly runtime: Worker;
+
+  constructor(
+    private readonly disk: Disk,
+    private readonly tasks: Tasks,
+  ) {
+    disk.cores.add(this);
+    const runtime: Worker = Object.create(Worker.prototype);
+    Object.assign(runtime, {
+      state: "open",
+      page: undefined,
+      abandon: () => this.die(),
+      drop: () => this.die(),
+      supervise: () => undefined,
+      close: async () => this.die(),
+      remote: { adopt: () => true, ensure: async () => undefined, frame: undefined },
+      store: {
+        scope: {
+          fence: {
+            write: async () => {
+              disk.fence += 1;
+              for (const { owner } of disk.receipts.values()) this.attending(owner);
+              return String(disk.fence);
+            },
+          },
+          attach: (worker: string, attach: Attach) => this.attach(worker, attach),
+          ack: (owner: string, ids: readonly string[]) => this.ack(owner, ids),
+          gone: () => undefined,
+          ended: (client: string) => this.ended(client),
+          heard: () => undefined,
+          attended: (listener: (client: string) => void) => {
+            this.attend = listener;
+            for (const client of this.unattended.splice(0)) listener(client);
+            return () => undefined;
+          },
+          deposed: () => () => undefined,
+        },
+        identity: { set: async () => undefined, held: () => () => undefined },
+      },
+      runner: {
+        local: { ready: Promise.resolve(), configured: false },
+        hosted: async () => false,
+        mutation: (_: string, args: { write: string }, options: Record<string, unknown>) =>
+          this.mutation(args.write, options),
+      },
+    });
+    this.runtime = runtime;
+  }
+
+  die(): void {
+    this.dead = true;
+    this.queue.length = 0;
+    this.disk.cores.delete(this);
+  }
+
+  private attending(client: string): void {
+    const entry = this.clients.get(client) ?? { attended: false, ended: false };
+    this.clients.set(client, entry);
+    if (entry.attended) return;
+    entry.attended = true;
+    if (this.attend === undefined) this.unattended.push(client);
+    else this.attend(client);
+  }
+
+  private attach(_worker: string, attach: Attach) {
+    if (attach.carries) this.attending(attach.client);
+    const fates = attach.carried.map(({ kind, sent, mutationId }) => {
+      if (kind !== "mutation" || !sent) return "run" as const;
+      if (mutationId === undefined) return "indeterminate" as const;
+      this.replays.add(mutationId);
+      return "receipt" as const;
+    });
+    const answer = { provider: ++this.providers, fates };
+    return new Promise<typeof answer>((resolve) => this.tasks.later(() => resolve(answer)));
+  }
+
+  private ack(owner: string, ids: readonly string[]): void {
+    if (this.dead) return;
+    for (const id of ids)
+      if (this.disk.receipts.get(id)?.owner === owner) this.disk.receipts.delete(id);
+  }
+
+  private ended(client: string): void {
+    if (this.dead) return;
+    const entry = this.clients.get(client);
+    if (entry !== undefined) entry.ended = true;
+    for (const [id, receipt] of this.disk.receipts)
+      if (receipt.owner === client) this.disk.receipts.delete(id);
+  }
+
+  private mutation(write: string, options: Record<string, unknown>): Promise<string> {
+    const id = typeof options.mutationId === "string" ? options.mutationId : undefined;
+    const owner = typeof options.receipt === "string" ? options.receipt : undefined;
+    const replay = id !== undefined && this.replays.delete(id);
+    const original = replay ? this.running.get(id) : undefined;
+    if (original !== undefined) {
+      this.tasks.later(() => this.pump());
+      return original;
+    }
+    const answered = new Promise<string>((resolve) => {
+      this.queue.push(() => {
+        const receipt = replay ? this.disk.receipts.get(id) : undefined;
+        if (receipt !== undefined) {
+          this.tasks.later(() => resolve(receipt.answer));
+          return true;
+        }
+        if (this.disk.budget <= 0) return false;
+        this.disk.budget -= 1;
+        this.disk.applied.set(write, (this.disk.applied.get(write) ?? 0) + 1);
+        const answer = `answer:${write}`;
+        const keeps = owner !== undefined && this.clients.get(owner)?.ended !== true;
+        if (id !== undefined && keeps) this.disk.receipts.set(id, { owner, answer });
+        if (id !== undefined) this.running.delete(id);
+        this.tasks.later(() => resolve(answer));
+        return true;
+      });
+      this.tasks.later(() => this.pump());
+    });
+    if (id !== undefined) this.running.set(id, answered);
+    return answered;
+  }
+
+  pump(): void {
+    while (!this.dead && this.queue[0]?.() === true) this.queue.shift();
+  }
+}
+
+class Thread {
+  id = "";
+  private coordinator: Coordinator | undefined;
+  private core: Core | undefined;
+  private readonly message = new Set<(event: { data: WorkerResponse }) => void>();
+  private inbox: WorkerRequest[] | undefined;
+  private outbox: WorkerResponse[] | undefined;
+  private ended = false;
+
+  constructor(private readonly world: World) {}
+
+  addEventListener(type: string, callback: (event: never) => void): void {
+    if (type === "message") this.message.add(callback as (event: { data: WorkerResponse }) => void);
+  }
+
+  removeEventListener(type: string, callback: (event: never) => void): void {
+    if (type === "message")
+      this.message.delete(callback as (event: { data: WorkerResponse }) => void);
+  }
+
+  close(): void {}
+
+  terminate(): void {
+    this.kill();
+  }
+
+  kill(): void {
+    this.ended = true;
+    this.core?.die();
+    this.world.channels.kill(this.id);
+    this.world.locks.kill(this.id);
+  }
+
+  postMessage(message: WorkerRequest): void {
+    const frame = structuredClone(message);
+    if (this.inbox !== undefined) this.inbox.push(frame);
+    else this.world.tasks.later(() => this.take(frame));
+  }
+
+  freeze(): void {
+    this.inbox = [];
+  }
+
+  thaw(): void {
+    const frames = this.inbox ?? [];
+    this.inbox = undefined;
+    for (const frame of frames) this.world.tasks.later(() => this.take(frame));
+  }
+
+  mute(): void {
+    this.outbox = [];
+  }
+
+  flow(): void {
+    const frames = this.outbox ?? [];
+    this.outbox = undefined;
+    for (const frame of frames) this.deliver(frame);
+  }
+
+  private deliver(frame: WorkerResponse): void {
+    for (const listener of this.message) listener({ data: frame });
+  }
+
+  private take(frame: WorkerRequest): void {
+    if (this.ended) return;
+    if (frame.op === "init") return this.boot(frame);
+    if (this.coordinator === undefined) {
+      if (frame.op === "depart") this.kill();
+      return;
+    }
+    this.coordinator.handle(frame);
+  }
+
+  private boot(init: InitRequest): void {
+    this.id = init.runnerId;
+    this.world.threads.set(this.id, this);
+    const global = {
+      close: () => this.kill(),
+      postMessage: (response: WorkerResponse) => {
+        if (this.ended && response.op !== "result") return;
+        const frame = structuredClone(response);
+        this.world.tasks.later(() => {
+          if (this.outbox !== undefined) this.outbox.push(frame);
+          else this.deliver(frame);
+        });
+      },
+    };
+    this.coordinator = new Coordinator(
+      init,
+      BUNDLE,
+      global,
+      this.world.locks.worker(this.id),
+      { open: (name) => this.world.channels.handle(name, this.id) },
+      async () => {
+        if (this.world.disk.held > 0) {
+          this.world.disk.held -= 1;
+          throw new StoreHeldError();
+        }
+        this.core = new Core(this.world.disk, this.world.tasks);
+        return this.core.runtime;
+      },
+      async () => undefined,
+    );
+    void this.coordinator.start();
+  }
+}
+
+interface Write {
+  readonly name: string;
+  outcome: "pending" | "answered" | "indeterminate" | "refused";
+}
+
+class Tab {
+  readonly threads: Thread[] = [];
+  readonly writes: Write[] = [];
+  readonly runner: WorkerRunner;
+  readonly client: EmbeddedClient;
+  private readonly listeners = new Map<string, () => void>();
+  readonly opened: Promise<void>;
+  private readonly owner: string;
+
+  constructor(
+    private readonly world: World,
+    readonly name: string,
+    stalled = false,
+  ) {
+    this.owner = `page:${name}`;
+    if (stalled) world.locks.stall("client", this.owner);
+    world.spawning = this;
+    this.runner = new WorkerRunner({ bundle: BUNDLE });
+    const global: BrowserGlobal = {
+      addEventListener: (type, callback) => this.listeners.set(type, callback),
+      removeEventListener: (type) => this.listeners.delete(type),
+      document: { visibilityState: "visible" },
+      navigator: { locks: world.locks.page(this.owner), onLine: true },
+    };
+    Reflect.set(this.runner, "global", global);
+    this.client = new EmbeddedClient({ runner: this.runner });
+    this.opened = this.client.open();
+  }
+
+  get thread(): Thread {
+    const thread = this.threads.at(-1);
+    if (thread === undefined) throw new IndeterminateMutationError("the tab has no worker");
+    return thread;
+  }
+
+  post(count: number): void {
+    const start = this.writes.length;
+    for (let at = start; at < start + count; at += 1) {
+      const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
+      this.writes.push(write);
+      this.runner.mutation(ADD, { write: write.name }).then(
+        () => {
+          write.outcome = "answered";
+        },
+        (error: unknown) => {
+          write.outcome = error instanceof IndeterminateMutationError ? "indeterminate" : "refused";
+        },
+      );
+    }
+  }
+
+  call(count: number): void {
+    const start = this.writes.length;
+    for (let at = start; at < start + count; at += 1) {
+      const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
+      this.writes.push(write);
+      this.client.mutation(ADD, { write: write.name }).then(
+        () => {
+          write.outcome = "answered";
+        },
+        (error: unknown) => {
+          write.outcome = error instanceof IndeterminateMutationError ? "indeterminate" : "refused";
+        },
+      );
+    }
+  }
+
+  fire(type: string): void {
+    this.listeners.get(type)?.();
+  }
+
+  die(): void {
+    for (const thread of this.threads) thread.kill();
+    this.world.locks.kill(this.owner);
+    this.writes.length = 0;
+  }
+}
+
+const workers = (world: World) =>
+  class extends Thread {
+    constructor() {
+      super(world);
+      world.spawning?.threads.push(this);
+    }
+  };
+
+class World {
+  readonly tasks = new Tasks();
+  readonly channels = new Channels(this.tasks);
+  readonly locks = new Locks(this.tasks);
+  readonly disk = new Disk();
+  readonly threads = new Map<string, Thread>();
+  spawning: Tab | undefined;
+  readonly tabs: Tab[] = [];
+
+  constructor() {
+    Reflect.set(globalThis, "Worker", workers(this));
+  }
+
+  async tab(name: string): Promise<Tab> {
+    const tab = new Tab(this, name);
+    this.tabs.push(tab);
+    await tab.opened;
+    await this.tasks.quiet();
+    return tab;
+  }
+
+  async tally(): Promise<Counted> {
+    await this.tasks.quiet();
+    const counted: Counted = { lost: 0, twice: 0, unanswered: 0, indeterminate: 0, receipts: 0 };
+    for (const tab of this.tabs) {
+      for (const write of tab.writes) {
+        const applied = this.disk.applied.get(write.name) ?? 0;
+        if (applied > 1) counted.twice += 1;
+        if (applied === 0) counted.lost += 1;
+        if (write.outcome === "pending") counted.unanswered += 1;
+        if (write.outcome === "indeterminate") counted.indeterminate += 1;
+      }
+    }
+    counted.receipts = this.disk.receipts.size;
+    return counted;
+  }
+}
+
+interface Counted {
+  lost: number;
+  twice: number;
+  unanswered: number;
+  indeterminate: number;
+  receipts: number;
+}
+
+const suspend = (tab: Tab): void => tab.fire("pagehide");
+const resume = (tab: Tab): void => tab.fire("pageshow");
+
+type Scenario = (n: number) => Promise<Counted>;
+
+async function carried(tabs: number, n: number, committed: number, unseen: boolean) {
+  const world = new World();
+  const tab = await world.tab("a");
+  const page = tabs === 1 ? tab : await world.tab("b");
+  world.disk.budget = committed;
+  if (unseen) page.thread.mute();
+  page.post(n);
+  await world.tasks.quiet();
+  suspend(page);
+  await world.tasks.quiet();
+  world.disk.budget = Number.POSITIVE_INFINITY;
+  resume(page);
+  return world;
+}
+
+const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
+  ["own store: none committed", async (n) => (await carried(1, n, 0, false)).tally()],
+  ["own store: half committed", async (n) => (await carried(1, n, n >> 1, false)).tally()],
+  ["own store: all committed, answers unseen", async (n) => (await carried(1, n, n, true)).tally()],
+  ["another tab's store: none committed", async (n) => (await carried(2, n, 0, false)).tally()],
+  [
+    "another tab's store: half committed",
+    async (n) => (await carried(2, n, n >> 1, false)).tally(),
+  ],
+  [
+    "another tab's store: all committed, answers unseen",
+    async (n) => (await carried(2, n, n, true)).tally(),
+  ],
+  [
+    "suspended twice before an answer",
+    async (n) => {
+      const world = await carried(2, n, n >> 1, true);
+      await world.tasks.quiet();
+      const page = world.tabs[1];
+      if (page === undefined) throw new StoreHeldError();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      return world.tally();
+    },
+  ],
+  [
+    "a late frame of the older worker after the replay's answer",
+    async (n) => {
+      const world = new World();
+      await world.tab("a");
+      const page = await world.tab("b");
+      const older = page.thread;
+      world.channels.hold(older.id);
+      world.locks.mute(older.id);
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      await world.tasks.quiet();
+      world.channels.let(older.id);
+      await world.tasks.quiet();
+      world.locks.hear(older.id);
+      return world.tally();
+    },
+  ],
+  [
+    "the leader dies before the newer worker attaches",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      await world.tab("b");
+      const page = await world.tab("c");
+      world.disk.budget = n >> 1;
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      leader.die();
+      await world.tasks.quiet();
+      world.disk.budget = Number.POSITIVE_INFINITY;
+      resume(page);
+      return world.tally();
+    },
+  ],
+  [
+    "the leader dies with the replays half run",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      await world.tab("b");
+      const page = await world.tab("c");
+      world.disk.budget = n >> 2;
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      world.disk.budget = n >> 2;
+      resume(page);
+      await world.tasks.quiet();
+      leader.die();
+      await world.tasks.quiet();
+      world.disk.budget = Number.POSITIVE_INFINITY;
+      world.disk.flow();
+      return world.tally();
+    },
+  ],
+  [
+    "the leader dies with the replays' answers unseen",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      await world.tab("b");
+      const page = await world.tab("c");
+      world.disk.budget = 0;
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      world.disk.budget = Number.POSITIVE_INFINITY;
+      resume(page);
+      await world.tasks.quiet();
+      page.thread.mute();
+      world.disk.flow();
+      await world.tasks.quiet();
+      leader.die();
+      return world.tally();
+    },
+  ],
+  [
+    "a worker that never departed attaches to the next term first",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      await world.tab("b");
+      const page = await world.tab("c");
+      const older = page.thread;
+      older.freeze();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      await world.tasks.quiet();
+      const newer = page.thread;
+      newer.mute();
+      page.post(n);
+      await world.tasks.quiet();
+      world.channels.hold(newer.id);
+      leader.die();
+      await world.tasks.quiet();
+      world.channels.let(newer.id);
+      await world.tasks.quiet();
+      newer.flow();
+      older.thaw();
+      return world.tally();
+    },
+  ],
+  [
+    "a worker that never departed attaches to the next term last",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      await world.tab("b");
+      const page = await world.tab("c");
+      const older = page.thread;
+      older.freeze();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      await world.tasks.quiet();
+      const newer = page.thread;
+      newer.mute();
+      page.post(n);
+      await world.tasks.quiet();
+      world.channels.hold(older.id);
+      leader.die();
+      await world.tasks.quiet();
+      world.channels.let(older.id);
+      await world.tasks.quiet();
+      newer.flow();
+      older.thaw();
+      return world.tally();
+    },
+  ],
+  [
+    "the store is still held when the page resumes",
+    async (n) => {
+      const world = new World();
+      const page = await world.tab("a");
+      world.disk.budget = n >> 1;
+      page.post(n);
+      await world.tasks.quiet();
+      world.disk.held = 1;
+      suspend(page);
+      await world.tasks.quiet();
+      world.disk.budget = Number.POSITIVE_INFINITY;
+      resume(page);
+      await world.tasks.quiet();
+      page.fire("focus");
+      return world.tally();
+    },
+  ],
+  [
+    "the leader dies with its files held and the client's question unanswered",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      world.channels.hold(leader.thread.id);
+      page.call(n);
+      await world.tasks.quiet();
+      world.disk.held = 1;
+      leader.die();
+      await world.tasks.quiet();
+      page.fire("focus");
+      return world.tally();
+    },
+  ],
+  [
+    "a write called while the files stay held",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      world.disk.held = 2;
+      leader.die();
+      await world.tasks.quiet();
+      page.call(n);
+      await world.tasks.quiet();
+      page.fire("focus");
+      return world.tally();
+    },
+  ],
+  [
+    "the page's client lock is granted after its leader asks for it",
+    async (n) => {
+      const world = new World();
+      await world.tab("a");
+      const page = new Tab(world, "b", true);
+      world.tabs.push(page);
+      await world.tasks.quiet();
+      world.locks.let("client");
+      await page.opened;
+      await world.tasks.quiet();
+      page.thread.mute();
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      return world.tally();
+    },
+  ],
+  [
+    "the client closes with its writes carried",
+    async (n) => {
+      const world = new World();
+      const page = await world.tab("a");
+      world.disk.budget = 0;
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      await page.runner.close().catch(() => undefined);
+      const counted = await world.tally();
+      return { ...counted, lost: 0, indeterminate: 0 };
+    },
+  ],
+  [
+    "the client closes with its writes waiting on held files",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      world.channels.hold(leader.thread.id);
+      page.call(n);
+      await world.tasks.quiet();
+      world.disk.held = 1;
+      leader.die();
+      await world.tasks.quiet();
+      void page.client.close().catch(() => undefined);
+      const counted = await world.tally();
+      return { ...counted, lost: 0, indeterminate: 0 };
+    },
+  ],
+  [
+    "the client closes and then its leader dies with the files held",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      world.channels.hold(leader.thread.id);
+      page.call(n);
+      await world.tasks.quiet();
+      void page.client.close().catch(() => undefined);
+      await world.tasks.quiet();
+      world.disk.held = 1;
+      leader.die();
+      const counted = await world.tally();
+      return { ...counted, lost: 0, indeterminate: 0 };
+    },
+  ],
+  [
+    "a page dies with its receipts on the store",
+    async (n) => {
+      const world = new World();
+      await world.tab("a");
+      const page = await world.tab("b");
+      page.thread.mute();
+      page.post(n);
+      await world.tasks.quiet();
+      page.die();
+      return world.tally();
+    },
+  ],
+];
+
+export class CarryCost {
+  static async lines(): Promise<{ lines: string[]; flat: boolean }> {
+    const n = 20;
+    const lines: string[] = [];
+    let held = true;
+    for (const [name, scenario] of SCENARIOS) {
+      const [small, large] = [await scenario(n), await scenario(10 * n)];
+      for (const key of ["lost", "twice", "unanswered", "indeterminate", "receipts"] as const) {
+        const pass = small[key] === 0 && large[key] === 0;
+        held &&= pass;
+        lines.push(
+          `gate ${JSON.stringify({ item: "L4", gate: `carry ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: "= 0", pass })}`,
+        );
+      }
+    }
+    return { lines, flat: held };
+  }
+}

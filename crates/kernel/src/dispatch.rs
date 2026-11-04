@@ -41,10 +41,11 @@ fn options_of(
 ) -> Options {
     Options {
         internal: request.internal,
-        replay: request
-            .replay
-            .as_ref()
-            .map(|replay| (replay.mutation_id.clone(), replay.owner.clone())),
+        replay: request.replay.as_ref().map(|replay| storage::RunCall {
+            mutation_id: replay.mutation_id.clone(),
+            owner: replay.owner.clone(),
+            carried: replay.carried,
+        }),
         push,
         job: request.job.clone(),
         pins,
@@ -58,15 +59,6 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
     match done {
         Done::Returned(value) => CoreAnswer::Returned { value },
         Done::Threw(failure) => CoreAnswer::Threw { failure: *failure },
-        Done::Rejected {
-            mutation_id,
-            error,
-            data,
-        } => CoreAnswer::Rejected {
-            mutation_id,
-            error,
-            data,
-        },
         Done::Failed(failure) => CoreAnswer::Failed { failure: *failure },
     }
 }
@@ -79,9 +71,6 @@ fn uncaught(done: &Done) -> String {
             None => format!("Uncaught Error: {}", failure.message),
         },
         Done::Failed(failure) => format!("Uncaught Error: {}", failure.message),
-        Done::Rejected { mutation_id, .. } => {
-            format!("Uncaught Error: mutation {mutation_id} was settled without being applied")
-        }
         Done::Returned(_) => String::new(),
     }
 }
@@ -185,12 +174,11 @@ impl Core {
                     None | Some("EMBEDDED_INVALID_ARGUMENT") | PENDING
                 ),
                 Done::Failed(failure) => failure.code.as_deref() == PENDING,
-                Done::Returned(_) | Done::Rejected { .. } => false,
+                Done::Returned(_) => false,
             };
         deployment
             && !request.internal
             && request.job.is_none()
-            && request.replay.is_none()
             && self
                 .handlers
                 .as_ref()
@@ -221,6 +209,7 @@ impl Core {
             args,
             crate::provider_of(&request.stand),
             barrier,
+            request.replay.as_ref().map(crate::hosted::kept),
         );
         self.store.remote().envelope().hold(self.hosted.barrier());
         self.calls.defer(call, request, arrival);
@@ -286,27 +275,28 @@ impl Core {
     }
 
     /// A mutation of the deployment's: its arguments, a Convex object, wait for a session to carry
-    /// them (`hosted.rs`). A replay of one a worker's receipt says an earlier core's session took
-    /// is indeterminate: only that session could send it again under its request id.
+    /// them (`hosted.rs`). A replay of one its client's receipt holds is answered from it
+    /// (docs/spec/runtime/tabs.yaml, Hosted).
     fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
         };
-        let receipt = request
-            .replay
-            .map(|replay| (replay.mutation_id, replay.owner));
-        let mut sent = Ok(false);
-        if let Some((mutation, _)) = &receipt {
-            if let Err(error) = self.store.job(&mut |store| {
-                sent = store.mutation().receipt().sent(mutation);
-            }) {
-                sent = Err(error);
-            }
-        }
-        match sent {
-            Ok(true) => self.outbox.settle(call, crate::hosted::indeterminate()),
-            Ok(false) => {
+        let held = match request.replay.as_ref().filter(|replay| replay.carried) {
+            Some(replay) => self.stored(&mut |store| {
+                store
+                    .mutation()
+                    .receipt()
+                    .read(&replay.owner, &replay.mutation_id)
+            }),
+            None => Ok(None),
+        };
+        match held {
+            Ok(Some(record)) => self
+                .outbox
+                .settle(call, answer_of(crate::handlers::answered(record))),
+            Ok(None) => {
                 let provider = crate::provider_of(&request.stand);
+                let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 self.hosted
                     .mutate(call, request.name, args, provider, receipt);
             }

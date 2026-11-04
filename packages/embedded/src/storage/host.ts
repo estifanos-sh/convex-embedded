@@ -19,7 +19,8 @@ export class Host {
   private readonly watched = new Map<number, WatchHandler>();
   private readonly enters = new Set<(key: string) => void>();
   private readonly holders = new Set<(provider: number | undefined) => void>();
-  private readonly attends = new Set<(worker: string) => void>();
+  private readonly attends = new Set<(client: string) => void>();
+  private readonly unattended: string[] = [];
   private readonly deposals = new Set<(error: Error) => void>();
   private readonly faults = new Set<(span: string, error: string) => void>();
   private readonly logs = new Set<(provider: number | undefined, logged: Logged) => void>();
@@ -106,14 +107,15 @@ export class Host {
     return () => this.holders.delete(listener);
   }
 
-  attended(listener: (worker: string) => void): () => void {
+  attended(listener: (client: string) => void): () => void {
     this.attends.add(listener);
+    for (const client of this.unattended.splice(0)) listener(client);
     return () => this.attends.delete(listener);
   }
 
-  /** The core asks to be told once `worker` ends. */
-  attend(worker: string): void {
-    for (const listener of this.attends) listener(worker);
+  attend(client: string): void {
+    if (this.attends.size === 0) this.unattended.push(client);
+    for (const listener of this.attends) listener(client);
   }
 
   deposed(listener: (error: Error) => void): () => void {

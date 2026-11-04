@@ -81,6 +81,7 @@ import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
 import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
+import { CarriedCheck } from "./carried";
 import { ReloadCheck } from "./reload";
 import { SessionCheck } from "./session";
 import { EditorCheck } from "./editor";
@@ -314,6 +315,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   types in follows it, which must take the store and keep its writes, {@link FailoverRule},
  *   {@link HandoffRule} and {@link LeaveRule}; a suspended tab resumes as the one it types in. A promotion whose open failed is counted with its error, and the device opens again
  *   in fresh tabs so the rest still run.
+ * - `carried` (browsers): the follower's worker meets the store's files held as it takes the store,
+ *   every write it had posted carried across (`carried.ts`).
  * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
  *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and
  *   the write land once back (`reload.ts`).
@@ -483,6 +486,7 @@ const SPECS: Record<string, Spec> = {
   "overlap-change": { devices: 1, notes: 0, into: one },
   reopen: { devices: 1, notes: 0, into: one },
   reload: { devices: 1, notes: 0, into: one },
+  carried: { devices: 1, notes: 0, into: one },
   session: { devices: 1, notes: 0, into: one },
   editor: { devices: 1, notes: 0, into: one },
   paged: { devices: 1, notes: 0, into: one },
@@ -778,6 +782,14 @@ if (workload === "search") {
     browser,
     built,
     Number(env.EMBEDDED_CHECKS_RELOADS ?? 20),
+  ).run();
+} else if (workload === "carried") {
+  if (browser === undefined || built === undefined)
+    throw new Error("carried runs on browser devices");
+  await new CarriedCheck(
+    { url, scale, operations, out, stores, settleMs, guardMs },
+    browser,
+    built,
   ).run();
 } else if (workload === "session" || workload === "editor") {
   const demo = env.EMBEDDED_CHECKS_DEMO;
@@ -1559,6 +1571,7 @@ async function parent(): Promise<void> {
       failed: unpromoted.length,
       crashed: promotions.filter((promotion) => promotion.ending === "crash").length,
       suspended: promotions.filter((promotion) => promotion.ending === "suspend").length,
+      stranded: promotions.reduce((sum, promotion) => sum + promotion.stranded, 0),
       ms: quantiles(promotions.map((promotion) => promotion.ms)),
       errors: [...new Set(unpromoted.map((promotion) => promotion.error))].slice(0, 3),
     };
@@ -1788,7 +1801,9 @@ async function parent(): Promise<void> {
         : [`device ${check.device} could not read what it holds offline`]),
       ...(check.localErrors === 0
         ? []
-        : [`device ${check.device}'s own run failed ${check.localErrors} keystrokes`]),
+        : [
+            `device ${check.device}'s own run failed ${check.localErrors} keystrokes: ${check.errors[0] ?? ""}`,
+          ]),
     ]),
     // A Head and a rejection each archive the device's version: an intended one that archived
     // nothing never happened.

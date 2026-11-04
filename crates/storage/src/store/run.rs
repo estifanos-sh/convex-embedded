@@ -12,11 +12,10 @@ use value::{Limits, Object, Value};
 use super::documents::TableRuntime;
 use super::{
     ColValue, CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore,
-    IdMapping, IdMappingContent, MutationCall, MutationRecord, MutationStatus, RowChangeOp, RowKey,
-    StorageError, TablePlacement, Txn, WriteBatch,
+    IdMapping, IdMappingContent, RowChangeOp, RowKey, StorageError, TablePlacement, Txn,
+    WriteBatch,
 };
 use crate::data::Data;
-use crate::keyspace::ledger::MutationRow;
 use crate::query::FieldPath;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldDef, MergeFieldKind, RunChange,
@@ -578,50 +577,20 @@ impl EmbeddedStore {
 }
 
 impl Txn<'_> {
-    /// Opens a run: the clock it reads as its time, and, for a call a worker may replay, its
-    /// receipt, which answers the call without a run unless the call is newly accepted.
     pub(super) fn run_start(&self, start: RunStart) -> Result<RunStarted, StorageError> {
         if self.store().run.lock().is_some() {
             return Err(open_run());
         }
         let time = self.store().clock.lock().next();
-        let receipt = match (&start.call, &start.args) {
-            (Some(call), Some(args)) => Some(self.run_receipt(call, args)?),
+        let receipt = match &start.call {
+            Some(call) if call.carried => self.mutation_record(&call.owner, &call.mutation_id)?,
             _ => None,
         };
-        if receipt
-            .as_ref()
-            .is_none_or(|receipt| receipt.status == MutationStatus::Accepted)
-        {
+        if receipt.is_none() {
             *self.store().run.lock() = Some(Run::new(start, time));
             self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })
-    }
-
-    fn run_receipt(
-        &self,
-        call: &crate::types::RunCall,
-        args: &Value,
-    ) -> Result<MutationRecord, StorageError> {
-        if let Some(record) = self.mutation_record(&call.mutation_id)? {
-            self.store().clear_absent_mutation(&call.mutation_id);
-            return Ok(record);
-        }
-        let accepted = MutationCall {
-            args: args.clone(),
-            mutation_id: call.mutation_id.clone(),
-            name: call.name.clone(),
-        };
-        self.store()
-            .remember_absent_mutation(&accepted, &call.owner)?;
-        Ok(MutationRecord {
-            data: None,
-            error: None,
-            mutation_id: call.mutation_id.clone(),
-            result: None,
-            status: MutationStatus::Accepted,
-        })
     }
 
     /// Runs `work` on the open run.
@@ -1126,17 +1095,11 @@ impl Txn<'_> {
     }
 
     /// Ends the open run: a handler that returned commits what it staged, with its push and its
-    /// receipt; one that threw commits nothing but the failure a worker's replay answers. Either
-    /// way the run's hold on the gate ends.
+    /// receipt; one that threw commits nothing. Either way the run's hold on the gate ends.
     pub(super) fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, StorageError> {
         let run = self.store().run_take()?;
         let finished = match finish {
-            RunFinish::Threw { error } => match (&run.call, error) {
-                (Some(call), Some(error)) => self
-                    .run_fail(&call.mutation_id, &error)
-                    .map(|()| RunFinished::default()),
-                _ => Ok(RunFinished::default()),
-            },
+            RunFinish::Threw => Ok(RunFinished::default()),
             RunFinish::Returned {
                 result,
                 commit_ts,
@@ -1184,28 +1147,6 @@ impl Txn<'_> {
         Ok(stages)
     }
 
-    fn run_fail(&self, mutation_id: &str, error: &str) -> Result<(), StorageError> {
-        let Some(owner) = self.store().clear_absent_mutation(mutation_id) else {
-            return Ok(());
-        };
-        self.atomic(|| {
-            let identity = self.identity_key.read();
-            self.driver.keys(&mut |keys| {
-                keys.mutation_insert(
-                    &identity,
-                    mutation_id,
-                    &MutationRow {
-                        owner: &owner,
-                        status: MutationStatus::Failed,
-                        result: None,
-                        error: Some(error),
-                        data: None,
-                    },
-                )
-            })
-        })
-    }
-
     fn run_commit(
         &self,
         mut run: Run,
@@ -1224,11 +1165,6 @@ impl Txn<'_> {
             images_pending,
         } = self.run_batch(&mut run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
-        let receipt_args = if run.push.is_some() && run.call.is_some() && result.is_some() {
-            run.args.clone()
-        } else {
-            None
-        };
         let push = run.envelope(&mut effects, inserts, images, images_pending);
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
@@ -1238,13 +1174,10 @@ impl Txn<'_> {
         for (stage, (metadata, _)) in stages.iter().zip(&effects.files) {
             self.file_store(*stage, metadata)?;
         }
-        let mutation = match (&run.call, receipt_args.or_else(|| run.args.take()), result) {
-            (Some(call), Some(args), Some(result)) => CommitMutation::Terminal {
-                call: MutationCall {
-                    args,
-                    mutation_id: call.mutation_id.clone(),
-                    name: call.name.clone(),
-                },
+        let mutation = match (run.call.take(), result) {
+            (Some(call), Some(result)) => CommitMutation::Terminal {
+                owner: call.owner,
+                mutation_id: call.mutation_id,
                 result,
             },
             _ => CommitMutation::None,

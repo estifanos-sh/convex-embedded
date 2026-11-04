@@ -176,7 +176,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
 /// `connected`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> connected(uint32_t socket, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(26);
+  out.u64(27);
   out.u32(socket);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();
@@ -185,7 +185,7 @@ inline std::vector<uint8_t> connected(uint32_t socket, const std::optional<HostF
 /// `closed`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> closed(uint32_t socket, const std::string &reason) {
   Writer out;
-  out.u64(28);
+  out.u64(29);
   out.u32(socket);
   out.str(reason);
   return out.finish();
@@ -194,7 +194,7 @@ inline std::vector<uint8_t> closed(uint32_t socket, const std::string &reason) {
 /// `uploaded`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> uploaded(uint32_t op, const std::optional<UploadReply> &reply, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(30);
+  out.u64(31);
   out.u32(op);
   out.boolean(reply.has_value()); if (reply) { write(out, *reply); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
@@ -204,7 +204,7 @@ inline std::vector<uint8_t> uploaded(uint32_t op, const std::optional<UploadRepl
 /// `downloaded`, encoded as the one `CoreInput` `cem_give` takes.
 inline std::vector<uint8_t> downloaded(uint32_t op, const std::optional<uint32_t> &status, const std::optional<HostFailure> &failure) {
   Writer out;
-  out.u64(31);
+  out.u64(32);
   out.u32(op);
   out.boolean(status.has_value()); if (status) { out.u32(*status); }
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }

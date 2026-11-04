@@ -71,6 +71,7 @@ pub(crate) struct Report {
     pub(crate) unsent: Vec<Asked>,
     /// The console output of the answers received, in order, and whose client prints each.
     pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
+    pub(crate) answers: Vec<(String, String, CoreAnswer)>,
 }
 
 /// The client that prints the lines of a deployment answer: the provider that made the call, or
@@ -341,6 +342,7 @@ impl Client {
             | CoreInput::Attach { .. }
             | CoreInput::Ack { .. }
             | CoreInput::Gone { .. }
+            | CoreInput::Ended { .. }
             | CoreInput::Heard { .. }
             | CoreInput::Auth { .. }
             | CoreInput::Watch { .. }
@@ -711,8 +713,11 @@ impl Client {
                     return outbox.settle(call, CoreAnswer::Failed { failure });
                 };
                 let at = watches.reshow(&shown, outbox);
-                let value = value.encode();
-                outbox.settle_at(call, CoreAnswer::Returned { value }, at);
+                let answer = CoreAnswer::Returned {
+                    value: value.encode(),
+                };
+                self.kept(&asked, &answer);
+                outbox.settle_at(call, answer, at);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.closing => {
                 let end = if sent {
@@ -726,7 +731,9 @@ impl Client {
                 self.report.unsent.push(asked.numbered(request));
             }
             Ok(Answered::Mutation(end)) => {
-                outbox.settle(call, crate::hosted::answer(asked.path(), Ok(end), true));
+                let answer = crate::hosted::answer(asked.path(), Ok(end), true);
+                self.kept(&asked, &answer);
+                outbox.settle(call, answer);
             }
             Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.closing => {
                 self.report.unsent.push(asked);
@@ -736,6 +743,17 @@ impl Client {
                 outbox.settle(call, answer);
             }
             Ok(answer) => outbox.settle(call, answered(Ok(answer))),
+        }
+    }
+
+    /// docs/spec/runtime/tabs.yaml, Hosted.
+    fn kept(&mut self, asked: &Asked, answer: &CoreAnswer) {
+        if let (Some((mutation, client)), CoreAnswer::Returned { .. } | CoreAnswer::Threw { .. }) =
+            (asked.receipt(), answer)
+        {
+            self.report
+                .answers
+                .push((mutation.clone(), client.clone(), answer.clone()));
         }
     }
 

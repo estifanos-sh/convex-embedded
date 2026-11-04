@@ -23,9 +23,9 @@ export class CoreScope implements ScopeSurface {
     return { provider: answer.provider, fates: answer.fates };
   }
 
-  ack(worker: string, mutationIds: readonly string[]): void {
+  ack(client: string, mutationIds: readonly string[]): void {
     if (mutationIds.length > 0)
-      this.loop.give({ kind: "ack", worker, mutationIds: [...mutationIds] });
+      this.loop.give({ kind: "ack", client, mutationIds: [...mutationIds] });
   }
 
   gone(worker: string, provider: number | undefined): void {
@@ -33,11 +33,15 @@ export class CoreScope implements ScopeSurface {
     this.loop.give({ kind: "gone", worker });
   }
 
+  ended(client: string): void {
+    this.loop.give({ kind: "ended", client });
+  }
+
   heard(fence: string, leader: string): void {
     this.loop.give({ kind: "heard", fence, leader });
   }
 
-  attended(listener: (worker: string) => void): () => void {
+  attended(listener: (client: string) => void): () => void {
     return this.host.attended(listener);
   }
 

@@ -482,7 +482,7 @@ freeze with its event fired at the document, which CDP's freeze does not fire, W
 into its back-forward cache, its worker departing, the page resuming as the tab that types once its
 follower took the store) while the tab that types follows
 it, which must take the store with every write in flight (`docs/spec/runtime/tabs.yaml`, Failover, Handoff, Leave), each
-promotion reported with whether its store opened and why not; `reload`, a device holding 2,997 rows
+promotion reported with whether its store opened and why not; `carried`, a device of two tabs whose follower's worker meets the store's files held as it takes the store, forced by keeping its grant of the lock from its client until a worker of its own took them: 20 and 200 unanswered writes each answered, none lost or applied twice (`docs/spec/runtime/tabs.yaml`, Suspended, `bench/carried.ts`); `reload`, a device holding 2,997 rows
 whose last write stored a file ending its page six ways (a reload offline, a reload online, a
 navigation, a hidden and shown page, a navigation after which the page signs out and another
 user signs in, and a reload offline of a visible, focused page that stays offline), its next client

@@ -62,7 +62,7 @@ pub use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
 use crate::schedule::Schedule;
-use crate::scope::Scope;
+use crate::scope::{Attaching, Claim, Scope};
 pub use crate::setup::{Setup, Unit};
 use crate::watches::Watches;
 
@@ -826,15 +826,16 @@ impl Core {
     }
 
     /// An input of the scope's workers (docs/spec/runtime/tabs.yaml, Judge): a worker attached to this
-    /// term, so its client arrives, the receipts of answers it no longer awaits go, and each
-    /// request it carried is judged; a worker acknowledged answers or ended; a term was heard.
+    /// term, so its client arrives and each request it carried is judged; a client acknowledged
+    /// answers or ended; a worker ended; a term was heard.
     fn coordinated(&mut self, input: CoreInput) {
         match input {
             CoreInput::Attach {
                 call,
                 worker,
+                client,
                 hosted,
-                local,
+                carries,
                 held,
                 reset,
                 carried,
@@ -845,47 +846,41 @@ impl Core {
                     return;
                 }
                 let provider = self.number(hosted);
-                let judged = self
-                    .scope
-                    .attach(&worker, provider, local, held, reset, &carried);
+                let judged = self.scope.attach(&Attaching {
+                    worker: &worker,
+                    client: &client,
+                    provider,
+                    carries,
+                    held,
+                    reset,
+                    carried: &carried,
+                });
                 if judged.attend {
-                    self.outbox.effect(&binding::CoreEffect::Attend {
-                        worker: worker.clone(),
-                    });
+                    self.outbox.effect(&binding::CoreEffect::Attend { client });
                 }
-                let kept: Vec<&str> = judged.kept.iter().map(String::as_str).collect();
-                let swept =
-                    self.stored(&mut |store| store.mutation().receipt().keep(&worker, &kept));
                 self.outbox.settle(
                     call,
-                    match swept {
-                        Ok(()) => CoreAnswer::Attached {
-                            provider,
-                            fates: judged.fates,
-                        },
-                        Err(error) => failed(&error.into()),
+                    CoreAnswer::Attached {
+                        provider,
+                        fates: judged.fates,
                     },
                 );
             }
             CoreInput::Ack {
-                worker,
+                client,
                 mutation_ids,
             } => {
-                let acknowledged = self.scope.ack(&worker, mutation_ids);
-                if !acknowledged.is_empty() {
-                    self.receipts(&mut |store| {
-                        store.mutation().receipt().delete(&worker, &acknowledged)
-                    });
-                }
+                self.receipts(&mut |store| store.mutation().receipt().ack(&client, &mutation_ids));
             }
             CoreInput::Gone { worker } => {
-                let (provider, clear) = self.scope.gone(&worker);
-                if let Some(provider) = provider {
+                if let Some(provider) = self.scope.gone(&worker) {
                     self.depart(provider);
                     self.leave(provider);
                 }
-                if clear {
-                    self.receipts(&mut |store| store.mutation().receipt().keep(&worker, &[]));
+            }
+            CoreInput::Ended { client } => {
+                if self.scope.ended(&client) {
+                    self.receipts(&mut |store| store.mutation().receipt().clear(&client));
                 }
             }
             CoreInput::Heard { fence, leader } => {
@@ -905,14 +900,15 @@ impl Core {
         }
     }
 
-    /// The receipts of each worker that ended while a call that keeps one ran go once it settled,
-    /// and the pushes behind a deferred mutation once the deployment answered it.
     fn coordinate(&mut self) {
         for call in self.outbox.ended() {
             self.unbar(&[call]);
-            if let Some(worker) = self.scope.settled(call) {
-                self.receipts(&mut |store| store.mutation().receipt().keep(&worker, &[]));
+            if let Some(client) = self.scope.settled(call) {
+                self.receipts(&mut |store| store.mutation().receipt().clear(&client));
             }
+        }
+        for (call, request) in self.outbox.unjoined() {
+            self.called(call, request);
         }
     }
 
@@ -956,11 +952,22 @@ impl Core {
         }
     }
 
-    /// A call is ordered; one that replays a receipt the scope keeps is tracked until it settles.
     fn called(&mut self, call: u32, mut request: binding::CallRequest) {
-        request.replay = self.scope.receipt(call, request.replay.take());
-        if request.replay.is_some() {
-            self.outbox.track(call);
+        self.coordinate();
+        let replay = request.replay.take();
+        match self.scope.receipt(call, replay.clone()) {
+            Claim::Bare => {}
+            Claim::Keeps(kept) => {
+                request.replay = Some(kept);
+                self.outbox.track(call);
+            }
+            Claim::Joins(original) => {
+                request.replay = replay.map(|replay| binding::Replay {
+                    carried: true,
+                    ..replay
+                });
+                return self.outbox.join(original, call, request);
+            }
         }
         self.order(CoreInput::Call { call, request });
     }
@@ -986,6 +993,7 @@ impl Core {
             input @ (CoreInput::Attach { .. }
             | CoreInput::Ack { .. }
             | CoreInput::Gone { .. }
+            | CoreInput::Ended { .. }
             | CoreInput::Heard { .. }) => self.coordinated(input),
             CoreInput::Auth {
                 call,
@@ -1050,6 +1058,7 @@ impl Core {
                 self.setup_close();
                 self.closed = true;
                 self.asked.closes.push(call);
+                self.receipts(&mut |store| store.mutation().receipt().flush());
                 self.hosted.stir();
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
@@ -1459,8 +1468,8 @@ impl Core {
                         })
                     }
                     .map(|(fence, owners)| {
-                        for worker in self.scope.begin(fence.clone(), leader.clone(), owners) {
-                            self.outbox.effect(&binding::CoreEffect::Attend { worker });
+                        for client in self.scope.begin(fence.clone(), leader.clone(), owners) {
+                            self.outbox.effect(&binding::CoreEffect::Attend { client });
                         }
                         CoreAnswer::Fenced { fence }
                     }),
@@ -1486,9 +1495,10 @@ impl Core {
             let answer = match self.phase {
                 Phase::Closing => Ok(()),
                 Phase::Closed => Err(self.refused()),
-                Phase::Open | Phase::Stopping => {
-                    self.stored(&mut |store| store.wal().fence_write())
-                }
+                Phase::Open | Phase::Stopping => self.stored(&mut |store| {
+                    store.mutation().receipt().flush()?;
+                    store.wal().fence_write()
+                }),
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {

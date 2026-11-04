@@ -220,10 +220,15 @@ impl Driven {
     }
 
     fn core(db: &str, plays: bool) -> Result<Self, String> {
-        let core = Core::open(db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
+        Self::after(db, plays, 7, 1)
+    }
+
+    pub(super) fn after(db: &str, plays: bool, seed: u8, step: u32) -> Result<Self, String> {
+        let core =
+            Core::open(db, "", "", [seed; 32], now(step)).map_err(|error| error.to_string())?;
         Ok(Self {
             core,
-            step: 1,
+            step,
             call: 0,
             answers: Vec::new(),
             wire: Vec::new(),
@@ -1494,8 +1499,9 @@ fn departed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     driven.drive(vec![CoreInput::Attach {
         call,
         worker: "page".to_owned(),
+        client: "page".to_owned(),
         hosted: false,
-        local: false,
+        carries: false,
         held: false,
         reset: false,
         carried: Vec::new(),

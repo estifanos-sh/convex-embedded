@@ -200,10 +200,23 @@ fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     // A watch whose page the deployment answers, which opens the session.
     let args = watch_args("r", &[("lo", 0.0), ("hi", 1.0)]);
     let mut sent = Vec::new();
+    let attach = driven.next_call();
     exchange(
         &mut driven,
         &mut played,
-        vec![watch(1, "watch:window", &args, true)],
+        vec![
+            CoreInput::Attach {
+                call: attach,
+                worker: "worker".to_owned(),
+                client: "worker".to_owned(),
+                hosted: false,
+                carries: true,
+                held: false,
+                reset: false,
+                carried: Vec::new(),
+            },
+            watch(1, "watch:window", &args, true),
+        ],
         &mut sent,
     )?;
     let notes = (0..n)
@@ -216,6 +229,7 @@ fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         asked.replay = Some(Replay {
             mutation_id: format!("m{at}"),
             owner: "worker".to_owned(),
+            carried: true,
         });
         let call = driven.next_call();
         replayed.push(CoreInput::Call {

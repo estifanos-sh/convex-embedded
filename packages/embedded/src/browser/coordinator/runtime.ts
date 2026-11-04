@@ -5,7 +5,6 @@ import {
   IndeterminateMutationError,
   storeReopen,
 } from "../../lib/error";
-import { record } from "../../lib/record";
 import { BundleIdentity, runtimeScope } from "../../worker/identity";
 import {
   deserializeError,
@@ -27,6 +26,7 @@ import {
   compareFence,
   channelName,
   fence as canonicalFence,
+  clientName,
   sameTerm,
   storeName,
   workerName,
@@ -169,6 +169,8 @@ export class Coordinator {
     this.workerId = init.runnerId;
     this.compiling = init.compiling === true;
     this.runner = {
+      client: init.client,
+      generation: init.generation,
       gone: new AbortController(),
       id: this.workerId,
       observed: false,
@@ -178,6 +180,7 @@ export class Coordinator {
       watches: new Map(),
     };
     this.ready.promise.catch(() => undefined);
+    for (const held of init.carried ?? []) this.pending.set(held.request.id, held);
   }
 
   /** Resolves once the page's init is answered, either way. */
@@ -223,6 +226,8 @@ export class Coordinator {
         return this.program.resolve(request.program);
       case "depart":
         return this.depart();
+      case "ack":
+        return this.acknowledge(request.mutationIds);
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
@@ -307,24 +312,18 @@ export class Coordinator {
     this.post({ error: serializeError(error), id, op: "result" });
   }
 
-  /**
-   * A response for the local runner, from this leader or the followed one. A mutation's answer on
-   * its way to the page is acknowledged, so its receipt goes and no replay of it follows.
-   */
   private answer(response: WorkerResponse): void {
-    const answered = response.op === "result" ? this.pending.get(response.id) : undefined;
     if (response.op === "result") this.pending.delete(response.id);
     if (response.op === "owner" && response.runner !== undefined)
       this.held = response.runner === this.workerId;
     this.post(response);
-    const request = answered?.request;
-    if (request?.op !== "call" || request.path !== "mutation") return;
-    const mutationId = record(request.args[2])?.mutationId;
-    if (typeof mutationId !== "string") return;
-    if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, [mutationId]);
+  }
+
+  private acknowledge(mutationIds: string[]): void {
+    if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, mutationIds);
     else if (this.state.kind === "follower" || this.state.kind === "attaching")
       this.inbox?.send({
-        mutationIds: [mutationId],
+        mutationIds,
         op: "ack",
         term: this.state.term,
         workerId: this.workerId,
@@ -484,6 +483,8 @@ export class Coordinator {
     });
     this.knock({
       carried: this.carry(),
+      client: this.init.client,
+      generation: this.init.generation,
       held: this.held,
       identity: this.identity,
       op: "attach",
@@ -510,11 +511,15 @@ export class Coordinator {
       peer.close();
       return;
     }
+    this.watch(message.workerId, () => {
+      if (this.state.kind === "leader" && this.state.leader === leader)
+        leader.ended(message.workerId);
+    });
     void leader
       .attach(
         runner,
         message.carried,
-        { local: false, held: message.held, reset: message.reset },
+        { carries: true, held: message.held, reset: message.reset },
         () =>
           peer.send({
             localConfigured: leader.runtime.runner.local.configured,
@@ -608,11 +613,13 @@ export class Coordinator {
         { identity: this.identity, storagePath: this.init.storagePath },
         {
           dead: (error) => this.dead(error),
-          attend: (worker) =>
-            this.watch(worker, () => {
-              if (this.state.kind === "leader" && this.state.leader === current)
-                current.ended(worker);
-            }),
+          attend: (client) =>
+            void this.locks
+              .request(clientName(this.scope, client), () => {
+                if (this.state.kind === "leader" && this.state.leader === current)
+                  current.lost(client);
+              })
+              .catch(() => undefined),
         },
       );
       leader = current;
@@ -626,7 +633,7 @@ export class Coordinator {
       if (this.init.remote !== undefined) current.ensureRemote(this.init.remote);
       const reset = this.resetting;
       this.resetting = false;
-      await current.attach(this.runner, this.carry(), { local: true, held: this.held, reset });
+      await current.attach(this.runner, this.carry(), { carries: true, held: this.held, reset });
       this.started(runtime.runner.local.configured);
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);

@@ -23,7 +23,7 @@ export interface RunMutationOptions extends RunOptions {
   /** The id a page's request crosses to its worker under, which a replay of it carries again. */
   mutationId?: string;
   /**
-   * The worker that may replay this call under its id. Its answer is kept as that worker's
+   * The client that may replay this call under its id. Its answer is kept as that client's
    * receipt, which a replay answers with instead of running the handler again.
    */
   receipt?: string;

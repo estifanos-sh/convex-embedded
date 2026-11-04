@@ -17,8 +17,8 @@ pub struct RunStart {
 #[derive(Debug, Clone)]
 pub struct RunCall {
     pub mutation_id: String,
-    pub name: String,
     pub owner: String,
+    pub carried: bool,
 }
 
 /// What a replicated mutation's push names beside what the store derives from its run.
@@ -32,7 +32,7 @@ pub struct RunPush {
 }
 
 /// A run's start: the store's clock, which the run reads as its time, and, for a call a worker
-/// may replay, its receipt; a receipt other than `Accepted` answers the call, and no run opens.
+/// may replay, its receipt; a receipt answers the call, and no run opens.
 #[derive(Debug, Clone)]
 pub struct RunStarted {
     pub time: f64,
@@ -121,8 +121,7 @@ pub enum RunFinish {
         effects: RunEffects,
         changes: bool,
     },
-    /// `error` is kept for a call a worker may replay.
-    Threw { error: Option<String> },
+    Threw,
 }
 
 /// A row a run's commit changed: its plain fields as the write left them, and, for a write

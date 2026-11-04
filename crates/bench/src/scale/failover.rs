@@ -1,6 +1,6 @@
 //! `failover [dir]`: what a leader change costs the new leader's core (docs/spec/runtime/tabs.yaml, Handoff;
-//! docs/spec/runtime/tabs.yaml, Failover). The term before left `k` mutations sent and unanswered across `n` workers, each kept
-//! as its worker's receipt; a worker takes the lock, fences its term, and every worker attaches
+//! docs/spec/runtime/tabs.yaml, Failover). The term before left `k` mutations sent and unanswered across `n` clients, each kept
+//! as its client's receipt; a worker takes the lock, fences its term, and every worker attaches
 //! carrying what its page has not settled. Counted from the fence until every worker acknowledged
 //! its answers: the inputs the hosts hand the core, its effects by kind, the fates it judged by
 //! kind, the receipts left, and the allocations. The replayed calls run with no pack installed, so
@@ -123,7 +123,7 @@ impl Leading {
                     *tally.effects.entry(kind(&effect)).or_default() += 1;
                     match effect {
                         CoreEffect::Settle { call, answer } => tally.settled.push((call, answer)),
-                        CoreEffect::Attend { worker } => tally.attended.push(worker),
+                        CoreEffect::Attend { client } => tally.attended.push(client),
                         CoreEffect::Deposed { .. } => tally.deposed += 1,
                         _ => {}
                     }
@@ -155,8 +155,9 @@ impl Leading {
         }
     }
 
-    /// The workers whose receipts the store still keeps, read once the core closed.
-    fn close(self) -> Result<Vec<String>, String> {
+    fn close(mut self) -> Result<Vec<String>, String> {
+        let call = self.next();
+        self.run(vec![CoreInput::Flush { call }], &mut Tally::default())?;
         let Self { core, db, .. } = self;
         drop(core);
         let store =
@@ -177,12 +178,13 @@ fn answer(tally: &Tally, call: u32) -> Option<&CoreAnswer> {
         .find_map(|(settled, answer)| (*settled == call).then_some(answer))
 }
 
-fn attach(call: u32, worker: &str, local: bool, carried: Vec<Carried>) -> CoreInput<'static> {
+fn attach(call: u32, worker: &str, carried: Vec<Carried>) -> CoreInput<'static> {
     CoreInput::Attach {
         call,
         worker: worker.to_owned(),
+        client: worker.to_owned(),
         hosted: false,
-        local,
+        carries: true,
         held: false,
         reset: false,
         carried,
@@ -204,6 +206,7 @@ fn replay(call: u32, owner: &str, mutation: &str, provider: u32) -> CoreInput<'s
     asked.replay = Some(Replay {
         mutation_id: mutation.to_owned(),
         owner: owner.to_owned(),
+        carried: false,
     });
     CoreInput::Call {
         call,
@@ -249,7 +252,7 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
                 .map_or_else(Vec::new, |mutations| {
                     mutations.iter().map(|mutation| sent(mutation)).collect()
                 });
-            (call, attach(call, &worker(at), at == 0, carried))
+            (call, attach(call, &worker(at), carried))
         })
         .collect();
     let calls: Vec<u32> = attaches.iter().map(|(call, _)| *call).collect();
@@ -287,7 +290,7 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
     let acks = by_worker
         .into_iter()
         .map(|(worker, mutation_ids)| CoreInput::Ack {
-            worker,
+            client: worker,
             mutation_ids,
         })
         .collect();
@@ -443,7 +446,7 @@ fn late(dir: &Path) -> Result<bool, String> {
     let late = tally.deposed == 0;
     leading.run(
         vec![CoreInput::Ack {
-            worker: "a".to_owned(),
+            client: "a".to_owned(),
             mutation_ids: vec!["m".to_owned()],
         }],
         &mut tally,
@@ -512,7 +515,7 @@ fn closing(dir: &Path) -> Result<bool, String> {
     leading.fence("1", "l", &mut tally)?;
     let call = leading.next();
     leading.run(
-        vec![attach(call, "p", false, vec![sent("m1"), sent("m2")])],
+        vec![attach(call, "p", vec![sent("m1"), sent("m2")])],
         &mut tally,
     )?;
     let judged = fates(&tally, call) == [Fate::Receipt, Fate::Receipt];
@@ -523,6 +526,9 @@ fn closing(dir: &Path) -> Result<bool, String> {
             replay(first, "p", "m1", provider_p),
             CoreInput::Gone {
                 worker: "p".to_owned(),
+            },
+            CoreInput::Ended {
+                client: "p".to_owned(),
             },
         ],
         &mut tally,
@@ -549,9 +555,12 @@ fn attaching(dir: &Path) -> Result<bool, String> {
     let call = leading.next();
     leading.run(
         vec![
-            attach(call, "p", false, vec![sent("m1")]),
+            attach(call, "p", vec![sent("m1")]),
             CoreInput::Gone {
                 worker: "p".to_owned(),
+            },
+            CoreInput::Ended {
+                client: "p".to_owned(),
             },
         ],
         &mut tally,
@@ -565,7 +574,7 @@ fn attaching(dir: &Path) -> Result<bool, String> {
 }
 
 /// A page arrives during the handoff: it carries nothing sent, so each request runs as it
-/// would have, and a receipt of a worker that never attaches waits for that worker's end.
+/// would have, and a receipt of a client that never attaches waits for that client's end.
 fn arriving(dir: &Path) -> Result<bool, String> {
     let mut held = true;
     let mut leading = Leading::open(
@@ -579,7 +588,6 @@ fn arriving(dir: &Path) -> Result<bool, String> {
         vec![attach(
             call,
             "new",
-            false,
             vec![
                 Carried {
                     kind: Replays::Mutation,
@@ -600,8 +608,8 @@ fn arriving(dir: &Path) -> Result<bool, String> {
     let runs = fates(&tally, call) == [Fate::Run, Fate::Run];
     let waits = tally.attended.iter().any(|worker| worker == "q");
     leading.run(
-        vec![CoreInput::Gone {
-            worker: "q".to_owned(),
+        vec![CoreInput::Ended {
+            client: "q".to_owned(),
         }],
         &mut tally,
     )?;
@@ -623,7 +631,7 @@ fn ordered(dir: &Path) -> Result<bool, String> {
     let mutation = leading.next();
     leading.run(
         vec![
-            attach(call, "p", false, Vec::new()),
+            attach(call, "p", Vec::new()),
             CoreInput::Gone {
                 worker: "p".to_owned(),
             },
@@ -632,7 +640,7 @@ fn ordered(dir: &Path) -> Result<bool, String> {
     )?;
     let gone_first = provider(&tally, call);
     let call = leading.next();
-    leading.run(vec![attach(call, "r", false, Vec::new())], &mut tally)?;
+    leading.run(vec![attach(call, "r", Vec::new())], &mut tally)?;
     let provider_r = provider(&tally, call);
     leading.run(
         vec![
@@ -678,7 +686,6 @@ fn install(dir: &Path) -> Result<bool, String> {
         vec![attach(
             call,
             "p",
-            false,
             vec![
                 install(false, true),
                 install(false, false),
@@ -693,8 +700,9 @@ fn install(dir: &Path) -> Result<bool, String> {
         vec![CoreInput::Attach {
             call,
             worker: "h".to_owned(),
+            client: "h".to_owned(),
             hosted: false,
-            local: false,
+            carries: true,
             held: true,
             reset: false,
             carried: vec![install(true, false)],

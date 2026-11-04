@@ -40,6 +40,7 @@ export interface Promotion {
   readonly ending: Ending;
   /** Whether the follower's first request after its leader went was answered. */
   readonly promoted: boolean;
+  readonly stranded: number;
   /** Why it was not: the request's refusal, or the tab's local state. */
   readonly error?: string;
   /** From the leader's end to that answer. */
@@ -73,6 +74,7 @@ export class BrowserReplica implements ReplicaPort {
   private readonly listeners = new Set<() => void>();
   private readonly errors: string[] = [];
   private watches = 0;
+  private readonly unanswered = new Map<Page, Set<Promise<unknown>>>();
 
   constructor(
     private readonly browser: string,
@@ -134,10 +136,16 @@ export class BrowserReplica implements ReplicaPort {
     reference: FunctionReference<"mutation">,
     args: Record<string, Value>,
   ): Promise<unknown> {
-    return this.calling().evaluate(([name, held]) => tab.mutation(name, held), [
-      getFunctionName(reference),
-      encoded(args),
-    ] as const);
+    const page = this.calling();
+    const answering = page
+      .evaluate(([name, held]) => tab.mutation(name, held), [
+        getFunctionName(reference),
+        encoded(args),
+      ] as const)
+      .finally(() => this.unanswered.get(page)?.delete(answering));
+    const waiting = this.unanswered.get(page) ?? new Set();
+    this.unanswered.set(page, waiting.add(answering));
+    return answering;
   }
 
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
@@ -256,6 +264,22 @@ export class BrowserReplica implements ReplicaPort {
     });
   }
 
+  async before(source: string): Promise<void> {
+    await (await this.launch()).addInitScript(source);
+  }
+
+  async drop(page: Page): Promise<void> {
+    this.ending.add(page);
+    await page.close({ runBeforeUnload: false });
+    this.forget(page);
+  }
+
+  async visitor(): Promise<Page> {
+    const page = await (await this.launch()).newPage();
+    await page.goto(`${this.origin}${this.search}`);
+    return page;
+  }
+
   /** The open tabs in the order they opened: the first leads while it stands. */
   get pages(): readonly Page[] {
     return this.tabs;
@@ -301,6 +325,9 @@ export class BrowserReplica implements ReplicaPort {
     if (leader === undefined || follower === undefined || leader === follower)
       throw new Error("a failover needs a leader tab and a tab following it");
     const how: Ending = ending === "crash" && this.browser !== "chromium" ? "close" : ending;
+    const waiting = this.unanswered.get(leader) ?? new Set();
+    const stranded = waiting.size;
+    if (how !== "suspend") await Promise.allSettled(waiting);
     let error: string | undefined;
     if (how === "suspend") {
       const departed = await this.freeze(leader, true);
@@ -336,6 +363,7 @@ export class BrowserReplica implements ReplicaPort {
     return {
       ending: how,
       promoted: error === undefined,
+      stranded,
       ...(error === undefined ? {} : { error }),
       ms,
     };

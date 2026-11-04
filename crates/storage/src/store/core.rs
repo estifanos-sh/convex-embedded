@@ -167,7 +167,7 @@ impl EmbeddedStore {
                 tables: Guarded::new(FxHashMap::default()),
                 clock: Guarded::new(Clock::new(now)),
                 replica_id: Guarded::new(None),
-                absent_mutations: Guarded::new(FxHashMap::default()),
+                acks: Guarded::new(Vec::new()),
                 fields: Guarded::new(super::fields::Residents::default()),
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
@@ -263,7 +263,7 @@ impl EmbeddedStore {
     /// handle may outlive its close for as long as its owner keeps it.
     fn release(&self) {
         self.tables.lock().clear();
-        self.absent_mutations.lock().clear();
+        self.acks.lock().clear();
         let prefix = commit_seq_key(&self.path_key, "");
         COMMIT_SEQ_CACHE
             .lock()

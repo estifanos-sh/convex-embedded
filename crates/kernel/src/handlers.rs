@@ -70,8 +70,7 @@ pub(crate) struct Push {
 pub(crate) struct Options {
     /// The call may name an internal function: it is the runtime's own.
     pub(crate) internal: bool,
-    /// A mutation the application may replay under this id, and the worker whose receipt answers it.
-    pub(crate) replay: Option<(String, String)>,
+    pub(crate) replay: Option<storage::RunCall>,
     /// The id a replicated mutation's push carries, and what it names.
     pub(crate) push: Option<(String, Push)>,
     /// The scheduled job the call is: its commit completes the job.
@@ -138,12 +137,6 @@ pub(crate) enum Done {
     Returned(Vec<u8>),
     /// What the handler threw.
     Threw(Fault),
-    /// The call was a replay the store settled without applying it.
-    Rejected {
-        mutation_id: String,
-        error: Option<String>,
-        data: Option<Value>,
-    },
     /// A refusal in the lexicon's words, as [`fault`] marks it.
     Failed(Fault),
 }
@@ -802,7 +795,7 @@ impl Handlers {
         }
         let mut time = cx.now.wall_ms();
         if call.kind == Kind::Mutation {
-            match Self::start(cx.store, &mut state, call, &name, &args, &paths, placement) {
+            match Self::start(cx.store, &mut state, call, &args, &paths, placement) {
                 Ok(Started::Run(started)) => {
                     time = started;
                     if placement != Placement::Local {
@@ -838,7 +831,7 @@ impl Handlers {
             Ok(_) => {}
             Err(message) => {
                 if call.kind == Kind::Mutation {
-                    cx.store.run().finish(RunFinish::Threw { error: None }).ok();
+                    cx.store.run().finish(RunFinish::Threw).ok();
                 }
                 let loading = loading(cx.store, loads, &message);
                 return Ran {
@@ -859,59 +852,36 @@ impl Handlers {
         store: &EmbeddedStore,
         state: &mut State,
         call: &Call<'_>,
-        name: &str,
         args: &Value,
         paths: &[String],
         placement: Placement,
     ) -> Result<Started, Fault> {
         let device = placement == Placement::Local;
-        let recorded = call.options.replay.is_some();
         let push = if device {
             None
         } else {
             call.options.push.as_ref()
         };
-        let started =
-            store
-                .run()
-                .start(RunStart {
-                    device,
-                    args: (recorded || push.is_some()).then(|| args.clone()),
-                    call: call.options.replay.as_ref().map(|(mutation_id, owner)| {
-                        storage::RunCall {
-                            mutation_id: mutation_id.clone(),
-                            name: name.to_owned(),
-                            owner: owner.clone(),
-                        }
-                    }),
-                    push: push.map(|(mutation_id, push)| RunPush {
-                        mutation_id: mutation_id.clone(),
-                        function: push.function.clone(),
-                        id_paths: paths.to_vec(),
-                        schema_hash: push.schema_hash.clone(),
-                        module_graph_hash: push.module_graph_hash.clone(),
-                    }),
-                })
-                .map_err(typed)?;
-        if let Some(receipt) = started.receipt {
-            if receipt.status != MutationStatus::Accepted {
-                return Ok(Started::Answered(match receipt.status {
-                    MutationStatus::Committed => {
-                        let mut result = receipt.result.unwrap_or(Value::Null);
-                        ids::filed(store, &mut result).map_err(typed)?;
-                        Done::Returned(result.encode())
-                    }
-                    MutationStatus::Failed => Done::Threw(Box::new(receipt.error.map_or_else(
-                        || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),
-                        |recorded| unrecorded(&recorded),
-                    ))),
-                    _ => Done::Rejected {
-                        mutation_id: receipt.mutation_id,
-                        error: receipt.error,
-                        data: receipt.data,
-                    },
-                }));
+        let started = store
+            .run()
+            .start(RunStart {
+                device,
+                args: push.is_some().then(|| args.clone()),
+                call: call.options.replay.clone(),
+                push: push.map(|(mutation_id, push)| RunPush {
+                    mutation_id: mutation_id.clone(),
+                    function: push.function.clone(),
+                    id_paths: paths.to_vec(),
+                    schema_hash: push.schema_hash.clone(),
+                    module_graph_hash: push.module_graph_hash.clone(),
+                }),
+            })
+            .map_err(typed)?;
+        if let Some(mut receipt) = started.receipt {
+            if let Some(result) = &mut receipt.result {
+                ids::filed(store, result).map_err(typed)?;
             }
+            return Ok(Started::Answered(answered(receipt)));
         }
         state.mutating();
         Ok(Started::Run(started.time))
@@ -1083,18 +1053,13 @@ impl Handlers {
     ) -> Ran {
         let recorded = call.options.replay.is_some();
         let finished = state.finished.take();
-        let failure = |cx: &Context<'_>, error: Option<String>| {
-            cx.store
-                .run()
-                .finish(RunFinish::Threw {
-                    error: error.filter(|_| recorded),
-                })
-                .ok();
+        let failure = |cx: &Context<'_>| {
+            cx.store.run().finish(RunFinish::Threw).ok();
         };
         let bytes = match finished {
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed)) if loading(cx.store, loads, &failed) => {
-                failure(cx, None);
+                failure(cx);
                 return Ran {
                     loading: true,
                     unheld: false,
@@ -1102,15 +1067,15 @@ impl Handlers {
                 };
             }
             Some(Finished::Threw(failed)) => {
-                failure(cx, Some(record(&failed)));
+                failure(cx);
                 return Ran::done(Done::Threw(failed));
             }
             Some(Finished::Exceeded(message)) => {
-                failure(cx, None);
+                failure(cx);
                 return Ran::failed(exceeded(&message));
             }
             None => {
-                failure(cx, None);
+                failure(cx);
                 return Ran::failed(fault(
                     "EMBEDDED_INVARIANT",
                     "the handler ended without an outcome",
@@ -1121,7 +1086,7 @@ impl Handlers {
             Ok(Some(value)) => value,
             Ok(None) => Value::decode(&bytes).unwrap_or(Value::Null),
             Err(other) => {
-                failure(cx, None);
+                failure(cx);
                 return Ran::done(other);
             }
         };
@@ -1217,6 +1182,38 @@ fn session_run(session: &Session<'_, '_>) -> RunId {
 
 fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
+}
+
+/// docs/spec/runtime/tabs.yaml, Receipt.
+pub(crate) fn answered(receipt: storage::MutationRecord) -> Done {
+    match receipt.status {
+        MutationStatus::Committed => Done::Returned(receipt.result.unwrap_or(Value::Null).encode()),
+        MutationStatus::Failed => Done::Threw(Box::new(receipt.error.map_or_else(
+            || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),
+            |recorded| unrecorded(&recorded),
+        ))),
+        MutationStatus::Sent => Done::Failed(Box::new(crate::hosted::lost())),
+    }
+}
+
+pub(crate) fn keep(
+    store: &EmbeddedStore,
+    client: &str,
+    mutation: &str,
+    answer: &binding::CoreAnswer,
+) -> Result<(), StorageError> {
+    let receipt = store.mutation();
+    let receipt = receipt.receipt();
+    match answer {
+        binding::CoreAnswer::Returned { value } => {
+            let value = Value::decode(value).unwrap_or(Value::Null);
+            receipt.answer(client, mutation, Ok(&value))
+        }
+        binding::CoreAnswer::Threw { failure } => {
+            receipt.answer(client, mutation, Err(&record(failure)))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The failure a store's [`record`] text holds.
@@ -1621,11 +1618,6 @@ impl Handlers {
                     .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
             },
             Done::Threw(failure) | Done::Failed(failure) => Err(failure.into()),
-            Done::Rejected { mutation_id, .. } => Err(fault(
-                "EMBEDDED_REJECTED",
-                &format!("mutation {mutation_id} was settled without being applied"),
-            )
-            .into()),
         }
     }
 

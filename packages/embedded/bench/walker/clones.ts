@@ -63,6 +63,8 @@ export class CloneCost {
     if (typeof relayed !== "function") return counted;
     const posted = Promise.withResolvers<void>();
     const runner: RunnerState = {
+      client: "t",
+      generation: 1,
       gone: new AbortController(),
       landing: new Map(),
       id: "t",

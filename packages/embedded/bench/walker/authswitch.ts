@@ -119,6 +119,8 @@ export class AuthSwitchCost {
     );
     let page: Looped | undefined;
     const state: RunnerState = {
+      client: "t",
+      generation: 1,
       gone: new AbortController(),
       landing: new Map(),
       id: "page",
@@ -128,7 +130,7 @@ export class AuthSwitchCost {
       watches: new Map(),
     };
     page = new Looped((request) => leader.handle(state, request), tally);
-    await leader.attach(state, [], { local: true, held: false, reset: false });
+    await leader.attach(state, [], { carries: false, held: false, reset: false });
     const init = {
       contractId: "c",
       moduleGraphHash: "m",

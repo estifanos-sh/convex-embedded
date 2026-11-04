@@ -220,7 +220,16 @@ export class FailoverCost {
         },
       };
       const coordinator = new Coordinator(
-        { id: 0, identity, op: "init", runnerId: id, storagePath: "p", storageOwner: owner },
+        {
+          client: id,
+          generation: 1,
+          id: 0,
+          identity,
+          op: "init",
+          runnerId: id,
+          storagePath: "p",
+          storageOwner: owner,
+        },
         bundle,
         global,
         locks.manager(id),

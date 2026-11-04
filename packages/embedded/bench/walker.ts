@@ -58,6 +58,7 @@ import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { CloneCost } from "./walker/clones";
 import { AuthSwitchCost } from "./walker/authswitch";
+import { CarryCost } from "./walker/carry";
 import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { OpenCost } from "./walker/opens";
@@ -174,6 +175,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   const { lines, flat } = await FailoverCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
+} else if (command === "carry") {
+  const { lines, flat } = await CarryCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  process.exit(flat ? 0 : 1);
 } else if (command === "ingress") {
   const { lines, flat } = await IngressCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);

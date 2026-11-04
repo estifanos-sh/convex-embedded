@@ -29,14 +29,13 @@ fn turn(effects: u32, rows: usize) -> Vec<u8> {
     for call in 0..effects {
         outbox.settle(
             call + 1,
-            CoreAnswer::Rejected {
-                mutation_id: format!("{call:032x}"),
-                error: Some("a refusal".to_owned()),
-                data: Some(Value::Array(
+            CoreAnswer::Returned {
+                value: Value::Array(
                     (0..rows)
                         .map(|row| Value::String(row.to_string()))
                         .collect(),
-                )),
+                )
+                .encode(),
             },
         );
     }

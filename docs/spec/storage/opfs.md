@@ -11,7 +11,8 @@ bytes outside the worker (File System Standard `write()`; Chromium `base::File::
 
 ## Terminated
 
-An unanswered mutation posted to a terminated worker settles indeterminate.
+An unanswered mutation posted to a worker that failed settles indeterminate; one posted to a worker
+its page suspended is carried (`runtime/tabs.yaml`, Suspended).
 
 ## Unsupported
 

@@ -45,7 +45,6 @@ pub(crate) enum Table {
     FileBodies = 5,
     FileHolds = 7,
     Meta = 10,
-    MutationsByOwner = 11,
     Mutations = 13,
     Revs = 15,
     DirtyHeads = 16,
@@ -118,9 +117,8 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 61] = [
+    pub(crate) const GENERATION: [Self; 60] = [
         Self::Meta,
-        Self::MutationsByOwner,
         Self::Mutations,
         Self::Revs,
         Self::DirtyHeads,

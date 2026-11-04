@@ -1,4 +1,6 @@
-use super::{CommitOptions, CommitResult, MutationStatus, RowChange, StorageError, Txn};
+use super::{
+    CommitMutation, CommitOptions, CommitResult, MutationStatus, RowChange, StorageError, Txn,
+};
 use crate::keyspace::ledger::MutationRow;
 use crate::types::RowKey;
 
@@ -12,29 +14,27 @@ impl Txn<'_> {
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         let commit_seq = self.reserve_commit_seq()?;
-        // A call accepted for a worker that may replay it keeps the answer it commits until that
-        // worker acknowledges it; any other commit answers its caller alone.
-        if let Some(mutation_id) = options.mutation_id() {
-            if let Some(owner) = self
-                .store()
-                .take_absent_mutation_owner(mutation_id, options)
-            {
-                let identity = self.identity_key.read();
-                self.driver.keys(&mut |keys| {
-                    keys.mutation_insert(
-                        &identity,
-                        mutation_id,
-                        &MutationRow {
-                            owner: &owner,
-                            status: MutationStatus::Committed,
-                            result: options.mutation_result(),
-                            error: None,
-                            data: None,
-                        },
-                    )
-                })?;
-            }
+        if let CommitMutation::Terminal {
+            owner,
+            mutation_id,
+            result,
+        } = &options.mutation
+        {
+            let identity = self.identity_key.read();
+            self.driver.keys(&mut |keys| {
+                keys.mutation_write(
+                    &identity,
+                    owner,
+                    mutation_id,
+                    &MutationRow {
+                        status: MutationStatus::Committed,
+                        result: Some(result),
+                        error: None,
+                    },
+                )
+            })?;
         }
+        self.receipts_drain()?;
         Ok(CommitResult {
             commit_seq,
             commit_ts: None,

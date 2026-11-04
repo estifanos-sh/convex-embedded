@@ -31,11 +31,14 @@ export type Message =
   /** The term's leader is deleting the store: followers hold their requests for the next term. */
   | { op: "resetting"; term: Term }
   /**
-   * A worker attaches to the term, carrying every request its page has not settled: `held` when
-   * its page's provider held the replication session, `reset` when its last term ended by a reset.
+   * A worker of `client` attaches to the term, carrying every request its page has not settled:
+   * `held` when its page's provider held the replication session, `reset` when its last term ended
+   * by a reset.
    */
   | {
       carried: Held[];
+      client: string;
+      generation: number;
       held: boolean;
       identity: RuntimeIdentity;
       op: "attach";
@@ -46,7 +49,6 @@ export type Message =
       workerId: string;
     }
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
-  /** The follower handed its page these mutations' answers: no replay of those ids follows. */
   | { mutationIds: readonly string[]; op: "ack"; term: Term; workerId: string }
   | { localConfigured: boolean; op: "attached"; term: Term }
   | { error: SerializedError; op: "rejected"; term: Term }
@@ -89,6 +91,10 @@ export function storeName(scope: string): string {
 
 export function workerName(scope: string, workerId: string): string {
   return `${scope}:worker:${workerId}`;
+}
+
+export function clientName(scope: string, client: string): string {
+  return `${scope}:client:${client}`;
 }
 
 /** The value as a canonical leader fence, or `undefined`. */

@@ -1,9 +1,4 @@
-import {
-  EmbeddedInvariantError,
-  embeddedFailure,
-  MutationRejectedError,
-  type HostedSource,
-} from "../lib/error";
+import { EmbeddedInvariantError, embeddedFailure, type HostedSource } from "../lib/error";
 import { Reader, type Spot } from "../lib/reader";
 import type { CoreAnswer, WatchEdit } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
@@ -42,8 +37,6 @@ export class Answers {
         return Answers.decode(answer.value);
       case "threw":
         throw embeddedFailure(answer.failure, undefined, source);
-      case "rejected":
-        throw new MutationRejectedError(answer.mutationId, answer.error, answer.data);
       case "left":
         throw CoreCalls.left();
       case "failed":

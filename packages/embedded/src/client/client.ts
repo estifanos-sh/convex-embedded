@@ -56,6 +56,7 @@ import { UnsavedWarning } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
+import type { Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Protocol } from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
@@ -97,6 +98,7 @@ export interface EmbeddedRunner extends Runner {
   readonly woken?: Source<void>;
   /** Whether it failed on store files an ended worker held, which a later open may find closed. */
   readonly held?: boolean;
+  forgo?(): void;
 }
 
 /** @internal */
@@ -473,7 +475,7 @@ export class EmbeddedClient implements QuerySource {
     optimisticUpdate: OptimisticUpdate<Record<string, Value>> | undefined,
     handedOff: () => void,
   ): Promise<unknown> {
-    const runner = await this.runner();
+    const runner = await this.writer();
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(arg);
@@ -643,6 +645,7 @@ export class EmbeddedClient implements QuerySource {
             .then(() => this.started)
             .then(
               async ({ close }) => {
+                runner?.forgo?.();
                 await Promise.allSettled(this.inflight);
                 await close();
               },
@@ -736,6 +739,7 @@ export class EmbeddedClient implements QuerySource {
     }
     if (wasOpen) {
       const state = await this.started.catch(() => undefined);
+      runner?.forgo?.();
       await Promise.allSettled(this.inflight);
       await Promise.all(watches.map((watch) => watch.detach()));
       await state?.release();
@@ -925,6 +929,17 @@ export class EmbeddedClient implements QuerySource {
     const { runner } = await this.current();
     await this.installing;
     return runner;
+  }
+
+  /** {@link Suspended} */
+  private async writer(): Promise<Runner> {
+    try {
+      return await this.runner();
+    } catch (error) {
+      if (StoreHeldError.decode(error) === undefined || this.settings.runner === undefined)
+        throw error;
+      return this.settings.runner;
+    }
   }
 
   private ensureNotClosed(): void {

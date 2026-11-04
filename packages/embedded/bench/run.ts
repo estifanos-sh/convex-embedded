@@ -56,7 +56,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
-                            in the browsers converge, offline, failover, reload, unlanded, logs,
+                            in the browsers converge, offline, failover, carried, reload, unlanded, logs,
                             restart, settled, handshake, session, editor
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
@@ -185,6 +185,7 @@ const BROWSER_CHECKS = [
   "converge",
   "offline",
   "failover",
+  "carried",
   "reload",
   "unlanded",
   "logs",
@@ -1272,6 +1273,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core scale", bench, ["scale", "device", pack, join(stores, "core")]],
     ["core auth switch", bench, ["scale", "auth", pack, join(stores, "auth")]],
     ["core failover", bench, ["scale", "failover", join(stores, "failover")]],
+    ["core carry", bench, ["scale", "carry", pack, join(stores, "carry")]],
     ["core hosted schedule", bench, ["scale", "schedule", pack, join(stores, "schedule")]],
     ["core pack signatures", bench, ["scale", "sign", pack, join(stores, "sign")]],
     ["core fresh install", bench, ["scale", "fresh", pack, join(stores, "fresh")]],
@@ -1286,6 +1288,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker clones", "node", ["--no-warnings", walker, "clones"]],
     ["walker authswitch", "node", ["--no-warnings", walker, "authswitch"]],
     ["walker failover", "node", ["--no-warnings", walker, "failover"]],
+    ["walker carry", "node", ["--no-warnings", walker, "carry"]],
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
     ["walker opens", "node", ["--no-warnings", walker, "opens"]],
     ["walker renders", "node", ["--no-warnings", walker, "renders"]],

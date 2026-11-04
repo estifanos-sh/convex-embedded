@@ -1792,7 +1792,6 @@ pub(super) fn landing(done: &Done, reads: &Reads) -> bool {
             failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING")
         }
         Done::Returned(_) => reads.unreached,
-        Done::Rejected { .. } => false,
     }
 }
 
@@ -1801,15 +1800,6 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
         Done::Returned(value) => binding::CoreAnswer::Returned { value },
         Done::Threw(failure) => binding::CoreAnswer::Threw { failure: *failure },
         Done::Failed(failure) => binding::CoreAnswer::Failed { failure: *failure },
-        Done::Rejected {
-            mutation_id,
-            error,
-            data,
-        } => binding::CoreAnswer::Rejected {
-            mutation_id,
-            error,
-            data,
-        },
     }
 }
 

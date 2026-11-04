@@ -320,6 +320,7 @@ export type CallKind = "query" | "mutation" | "action";
 export interface Replay {
   mutationId: string;
   owner: string;
+  carried?: boolean;
 }
 export type Replays = "safe" | "mutation" | "unsafe" | "reset" | "watch" | "install";
 export interface Carried {
@@ -383,14 +384,16 @@ export type CoreInput =
       kind: "attach";
       call: number;
       worker: string;
+      client: string;
       hosted: boolean;
-      local?: boolean;
+      carries?: boolean;
       held?: boolean;
       reset?: boolean;
       carried: Carried[];
     }
-  | { kind: "ack"; worker: string; mutationIds: string[] }
+  | { kind: "ack"; client: string; mutationIds: string[] }
   | { kind: "gone"; worker: string }
+  | { kind: "ended"; client: string }
   | { kind: "heard"; fence: string; leader: string }
   | { kind: "auth"; call: number; provider: number; source: boolean; fresh: boolean }
   | { kind: "retire"; provider: number }
@@ -413,7 +416,6 @@ export type CoreAnswer =
   | { kind: "committed"; at: number }
   | { kind: "returned"; value: Uint8Array }
   | { kind: "threw"; failure: Failure }
-  | { kind: "rejected"; mutationId: string; error?: string; data?: ConvexValue }
   | { kind: "left" }
   | { kind: "provider"; provider: number }
   | { kind: "attached"; provider: number; fates: Fate[] }
@@ -432,7 +434,7 @@ export type CoreEffect =
   | { kind: "cancel"; op: number }
   | { kind: "identity"; provider: number; authenticated: boolean }
   | { kind: "holder"; provider?: number }
-  | { kind: "attend"; worker: string }
+  | { kind: "attend"; client: string }
   | { kind: "deposed"; failure: Failure }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
@@ -1436,6 +1438,7 @@ function writeCallKind(out: Writer, value: CallKind): void {
 function writeReplay(out: Writer, value: Replay): void {
   out.str(value.mutationId);
   out.str(value.owner);
+  out.bool(value.carried === true);
 }
 function writeReplays(out: Writer, value: Replays): void {
   switch (value) {
@@ -1640,8 +1643,9 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(15);
       out.u32(value.call);
       out.str(value.worker);
+      out.str(value.client);
       out.bool(value.hosted);
-      out.bool(value.local === true);
+      out.bool(value.carries === true);
       out.bool(value.held === true);
       out.bool(value.reset === true);
       out.count(value.carried.length);
@@ -1651,7 +1655,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       return;
     case "ack":
       out.u32(16);
-      out.str(value.worker);
+      out.str(value.client);
       out.count(value.mutationIds.length);
       for (const v0 of value.mutationIds) {
         out.str(v0);
@@ -1661,28 +1665,32 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(17);
       out.str(value.worker);
       return;
-    case "heard":
+    case "ended":
       out.u32(18);
+      out.str(value.client);
+      return;
+    case "heard":
+      out.u32(19);
       out.str(value.fence);
       out.str(value.leader);
       return;
     case "auth":
-      out.u32(19);
+      out.u32(20);
       out.u32(value.call);
       out.u32(value.provider);
       out.bool(value.source);
       out.bool(value.fresh);
       return;
     case "retire":
-      out.u32(20);
+      out.u32(21);
       out.u32(value.provider);
       return;
     case "jobs":
-      out.u32(21);
+      out.u32(22);
       out.bool(value.local);
       return;
     case "stage":
-      out.u32(22);
+      out.u32(23);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -1691,22 +1699,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(23);
+      out.u32(24);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(24);
+      out.u32(25);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "release":
-      out.u32(25);
+      out.u32(26);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(26);
+      out.u32(27);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -1715,17 +1723,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(27);
+      out.u32(28);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(28);
+      out.u32(29);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(29);
+      out.u32(30);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -1739,7 +1747,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(30);
+      out.u32(31);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1753,7 +1761,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(31);
+      out.u32(32);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -1767,13 +1775,13 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "network":
-      out.u32(32);
+      out.u32(33);
       out.bool(value.online);
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(13)) {
+  switch (input.tag(12)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -1807,22 +1815,10 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 6: {
-      const $mutationId = input.str();
-      const $error = input.bool() ? input.str() : undefined;
-      const $data = input.bool() ? input.value() : undefined;
-      const result: Extract<CoreAnswer, { kind: "rejected" }> = {
-        kind: "rejected",
-        mutationId: $mutationId,
-      };
-      if ($error !== undefined) result.error = $error;
-      if ($data !== undefined) result.data = $data;
-      return result;
-    }
-    case 7: {
       const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
       return result;
     }
-    case 8: {
+    case 7: {
       const $provider = input.u32();
       const result: Extract<CoreAnswer, { kind: "provider" }> = {
         kind: "provider",
@@ -1830,7 +1826,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       };
       return result;
     }
-    case 9: {
+    case 8: {
       const $provider = input.u32();
       const $fates = input.list(() => readFate(input));
       const result: Extract<CoreAnswer, { kind: "attached" }> = {
@@ -1840,13 +1836,13 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       };
       return result;
     }
-    case 10: {
+    case 9: {
       const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
       if ($transfer !== undefined) result.transfer = $transfer;
       return result;
     }
-    case 11: {
+    case 10: {
       const $file = readFileMetadata(input);
       const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
       return result;
@@ -1958,8 +1954,8 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 11: {
-      const $worker = input.str();
-      const result: Extract<CoreEffect, { kind: "attend" }> = { kind: "attend", worker: $worker };
+      const $client = input.str();
+      const result: Extract<CoreEffect, { kind: "attend" }> = { kind: "attend", client: $client };
       return result;
     }
     case 12: {

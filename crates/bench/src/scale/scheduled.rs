@@ -49,8 +49,8 @@ struct Pushed {
 /// to an id of its own, unless its arguments name the run `refused`; a query's page discloses no
 /// row, so what the device holds answers it.
 #[derive(Default)]
-struct Played {
-    socket: u32,
+pub(super) struct Played {
+    pub(super) socket: u32,
     minted: usize,
     pushed: Vec<Pushed>,
     /// The query set the core last asked for, and the deployment's timestamp.
@@ -59,6 +59,20 @@ struct Played {
 }
 
 impl Played {
+    pub(super) const fn connected(&mut self, socket: u32) {
+        self.socket = socket;
+        self.query_set = 0;
+        self.version = 0;
+    }
+
+    pub(super) fn answered(&mut self, request: u64, result: &str) -> Vec<String> {
+        let response = format!(
+            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":"{result}","ts":"{}","logLines":[]}}"#,
+            super::driver::timestamp(self.version + 1),
+        );
+        vec![response, self.transition(self.query_set, &[])]
+    }
+
     /// Answers every frame the core sent until it sends none.
     fn exchange(&mut self, driven: &mut Driven) -> Result<(), String> {
         loop {
@@ -66,9 +80,7 @@ impl Played {
             for effect in std::mem::take(&mut driven.wire) {
                 match effect {
                     CoreEffect::Connect { socket, .. } => {
-                        self.socket = socket;
-                        self.query_set = 0;
-                        self.version = 0;
+                        self.connected(socket);
                         replies.push(CoreInput::Connected {
                             socket,
                             failure: None,
@@ -112,7 +124,7 @@ impl Played {
         text
     }
 
-    fn reply(&mut self, message: &str) -> Result<Vec<String>, String> {
+    pub(super) fn reply(&mut self, message: &str) -> Result<Vec<String>, String> {
         let frame: serde_json::Value =
             serde_json::from_str(message).map_err(|error| error.to_string())?;
         if frame["type"] == "ModifyQuerySet" {
@@ -246,7 +258,7 @@ impl Played {
     }
 }
 
-fn args(fields: &[(&str, Value)]) -> Value {
+pub(super) fn args(fields: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
     for (name, value) in fields {
         object.insert(*name, value.clone());

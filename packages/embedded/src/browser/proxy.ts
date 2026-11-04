@@ -8,7 +8,7 @@ import {
 } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
-import { storageOwnerLockName, workerName } from "./coordinator/protocol";
+import { clientName, storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "../worker/identity";
 import { Opfs } from "./opfs";
 import { Program } from "./program";
@@ -18,7 +18,7 @@ import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
 import type { Written } from "../../../../docs/spec/storage/opfs.md";
-import type { Leave } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Leave, Receipt, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export interface WorkerRunnerInit {
@@ -112,6 +112,11 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   private compiled: Promise<Program | undefined> | undefined;
   private readonly global: BrowserGlobal = globalThis;
+  /** {@link Receipt} */
+  private holding: Promise<void> | undefined;
+  private readonly leaving = new AbortController();
+  private readonly left = Promise.withResolvers<void>();
+  private generation = 0;
 
   constructor(private readonly init: WorkerRunnerInit) {
     super();
@@ -160,6 +165,7 @@ export class WorkerRunner extends PortRunner<Link> {
     }
     this.runtime = this.init.bundle.runtime(browserStorageId());
     this.error = undefined;
+    this.ending = false;
     new Opfs().persist();
     this.link = this.spawn();
     await this.link.ready;
@@ -185,6 +191,7 @@ export class WorkerRunner extends PortRunner<Link> {
       return;
     }
     await this.end();
+    this.abandon(new EmbeddedClosedError());
     await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }
 
@@ -243,7 +250,11 @@ export class WorkerRunner extends PortRunner<Link> {
       this.state = "closed";
       for (const [type, listener] of this.listeners)
         this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
-      return this.end();
+      return this.end().finally(() => {
+        this.abandon(new EmbeddedClosedError());
+        this.leaving.abort();
+        this.left.resolve();
+      });
     });
   }
 
@@ -321,39 +332,68 @@ export class WorkerRunner extends PortRunner<Link> {
       worker,
     };
     worker.start?.();
+    this.adopt(link);
     link.posted.promise.catch(() => undefined);
     const { init } = this;
-    link.ready = link.claim.promise.then(async (storageOwner) => {
-      link.owner = storageOwner;
-      const compiling = storageOwner ? this.program() : undefined;
-      const answered = this.request(link, {
-        identity,
-        op: "init",
-        runnerId: link.runnerId,
-        remote: init.remote
-          ? {
-              convexClientHeader: init.remote.convexClientHeader,
-              moduleGraphHash: identity.moduleGraphHash,
-              contractId: identity.contractId,
-              schemaHash: identity.schemaHash,
-              url: init.remote.url,
-              ...(this.networkOnline === false ? { offline: true } : {}),
-            }
-          : undefined,
-        storagePath: browserStoragePath(identity.storageId),
-        storageOwner,
-        ...(compiling === undefined ? {} : { compiling: true }),
-      });
-      link.posted.resolve();
-      if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
-      const localConfigured = await answered;
-      this.local.configured = localConfigured === true;
-      if (this.observed) this.observe(link);
-    });
+    const generation = ++this.generation;
+    link.ready = Promise.all([link.claim.promise, this.hold(identity)]).then(
+      async ([storageOwner]) => {
+        link.owner = storageOwner;
+        const compiling = storageOwner ? this.program() : undefined;
+        const answered = this.request(link, {
+          carried: this.handed(link),
+          client: this.client,
+          generation,
+          identity,
+          op: "init",
+          runnerId: link.runnerId,
+          remote: init.remote
+            ? {
+                convexClientHeader: init.remote.convexClientHeader,
+                moduleGraphHash: identity.moduleGraphHash,
+                contractId: identity.contractId,
+                schemaHash: identity.schemaHash,
+                url: init.remote.url,
+                ...(this.networkOnline === false ? { offline: true } : {}),
+              }
+            : undefined,
+          storagePath: browserStoragePath(identity.storageId),
+          storageOwner,
+          ...(compiling === undefined ? {} : { compiling: true }),
+        });
+        link.posted.resolve();
+        if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
+        const localConfigured = await answered;
+        this.local.configured = localConfigured === true;
+        if (this.observed) this.observe(link);
+      },
+    );
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
     this.reinstate(link, held);
     this.claim(link, identity);
     return link;
+  }
+
+  /**
+   * The page's lock on its client, granted before its first worker opens and held until it closes,
+   * so a leader that attends it finds the page holding it ({@link Receipt}).
+   */
+  private hold(identity: RuntimeIdentity): Promise<void> {
+    this.holding ??= new Promise<void>((resolve, reject) => {
+      const locks = this.global.navigator?.locks;
+      if (!locks) return resolve();
+      void locks
+        .request(
+          clientName(runtimeScope(identity), this.client),
+          { signal: this.leaving.signal },
+          () => {
+            resolve();
+            return this.left.promise;
+          },
+        )
+        .catch(reject);
+    });
+    return this.holding;
   }
 
   /**
@@ -494,6 +534,15 @@ export class WorkerRunner extends PortRunner<Link> {
 
   protected override owned(runner: string | undefined): void {
     this.owner = runner;
+  }
+
+  /** {@link Suspended} */
+  protected override carries(error: Error | undefined): boolean {
+    return this.state === "suspended" || StoreHeldError.decode(error) !== undefined;
+  }
+
+  protected override get acknowledges(): boolean {
+    return true;
   }
 }
 

@@ -203,6 +203,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     };
     if (!init) return link;
     link.ready = this.request(link, {
+      client: this.client,
+      generation: 1,
       identity: runtime,
       op: "init",
       remote:

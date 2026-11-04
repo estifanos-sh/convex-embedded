@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{CoreAnswer, CoreEffect, Writer};
+use binding::{CallRequest, CoreAnswer, CoreEffect, Writer};
 
 use crate::edits;
 use crate::fan::Fan;
@@ -32,6 +32,8 @@ pub struct Outbox {
     /// The calls whose settlement the scope waits for (`scope.rs`), and those settled since asked.
     tracked: BTreeSet<u32>,
     ended: Vec<u32>,
+    joined: BTreeMap<u32, Vec<(u32, CallRequest)>>,
+    unjoined: Vec<(u32, CallRequest)>,
 }
 
 impl Outbox {
@@ -51,7 +53,31 @@ impl Outbox {
         if self.tracked.remove(&call) {
             self.ended.push(call);
         }
+        if let Some(joined) = self.joined.remove(&call) {
+            if matches!(answer, CoreAnswer::Left) {
+                self.unjoined.extend(joined);
+            } else {
+                for (replay, _) in joined {
+                    CoreEffect::Settle {
+                        call: replay,
+                        answer: answer.clone(),
+                    }
+                    .encode(&mut self.released);
+                }
+            }
+        }
         CoreEffect::Settle { call, answer }.encode(&mut self.released);
+    }
+
+    pub(crate) fn join(&mut self, original: u32, call: u32, request: CallRequest) {
+        self.joined
+            .entry(original)
+            .or_default()
+            .push((call, request));
+    }
+
+    pub(crate) fn unjoined(&mut self) -> Vec<(u32, CallRequest)> {
+        std::mem::take(&mut self.unjoined)
     }
 
     /// The scope waits for the settlement of `call`.

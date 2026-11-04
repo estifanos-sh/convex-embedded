@@ -695,7 +695,7 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
         read(&store, staged, n)
     });
     ran?;
-    store.run().finish(RunFinish::Threw { error: None })?;
+    store.run().finish(RunFinish::Threw)?;
     Ok(usage.blocks)
 }
 
@@ -758,7 +758,7 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
         Ok(())
     });
     ran?;
-    store.run().finish(RunFinish::Threw { error: None })?;
+    store.run().finish(RunFinish::Threw)?;
     Ok(u64::try_from(usage.live).unwrap_or_default())
 }
 
@@ -1609,7 +1609,7 @@ fn count(dir: &Path, n: usize, staged: usize) -> Result<u64, StorageError> {
     let total = total?;
     let steps = store.maintenance().steps() - before;
     if staged > 0 {
-        store.run().finish(RunFinish::Threw { error: None })?;
+        store.run().finish(RunFinish::Threw)?;
     }
     let expected = i64::try_from(n).unwrap_or(i64::MAX);
     if total != expected {
@@ -3134,8 +3134,8 @@ pub(super) fn argued(
                 args: Some(args),
                 call: receipt.then(|| storage::RunCall {
                     mutation_id: format!("argued{at}"),
-                    name: "notes:put".to_owned(),
                     owner: "worker".to_owned(),
+                    carried: false,
                 }),
                 push: Some(RunPush {
                     mutation_id: format!("argued{at}"),

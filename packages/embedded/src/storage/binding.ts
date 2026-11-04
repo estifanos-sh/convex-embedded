@@ -77,23 +77,22 @@ export interface ScopeSurface {
    * its provider and each request's fate, in order.
    */
   attach(worker: string, attach: Attach): Promise<{ provider: number; fates: Fate[] }>;
-  /** `worker` handed its page these mutations' answers. */
-  ack(worker: string, mutationIds: readonly string[]): void;
+  ack(client: string, mutationIds: readonly string[]): void;
   /** `worker` ended, after every request it made. */
   gone(worker: string, provider: number | undefined): void;
+  ended(client: string): void;
   /** The leader heard the term `fence` of `leader`. */
   heard(fence: string, leader: string): void;
-  /** Calls `listener` with each worker whose end the core asks to be told. */
-  attended(listener: (worker: string) => void): () => void;
+  attended(listener: (client: string) => void): () => void;
   /** Calls `listener` once a newer term or a second leader superseded this one. */
   deposed(listener: (error: Error) => void): () => void;
 }
 
 /** What a worker carries to the term it attaches to. */
 export interface Attach {
+  client: string;
   hosted: boolean;
-  /** The leader's own worker. */
-  local: boolean;
+  carries: boolean;
   /** Its provider held the replication session before. */
   held: boolean;
   /** Its last term ended by a reset. */

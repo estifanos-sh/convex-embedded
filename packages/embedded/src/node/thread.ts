@@ -112,6 +112,7 @@ export class Thread {
         this.closeRequestId = request.id;
         void this.shutdown();
         return;
+      case "ack":
       case "depart":
       case "owner":
       case "program":
@@ -171,6 +172,8 @@ export class Thread {
       this.performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
     const post = (response: WorkerResponse) => this.post(response);
     this.runner = {
+      client: init.client,
+      generation: init.generation,
       gone: new AbortController(),
       id: init.runnerId,
       observed: false,
@@ -245,8 +248,7 @@ export class Thread {
         { identity, storagePath: init.storagePath },
         {
           dead: (error) => this.dead(error),
-          // No other thread holds the store while this one does: a worker a receipt names ended.
-          attend: (worker) => current.ended(worker),
+          attend: (client) => current.lost(client),
         },
       );
       leader = current;
@@ -256,7 +258,7 @@ export class Thread {
       }
       this.state = { kind: "serving", init, leader: current };
       if (init.remote !== undefined) current.ensureRemote(init.remote);
-      await current.attach(runner, this.carry(), { local: true, held: false, reset: false });
+      await current.attach(runner, this.carry(), { carries: false, held: false, reset: false });
       return local.local.configured;
     } catch (error) {
       if (leader === undefined) {

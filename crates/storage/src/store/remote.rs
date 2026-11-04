@@ -464,19 +464,11 @@ impl Txn<'_> {
                 &settling,
             )?,
             RemoteSettlementOutcome::Rejected {
-                rejection,
+                rejection: _,
                 schedules,
                 targets,
                 projections,
-            } => {
-                let identity = self.identity_key.read();
-                let error = rejection.record();
-                let data = rejected_data(settlement.record.as_ref());
-                self.driver.keys(&mut |keys| {
-                    keys.mutation_reject(&identity, &settlement.mutation_id, &error, data)
-                })?;
-                self.remote_push_reject(settlement, schedules, targets, projections, &settling)?
-            }
+            } => self.remote_push_reject(settlement, schedules, targets, projections, &settling)?,
         };
         projection.committed.extend(self.rev_settle(
             commit_seq,

@@ -84,7 +84,7 @@ impl Identity<'_> {
                 .commit_seq_key
                 .write(commit_seq_key(&txn.store().path_key, identity_key));
             *txn.store().replica_id.lock() = replica_id;
-            txn.store().absent_mutations.lock().clear();
+            txn.store().acks.lock().clear();
             txn.store().partition_forget();
             let mut clock = txn.store().clock.lock();
             *clock = Clock::new(clock.reading);

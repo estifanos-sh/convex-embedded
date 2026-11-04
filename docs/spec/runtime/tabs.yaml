@@ -30,8 +30,8 @@ Failover:
 Request:
   rule: >-
     A request and its answer each reach one worker; a request whose follower closes before it began
-    is abandoned: a query, route or action never runs, and a mutation still commits, its answer
-    dropped.
+    is abandoned: a query, route or action never runs, and a mutation still commits, its answer kept
+    as its client's receipt (Receipt).
   from: [principles.NoLoss]
 
 Leave:
@@ -45,6 +45,36 @@ Leave:
   from: [Leader, principles.Deterministic]
   checked: [failover]
 
+Receipt:
+  rule: >-
+    Every mutation of a client that carries what it posted to its next worker (a browser page) keeps
+    its answer as its client's receipt, written in the commit's own transaction, whichever worker
+    leads. A receipt goes only by an event: the page takes the answer from its current worker and
+    acknowledges it, or the client ends (the lock it holds from before its first worker until it
+    closes is released), once no call that keeps a receipt of it runs. An acknowledgement a dead
+    leader never handed its store leaves a receipt no one reads until its client ends. A new term
+    attends every client a receipt names.
+  from: [principles.NoLoss]
+  checked: [failover, reload, carried]
+
+Suspended:
+  rule: >-
+    A page that suspends, or whose new worker meets files an ended one still holds, keeps the
+    mutations it has no answer to, what its client asks before each, and those called until a worker
+    runs again, and hands them to its next worker, sent if they reached one. Each is judged under its
+    client's receipt: answered from it when it committed, joined to its original while that runs, run
+    when it did not commit. A suspension settles no mutation indeterminate. A client that closes or
+    erases its store waits on none of them: what no worker runs then settles as closed.
+  from: [Receipt, Leave]
+  checked: [reload, carried]
+
+Superseded:
+  rule: >-
+    A client's workers are ordered. Once a newer one attaches, an older one's later frames drop, and
+    an older one that attaches after it is refused `EMBEDDED_RUNTIME`; what the older one handed the
+    core before still commits, and a replay joins it or reads its receipt.
+  from: [Receipt, Channels]
+
 Handoff:
   rule: >-
     Every request settles once: under its answering term, replayed to the next when safe, else
@@ -55,14 +85,17 @@ Handoff:
 Judge:
   rule: >-
     Workers are pipes; the leader's core judges. Each unsettled request goes to the next term marked
-    if sent before: unsent runs; a sent mutation with an id replays under its receipt; another sent
-    mutation or unsafe call is indeterminate; a reset whose term ended in it is done.
+    if sent before: unsent runs; a sent mutation with an id replays under its client's receipt
+    (Suspended); another sent mutation or unsafe call is indeterminate; a reset whose term ended in
+    it is done.
   from: [Handoff]
 
 Hosted:
   rule: >-
-    A sent deployment mutation replays `EMBEDDED_HOSTED_INDETERMINATE`: only the ended term's Convex
-    session could resend it under its request id, and a store holds no session.
+    A sent deployment mutation replays what the deployment answered it, which its client's receipt
+    keeps. Only a receipt that says a session took it with no answer since replays
+    `EMBEDDED_HOSTED_INDETERMINATE`: only that session could resend it under its request id, and a
+    store holds no session.
   from: [Judge, sync/hosted.Session]
 
 Tokens:

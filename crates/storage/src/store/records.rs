@@ -106,11 +106,9 @@ fn functions() -> impl Iterator<Item = ScheduledFunctionKind> {
 }
 
 fn statuses() -> impl Iterator<Item = MutationStatus> {
-    successors(Some(MutationStatus::Accepted), |status| match status {
-        MutationStatus::Accepted => Some(MutationStatus::Committed),
+    successors(Some(MutationStatus::Committed), |status| match status {
         MutationStatus::Committed => Some(MutationStatus::Failed),
-        MutationStatus::Failed => Some(MutationStatus::Rejected),
-        MutationStatus::Rejected => Some(MutationStatus::Sent),
+        MutationStatus::Failed => Some(MutationStatus::Sent),
         MutationStatus::Sent => None,
     })
 }
@@ -739,20 +737,18 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::Mutations => {
             let rows = statuses()
-                .filter(|status| *status != MutationStatus::Accepted)
                 .map(|status| (status, true))
                 .chain([(MutationStatus::Committed, false)]);
             for (n, (status, full)) in rows.enumerate() {
                 let result = value();
-                keys.mutation_insert(
+                keys.mutation_write(
                     IDENTITY,
+                    "client",
                     &format!("mutation:{n}"),
                     &MutationRow {
-                        owner: "runner",
                         status,
                         result: full.then_some(&result),
                         error: full.then_some("error"),
-                        data: full.then_some(&result),
                     },
                 )?;
             }
@@ -1040,7 +1036,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
-        | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
         | Table::FieldDisclosers

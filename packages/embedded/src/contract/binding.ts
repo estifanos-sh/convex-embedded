@@ -395,9 +395,7 @@ export const BINDING_DECLARATION = {
     // it performed, each by the id the effect named, a failure as its \`HostFailure\`; and the events it
     // observes.
     CallKind: { values: ["query", "mutation", "action"] },
-    // A mutation under its id, and the worker that asked it: the core keeps its answer as that
-    // worker's receipt, which a replay of the id reads, when the worker may replay it.
-    Replay: { fields: { mutationId: "str", owner: "str" } },
+    Replay: { fields: { mutationId: "str", owner: "str", carried: "flag" } },
     // What a request replays as when a worker carries it to a new term: \`safe\` changes nothing
     // a second run would not (a query, a flush, an identity read), a \`mutation\` replays under
     // its id, \`unsafe\` has effects nothing fences, and the rest are the worker's own: its
@@ -522,27 +520,19 @@ export const BINDING_DECLARATION = {
         // \`retire\`: the client is gone, and what waited on it is left; once no client that
         // replicates is left, replication stops.
         arrive: { call: "u32", hosted: "bool" },
-        // The workers of a scope. \`attach\`: the worker \`worker\` attaches
-        // to the term, \`local\` the leader's own, carrying every request it has not settled;
-        // answered \`attached\`, its client arrived as \`arrive\` does and each request's fate,
-        // its receipts of answers it no longer awaits deleted. \`held\`: its provider held the
-        // replication session before; \`reset\`: its last term ended by a reset. \`ack\`: the
-        // worker handed its page these mutations' answers, whose receipts go. \`gone\`: the
-        // worker ended, after every call it made: its provider retires once no call made as it
-        // waits for its identity, its receipts once no call that keeps one runs. \`heard\`: the
-        // leader heard the term \`fence\` of \`leader\`, which deposes it when it is newer or a
-        // second leader's of the same fence.
         attach: {
           call: "u32",
           worker: "str",
+          client: "str",
           hosted: "bool",
-          local: "flag",
+          carries: "flag",
           held: "flag",
           reset: "flag",
           carried: "Carried[]",
         },
-        ack: { worker: "str", mutationIds: "str[]" },
+        ack: { client: "str", mutationIds: "str[]" },
         gone: { worker: "str" },
+        ended: { client: "str" },
         heard: { fence: "str", leader: "str" },
         auth: { call: "u32", provider: "u32", source: "bool", fresh: "bool" },
         retire: { provider: "u32" },
@@ -584,7 +574,6 @@ export const BINDING_DECLARATION = {
         committed: { at: "i64" },
         returned: { value: "bytes" },
         threw: { failure: "Failure" },
-        rejected: { mutationId: "str", error: "str?", data: "value?" },
         // A call that needs one partition found the store in another.
         left: {},
         // The number the core gave a client that arrived.
@@ -621,9 +610,7 @@ export const BINDING_DECLARATION = {
         // The provider the replication session takes its tokens from now, none while no client
         // that replicates has set one.
         holder: { provider: "u32?" },
-        // The host tells \`gone\` once the worker \`worker\` ends: one attached, or one a receipt
-        // the store keeps names.
-        attend: { worker: "str" },
+        attend: { client: "str" },
         // A newer term, or a second leader of this one, superseded the term: the host fails it.
         deposed: { failure: "Failure" },
         // The store moved to the identity partition \`key\`: what the runtime scopes to it is read

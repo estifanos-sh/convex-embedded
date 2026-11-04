@@ -1,10 +1,9 @@
 //! The ledger tables, each keyed by identity first:
 //!
 //! - meta: `[identity][key]` → the value's text;
-//! - mutations: `[identity][mutation id]` → status, owner, result, error: the receipt of the answer
-//!   a call got, kept for the worker (`owner`) that may replay the call under the same id until it
-//!   acknowledges the answer or ends, with `MutationsByOwner` `[identity][owner][mutation id]`
-//!   listing each owner's receipts.
+//! - mutations: `[identity][owner][mutation id]` → status, result, error: the receipt of the answer
+//!   a call got, kept for the client (`owner`) that may replay the call under the same id until it
+//!   acknowledges the answer or ends (docs/spec/runtime/tabs.yaml, Receipt).
 
 use super::record::{Record, Values};
 use super::table::Table;
@@ -14,20 +13,16 @@ use crate::types::{MutationRecord, MutationStatus};
 
 /// One mutation receipt.
 pub(crate) struct MutationRow<'a> {
-    pub(crate) owner: &'a str,
     pub(crate) status: MutationStatus,
     pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
-    pub(crate) data: Option<&'a value::Value>,
 }
 
 /// A stored receipt, decoded.
 struct Stored {
     status: MutationStatus,
-    owner: String,
     result: Option<value::Value>,
     error: Option<String>,
-    data: Option<value::Value>,
 }
 
 #[cold]
@@ -40,20 +35,12 @@ fn status_corrupt(got: i64) -> StorageError {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn held(what: &str) -> StorageError {
-    StorageError::Unsatisfiable(format!("UNIQUE constraint failed: {what}"))
-}
-
 impl MutationRow<'_> {
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .int(self.status.ordinal())
-            .text(self.owner)
             .opt_value(self.result)
             .opt_text(self.error)
-            .opt_value(self.data)
             .into_bytes()
     }
 }
@@ -65,21 +52,9 @@ impl Stored {
         let status = MutationStatus::decode(status).ok_or_else(|| status_corrupt(status))?;
         Ok(Self {
             status,
-            owner: values.text()?,
             result: values.opt_value()?,
             error: values.opt_text()?,
-            data: values.opt_value()?,
         })
-    }
-
-    fn row(&self) -> MutationRow<'_> {
-        MutationRow {
-            owner: &self.owner,
-            status: self.status,
-            result: self.result.as_ref(),
-            error: self.error.as_deref(),
-            data: self.data.as_ref(),
-        }
     }
 }
 
@@ -107,121 +82,64 @@ impl Keys<'_> {
         Ok(())
     }
 
-    fn mutation_key(&self, identity: &str, mutation_id: &str) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .keyed(Table::Mutations, identity, &[mutation_id])?
-            .into_bytes())
-    }
-
-    fn mutation_owner_key(
+    fn mutation_key(
         &self,
         identity: &str,
         owner: &str,
         mutation_id: &str,
     ) -> Result<Vec<u8>, StorageError> {
         Ok(self
-            .keyed(Table::MutationsByOwner, identity, &[owner, mutation_id])?
+            .keyed(Table::Mutations, identity, &[owner, mutation_id])?
             .into_bytes())
-    }
-
-    fn mutation_stored(
-        &mut self,
-        identity: &str,
-        mutation_id: &str,
-    ) -> Result<Option<Stored>, StorageError> {
-        self.read(&self.mutation_key(identity, mutation_id)?)?
-            .map(|bytes| Stored::decode(&bytes))
-            .transpose()
     }
 
     pub(crate) fn mutation_read(
         &mut self,
         identity: &str,
+        owner: &str,
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
-        Ok(self
-            .mutation_stored(identity, mutation_id)?
-            .map(|stored| MutationRecord {
-                mutation_id: mutation_id.to_owned(),
-                status: stored.status,
-                result: stored.result,
-                error: stored.error,
-                data: stored.data,
-            }))
+        let Some(bytes) = self.read(&self.mutation_key(identity, owner, mutation_id)?)? else {
+            return Ok(None);
+        };
+        let stored = Stored::decode(&bytes)?;
+        Ok(Some(MutationRecord {
+            mutation_id: mutation_id.to_owned(),
+            status: stored.status,
+            result: stored.result,
+            error: stored.error,
+        }))
     }
 
-    /// Records a new receipt; one the identity already holds is refused.
-    pub(crate) fn mutation_insert(
+    pub(crate) fn mutation_write(
         &mut self,
         identity: &str,
+        owner: &str,
         mutation_id: &str,
         row: &MutationRow<'_>,
     ) -> Result<(), StorageError> {
-        let key = self.mutation_key(identity, mutation_id)?;
-        if self.read(&key)?.is_some() {
-            return Err(held("__embedded_mutations.mutation_id"));
-        }
-        self.write(key, row.encode());
-        let index = self.mutation_owner_key(identity, row.owner, mutation_id)?;
-        self.write(index, Vec::new());
-        Ok(())
-    }
-
-    /// Rewrites a committed receipt as the closed code its rejecting settlement records.
-    pub(crate) fn mutation_reject(
-        &mut self,
-        identity: &str,
-        mutation_id: &str,
-        error: &str,
-        data: Option<&value::Value>,
-    ) -> Result<(), StorageError> {
-        let Some(stored) = self.mutation_stored(identity, mutation_id)? else {
-            return Ok(());
-        };
-        if stored.status != MutationStatus::Committed {
-            return Ok(());
-        }
-        let row = MutationRow {
-            status: MutationStatus::Rejected,
-            result: None,
-            error: Some(error),
-            data,
-            ..stored.row()
-        };
-        let key = self.mutation_key(identity, mutation_id)?;
+        let key = self.mutation_key(identity, owner, mutation_id)?;
         self.write(key, row.encode());
         Ok(())
     }
 
-    /// Deletes the receipts `owner` acknowledged; a receipt another owner holds stays.
     pub(crate) fn mutation_delete(
         &mut self,
         identity: &str,
         owner: &str,
-        mutation_ids: &[String],
+        mutation_id: &str,
     ) -> Result<(), StorageError> {
-        for mutation_id in mutation_ids {
-            let held = self
-                .mutation_stored(identity, mutation_id)?
-                .is_some_and(|stored| stored.owner == owner);
-            if held {
-                let key = self.mutation_key(identity, mutation_id)?;
-                self.delete(key);
-                let index = self.mutation_owner_key(identity, owner, mutation_id)?;
-                self.delete(index);
-            }
-        }
+        let key = self.mutation_key(identity, owner, mutation_id)?;
+        self.delete(key);
         Ok(())
     }
 
-    /// Deletes every receipt `owner` holds but those of `kept`, which is sorted.
-    pub(crate) fn mutation_owner_keep(
+    pub(crate) fn mutation_owner_clear(
         &mut self,
         identity: &str,
         owner: &str,
-        kept: &[&str],
     ) -> Result<(), StorageError> {
-        let prefix = self.keyed(Table::MutationsByOwner, identity, &[owner])?;
+        let prefix = self.keyed(Table::Mutations, identity, &[owner])?;
         let mut held = Vec::new();
         self.range(
             prefix,
@@ -229,18 +147,12 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                let mutation_id = fields.text()?;
-                if kept.binary_search(&mutation_id.as_str()).is_err() {
-                    held.push(mutation_id);
-                }
+                held.push(fields.text()?);
                 Ok(true)
             },
         )?;
         for mutation_id in &held {
-            let key = self.mutation_key(identity, mutation_id);
-            self.delete(key?);
-            let index = self.mutation_owner_key(identity, owner, mutation_id);
-            self.delete(index?);
+            self.mutation_delete(identity, owner, mutation_id)?;
         }
         Ok(())
     }
@@ -250,7 +162,7 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.scoped(Table::MutationsByOwner, identity)?;
+        let prefix = self.scoped(Table::Mutations, identity)?;
         let mut owners = Vec::new();
         let mut after = None;
         loop {
