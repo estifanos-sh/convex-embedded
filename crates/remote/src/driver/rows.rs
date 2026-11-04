@@ -828,10 +828,13 @@ impl RowsLane {
             watch.printed = Some(lines);
         }
         let stands = match (base.latest_results().get(&watch.subscriber_id), held) {
-            (Some(FunctionResult::Value(value)), Some(held)) if watch.names(held) => matches!(
-                Span::fetched(value.clone(), page_id, &held.prints),
-                Ok(Spanned::Rows(answer)) if held.holds(&answer)
-            ),
+            (Some(FunctionResult::Value(value)), Some(held)) if watch.names(held) => {
+                match Span::fetched(value.clone(), page_id, &held.prints) {
+                    Ok(Spanned::Rows(answer)) => held.holds(&answer),
+                    Ok(Spanned::Holds) => held.stale.is_empty(),
+                    _ => false,
+                }
+            }
             _ => false,
         };
         let same = watch.printed.as_deref() == Some(lines);
@@ -3108,7 +3111,13 @@ impl RowsLane {
         };
         let answer = match Span::fetched(value, page_id, &held.prints) {
             Ok(Spanned::Rows(answer) | Spanned::Refused(answer)) => answer,
-            Ok(Spanned::Split) => {
+            Ok(Spanned::Holds) if held.stale.is_empty() => {
+                self.refusing.remove(&**page_id);
+                self.held(session, page_id, latest);
+                settled.push(subscriber_id);
+                return Ok(());
+            }
+            Ok(Spanned::Split | Spanned::Holds) => {
                 self.took_alone(page_id, latest);
                 self.backlog.push_back(Arc::clone(page_id));
                 return Ok(());
@@ -3133,13 +3142,7 @@ impl RowsLane {
             return Ok(());
         }
         if held.holds(&answer) {
-            let fresh = held.fresh.is_some();
-            self.took_alone(page_id, latest);
-            if fresh {
-                self.applied(page_id);
-            } else {
-                self.stands(page_id, session.results_ts);
-            }
+            self.held(session, page_id, latest);
             settled.push(subscriber_id);
             return Ok(());
         }
@@ -3154,6 +3157,20 @@ impl RowsLane {
         answers.0.push((answer.at(session.results_ts), asked));
         answers.1.push((Arc::clone(page_id), subscriber_id, latest));
         Ok(())
+    }
+
+    /// The watch of `page_id` answered `latest` naming what the page holds.
+    fn held(&mut self, session: &Session, page_id: &Arc<str>, latest: u64) {
+        let fresh = self
+            .pages
+            .get(&**page_id)
+            .is_some_and(|held| held.fresh.is_some());
+        self.took_alone(page_id, latest);
+        if fresh {
+            self.applied(page_id);
+        } else {
+            self.stands(page_id, session.results_ts);
+        }
     }
 
     /// Whether a `rows` answer names the rows and part the store refused for `page_id`.

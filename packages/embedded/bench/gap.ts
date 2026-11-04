@@ -23,6 +23,7 @@ const titled = makeFunctionReference<"query">("notes:titled");
 const set = makeFunctionReference<"mutation">("notes:set");
 const ids = makeFunctionReference<"query">("notes:ids");
 const heads = makeFunctionReference<"query">("watch:heads");
+const paged = makeFunctionReference<"query">("watch:paged");
 const strings = makeFunctionReference<"mutation">("watch:seed");
 const keyed = makeFunctionReference<"mutation">("notes:keyed");
 
@@ -56,11 +57,11 @@ const MEASURES = [
   [`reopen of ${LARGE} rows: bytes received before the rows show`, "bytes"],
   [`reopen of ${LARGE} rows: deployment runs until idle`, "runs"],
   [`reopen of ${LARGE} rows: documents read until idle`, "documents"],
-  [`later page of ${LARGE} rows, ${PAGE} a page: asked to shown`, "ms"],
-  [`whole ${LARGE} rows, ${PAGE} a page: cold start to the last page shown`, "ms"],
-  [`whole ${LARGE} rows, ${PAGE} a page: deployment runs`, "runs"],
-  [`whole ${LARGE} rows, ${PAGE} a page: documents read`, "documents"],
-  [`whole ${LARGE} rows, ${PAGE} a page: answers from Convex's cache`, "runs"],
+  [`later page of ${LARGE} plain-field rows, ${PAGE} a page: asked to shown`, "ms"],
+  [`whole ${LARGE} plain-field rows, ${PAGE} a page: cold start to the last page shown`, "ms"],
+  [`whole ${LARGE} plain-field rows, ${PAGE} a page: deployment runs`, "runs"],
+  [`whole ${LARGE} plain-field rows, ${PAGE} a page: documents read`, "documents"],
+  [`whole ${LARGE} plain-field rows, ${PAGE} a page: answers from Convex's cache`, "runs"],
   [`read while offline: ${SMALL} rows`, "ms"],
   [`one-row change to ${SMALL} held rows: bytes received`, "bytes"],
   [`one-row change to ${LARGE} held rows: bytes received`, "bytes"],
@@ -402,6 +403,12 @@ export class GapCheck {
       return { run: of, args: { run: of, paginationOpts: { numItems: SMALL, cursor: null } } };
     };
     const written = { ours: await text("ours"), plain: await text("plain") };
+    const listed = async (side: Side) => {
+      const of = `${run}:listed:${side}`;
+      await hosted.mutation(strings, { run: of, count: LARGE, bytes: 40 });
+      return { run: of, args: { run: of, paginationOpts: { numItems: PAGE, cursor: null } } };
+    };
+    const plainList = { ours: await listed("ours"), plain: await listed("plain") };
     const large = await lists("large", LARGE);
     const path = (name: string) => join(stores, `gap-${run}`, `${name}.db`);
     const writer = new Device(path("writer"), url, small.ours.args);
@@ -662,13 +669,13 @@ export class GapCheck {
               | "deployment runs"
               | "documents read"
               | "answers from Convex's cache",
-          ) => `whole ${LARGE} rows, ${PAGE} a page: ${what}` as const;
+          ) => `whole ${LARGE} plain-field rows, ${PAGE} a page: ${what}` as const;
           const since = await work.mark();
           const from = performance.now();
           const viewer =
             side === "ours"
-              ? new Device(path(`pages-${round}`), url, large.ours.args)
-              : new Client(url, large.plain.args);
+              ? new Device(path(`pages-${round}`), url, plainList.ours.args, paged)
+              : new Client(url, plainList.plain.args, paged);
           if (viewer instanceof Device)
             await bounded("the store to open", viewer.replica.open(true));
           let cursor: string | null = null;
@@ -677,13 +684,13 @@ export class GapCheck {
             const page: Page = await bounded(
               "a page to show",
               viewer.page(
-                { run: large[side].args.run, paginationOpts: { numItems: PAGE, cursor } },
+                { run: plainList[side].run, paginationOpts: { numItems: PAGE, cursor } },
                 (answer) => answer.page.length === PAGE || answer.isDone,
               ),
             );
             if (cursor !== null)
               samples.add(
-                `later page of ${LARGE} rows, ${PAGE} a page: asked to shown`,
+                `later page of ${LARGE} plain-field rows, ${PAGE} a page: asked to shown`,
                 side,
                 performance.now() - asked,
               );
@@ -776,7 +783,8 @@ export class GapCheck {
       if (ours === undefined || plain === undefined || ours >= plain)
         failures.push(`${received}: ${ours} bytes, not below plain Convex's ${plain}`);
     }
-    const cached = `whole ${LARGE} rows, ${PAGE} a page: answers from Convex's cache` as const;
+    const cached =
+      `whole ${LARGE} plain-field rows, ${PAGE} a page: answers from Convex's cache` as const;
     const shared = samples.median(cached, "ours") ?? 0;
     if (shared < GapCheck.LATER)
       failures.push(`${cached}: ${shared}, below the ${GapCheck.LATER} later pages it opens`);

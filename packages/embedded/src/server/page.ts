@@ -198,6 +198,8 @@ export const rowsAnsweredValidator = v.union(
     ...carriedValidator,
   }),
   v.object({ ...printed, ...pageRowsValidator.fields, ...carriedValidator }),
+  /** {@link Watch}: the rows are those the read names, its part standing. */
+  v.object({ holds: v.literal(true) }),
   splitValidator,
   spanRefusedValidator,
 );
@@ -918,13 +920,20 @@ export class Page {
 
   /**
    * A held page's span run again ({@link Watch}): every row's fingerprint, each row whose
-   * fingerprint `known` does not hold, whole, and the part unless its digest is `result`.
+   * fingerprint `known` does not hold, whole, and the part unless its digest is `result`; or that
+   * it holds when its rows are those `known` names and its part is `result`.
    */
   async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
     const spanned = await this.spanned(ctx, request);
     if (!("piece" in spanned)) return spanned;
     const { piece, prints } = spanned;
     const known = Page.known(request.known);
+    if (
+      piece.part.resultHash === request.result &&
+      piece.named.rows.length === known.size &&
+      piece.named.rows.every(({ print }) => known.has(print))
+    )
+      return { holds: true };
     const answer = {
       fingerprints: prints,
       ...(await this.answer(ctx, request.runtime, piece, known)),

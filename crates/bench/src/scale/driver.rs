@@ -1141,11 +1141,11 @@ fn holding(page: &serde_json::Value) -> Result<Arc<[storage::RemotePrint]>, Stri
 
 /// Whether a `rows` answer carries a row.
 fn carries(answer: &str) -> bool {
-    !answer.contains(r#""changes":[]"#)
+    answer.contains(r#""changes":[{"#)
 }
 
 /// A `rows` read of `page`: every fingerprint, the rows the read's `known` does not name, and
-/// the part unless the read names its digest.
+/// the part unless the read names its digest; or that it holds, when it would carry none of them.
 pub(super) fn fetched(
     page: &serde_json::Value,
     read: &serde_json::Value,
@@ -1176,6 +1176,13 @@ pub(super) fn fetched(
         .filter_map(|name| page.get(*name).map(|value| format!(r#","{name}":{value}"#)))
         .collect()
     };
+    if changes.is_empty()
+        && part.is_empty()
+        && prints.len() == known.len()
+        && prints.iter().all(|print| known.contains(&print[..]))
+    {
+        return Ok(r#"{"holds":true}"#.to_owned());
+    }
     let files = page
         .get("files")
         .map_or_else(|| "[]".to_owned(), ToString::to_string);

@@ -242,11 +242,12 @@ fn seam(answer: &mut ::value::Object, registered: &Value) {
 /// read now and the rows of it the device does not hold (docs/spec/sync/pages.yaml, Watch).
 pub struct Span;
 
-/// What a `rows` read answered: the rows the device does not hold, that the span no longer fits
-/// one page and is to be re-run, or its refusal.
+/// What a `rows` read answered: the rows the device does not hold, that it holds just the rows and
+/// part it named, that the span no longer fits one page and is to be re-run, or its refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spanned {
     Rows(Box<PageAnswer>),
+    Holds,
     Split,
     Refused(Box<PageAnswer>),
 }
@@ -310,7 +311,7 @@ impl Span {
         Ok(prints)
     }
 
-    /// The split or refusal `value` answers, or its fields when it answers neither.
+    /// The split, holding or refusal `value` answers, or its fields when it answers none.
     fn other(
         value: Value,
         page_id: &str,
@@ -328,6 +329,10 @@ impl Span {
         if fields.optional_boolean("split")? == Some(true) {
             fields.only(&[])?;
             return Ok(Ok(Spanned::Split));
+        }
+        if fields.optional_boolean("holds")? == Some(true) {
+            fields.only(&[])?;
+            return Ok(Ok(Spanned::Holds));
         }
         Ok(Err(fields))
     }

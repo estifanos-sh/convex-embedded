@@ -23,7 +23,9 @@ Watch:
     store holds of the page and its part's hash, no replica and no page id, so devices holding the
     same rows of a span hold one subscription key and Convex runs it once for all of them (Caller).
     It answers every row's fingerprint in page order and the rows it returns that are not among
-    those it names, with the part when its hash differs from the one it names, or `split`; a change
+    those it names, with the part when its hash differs from the one it names; only that it holds
+    when its rows are those it names and its part stands, which a page holding a row left out of
+    its watch's fingerprints reads again whole; or `split`; a change
     Convex runs it again for answers the changed rows in that round trip. Once the page holds other
     rows or another part than its watch names (an answer landed, Moved, Untaken, a refused field),
     the device subscribes the read again naming what the page holds and lets go of the one it
