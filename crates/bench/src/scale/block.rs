@@ -1,4 +1,4 @@
-//! docs/spec/fields/feeds.yaml, Carried: what `walker block <dir>` packed unpacks with `lz4_flex`,
+//! docs/engineering/size.yaml, Blocks: what `walker block <dir>` packed unpacks with `lz4_flex`,
 //! as a device unpacks it, within LZ4's bound and end-of-block margins.
 use std::path::Path;
 

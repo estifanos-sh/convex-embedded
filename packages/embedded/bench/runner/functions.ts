@@ -2,9 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 import { type Json, load, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
-import type { Line as SequencerLine } from "../../../../docs/spec/fields/sequencer.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Batched } from "../../../../docs/spec/fields/base.yaml";
 import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
 
 /** A workload's timed part, in epoch seconds. */
@@ -348,7 +346,7 @@ export class Verdicts {
     this.silent = red.filter((name) => !named.has(name));
   }
 
-  /** The checks holding the component's functions under {@link Line} and {@link SequencerLine}. */
+  /** The checks holding the component's functions under {@link Line}. */
   static readonly #LINED: ReadonlySet<string> = new Set([
     "kinds",
     "drain-kinds",
@@ -439,7 +437,7 @@ export class Verdicts {
     });
   }
 
-  /** {@link Batched}: the most-written push of each call's window, read per written, must not grow. */
+  /** The most-written push of each call's window, read per written, must not grow. */
   grown(report: Json): Gate[] {
     const stats = record(report.stats) ? report.stats : {};
     const calls = records(stats.phases).map((phase) => {

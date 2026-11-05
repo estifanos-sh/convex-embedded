@@ -9,7 +9,6 @@ import { Hop } from "./reload";
 import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
 import type { Order, Stateless } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -25,7 +24,7 @@ const CHUNKS = ["the body of a note ", "the device holds nothing of, ", "opened 
 
 /** One open's wire facts, in the order the device sent and received them. */
 type Opening = {
-  /** The `embedded:page` requests the drop of the note before sent. */
+  /** The `embedded:push` calls the drop of the note before sent. */
   dropped: number;
   /** The snapshot `open`s and snapshot page reads on the open's path. */
   snapshots: number;
@@ -45,7 +44,7 @@ type Opening = {
  * The `open` product check: an online device opens a note it holds nothing of, whose body is a
  * collaborative text, as it drops the note it held before, over a hop that delays each frame `LAG`
  * ms each way. Each of `ROUNDS` opens counts its critical path off the wire order: the drop sends
- * nothing ({@link Stateless}); the read carries the body's snapshot ({@link Carried}), so no
+ * nothing ({@link Stateless}); the read carries the body's snapshot, so no
  * snapshot `open` or page read goes and the body shows once the read answers; and the rows, read
  * by a query asked once the body's read is on the wire, show once their own read answers, which
  * waits for nothing of the body's read ({@link Order}). A round trip is a request on the path sent only once an
@@ -166,7 +165,7 @@ export class OpenCheck {
   }
 }
 
-/** A request on an open's path, or an `embedded:page` call: when it went, and when its answer arrived. */
+/** A request on an open's path, or an `embedded:push` call: when it went, and when its answer arrived. */
 type Asked = { kind: string; sent: number; answered: number | undefined };
 
 /** The frames the device sent and received, numbered in the order they crossed. */
@@ -201,11 +200,7 @@ class Trace {
     if (frame.type === "Mutation" && typeof frame.requestId === "number") {
       const kind = Trace.kind(frame.args);
       const named =
-        frame.udfPath === "embedded:page"
-          ? "page call"
-          : frame.udfPath === "embedded:push" && kind === "open"
-            ? "snapshot"
-            : undefined;
+        frame.udfPath !== "embedded:push" ? undefined : kind === "open" ? "snapshot" : "push";
       if (named !== undefined) this.mutations.set(frame.requestId, this.ask(named));
     }
     if (frame.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return;
@@ -236,7 +231,7 @@ class Trace {
   }
 
   /**
-   * The open asked at `at`: the `embedded:page` calls sent since the open before, its read,
+   * The open asked at `at`: the `embedded:push` calls sent since the open before, its read,
    * snapshot open and snapshot pages, and its body and rows, shown at `body` and `rows`, each after the deepest round trip answered before it showed
    * (0 when it never showed), a request's round trip one past the answers of the path that arrived
    * before it went.
@@ -247,10 +242,10 @@ class Trace {
     rows: number | undefined,
   ): Omit<Opening, "rowsMs" | "ms"> {
     const dropped = this.asked.filter(
-      (asked) => asked.kind === "page call" && asked.sent > this.since && asked.sent < at,
+      (asked) => asked.kind === "push" && asked.sent > this.since && asked.sent < at,
     ).length;
     this.since = at;
-    const path = this.asked.filter((asked) => asked.sent > at && asked.kind !== "page call");
+    const path = this.asked.filter((asked) => asked.sent > at && asked.kind !== "push");
     const trip = (asked: Asked): number =>
       path.filter((before) => before.answered !== undefined && before.answered < asked.sent)
         .length + 1;

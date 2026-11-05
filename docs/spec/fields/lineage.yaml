@@ -48,7 +48,7 @@ Shared:
     a read-ahead's value crosses to the run as JSON with its ids already hosted, a chain's first
     read mapped whole and each link only the members its edits place, at their place in the field.
     So the call reads an id's `mints` page once, not once a record, and the run maps no id of the
-    `B` it reads, only what its write hands the compile (fields/base.yaml, Window). An id no lookup
+    `B` it reads, only what its write hands the compile. An id no lookup
     found is looked up again, since a later record may insert it.
   from: [Rendered, principles.Cost]
   checked: [inserts]
@@ -61,7 +61,7 @@ Unhosted:
     a minted lineage looked up in its `mints` page, so a reorder of a list of rows other replicas
     minted reads a page per 32 of their counters, and only an id `B` does not hold there costs its
     insertion's index range.
-  from: [Rendered, Shared, fields/base.Window, principles.Cost]
+  from: [Rendered, Shared, principles.Cost]
 
 Lookup:
   rule: >-

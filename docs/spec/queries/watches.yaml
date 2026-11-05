@@ -86,10 +86,10 @@ Holds:
     A hosted watch whose last answer is a value, or an error it answered while connected, keeps it,
     online, while a run of it loads for an answer of the deployment's (its copy of what the run
     reads, a page whose end has not pinned, queries/pagination.yaml, Unpinned, or a collaborative
-    field the store cannot read yet, Fields; fields/feeds.yaml, Ahead), and answers once that lands,
-    never `undefined` between, as Convex's client keeps a query's result, value or error, until the
-    transition that moves it lands whole; one that has answered nothing yet loads. Every write it
-    owes an answer for resolves only once it answers at or after the write
+    field the store cannot read yet, Fields; fields/disclosure.yaml, Manifest), and answers once
+    that lands, never `undefined` between, as Convex's client keeps a query's result, value or
+    error, until the transition that moves it lands whole; one that has answered nothing yet loads.
+    Every write it owes an answer for resolves only once it answers at or after the write
     (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
     queries show it in; the session ends that wait by the answer, a refusal, or a move off
     `online`, which runs the watch again from the store. A run that met a file whose bytes are

@@ -4,7 +4,7 @@ Drop:
   rule: >-
     A tombstone whose delete and `named` watermark the floor passed is dropped by a deployment-writer
     entry, out of every view from its ordinal on every replica.
-  from: [fields/conflicts.Tombstone, fields/floor.Stands, Named]
+  from: [fields/conflicts.Tombstone, Named]
 
 Ordinal:
   rule: >-
@@ -28,14 +28,6 @@ Purge:
     override's floor, unless an override carries or names it.
   from: [Drop, fields/conflicts.Expiry]
 
-Shadowed:
-  rule: >-
-    An override names only ids undropped at its floor, as its record names only what its `B` holds
-    and a drop leaves every view from its ordinal, so the lowest standing override's floor keeps
-    every run one names, and the purge needs no other check of names; a record at base 0 names only
-    the start and its writer's own ids, as version 0 holds no other (fields/base.yaml, Empty).
-  from: [Drop, Purge, fields/pins.RecordFloor, fields/base.Empty]
-
 Walk:
   rule: >-
     A batch whose floor, or the lowest standing override's floor, stands below every dropped run's
@@ -43,20 +35,7 @@ Walk:
     summaries, skipping what is not due, never by position, since inserts shift it.
   from: [Purge, principles.Cost]
 
-Cut:
-  rule: >-
-    A walk for drops or purges that its batch's meter cuts takes what it found before the cut, the
-    first run even past the line when it alone needs a load, and the next batch walks what is left,
-    so each batch of a field with runs due drops or purges some and its sweep ends.
-  from: [Walk, fields/sequencer.Line, principles.Events]
-
 Reparent:
   rule: >-
     A purged run's items take its place under its parent; no origin naming it is rewritten.
   from: [fields/merge.Rooted]
-
-Device:
-  rule: >-
-    A device applies drops from its feed and purges on its own events once no own pending record
-    stands below; which side purges when changes no result.
-  from: [Purge, principles.Deterministic, principles.Events]

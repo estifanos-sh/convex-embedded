@@ -1,50 +1,7 @@
-# Floor: the versions a field keeps, and collection below its floor.
-
-Append:
-  rule: >-
-    Nothing written changes again, so a push reads its `B` from documents a batch only adds to past
-    its head.
-  from: []
-
-Stands:
-  rule: >-
-    The floor stands on the newest version at or below the lowest of the field's pins, open
-    snapshots, queued records' `needs` (the oldest seq a placement reads) and head; it moves only up,
-    on an event that may move it (a batch, a pin released, a hold closed, a hosted write), and only
-    by a batch while a record is queued.
-  from: [principles.NoLoss, principles.Events]
-
-Settle:
-  rule: >-
-    Moving the floor deletes the versions below it but version 0 in metered slices that read no head,
-    pin or queue, the floor on the oldest left past 0; a `B` past 0 below it reads the floor's state,
-    and every seq from the floor up is built.
-  from: [Stands, principles.Cost]
-  checked: [drain-text]
-
-Swept:
-  rule: >-
-    Every field one transaction owes a sweep goes to one chain of slices, which takes them in order,
-    each below its floor and then below one moved since; a slice takes rows while it holds them below
-    the line at which Convex warns of a transaction near any of its limits (runtime/limits/transactions.yaml,
-    Line) and its counted work below that line on the 1 s execution limit over six (sync/reset.md,
-    Work), and hands the field it stopped in and those after it to the next, which resumes each from
-    the rows that stand, so a sweep costs the rows it removes and a slice per that line's worth.
-  from: [Settle, runtime/limits/transactions.Line, principles.Cost]
-  checked: [sweep]
-
-Pass:
-  rule: >-
-    The floor pass takes the fields of one transaction's events in order, each field a step: past
-    the first, a field and the versions it settles start only while the transaction holds back, past
-    a step's reserve, what lies past the line at which Convex warns of a transaction near any of its
-    limits (runtime/limits/transactions.yaml, Line), and the fields left go to a pass of their own,
-    so a pass passes the line only when its first field alone needs more.
-  from: [Stands, Settle, runtime/limits/transactions.Line, principles.OnePath]
-  checked: [hosted-list]
+# Floor: what a kept version holds.
 
 Retained:
   rule: >-
     No version from the one that replaced a row reads it, so collection never takes a row a kept
     version reads.
-  from: [Append, Stands]
+  from: []

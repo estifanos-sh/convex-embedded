@@ -13,7 +13,6 @@ import { ResetCheck } from "./reset";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
 import { Scores } from "./scores";
-import type { Counts, Ties } from "../../../docs/spec/search/hosted.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const list = makeFunctionReference<"query">("titles:list");
@@ -117,7 +116,7 @@ export interface Setting {
  * at random places, concurrently, each an edit every 30–90 ms (about 16 a second, as fast as a
  * typist), and the device sends a push Convex rolled back again. Once every device's titles
  * equal the deployment's, each device runs a set of searches from its store alone (offline), and
- * the deployment runs them over the titles' rendered rows ({@link Counts}): a
+ * the deployment runs them over the titles' rendered rows: a
  * device's ranking reads the index its field store keeps as the text moves, the deployment's
  * Convex's own index of the versions. Every device holds every title, so both rank over the same
  * rows. The searches include a group of 40 equal titles whose versions the writer rewrote in an
@@ -125,7 +124,7 @@ export interface Setting {
  * search while the devices type, and every search runs again as a mutation at rest. It passes
  * when every device went idle, holds the deployment's titles, and answers every search with the
  * deployment's rows in the deployment's order, but for rows of equal score from different terms
- * ({@link Ties}, counted apart), and every mutation's search answers as the query does.
+ * (counted apart), and every mutation's search answers as the query does.
  */
 export class SearchCheck {
   constructor(private readonly setting: Setting) {}
@@ -484,7 +483,7 @@ export class SearchCheck {
     writer.send({ go: "close" });
     await all("closed");
 
-    /** Whether two answers part only in the order of rows of equal score ({@link Ties}). */
+    /** Whether two answers part only in the order of rows of equal score. */
     const tied = (asked: Asked, left: string | undefined, right: string | undefined) =>
       left !== undefined &&
       right !== undefined &&

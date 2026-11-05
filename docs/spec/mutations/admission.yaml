@@ -46,26 +46,10 @@ Unbound:
 
 Based:
   rule: >-
-    Each field a record writes carries the newest capability its device holds of it at or below the
-    write's base, `{seq, cap}`. Once the deployment has sealed anything, a record runs only when
-    each is the pushing identity's for its field at a seq at or below the write's base, the base its
-    push names for the field being the write's own, or, carrying none, writes at base 0 under a push
-    naming base 0, which reads the field's version 0 (fields/base.yaml, Empty); else it settles
-    `rejected` with `EMBEDDED_INVALID_ARGUMENT`
-    (`capabilityMissing` or `capabilityForeign`) before its run, so a field it writes is read at no
-    version its identity was not disclosed. Each base its push names for a field the record does
-    not write is held to the same: it carries the newest capability its device held of the field
-    at that base when the mutation committed, kept beside the queued mutation in the store (never
-    in the outbox), so a disclosure arriving before the send never leaves it none; a field its run
-    could not yet read is named by no base.
-  from:
-    [
-      Verdict,
-      fields/disclosure.Capability,
-      fields/base.Empty,
-      principles.Authorization,
-      principles.Typed,
-    ]
+    Each field a record writes carries the capability and bound `{cap, upTo}` its device holds of it.
+    A record is never refused for them: the deployment reads them where a row's standing depends on
+    them (fields/log.yaml, Refused) and to answer a head write's rows.
+  from: [Verdict, fields/disclosure.Capability, principles.Authorization]
 
 Counter:
   rule: >-

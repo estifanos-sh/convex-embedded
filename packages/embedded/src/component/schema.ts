@@ -20,7 +20,6 @@ import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Bound, Clock, Counter, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
 import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Frozen } from "../../../../docs/spec/sync/reset.md";
 import type {
   Control,
   Cursor,
@@ -33,7 +32,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Pairs}, {@link Frozen} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Pairs} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -137,7 +136,6 @@ export default defineSchema({
     clock: v.number(),
     /** The newest counter its device acknowledged: its receipts through it are retired. */
     acked: v.optional(v.number()),
-    /** A replica's release point: its record rows below it are collected (`Release`). */
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.

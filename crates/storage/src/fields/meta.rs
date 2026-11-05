@@ -44,6 +44,7 @@ pub(crate) struct Unlanded {
     pub(crate) base: Option<String>,
     pub(crate) grant: Grant,
     pub(crate) next: u64,
+    pub(crate) opened: bool,
 }
 
 /// The record one unlanded write stands for, and where its ids start within the record's.
@@ -88,6 +89,7 @@ impl Meta {
             out.str(&unlanded.grant.cap);
             out.i64(unlanded.grant.up_to);
             out.u64(unlanded.next);
+            out.bool(unlanded.opened);
         });
         out.finish()
     }
@@ -111,6 +113,7 @@ impl Meta {
                     up_to: reader.i64()?,
                 },
                 next: reader.u64()?,
+                opened: reader.bool()?,
             })
         })?;
         reader.finish()?;

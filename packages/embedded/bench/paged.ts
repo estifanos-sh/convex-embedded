@@ -14,7 +14,6 @@ import { Verdict } from "./verdict";
 import type { CatchUp, Held, Order } from "../../../docs/spec/sync/pages.yaml";
 import type { Spent } from "../../../docs/spec/queries/pagination.yaml";
 import type { Partition } from "../../../docs/spec/sync/auth/partitions.yaml";
-import type { Joined, Parked, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
@@ -87,7 +86,7 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  *   carried rows (a replica's first open, made before it holds a grant, is answered closed),
  *   whether it carried a pinned `end`, and the bytes its answers carried. It then opens the
  *   queries a note's screen subscribes together and counts the page reads they cost,
- *   and loads a note's 2,000 blocks a page at a time, plain, as texts ({@link Snapshot}) and as the
+ *   and loads a note's 2,000 blocks a page at a time, plain, as texts and as the
  *   notes demo's blocks (a rich text and a children order each, every third bolded),
  *   counting each page's requests and time; the far device's texts are a note of its own, so no
  *   feed it runs is Convex's cached answer to the near device's.
@@ -102,13 +101,13 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
  *   opens again as an application starts, loading each list page by page from the cursors it
  *   answers, twice, then once more after the deployment restarts, its query cache empty:
  *   unchanged, no row body crosses the wire ({@link CatchUp}), each held page is watched once and
- *   no feed or open is asked ({@link Parked}, {@link Joined}), and so does a second device
+ *   no feed or open is asked, and so does a second device
  *   holding `paged`'s 2,000-block note, reopened once and then cold; with 1% of each list's rows
  *   rewritten meanwhile, only those. Each reopen's span is in the report's `windows`, so the
  *   backend's runs over it are counted apart. The first title of the texts list is typed into by
  *   the deployment after the unchanged reopen and again while the device is closed, and once more
  *   after the changed reopen: each
- *   edit shows on the device ({@link Parked}). It then loads `paged`'s 2,000-block note too and signs in as a user of its own, whose partition reads them whole, closes,
+ *   edit shows on the device. It then loads `paged`'s 2,000-block note too and signs in as a user of its own, whose partition reads them whole, closes,
  *   opens, signs out and signs in again as an application's login does: neither partition it
  *   held receives a row body ({@link Partition}). The report holds each phase's
  *   counts.
@@ -1002,7 +1001,6 @@ class Wire {
     }
     if (frame.type === "Mutation" && typeof frame.requestId === "number") {
       const kind = Wire.kind(frame.args);
-      if (frame.udfPath === "embedded:page") this.ask(kind);
       if (frame.udfPath === "embedded:push" && (kind === "open" || kind === "close"))
         this.count(`snapshot ${kind}`);
       this.mutations.set(frame.requestId, kind);

@@ -14,7 +14,6 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Conflicts } from "../../../docs/spec/fields/conflicts.yaml";
-import type { Seeded } from "../../../docs/spec/fields/base.yaml";
 import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
 
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
@@ -45,7 +44,7 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * refusal on an online device, which waits for the field instead, as red. No write leaves a
  * block's content empty, so a block answered `""`, by the deployment's own subscription or by a
  * device's watch, is a value no write wrote that a later answer swaps (Principles 1 and 4: a
- * seeded field is placed with its insert, {@link Seeded}), and red. When every device is
+ * seeded field is placed with its insert), and red. When every device is
  * back online and idle, every device must show what the deployment shows. A red case reports its
  * seed and its steps.
  *

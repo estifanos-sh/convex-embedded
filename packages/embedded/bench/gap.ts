@@ -17,7 +17,6 @@ import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { CatchUp, Cost, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
-import type { Ahead, Snapshot } from "../../../docs/spec/fields/feeds.yaml";
 
 const SMALL = 64;
 const LARGE = 640;
@@ -436,7 +435,7 @@ class Work {
 }
 
 /**
- * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}, {@link Ahead}, {@link Holds},
+ * The `gap` check ({@link OwnWrites}, {@link Cost}, {@link Lazy}, {@link Holds},
  * {@link Stateless}): what a device does beside Convex's own client on the same backend, each
  * measure in `ROUNDS` interleaved rounds on the client's clock and in counted work, medians
  * reported. Three lanes run each measure: the device on our replicated functions; Convex's client
@@ -453,7 +452,6 @@ export class GapCheck {
   /** {@link Watch}: the `rows` read held again naming the row the change wrote. */
   private static readonly AGAIN = 1;
 
-  /** {@link Snapshot} */
   private static readonly OPEN = 1;
 
   static readonly CHANGE_RUNS = GapCheck.MUTATION + GapCheck.ROWS + GapCheck.AGAIN + GapCheck.OPEN;

@@ -1,56 +1,11 @@
 # Feeds: how pages disclose collaborative fields and the device follows them.
 
-References:
-  rule: >-
-    A result holds a collaborative value by reference (place, field, seq S), never its bytes; the
-    device reads it at exactly S without pending records, loading until the field reaches S.
-  from: [principles.Deterministic, principles.Cost]
-
-Ahead:
-  rule: >-
-    A field a held page disclosed at a seq past the one the device holds reads as a manifest until
-    its feed answer or snapshot installs that seq, as one never installed does: online a read of it
-    loads, offline it is refused `EMBEDDED_FIELD_PENDING`, and its value at the seq it holds is no
-    stand-in for the deployment's, a store reopened since included. A disclosure that leaves a field
-    the device follows so names its row changed by the field in the turn that holds it, so a run of
-    a watch still loading that read the field at the seq it held, a kept one among them
-    (queries/watches.yaml, Kept), runs again; a watch that answered keeps its answer
-    (queries/watches.yaml, Holds) until the field lands.
-  from:
-    [
-      References,
-      fields/disclosure.Manifest,
-      queries/watches.Kept,
-      queries/watches.Holds,
-      principles.Deterministic,
-    ]
-
-Batch:
-  rule: >-
-    A page reads its fields' heads, and the lineage id of a row a replica inserted offline, in one
-    call per read batch: reads made while a call is in flight (`Promise.all` over `ctx.db.get`) go
-    together in the next, which that call's answer sends, never a wait for more.
-  from: [principles.Cost, principles.Events]
-
-Stream:
-  rule: >-
-    A stream (`for await`) reads none ahead, as Convex's read set covers only yielded rows, so it
-    costs a call a row.
-  from: [principles.Convex]
-
 Disclose:
   rule: >-
-    A page discloses exactly, for each row it carries, its lineage and each field's
-    `fieldRef` with `{seq, cap}`, or a lazy manifest for a field no run read; opening a page reads
+    A page discloses exactly, for each row it carries, each field's
+    `fieldRef` with `{cap, upTo}`, or a lazy manifest for a field no run read; opening a page reads
     its rows and their membership whatever their fields hold.
   from: [fields/disclosure.Capability, fields/disclosure.Lazy, principles.Authorization]
-
-HeldFields:
-  rule: >-
-    A field is held exactly while a held page discloses it or a device record is pending in it; then
-    it leaves as a manifest, keeping its refused writes' after-images.
-  from: [sync/pages.Held, principles.NoLoss]
-  checked: [unread]
 
 Piece:
   rule: >-
@@ -58,224 +13,35 @@ Piece:
     manifests or files, and discloses and holds of each what that page disclosed and held, stored
     with the row in its write ahead of the page's own: a field or file a row the piece holds still
     reads stays held when the page lets the row go.
-  from: [HeldFields, Durable, sync/pages.Watch, files/hosted.Leaves]
-
-Feed:
-  rule: >-
-    A device follows each field it holds past seq 0 through a feed (`embedded:pull` `feed`) over a
-    set of fields, each field in one feed at a time: each field's entries past its seq, a page at a
-    time, under the newest capability it held when the feed began, each answer handing the next.
-  from: [HeldFields, References]
-
-Joined:
-  rule: >-
-    The fields one page's write begins following share one feed, cut only at Convex's argument
-    limits, so the fields a page discloses cost its load one run, not one each. A reopened store
-    begins the fields it follows in one feed per held page, each field under the first page held
-    that discloses it, once that page's query is subscribed (sync/pages.yaml, CatchUp), so a feed
-    no field of which moved asks exactly what it asked before the store closed, which the
-    deployment answers from its query cache: an unchanged reopen reads nothing for its fields, a
-    moved field costs its own page's feed, and a field whose first page the app has not subscribed
-    costs nothing until it does, or until a subscribed page's watch answers its row again and so
-    discloses it again. A held page superseded (a rebase, a page of a replica the store left) lets go of the
-    fields waiting under it: the page that replaces it discloses them again, and one another held
-    page discloses joins as a field whose first page is not subscribed does.
-  from: [Feed, Durable, sync/pages.CatchUp, principles.Cost, principles.OnePath]
-  checked: [resumed, relaunch]
-
-Parked:
-  rule: >-
-    A field whose first pin its snapshot's open took (fields/pins.yaml, Opened), or whose snapshot
-    a page's answer carried (Carried), its pin following in the push lane, parks
-    behind its page's watch (sync/pages.yaml, Watch), through its snapshot's install too, which
-    reads its head and answers its row again once the head moves: until then its feed would answer
-    nothing, since the field's floor never passes its head, and the pin keeps every entry past the
-    seq it was taken at for the feed to read once it joins. So a change to one row of a page
-    has that row's fields alone join, never the page's. A store reopened while it is parked keeps it
-    parked so. A page disclosing it at a later seq, a device record written in it, a pin refused or
-    left unanswered, or the field let go, has it join at once.
-  from:
-    [
-      Joined,
-      Quiet,
-      Carried,
-      fields/pins.Opened,
-      sync/pages.Watch,
-      principles.Cost,
-      principles.Events,
-    ]
-
-Quiet:
-  rule: >-
-    A feed answers its fields in order, as many as one run holds and at least the first: `null`
-    for a field with no entry past its seq, no newer capability and no floor above its capability,
-    read from its head's row, its floor's range above that capability and, only for a head past
-    that seq, its log past it (a log page and its head's seq are written in one transaction), else
-    its answer page (with `kept`) or its refusal, a field whose head is gone refused as collected
-    (mutations/delete.yaml, Gone); an answer page reads the floor only as the ranges above its
-    capability and above `kept`, so a floor rising to the pin its device raised runs no feed again.
-    So only a move of one of its fields, or a floor passing a seq the device holds where no pin of
-    it held the floor (Collected), or its collection, runs a feed again, and that run sends that
-    field's answer alone.
-  from: [Feed, Many, Collected, mutations/delete.Gone, principles.Cost]
-
-Split:
-  rule: >-
-    A feed never changes what it asks: once it answers a field the device takes up, a field leaves
-    it, or its answer stops short of its last field, it ends, and the fields it still follows go on
-    in two feeds of half each, in its order, or, cut short, in feeds of as many as its run answered.
-    A field that keeps moving is followed alone after at most log2 n of its moves, and the feeds n
-    fields begin cost O(n log n) field reads however they move.
-  from: [Joined, Quiet, principles.Cost]
-
-Delivered:
-  rule: >-
-    A feed or snapshot answers each field apart: the device applies an entry only to its field,
-    checks each op's expected ids and the field's root after each answer page, and installs a
-    snapshot of a field whose page does not hold.
-  from: [Snapshot, fields/ids.Expected]
+  from: [fields/log.Followed, Durable, sync/pages.Watch, files/hosted.Leaves]
 
 CapabilityRefused:
   rule: >-
-    A field a feed or snapshot reads under no capability, or another caller's or field's, is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
-    `capabilityForeign`) alone, the other fields of the read answered.
+    A field a feed reads under no capability, or another caller's or field's, is refused
+    `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`).
   from: [fields/disclosure.Capability, principles.Typed]
 
 Unrevoked:
   rule: >-
-    The device reports such a refusal, keeps the snapshot owed until a page discloses the field under
-    another capability, and stays online, the deployment being reachable; any other feed or snapshot
-    failure is the session's.
+    The device reports such a refusal, drops the capability until a page discloses the field under
+    another, and stays online, the deployment being reachable; any other feed failure is the
+    session's.
   from: [CapabilityRefused, principles.Events]
-
-Snapshot:
-  rule: >-
-    A field installs a snapshot when its feed cannot continue its seq: never held, collected past
-    it, held at 0 under a later disclosure, or with no entry past it under a later capability. A
-    snapshot opens only while no record of the replica is on a call whose answer it has not taken: a
-    Head it names may be placed before the open lands, which only its answer tells. A record a call
-    carried that its answer did not admit (rolled back, cut or out of order) is not waited for, nor
-    is one no call carries yet, as a push held behind a deferred mutation's barrier
-    (mutations/online.yaml, Barrier): the open finds it unadmitted, as one written after it. A read
-    that discloses the field carries its open's answer (Carried), else it is asked for as soon as
-    the read answers, and a `rows` answer's, where the answer does not
-    carry it (Carried), as its page's write lands, carrying the field's first pin
-    (fields/pins.yaml, Opened); either is staged
-    only once the disclosure is held. A disclosure that
-    never lands, its page's write landing without it or never taken up, lets the install go
-    (LetGo).
-  from: [Feed, principles.Cost]
-  checked: [paged, copied]
-
-Carried:
-  rule: >-
-    A page open carries, for each field its pages disclose past seq 0, its open's answer where that
-    open takes no hold, in the order the pages disclose them and as many as its result and
-    transaction hold (runtime/limits/transactions.yaml, Whole): so a page whose fields' snapshots
-    each answer in one page lands whole in one round trip. A re-run, whose rows its replica holds,
-    and an open naming no replica (sync/pages.yaml, Stateless), which continues a page that built
-    no field, carry none. A `rows` answer carries, under no replica's writer, the open's answer of each
-    field a row it sends discloses past seq 0 where the device holds that row with the field at
-    seq 0 (the row's fingerprint with that field's manifest at seq 0 is among those it names), as
-    many as its result and transaction hold: a device holding a field at seq 0, following none of
-    it and with no record pending in it, holds no entry of its writer there, so that answer is its
-    own open's, and every device in that state shares the run (sync/pages.yaml, Watch). The device
-    takes an open's or a `rows` answer's carried answer once that answer's write holds the
-    disclosure, under those conditions, and the field's first pin goes in the push lane
-    (fields/pins.yaml, Carried), so a read or a change that starts a field costs each device
-    holding its row that pin's call, never an open. The
-    render that builds a field's value for the read reads its open's answer from the same head and
-    pages, the pages its head carries read from it (storage/component/heads.md, Carried), so a
-    carried field's head and pages are read once an open, a `rows` answer reading again only the
-    heads of the fields it carries, each by its name on the lineage its run answered
-    (storage/component/heads.md, Twice), and nothing of the replica's pins or snapshots is read for it. The device takes such an answer as the
-    open's, at the read's time, for a field it holds nothing of with no record pending in it, while
-    no record of the replica awaits its answer; the rest open as Snapshot states. A carried answer
-    names only what its manifest does not: its seq and capability are its manifest's, its page
-    whole, and it holds none of the replica's records; it goes by its manifest's place among the
-    answer's, all of them in one LZ4 block, so a writer, key or page structure every snapshot
-    spells again goes as a copy of its first spelling (docs/engineering/size.yaml, Blocks).
-  from:
-    [
-      Snapshot,
-      Install,
-      sync/pages.Lean,
-      sync/pages.Watch,
-      fields/pins.Carried,
-      principles.Authorization,
-      principles.Cost,
-    ]
-  checked: [paged, listed, open, gap]
-
-Install:
-  rule: >-
-    A snapshot is read from the head's version, a page at a time, each answer reading only the pages
-    it returns and the path above the first, never the tree again; the open reads the head, the
-    first and the opener's held records on the push's snapshot, and holds the version only while
-    pages are left, until `close` releases the hold, and a snapshot its open answers whole takes no
-    hold and sends no `close`. An order page carries only the opener's
-    own writers' overrides and marks.
-  from: [Snapshot, principles.Cost, principles.Authorization]
-
-Many:
-  rule: >-
-    Fields owing snapshots install at once, each step of every install in one request as Convex's
-    argument limits allow and each field answered or refused in it apart, so many fields cost one
-    install's round trips.
-  from: [Install, sync/pages.Alone, principles.Cost]
-
-Installed:
-  rule: >-
-    The field answers from the snapshot once its last page is staged, before any close answers, then
-    follows its feed from the seq the open read, or once its page's watch answers it again (Parked).
-  from: [Install, principles.Deterministic]
-
-LetGo:
-  rule: >-
-    A field let go while its snapshot installs stages none of its pages: the install closes its hold
-    and ends, the field a manifest the device holds nothing of, installed again only once a page
-    discloses it.
-  from: [HeldFields, Install]
 
 Durable:
   rule: >-
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows
     it carries or lets go of, so a crash loses none the store held and a reopened or moved store
-    follows every disclosed field again once a subscribed page discloses it (Joined) and releases
-    the rest. The capability a feed answer or an
-    installed snapshot hands is stored with what it applies, in its transaction, so a reopened store
-    follows each field under the newest it held, never one its pins let the log collect past. The
-    page's write also keeps which held pages disclose each field, and marks each field a reopen owes
-    work (one no page discloses any more, one draining, one followed past seq 0, one whose pin is
-    to be taken or released), so a reopen reads the marked fields alone, never every field held.
-  from: [HeldFields, principles.NoLoss, principles.Cost]
+    follows every disclosed field again once a subscribed page discloses it and releases the rest. The
+    capability a page hands is stored with its row, in its transaction, so a reopened store follows
+    each field under the newest it held. The page's write also keeps which held pages disclose each
+    field, and marks each field a reopen owes work, so a reopen reads the marked fields alone, never
+    every field held.
+  from: [fields/log.Followed, principles.NoLoss, principles.Cost]
   checked: [install]
-
-Arrives:
-  rule: >-
-    A field a disclosure leaves the device reading at once (seq 0, or one it holds page-less) names
-    its row changed in the turn that holds it, as an installed snapshot and a feed that moves it do,
-    so a run that read it as a manifest runs again: a page that discloses a field ends in its arrival
-    or, offline, its refusal, never in a wait. A disclosure, lazy or under a capability, of a field
-    absent on the device before its page's write moves its row whole in that turn, since the row
-    names the field from then on (fields/disclosure.yaml, Keys): a run that read it absent, recording
-    no read of it, a kept one among them (queries/watches.yaml, Kept), runs again and loads on the
-    manifest, never answering the absence the deployment's copy no longer holds. A field the device
-    held as a manifest, a required one among them, moves its row by the field alone, since no run
-    read it absent.
-  from:
-    [
-      fields/disclosure.Absent,
-      fields/disclosure.Manifest,
-      fields/disclosure.Keys,
-      queries/watches.Kept,
-      principles.Deterministic,
-      principles.Events,
-    ]
 
 Taken:
   rule: >-
     A disclosure is held only once its page's rows land, and a feed answer is taken up only once its
-    entries are applied in one transaction; an answer that does not continue the held seq installs a
-    snapshot, and the feed follows on from the seq it installed.
-  from: [Snapshot, principles.Deterministic]
+    rows are filed in one transaction.
+  from: [fields/log.Feed, principles.Deterministic]

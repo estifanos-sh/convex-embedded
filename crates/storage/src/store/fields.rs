@@ -378,16 +378,28 @@ impl Txn<'_> {
                 return Ok(clock);
             };
             let mut next = 0;
-            if let Some(base) = &base {
-                let deployment = Writer::deployment();
-                let row =
-                    self.fields_local_row(&local, &kind, (&deployment, 1), (&deployment, 1), base)?;
-                self.driver
-                    .keys(&mut |keys| keys.field_row_write(there, 0, &Logged::Held(row.clone())))?;
-                next = 1;
+            let mut digest = base.as_ref().map(digest_of);
+            match &base {
+                Some(base) if seeds(&kind, base)? => {
+                    let deployment = Writer::deployment();
+                    let row = self.fields_local_row(
+                        &local,
+                        &kind,
+                        (&deployment, 1),
+                        (&deployment, 1),
+                        base,
+                    )?;
+                    self.driver.keys(&mut |keys| {
+                        keys.field_row_write(there, 0, &Logged::Held(row.clone()))
+                    })?;
+                    next = 1;
+                }
+                Some(_) => digest = Some(digest_of(&empty(&kind)?)),
+                None => {}
             }
             meta.unlanded = Some(Unlanded {
-                base: base.as_ref().map(digest_of),
+                base: digest,
+                opened: false,
                 grant: Grant { cap, up_to },
                 next,
             });
@@ -509,7 +521,13 @@ impl Txn<'_> {
                 Ok(())
             })
         })?;
-        let typed_from = u64::from(unlanded.base.is_some());
+        let empty_base = digest_of(&empty(kind)?);
+        let typed_from = u64::from(
+            unlanded
+                .base
+                .as_ref()
+                .is_some_and(|base| *base != empty_base),
+        );
         let mut shadow = Fold::new(kind.clone());
         let mut frontier = stand;
         let mut ordinal = 0;
@@ -914,6 +932,7 @@ impl Txn<'_> {
                         cap: cap.to_owned(),
                         up_to,
                     };
+                    unlanded.opened = true;
                     keys.field_meta_write(at, &meta)?;
                 }
             }
@@ -1094,8 +1113,16 @@ impl Txn<'_> {
         };
         let current = bound.is_some() && bound == up_to;
         if !meta.landed && !tail.more && current && meta.next == 0 {
-            let held = self.doc_before(&place.0, &place.1)?;
-            if held.is_some_and(|doc| doc.get(place.2.as_str()).is_some()) {
+            let seeded = match &meta.unlanded {
+                Some(unlanded) => {
+                    !unlanded.opened && unlanded.base != Some(digest_of(&empty(&kind)?))
+                }
+                None => self
+                    .doc_before(&place.0, &place.1)?
+                    .and_then(|doc| doc.get(place.2.as_str()).cloned())
+                    .map_or(Ok(false), |rendered| seeds(&kind, &rendered))?,
+            };
+            if seeded {
                 self.driver
                     .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
                 return Ok((Fed::Unseeded, Vec::new()));
@@ -1948,6 +1975,20 @@ fn local_place(place: &FieldPlace) -> FieldPlace {
         place.1.clone(),
         format!("{}\u{0}", place.2),
     )
+}
+
+/// What a field's fold renders with no rows.
+fn empty(kind: &Kind) -> Result<Value, StorageError> {
+    Fold::new(kind.clone()).value(None).map_err(engine)
+}
+
+/// docs/spec/fields/log.yaml, Seeded: whether taking the empty value to `value` writes a row.
+fn seeds(kind: &Kind, value: &Value) -> Result<bool, StorageError> {
+    let deployment = Writer::deployment();
+    let ops = Fold::new(kind.clone())
+        .write(None, (&deployment, 1), (&deployment, 1), value)
+        .map_err(engine)?;
+    Ok(!ops.is_empty())
 }
 
 fn digest_of(value: &Value) -> String {

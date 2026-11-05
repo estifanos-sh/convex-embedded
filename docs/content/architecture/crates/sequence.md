@@ -97,8 +97,7 @@ A deployment page not yet fetched raises a miss; the caller fetches it and runs 
 
 ## Invariants
 
-- **Positions**: placement from the left origin; two writes into one gap ordered by sequence;
-  placement never reads a later item's origins (`docs/spec/fields/conflicts.yaml`, Gap, Commutes).
+- **Positions**: placement from the left origin; placement never reads a later item's origins (`docs/spec/fields/conflicts.yaml`, Commutes).
 - **Branches, placements, marks, keyed slots**: Conflicts (`docs/spec/fields/conflicts.yaml`).
 - **The write law and model A**: Kinds and Merge (`docs/spec/fields/kinds.yaml`, `docs/spec/fields/merge.yaml`). A record past the
   protocol's command bound is refused `limitExceeded` and writes nothing.

@@ -5,16 +5,9 @@ Accessors:
   rule: >-
     A handler's row holds collaborative fields as accessors until first read, then data properties:
     a property read, spread, `JSON.stringify`, `structuredClone` or the returned row reads what it
-    touches, the first read recording and building the field; the device runs the handler once, the
-    deployment as Again states, and a page's run on the deployment leaves unread what its result
-    alone would read (Returned).
+    touches, the first read recording the field; a page's run on the deployment leaves unread what its
+    result alone would read (Returned).
   from: [principles.Authorization]
-
-Keys:
-  rule: >-
-    An `in` test or key enumeration builds nothing: each row answered names its optional fields
-    before any is handed out.
-  from: [Accessors, principles.Cost]
 
 Failed:
   rule: >-
@@ -22,29 +15,11 @@ Failed:
     reruns when the field lands.
   from: [principles.Convex, principles.Deterministic]
 
-Again:
-  rule: >-
-    On the deployment a handler's first read of an unbuilt field ends the run, which reruns with it
-    built, reading up to there as the run before did, its one `paginate` included. The run's passes
-    read one snapshot and write nothing, so they share their reads: a pass's n-th ask of a row, a
-    query, a system table or storage read, a nested call or a field's render answers what an earlier pass's n-th same ask read, a
-    pass reads nothing more once its run is to go again, and a rerun reads anew only past where the
-    pass before ended; the run counts toward a page's limits what one pass reads
-    (runtime/limits/transactions.yaml, Query). A field only the
-    returned result holds, read by settling it or returned unread (Returned), ends no run: once the
-    handler returned, every row of its table the run read renders again with it built or disclosed,
-    as a rerun's would, and the result settles. On the device a run reruns only where the store
-    moved under a search's handed-out rows (search/consistency.yaml, Rerank).
-  from: [Accessors, Lazy]
-
 Lazy:
   rule: >-
-    An unread field is never built, but where a run of the same query read it or the query's
-    declared `returns` holds it beside `_id: v.id` of its table, a prediction (sync/pages.yaml,
-    Predicted), and, unless the result returns it (Returned), replicates as a lazy manifest, read
-    off its manifest and never its head (storage/component/heads.md, Manifest), so its edits rerun
-    nothing, on the deployment or the device, and a page's work does not grow with it; no run
-    counts a read field empty.
+    A field no run read, and the result does not return (Returned), replicates as a lazy manifest:
+    its `fieldRef` and capability and none of its value, so a page's work does not grow with it; no
+    run counts a read field empty.
   from: [principles.Cost, principles.Deterministic]
   checked: [lazy]
 
@@ -57,10 +32,7 @@ Capability:
     read at the last page it was given: it reads no later row, and no capability is refused for age,
     a stale one simply reading what it named. A row the run read and did not return holds only what
     the handler read of it, its other fields lazy manifests, nothing of them carried or named by the
-    result. The deployment builds a field read on any row for every row of the table the run is
-    handed (its getter cannot wait for a build, and a build per row would end the run once a row
-    each), so that work, not what the page discloses, grows with rows read and not returned. On the
-    device a first read of a key builds it in every row handed with it in one store read, a row
+    result. On the device a first read of a key builds it in every row handed with it in one store read, a row
     whose field the store lacks left to its own read, which alone refuses (Failed).
   from: [principles.Authorization, principles.Cost]
   checked: [disclosed]
@@ -69,136 +41,21 @@ Returned:
   rule: >-
     A page's run on the deployment whose result holds a row it was handed with a top-level field
     the handler never read (no property read, spread or copy; a value the handler assigned is its
-    own) discloses that field as a read one, `{seq, cap}` and its snapshot, without rendering its
-    value: the result names it at that seq, as it names any field, `null` in its place only after
-    the handler returned, and the device renders it from the snapshot; a result's row is named as
-    the row only where the device's copy of it renders no field the result lacks. Its page's next
-    run discloses it so before its handler runs, and a page opened after another runs on what that
-    one learned, keeping only what its own runs read or return; a field its span's runs read stays
-    built. A field its run built because the query's declared `returns` holds it (sync/pages.yaml,
-    Predicted) and the handler never read leaves only so, disclosing nothing a read would not. A
-    nested query's result is its caller's data, so its run reads what it returns.
+    own) discloses that field as a read one, not a lazy manifest. A nested query's result is its
+    caller's data, so its run reads what it returns.
   from: [Accessors, Capability, principles.Cost, principles.Convex]
   checked: [unread]
-
-Outlined:
-  rule: >-
-    A page's run on the deployment outlines a field of a list, tree, set or map kind that it first
-    reads unbuilt, or that its page's last run outlined: it hands the value with each container its
-    rendered copy holds past a node of it (storage/component/rendered.md, Outline) as a stand-in
-    that is itself under identity, `typeof` and `Array.isArray`, a list's answering `then` absent
-    as a list holds none (so a handler may return one), and whose every other read (a property, a
-    length, a key, an iteration, its prototype) ends the pass, the next building the
-    field whole, as Again states. A stand-in the result holds is named at its pointer in the
-    field, `null` in its place, as Returned names a field, the field disclosed as a read one: so
-    the run reads neither the container's nodes nor the rows its ids name, and a page's rerun
-    costs what its handler reads of the value, not the value's size. A page keeps the fields its
-    run outlined for its next run, and a page opened after it or on its prediction outlines them
-    alike (sync/pages.yaml, Order, Predicted), so no open builds whole a field its query's runs
-    outline; one built whole stays built.
-  from: [Again, Returned, principles.Cost, principles.Convex]
-  checked: [inserts]
 
 Absent:
   rule: >-
     An optional field no write has started is absent, as Convex holds an optional field no write
     set: no read builds it, no page discloses it, the device holds nothing of it and a handler's row
     has no key for it, on the deployment and the device, online, offline and reopened. A field the
-    device holds nothing of is absent there unless a page it holds discloses it lazily or the device
-    let it go after its own write (Follow): then it is started, a manifest. A write of a value starts
-    an absent field as any field starts, offline too, at base 0 under no capability
-    (fields/base.yaml, Empty); a required field is never absent.
-  from: [principles.Convex, principles.Deterministic, fields/base.Empty]
+    device holds nothing of is absent there unless a page it holds discloses it lazily: then it is started, a manifest. A write of a value
+    starts an absent field as any field starts, offline too, under no capability; a required field
+    is never absent.
+  from: [principles.Convex, principles.Deterministic]
   checked: [unread]
-
-Zero:
-  rule: >-
-    A required seq-0 field, unstarted included, is its kind's empty value (a field starts in its
-    first write's transaction), so every page of its row discloses it, read or not, sealed only once the
-    deployment's first stamp or a device's reset makes its secret (sync/pages.yaml, Sealed). The device holds it empty, takes no pin of it
-    while it stands at seq 0, sealed or not, since a base-0 record reads the same past any floor
-    (fields/base.Empty, fields/pins.Disclosed), and follows no feed of it: the field's start reruns
-    every page of its row, which discloses the seq it reached.
-  from: [Capability, Absent, fields/feeds.HeldFields, fields/base.Empty, fields/pins.Disclosed]
-  checked: [unread]
-
-Started:
-  rule: >-
-    Once started, a page neither reading nor returning it discloses it lazily, and the device lets go of what it held,
-    page-less, inserted or pre-reopen included, as of a field no page discloses, never
-    reading it empty.
-  from: [Zero, Lazy, fields/feeds.HeldFields]
-  checked: [unread]
-
-Follow:
-  rule: >-
-    A push answers each merged or Head'ed record with `{seq, cap}` for every field it writes under a
-    capability, past seq 0, or that its push started, as its receipt keeps them so a resend answers
-    alike, sealed at the write's seq (minting the secret, sealing fields held unsealed), and in its
-    transaction pins each at that seq, or the field's floor above it, where none is held; the
-    replica follows the field until the record resolves, then releases it unless a held page
-    discloses it, and a field a later record of the push detached keeps the record's entry until the
-    device resolves it. A field the record writes with no follow, which a held page discloses or the
-    device holds under no capability, keeps the record pending, its write shown, until its
-    placement's Receipt answers and every page the device holds has answered past it: a field a
-    held page then discloses under a capability resolves it as its feed or snapshot brings its
-    entry, and any other, once no unanswered record of the replica is pending there, resolves it,
-    first archiving as its device showed it a record answered merged that the batch Head'ed in its
-    place (mutations/revisions.yaml, Sequenced), and lets the field go as started (Absent), keeping what it showed (Shown), so its records' `since` and its release point move
-    on, and runs again each page disclosing it, which holds it anew at the seq it names. The
-    follow tells a writer only whether its
-    own push started the field, which a page holding the row discloses anyway. A Head'ed record's
-    answer also names `heads`: the fields its run queued a Head entry in beyond those the record
-    writes, excluding fields the push started, each at the seq its entry stands on, kept on its
-    receipt so a resend answers them alike. The push pins each there where none is held, so no
-    field the device waits in is collected under it whatever became of its own pin, and hands no
-    capability for it. The device waits for that entry in a field it follows under a page's
-    capability; in any other it asks the entry's Receipt, keeping the wait in the store so a reopened
-    store asks again, until it is placed and every page the device holds has answered past it, so a
-    page disclosing the field before the placement is not the device's last word on its own write:
-    until the entry lands the field answers no read and authors no record, as one not yet ready. It takes each pin up, keeps
-    it as the field's own pin while a page discloses the field, and releases it otherwise. A push takes its pins after its records, so a field whose pin
-    the same push released holds none, and the device takes up no pin of it from the answer.
-  from: [Capability, fields/feeds.HeldFields, fields/pins.Carried, fields/base.Empty]
-  checked: [unread, blocks]
-
-Receipt:
-  rule: >-
-    A device asks, under its replica's id, whether the newest record it waits on without a follow
-    in a field it writes, or whose Head entry it waits for there (Follow), was placed, one field a subscription: the deployment answers nothing while
-    it is queued, else that it was placed, with the Head entry the batch wrote in place of each
-    record of the replica at or below it in the field that its push answered merged, or `swept`
-    once none of those stands (its placement swept below the floor, or no record of the replica at
-    that counter wrote the field); a field's records are placed in their counters' order. A Head
-    entry is kept past the floor until the replica's release point passes its record
-    (storage/component/records.md, Release), which stays below every record its device still waits
-    on, so a device that asks after the floor passed still archives the write. It names no seq,
-    value, size, floor or capability, and answers a fabricated record as a swept one.
-  from: [Follow, principles.Authorization, principles.Events, principles.Cost, principles.NoLoss]
-  checked: [basezero]
-
-Shown:
-  rule: >-
-    A field let go after its own write (Follow) keeps, when no record it resolves was Head'ed, the
-    value its device showed (its records answered merged on the empty field) as its shown value, a
-    value apart from the field store that no push, feed, pin, release point or search index reads.
-    A query's read that finds the field unheld or not yet ready answers it, so a query of the device
-    alone that showed the write never loads after it; a mutation's read never does, so it meets a
-    manifest (Forwarded) and no record is authored on it. It names its row by the id the store files
-    the row under, which a let-go never precedes the settlement of the row's insert to change
-    (sync/push.yaml, Serial; storage/ids.md, Settled). It goes when a disclosure makes the field
-    ready, when its row is deleted, when the replica rotates (sync/reclaim.yaml, Rotate), and when
-    no watch's read of the row names the field any more, by an application's unwatch or a run that
-    read otherwise; a closing store unwatches nothing, so a reopened store shows it until one of
-    these. A later write of the device the deployment runs (Forwarded) replaces it with
-    the value its forward answers (sync/push.yaml, Forward), in the store job that settles the call,
-    so a query showing it goes from the old value to the new one, never loading between; no feed or
-    pin follows it, so another's later write reaches it only through such a write of the device or
-    a disclosure, and until then it is stale. A Head entry the device waits for in the field (Follow) takes it, so no read answers the
-    write the entry replaces. A search reads only the field store's terms
-    (search/text.yaml, Rendered), so it is not indexed.
-  from: [Follow, Forwarded, principles.Deterministic, queries/watches.Online]
-  checked: [basezero]
 
 Manifest:
   rule: >-
@@ -208,7 +65,7 @@ Manifest:
     `EMBEDDED_FIELD_PENDING`. The deployment's copy a watch reads back loads alike while a field of
     a row it returns is one the device holds no state of, a manifest or no meta at all, never
     answering the row without it. An absent field is not manifest-only: a query reading it answers
-    it absent and never loads; nor is one with a shown value (Shown).
+    it absent and never loads.
   from: [Absent, principles.Deterministic, principles.Typed]
   checked: [unread, copied]
 
@@ -222,17 +79,11 @@ Forwarded:
 
 Landing:
   rule: >-
-    A mutation on a disclosed field not yet landed commits nothing and, while reachable, reruns when
-    the feed answer or snapshot lands or reachability moves; unreachable, `EMBEDDED_FIELD_PENDING`.
+    A mutation reading a disclosed field not yet landed commits nothing and, while reachable, reruns when
+    the feed answer lands or reachability moves; unreachable, `EMBEDDED_FIELD_PENDING`.
   from: [principles.Deterministic, principles.Events]
   checked: [structured]
 
 Behind:
   rule: Mutations called after a waiting one run behind it, in order, as Convex's client runs them.
   from: [principles.Convex]
-
-Whole:
-  rule: >-
-    A mutation, which cannot rerun, builds every field of a row it reads (not one it only patches),
-    its record naming each read seq, which the deployment reads as `B`.
-  from: [Again, fields/merge.Reads]

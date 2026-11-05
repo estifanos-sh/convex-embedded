@@ -147,7 +147,7 @@ export class RereadCheck {
     });
     if (released.calls !== 0)
       failures.push(
-        `released: the device sent ${released.calls} embedded:page calls for the page its watch released`,
+        `released: the device sent ${released.calls} mutations for the page its watch released`,
       );
     if (released.held !== 0)
       failures.push(`released: the store still held the page's row after the release's turn`);
@@ -301,7 +301,7 @@ export class RereadCheck {
 
   /**
    * {@link Scope}, {@link Held}: a watch released lets its page go on the device alone, in the
-   * release's own turn, sending no `embedded:page` call and queueing nothing, so replication reads
+   * release's own turn, sending no mutation and queueing nothing, so replication reads
    * `online` and `idle` after it. A device-only call asked after the release answers once that
    * turn ran. Counted then: the calls sent, the page's row still held, and the idle states read.
    */
@@ -322,8 +322,7 @@ export class RereadCheck {
       taps: {
         sent: (text) => {
           const frame = JSON.parse(text) as Record<string, unknown>;
-          if (released && frame.type === "Mutation" && frame.udfPath === "embedded:page")
-            counts.calls += 1;
+          if (released && frame.type === "Mutation") counts.calls += 1;
         },
       },
     });

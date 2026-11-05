@@ -18,10 +18,9 @@ Settled:
 Rotate:
   rule: >-
     Once nothing at or below the reclaimed counter is unanswered and no answered record awaits its
-    entries, its own or the Head entries its receipts wait for (fields/disclosure.yaml, Follow), the
-    store rotates in one transaction: a fresh writer under the kept root, every unresolved
+    entries, the store rotates in one transaction: a fresh writer under the kept root, every unresolved
     record moved to it with its clocks, its minted ids renamed wherever named.
-  from: [Settled, fields/disclosure.Follow]
+  from: [Settled]
 
 Moved:
   rule: >-

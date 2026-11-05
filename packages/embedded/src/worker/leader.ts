@@ -23,7 +23,6 @@ import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
-import type { Shown } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 
@@ -438,7 +437,7 @@ export class Leader {
     return this.close();
   }
 
-  /** The runtime's close ends its watches: a closing store unwatches nothing ({@link Shown}). */
+  /** The runtime's close ends its watches: a closing store unwatches nothing. */
   private async shutdown(): Promise<void> {
     for (const pending of this.tokens.values())
       pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));

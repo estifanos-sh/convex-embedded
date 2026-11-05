@@ -1,12 +1,6 @@
 # Trees
 
-How the deployment stores and opens a field of any kind but text.
-
-## Directory
-
-The field is its containers' trees under a directory, a view tree of one entry a container or sibling
-list, keyed by path; a tree adds an entry a run of placement keys naming their sibling list (keyed by
-the tree's path, `0x03` and the run's first key), filed as placed and cut as a purge removes keys.
+How the engine stores and opens a field of any kind but text.
 
 ## Budget
 
@@ -17,11 +11,6 @@ Level-0 pages close at about 24 KiB of entry bytes.
 A container whose level-0 pages fit the budget lives in its entry (a map's or set's leaves and top
 digest, a text's or sibling list's pages), taking rows of its own past it and moving back as it
 shrinks.
-
-## Leaves
-
-A view leaf is stored with its bytes, nested slot roots and tree children among them, so a page read
-alone rehashes without opening the containers other leaves name.
 
 ## Lazy
 
@@ -50,23 +39,8 @@ nothing. A version's lists name each sibling list holding history by its directo
 over history restores only those, its overrides and marks theirs rather than its order's; a sweep
 returns them by path and parent, never in the order the tree read them.
 
-## Whole
-
-A rich text's trees are read whole.
-
 ## History
 
 A history container's overrides and marks are its `lists`', so a pass over history restores only the
 containers they name. They name only a container holding history (a tombstone, a dropped run, an
 override or a mark): a settled one is left out, so a write restores none its last write settled.
-
-## Cost
-
-A write reads its own path, never the field: a batch changing `t` containers of a `P`-page field
-reads the directory path to each entry, each tree's path to its change (the sibling lists and runs
-its steps reach, and the pages of each above it) and each container's above it: O(t · log P)
-documents and decoded pages. A walk of every item reads what it walks.
-
-## Reclaim
-
-A reclaim restores every container once; the field keeps the reclaims it took and takes none again.

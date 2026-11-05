@@ -1,33 +1,11 @@
 # Sequencer: per-field owners that fold each field's log into its state and its row.
 
-Driver:
-  rule: >-
-    Each field folds under its own owner, the settle job its control document names: a push that
-    inserts log rows schedules one settle, a settle with more schedules its successor, and an idle
-    clears the owner (fields/log.yaml, Control), so a hot field hides no other and no global term or
-    row exists for a push to meet.
-  from: [principles.Events, principles.NoLoss, fields/log.Control]
-
-Idle:
-  rule: >-
-    An owner stops only by the idle that reads the log past its root unbounded (fields/log.yaml, Idle):
-    a row committed before the idle conflicts with it, and a row after it has a wake of its own that
-    finds no owner. No stop is undone, so no wake meets one.
-  from: [Driver, fields/log.Idle]
-
 Window:
   rule: >-
     Fields fold at once as Convex runs their jobs, its concurrency bounding them with its own wait: a
     job past it waits on Convex's permit, and a settle that lost OCC retries is Convex's failed job,
     which the next wake takes over; nothing lists fields or hands them out.
-  from: [Driver, principles.Cost]
-
-Wake:
-  rule: >-
-    A wake reads the control document and its job's state off the transaction and exits when that owner
-    is live on a snapshot at or past its own (fields/log.yaml, Exit): a scheduled mutation commits its
-    job's state, so a wake never meets another settle through the field by reading it in the transaction.
-  from: [Driver, fields/log.Exit]
+  from: [fields/log.Control, principles.Cost]
 
 Lag:
   rule: >-
@@ -35,19 +13,6 @@ Lag:
     runs, so between them every client reading the row, a hosted Convex client's query included, reads
     it without them; a device that pushed the record reads idle once the row it holds renders them, and
     until then shows its own write, never the field without it. A push does not render into the row,
-    which every push of the field would contend for, and its snapshot precedes its own commit (Wake). A
+    which every push of the field would contend for, and its snapshot precedes its own commit (fields/log.yaml, Exit). A
     wake folds rather than an action since a fold in a mutation is one transaction with its row.
-  from: [Driver, Wake, fields/log.Deferred, fields/log.Settled, sync/push.Settles]
-
-Line:
-  rule: >-
-    A fold's slice stops short of what lies past the line at which Convex warns of a transaction near
-    its limits (runtime/limits/transactions.yaml, Line, fields/log.yaml, Bounded), and a record that
-    could not fit one transaction is the push's refusal.
-  from: [fields/log.Slice, fields/log.Bounded, runtime/limits/transactions.Line, principles.OnePath]
-
-Bounds:
-  rule: >-
-    The sequencer declares no bound of its own beyond fields/log.yaml, Bounded; all else is metered
-    against Convex's limits.
-  from: [principles.OnePath, fields/log.Bounded]
+  from: [fields/log.Exit, fields/log.Deferred, fields/log.Settled, sync/push.Settles]

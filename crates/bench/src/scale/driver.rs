@@ -884,7 +884,7 @@ pub(super) struct Deployment {
     pub(super) fetches: usize,
     /// The `rows` reads the driver subscribed, each a page it watches anew.
     pub(super) asked: usize,
-    /// The first pins each snapshot `open` asked for (docs/spec/fields/pins.yaml, Opened).
+    /// The first pins each snapshot `open` asked for.
     opened_pins: Vec<usize>,
     /// The re-runs the driver asked for, and those naming no row the device holds.
     pub(super) reruns: usize,

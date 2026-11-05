@@ -1,5 +1,4 @@
-# Base: `B`, the field as the mutation found it, read or not, which its write is diffed against; a
-# blind `patch` compiles against the same `B` as a read-then-write.
+# Base: `B`, the field as the mutation found it on the device, which its write is diffed against.
 
 Device:
   rule: >-
@@ -7,102 +6,8 @@ Device:
     counter order (storage/fields/overlay.md).
   from: [principles.Convex, principles.Deterministic]
 
-Deployment:
-  rule: >-
-    The deployment rebuilds the device's `B` for every kind: the newest version at or below S, its
-    batch's entries through S (the writer's own as placed, others applied) under the writer's
-    overrides, then the writer's records that canonical(S) lacks, folded once each in counter order
-    at its own floor: merged as authored, Head'ed as its Head entry, `none` or rejected not at all;
-    `B` stands at least on the newest base of what it folds. They are those since `since` and any
-    before it that its device let go at its answer while still queued: a write of a field it holds
-    no meta for, which its run made (fields/disclosure.yaml, Forwarded), or one its answer did not follow
-    (fields/disclosure.yaml, Follow).
-  from: [Device, fields/merge.Merged]
-
-Empty:
-  rule: >-
-    At S = 0, `B` is the field's version 0, which every field keeps empty for good
-    (storage/component/versions.md, First), with the writer's records it lacks folded on: a
-    record at base 0 reads the same whether or not the floor has passed 0, and its read shows
-    nothing of the field another writer wrote.
-  from: [Device, Deployment, principles.Deterministic, principles.Authorization]
-
-Flat:
-  rule: Nothing recurses, so no record is replayed at its own base.
-  from: [principles.Cost]
-
-Sealed:
-  rule: >-
-    `B` reaches the compile sealed by the deployment's secret, exactly as the handler read it, so no
-    caller hands the compile a base of its own. A field's of any kind but text seals its frame by a
-    digest of its version, tops, lists and fold cursor's space and of each page's key and digest in
-    key order, the frame listing each page's digest, so the frame the push rebuilds from a chain
-    (Chained) verifies against the seal of the link's frame with no page hashed; the compile hashes
-    a carried page when its read first reaches it, and one naming a page twice, lacking one or
-    holding another is refused. The frame carries only the pages its folds changed and its fold
-    cursor's order pages, which no `ids` row places: every other page is the version's or the
-    cursor's, a row written once at its key that the compile reads by that key from the shared tree
-    or the cursor's space, so what crosses follows the writer's pending records, never the field's
-    size.
-  from: [principles.Authorization, principles.Cost]
-
-Window:
-  rule: >-
-    A device's record's write crosses from its run to its compile as windows on `B`, and a hosted
-    run's write is cut the same way where it is placed: each list its field's maps reach is cut to
-    the items between the longest prefix and suffix the written value shares with `B`'s render,
-    the law's own identity deciding what is shared (a plain value's index key, an item of maps
-    equal whole, `_id` included). A plain list's suffix ends past every value its two windows hold
-    unequally many of, since the law matches a value's k-th occurrence to `B`'s k-th; a list of
-    maps whose written window names an `_id` `B`'s window does not hold once is cut whole, so the
-    law refuses it as it would. The compile reads each window's items, runs the write law
-    (fields/kinds.yaml, Diff) with the windows as the lists and no container on a window's path
-    rendering the written value, and moves each list's ranks past its prefix: the edits the law
-    authors on the whole value, byte for byte. Any other container crosses whole, and a write with
-    no window reads `B`'s views whole first; one with windows reads each container but its lists
-    first (a set, a text, a map's plain keys), so the law runs once and not once a page of them.
-    The run cuts the values as its handler read and wrote them, ids hosted: a hosted id names one
-    row and a row one lineage id, so the cut is the lineage values' cut, and only the cut is mapped
-    back to lineage ids. The whole written value is validated and measured first
-    (runtime/limits/fields.yaml, Fits), as Convex and the device validate a document whatever part
-    of it a write changed.
-  from: [fields/kinds.Diff, Sealed, principles.Cost]
-
-Once:
-  rule: >-
-    A mutation writing a field repeatedly authors one record, from `B` to the last value, and reads
-    its writes; one leaving `B` equal authors nothing.
-  from: [fields/kinds.Diff, principles.Convex]
-
 Replace:
   rule: >-
     A `replace` must name every collaborative field, refused `EMBEDDED_INVALID_ARGUMENT` otherwise,
     where Convex would drop the field: dropping it would delete a log other writers still merge into.
   from: [principles.NoLoss, principles.Typed]
-
-Seeded:
-  rule: >-
-    An insert starts each named field under the row's lineage at its first write, placed in the
-    starting transaction past its empty version 0, so no committed write stands unplaced; a field it
-    writes nothing of starts empty at seq 0. A write finding no head starts its field the same way.
-  from: [principles.Deterministic]
-  checked: [structured]
-
-Batched:
-  rule: >-
-    A batch names the replica's pending records once (a record's are those and the batch's records
-    before it); each `B` folds only the batch-mates since the record before it read the field.
-  from: [Device, Once]
-  checked: [drain-kinds, batched]
-
-Chained:
-  rule: >-
-    A push's read-ahead answers the `B` of a field of any kind but text as a chain: the first record
-    of its segment to read the field on a branch gets it whole, its value as the rendered JSON
-    (storage/component/rendered.md, Json) and its frame (Sealed), and each later record reading the
-    same branch gets only the frame's pages no record before it got as they stand and its value's
-    edits since the record before (`Field.edits`). The push rebuilds each `B` whole before its record runs, its value as
-    JSON whose ids are hosted (fields/lineage.yaml, Shared), so the run and its compile read exactly
-    the `B` read whole: a segment pays the field's whole once, and each record after it what
-    changed. A text's `B` is answered whole.
-  from: [Batched, Flat, Sealed, principles.Cost]

@@ -119,7 +119,6 @@ import type {
 import type { Predicted, Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Bound, Named } from "../../../docs/spec/storage/ids.md";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
-import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
 
@@ -229,7 +228,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
  * - `forged`: forged pushes refused before their run, writing nothing (`forged.ts`).
- * - `basezero`: {@link Empty}: a device's offline first write of an optional field another device
+ * - `basezero`: a device's offline first write of an optional field another device
  *   set since, its version 0 never held or collected, merges (`basezero.ts`).
  * - `copied`: {@link Manifest} online: two watches reading the deployment's copy of a page of
  *   blocks back, while it and the devices type, insert and reconnect, never answer a row missing

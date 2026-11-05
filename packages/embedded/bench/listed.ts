@@ -12,8 +12,6 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Frames } from "./touched";
 import type { Setting } from "./search";
-import type { Carried } from "../../../docs/spec/fields/feeds.yaml";
-import type { Opened } from "../../../docs/spec/fields/pins.yaml";
 import type { Cost, Lean, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seedMany");
@@ -24,7 +22,7 @@ const edit = makeFunctionReference<"mutation">("titles:edit");
 const ROWS = 64;
 const TITLE = "Document with a title of some length here";
 const SEED = 100;
-/** An open's bytes a row shown, in plain Convex's: {@link Lean} and {@link Carried}. */
+/** An open's bytes a row shown, in plain Convex's: {@link Lean}. */
 const OPEN = 4;
 
 type Page = { page: { _id: string; title: string }[]; isDone: boolean };
@@ -83,7 +81,7 @@ class Tally {
 }
 
 /**
- * The `listed` check ({@link Watch}, {@link Cost}, {@link Lean}, {@link Stateless}, {@link Opened});
+ * The `listed` check ({@link Watch}, {@link Cost}, {@link Lean}, {@link Stateless});
  * `bench/SPEC.md` names what it counts.
  */
 export class ListedCheck {
@@ -257,7 +255,7 @@ export class ListedCheck {
     const perRow = (list: { rows: number; held: { written: number } } | undefined) =>
       list === undefined ? Infinity : list.held.written / list.rows;
     const writes = {
-      gate: "listed: documents an open's embedded:page and embedded:push calls write per row shown",
+      gate: "listed: documents an open's embedded:push calls write per row shown",
       unit: "documents written per row shown",
       n: ROWS,
       m: 10 * ROWS,
@@ -268,7 +266,7 @@ export class ListedCheck {
     };
     if (!writes.pass)
       failures.push(
-        `an open's embedded:page and embedded:push calls wrote ${large?.held.written} documents for ${10 * ROWS} rows shown against ${small?.held.written} for ${ROWS}`,
+        `an open's embedded:push calls wrote ${large?.held.written} documents for ${10 * ROWS} rows shown against ${small?.held.written} for ${ROWS}`,
       );
     for (const list of lists)
       if (list.openedPerRow > OPEN * list.plainPerRow)
@@ -315,22 +313,20 @@ export class ListedCheck {
     marks: Marks,
     since: number,
     hosted: ConvexHttpClient,
-  ): Promise<{ pulls: number; pages: number; read: number }> {
+  ): Promise<{ pulls: number; read: number }> {
     await marks.fence(hosted);
-    const of = (identifier: string) =>
-      marks
-        .lines(since)
-        .filter((event) => event.componentPath == null && event.identifier === identifier);
-    const pulls = of("embedded:pull");
+    const pulls = marks
+      .lines(since)
+      .filter((event) => event.componentPath == null && event.identifier === "embedded:pull");
     const read = pulls.reduce(
       (total, event) => total + Number(record(event.usageStats)?.databaseReadDocuments ?? 0),
       0,
     );
-    return { pulls: pulls.length, pages: of("embedded:page").length, read };
+    return { pulls: pulls.length, read };
   }
 
   /**
-   * The `embedded:page` and `embedded:push` calls (snapshot opens and pins) completed from `since`
+   * The `embedded:push` calls (capability opens) completed from `since`
    * on: how many, the documents they wrote and read, ms.
    */
   static async written(
@@ -342,11 +338,7 @@ export class ListedCheck {
     await marks.fence(hosted);
     const calls = marks
       .lines(since)
-      .filter(
-        (event) =>
-          event.componentPath == null &&
-          (event.identifier === "embedded:page" || event.identifier === "embedded:push"),
-      );
+      .filter((event) => event.componentPath == null && event.identifier === "embedded:push");
     const sum = (of: (event: Record<string, unknown>) => number) =>
       calls.reduce((total, event) => total + of(event), 0);
     const usage = (event: Record<string, unknown>, key: string) =>

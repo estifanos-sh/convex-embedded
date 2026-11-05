@@ -115,7 +115,7 @@ core combines them.
 - **The session is fenced to its identity partition**: a job for an old partition is refused
   (`docs/spec/sync/auth/partitions.yaml`, Session).
 - **A field is held while a held page discloses it or an own record is pending in it**
-  (`docs/spec/fields/feeds.yaml`, HeldFields; `docs/spec/fields/disclosure.yaml`).
+  (`docs/spec/fields/log.yaml`, Followed; `docs/spec/fields/disclosure.yaml`).
 - **An upload POST outlives the driver**: a close answers once none is unanswered
   (`docs/spec/files/upload.yaml`, Answer).
 

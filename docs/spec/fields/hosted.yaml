@@ -3,12 +3,9 @@
 
 Write:
   rule: >-
-    Each field it patches is compiled against the head as a record of the field's hosted writer,
-    placed at the head in the mutation's own transaction, so later queries read it, and placed as a
-    device's merged record is; a field it starts takes that record as its first version
-    (storage/component/versions.md, First), and one it starts and writes nothing of starts empty at
-    seq 0.
-  from: [principles.Convex, fields/merge.Merged]
+    Each field it writes is a row of the field's hosted writer at head, compiled from what its row
+    renders (fields/log.yaml, Hosted), in the mutation's own transaction, so later queries read it.
+  from: [principles.Convex, fields/log.Hosted]
   checked: [hosted]
 
 Atomicity:
@@ -26,8 +23,6 @@ Counter:
 
 Concurrency:
   rule: >-
-    Two hosted writes of a field serialize on the admission row; a hosted write meets a batch only on
-    the field's value, under OCC, or, writing a filter field of a row whose searched text has a head,
-    on that head, read for the version it writes, the batch's version reading the row
-    (search/versions.yaml).
-  from: [Write, principles.Convex]
+    Two hosted writes of a field serialize on the admission row; a hosted write meets a push only on
+    the row's fence, under OCC (fields/log.yaml, Fence).
+  from: [Write, fields/log.Fence, principles.Convex]

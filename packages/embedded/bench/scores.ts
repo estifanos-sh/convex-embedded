@@ -1,5 +1,4 @@
 import { Terms } from "../src/server/terms";
-import type { Ties } from "../../../docs/spec/search/hosted.yaml";
 import type { Bm25, Query as QueryRule } from "../../../docs/spec/search/ranking.yaml";
 
 /** The most terms Convex scores for one query (`TokenMatchAggregator`). */
@@ -9,7 +8,7 @@ const TERMS = 64;
  * Convex's BM25 scores of a table's texts under a query ({@link QueryRule}, {@link Bm25}), in
  * `f32`, so the `search` check can tell two rows of equal score apart from two Convex orders
  * differently: a search over versions orders equal scores from different terms by version, not by
- * row ({@link Ties}).
+ * row.
  */
 export class Scores {
   readonly #texts: readonly string[][];

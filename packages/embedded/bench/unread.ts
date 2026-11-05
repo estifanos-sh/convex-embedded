@@ -12,8 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Absent, Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
-import type { Empty } from "../../../docs/spec/fields/base.yaml";
+import type { Absent, Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -30,7 +29,7 @@ const BULK = 4096;
 const REWRITES = 3;
 
 /**
- * The `unread` product check: {@link Zero} and {@link Started} for a field at seq 0 that a hosted write
+ * The `unread` product check: a field at seq 0 that a hosted write
  * then starts, against the private backend `run.ts --venue backend` deployed the bench's
  * application to. One device (on the addon, in this process) holds hosted notes through a query
  * that reads only their rich text, so their plain text, which no write has started, is disclosed
@@ -64,9 +63,9 @@ const REWRITES = 3;
  *    capability the push answered until the record resolves: it goes idle, and a note it inserts
  *    next reaches the deployment, which holds the typed text.
  * 5. `base0`: the device holds another note, whose plain text it holds at seq 0 and so pins
- *    nowhere ({@link Disclosed}), goes offline and types into the text on base 0 while hosted
- *    rewrites start it and move its floor on. A record at base 0 reads the same past any floor
- *    ({@link Empty}), so it merges when the device returns: the deployment's text holds the
+ *    nowhere, goes offline and types into the text on base 0 while hosted
+ *    rewrites start it and move its floor on. A record at base 0 reads the same past any floor,
+ *    so it merges when the device returns: the deployment's text holds the
  *    keystroke and the device archives no rejected revision of it.
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.

@@ -1,10 +1,9 @@
-/** {@link Carried}: inputs `Block.encode` packs at LZ4's edges, for `scale/block.rs` to unpack. */
+/** Inputs `Block.encode` packs at LZ4's edges, for `scale/block.rs` to unpack. */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Block } from "../../src/lib/block";
 import { Writer } from "../../src/lib/writer";
-import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 
 export class BlockCases {
   #state = 0x9e3779b9;

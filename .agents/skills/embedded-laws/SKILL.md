@@ -11,12 +11,12 @@ The spec in `docs/spec` is what the device (Rust, `crates/`) and the deployment 
 `docs/spec/index.md` maps them); `docs/engineering` holds the code's own rules (`shape.yaml`,
 `size.yaml`, `lexicon.yaml`). Read the file the code you touch answers to, not all of them. Each file is
 a title and its rules, each named by an id: in YAML (`sync/`, `fields/`, `principles.yaml`) a key holding its
-`rule`, what it follows `from` (`principles.NoLoss`, `pages.Held`, `fields/base.Batched`; `[]` for
+`rule`, what it follows `from` (`principles.NoLoss`, `pages.Held`, `fields/log.Deferred`; `[]` for
 an axiom) and the product checks that exercise it (`checked`); in Markdown a `##` heading. A citation names a rule so a check holds it, and
 stands in for any comment that would restate it (hover shows the rule): in TypeScript,
 `import type { Held } from ".../docs/spec/sync/pages.yaml"` and `{@link Held}` in a `/** */` doc; in
 Rust, `docs/spec/sync/pages.yaml, Held` on one comment line (both held by `vp run spec`); a rule
-citing another, `(fields/base.yaml, Batched)`, and any other file's `docs/spec/<path>.yaml, Rule`, held
+citing another, `(fields/log.yaml, Deferred)`, and any other file's `docs/spec/<path>.yaml, Rule`, held
 by `tools/citations.ts`. Renaming or deleting a rule fails every citation of it.
 
 Rules:
@@ -110,8 +110,8 @@ Rules:
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`
 
 - `crates/storage/src/fields/` (`paged.rs`, `steps.rs`, `composite.rs`, `writes.rs`, `held.rs`):
-  `docs/spec/fields/base.yaml` (Device), `docs/spec/storage/fields/`, `docs/spec/storage/fields/checkpoints.md`, `docs/spec/fields/pins.yaml`, `docs/spec/sync/reclaim.yaml` (checkpoints,
-  steps, pins, reclaim).
+  `docs/spec/fields/base.yaml` (Device), `docs/spec/storage/fields/`, `docs/spec/storage/fields/checkpoints.md`, `docs/spec/sync/reclaim.yaml` (checkpoints,
+  steps, reclaim).
 - `crates/storage/src/store/search.rs`, `views/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `documents.rs`:
   `docs/spec/mutations/commit/timestamps.yaml`. `replica.rs`: `docs/spec/sync/reclaim.yaml`, `docs/spec/fields/ids.yaml`
   (Root). `revision.rs`:
@@ -159,10 +159,10 @@ Rules:
 | What does a concurrent edit render as?                            | `docs/spec/fields/conflicts.yaml`          |
 | Which error code or refusal do I return?                          | `docs/spec/errors/`, `docs/spec/runtime/limits/` |
 | Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml` |
-| When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml`, `docs/spec/fields/floor.yaml` |
+| When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml` |
 | What happens to a refused write?                                  | `docs/spec/mutations/revisions.yaml`       |
 | What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.yaml` |
-| What may the deployment collect, and when?                        | `docs/spec/fields/floor.yaml`, `docs/spec/fields/pins.yaml` |
+| What may the deployment collect, and when?                        | `docs/spec/fields/log.yaml` (Dead, Collected) |
 | Does this change rotate a contract?                               | `docs/spec/sync/contracts.yaml`, `docs/spec/sync/reset.md` |
 | What may a device bundle, and how are artifacts built?            | `docs/engineering/size.yaml`              |
 | How should this be named?                                         | `docs/engineering/lexicon.yaml`           |

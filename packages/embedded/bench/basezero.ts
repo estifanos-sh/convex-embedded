@@ -9,10 +9,8 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Settled } from "../../../docs/spec/fields/log.yaml";
-import type { Shown } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Forward } from "../../../docs/spec/sync/push.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 
@@ -38,7 +36,7 @@ const ROUNDS = 6;
 type Case = "absent" | "collected" | "pulled";
 
 /**
- * The `basezero` product check: {@link Empty} and {@link Based}. Two Node devices hold a card whose
+ * The `basezero` product check: {@link Based}. Two Node devices hold a card whose
  * optional note no write has set. B goes offline; A sets the note, its first version the write's
  * own (`absent`, `pulled`), or first sets it empty, so a version 0 is held, and writes on until
  * the floor passes 0 (`collected`). B, offline, then sets the note, a write at base 0 under no
@@ -48,7 +46,7 @@ type Case = "absent" | "collected" | "pulled";
  * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
  * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note. Then ({@link Shown}), B holds a late note's row by a page that reads no note offline while
+ * note. Then B holds a late note's row by a page that reads no note offline while
  * only a device-only query reads it, and comes back: that query shows B's write from then on, never
  * loading, through its settling and reopened, then its forwarded write's ({@link Forward}); a copy
  * of B restored after a twin spent its counters shows it until its replica rotates, then the

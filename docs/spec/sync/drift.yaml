@@ -58,20 +58,13 @@ Marked:
     already reads, after the capability it names is found the caller's, so `diverged` discloses
     nothing to another identity, and before the log's floor is, so a restore is never read as a
     collection. A log collected past the device's seq holds no mark there, and answers the device
-    nothing it can continue: it installs the field's snapshot (fields/feeds.yaml, Collected), which
+    nothing it can continue: it installs the field's snapshot, which
     replaces its copy whole and names the mark of its own seq. The device meets `diverged` as
     another epoch (sync/reset.md, Epoch): it empties its store and replays its outbox, each write
     decided by the deployment's run. The store keeps the mark with the seq, written in the
     transaction that moves the seq, so a store reopened names it as the one that took it did. A
     field the device holds no mark of (at seq 0) is checked by its head alone.
-  from:
-    [
-      fields/feeds.Feed,
-      fields/feeds.Quiet,
-      fields/feeds.Collected,
-      principles.Deterministic,
-      principles.NoLoss,
-    ]
+  from: [principles.Deterministic, principles.NoLoss]
   checked: [diverged]
 
 Rotated:

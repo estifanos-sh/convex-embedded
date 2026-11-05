@@ -69,7 +69,7 @@ Definition:
 Stale:
   rule: >-
     `EMBEDDED_SNAPSHOT_STALE` is a stale view (`useStaleSnapshot`) answering below its transaction's
-    snapshot (search/versions.yaml, Stale); no device path reaches it.
+    snapshot; no path reaches it.
   from: [Typed]
 
 Runtime:

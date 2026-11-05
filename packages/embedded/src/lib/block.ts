@@ -1,5 +1,3 @@
-import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
-
 /** LZ4's block format (lz4_Block_format.md) and its default table of 2^12 positions. */
 const MATCH = 4;
 const LAST = 5;
@@ -7,7 +5,7 @@ const LIMIT = 12;
 const DISTANCE = 0xffff;
 const BITS = 12;
 
-/** One LZ4 block (`docs/engineering/size.yaml`, Blocks), as {@link Carried} sends them. */
+/** One LZ4 block (`docs/engineering/size.yaml`, Blocks). */
 export class Block {
   /** The most bytes a block of `size` bytes takes: LZ4's bound. */
   static bound(this: void, size: number): number {

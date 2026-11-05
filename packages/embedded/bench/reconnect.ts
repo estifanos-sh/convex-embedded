@@ -44,9 +44,15 @@ const count = (text: string, char: string) => text.split(char).length - 1;
  * it, so neither follows its field, go offline, type at either end of it while a hosted client
  * types too, and come back together, one still typing through the landing. Every character typed
  * stands exactly once on the deployment and both devices, and no write is archived. `fresh` is a
- * note no write started, so two devices meet at its seed; `started` one a hosted write started;
- * `reopened` closes a store offline and reopens it online. `floored` rewrites the note past the
- * log's floor while they are away: its count of writes run at head is reported, its text held.
+ * note with no text and `written` one a hosted write gave text before they opened it, no log
+ * started on either, so the two devices meet at the seed; `reopened` also closes a store offline
+ * and reopens it online; `logged` is a note a third device started, typed into by a hosted client
+ * while they are away. `plain` is a note no device started, typed into by a hosted client while
+ * they are away: the log holds no value they wrote on, so their writes run at head, each
+ * archived, and only its text is held. `floored` rewrites a logged note past the log's floor
+ * while they are away: its archived writes are reported, its text held. `first` runs first, on a
+ * deployment no device has pushed to, whose pages hold no capability: its writes too run at head.
+ * `cleared` empties a note no device started while they are away, so the open seeds no row.
  */
 export class ReconnectCheck {
   constructor(private readonly setting: Setting) {}
@@ -71,7 +77,16 @@ export class ReconnectCheck {
       return false;
     };
     const cases: Record<string, Counted> = {};
-    for (const name of ["fresh", "started", "reopened", "floored"] as const) {
+    for (const name of [
+      "first",
+      "fresh",
+      "written",
+      "reopened",
+      "logged",
+      "plain",
+      "cleared",
+      "floored",
+    ] as const) {
       stage = name;
       const run = crypto.randomUUID().slice(0, 8);
       let feeds = 0;
@@ -81,8 +96,24 @@ export class ReconnectCheck {
         },
       };
       const [id] = (await hosted.mutation(seed, { run, count: 1 })) as [GenericId<"notes">];
-      if (name !== "fresh") await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "base " });
-      const baseText = name === "fresh" ? "" : "base ";
+      if (name !== "fresh" && name !== "first")
+        await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "-----" });
+      const baseText = name === "fresh" || name === "first" ? "" : "-----";
+      if (name === "logged" || name === "floored") {
+        const starter = new Replica(join(stores, `reconnect-${run}-c`, "store.db"), url);
+        await starter.open(true);
+        let stopStarter = () => {};
+        await new Promise<void>((resolve) => {
+          stopStarter = starter.watch<Shape | null>(get, { id }, (answer) => {
+            if (answer?.text === baseText) resolve();
+          });
+        });
+        await starter.mutation(edit, { id, pos: 0, remove: 0, text: "-" });
+        await starter.idle();
+        stopStarter();
+        await starter.destroy();
+      }
+      const typedBase = name === "logged" || name === "floored" ? `-${baseText}` : baseText;
       const devices = ["a", "b"].map(
         (who) => new Replica(join(stores, `reconnect-${run}-${who}`, "store.db"), url, { taps }),
       );
@@ -93,7 +124,7 @@ export class ReconnectCheck {
         await new Promise<void>((resolve) => {
           stops.push(
             device.watch<Shape | null>(get, { id }, (answer) => {
-              if (answer?.text === baseText) resolve();
+              if (answer?.text === typedBase) resolve();
             }),
           );
         });
@@ -101,7 +132,7 @@ export class ReconnectCheck {
       const feedsBeforeTyping = feeds;
       for (const device of devices) await device.online(false);
       const keystrokes: number[] = [];
-      let atA = baseText.length;
+      let atA = typedBase.length;
       const type = async (device: Replica, pos: number, char: string) => {
         const from = performance.now();
         await device.mutation(edit, { id, pos, remove: 0, text: char });
@@ -111,8 +142,11 @@ export class ReconnectCheck {
         await type(a, atA, "a");
         atA += 1;
         await type(b, 0, "b");
-        if (name !== "floored") await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "h" });
+        if (name === "logged" || name === "plain")
+          await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "h" });
       }
+      if (name === "cleared")
+        await hosted.mutation(edit, { id, pos: 0, remove: baseText.length, text: "" });
       if (name === "floored")
         for (let at = 0; at < REWRITES; at += 1) {
           const text = (await hosted.query(get, { id })) as Shape;
@@ -150,7 +184,7 @@ export class ReconnectCheck {
         a: KEYS,
         b: KEYS,
         A: LATE,
-        h: KEYS,
+        ...(name === "logged" || name === "plain" || name === "floored" ? { h: KEYS } : {}),
       };
       const read = async () => ((await hosted.query(get, { id })) as Shape | null)?.text ?? "";
       const held = async (device: Replica) =>
@@ -176,7 +210,10 @@ export class ReconnectCheck {
       const archived = await Promise.all(
         devices.map(async (device) => ((await device.query(archive, { id })) as string[]).length),
       );
-      if (name !== "floored" && archived.some((held) => held > 0))
+      if (
+        !["floored", "plain", "first", "cleared"].includes(name) &&
+        archived.some((held) => held > 0)
+      )
         failures.push(`${name}: ${archived.join(" and ")} writes ran at head and were archived`);
       cases[name] = {
         feedsBeforeTyping,

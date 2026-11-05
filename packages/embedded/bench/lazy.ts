@@ -14,7 +14,6 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
-import type { Rerun } from "../../../docs/spec/storage/component/rendered.md";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const titled = makeFunctionReference<"query">("notes:titled");
@@ -30,7 +29,6 @@ type Page = { page: { _id: string; plain: string }[]; isDone: boolean };
 interface Round {
   readonly round: string;
   readonly pulls: number;
-  readonly pages: number;
   readonly read: number;
   readonly answers: number;
 }
@@ -46,7 +44,7 @@ interface Listed {
 }
 
 /**
- * The `lazy` check ({@link Lazy}, {@link Rerun}): observers hold a list of notes that reads each
+ * The `lazy` check ({@link Lazy}): observers hold a list of notes that reads each
  * note's plain text and never its rich body, and a hosted writer types into one body: after its
  * first keystroke, which starts the body, a keystroke runs no observer's page again, counted as
  * `embedded:pull` runs up to each observer's next write answered, beside rounds of those writes
@@ -152,11 +150,10 @@ export class LazyCheck {
             await bounded("the fence to be answered past its push", frames.caught(sent));
           }),
         );
-        const { pulls, pages, read } = await ListedCheck.runs(marks, since, hosted);
+        const { pulls, read } = await ListedCheck.runs(marks, since, hosted);
         return {
           round: name,
           pulls,
-          pages,
           read,
           answers: devices.reduce((total, { answers }) => total + answers.count, 0),
         };

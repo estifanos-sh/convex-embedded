@@ -60,10 +60,7 @@ Line:
     (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), a refusal's settling cost held back below it: a
     later record that would cross it ends the call at its boundary and runs first in the next, so a
     call passes the line only when its first record alone needs more, as that mutation's own Convex
-    run would. A record's compile reads of its `B` only the pages its windows, the containers its
-    write crosses whole and its resolves step into (fields/base.yaml, Window; storage/component/trees.md,
-    Lazy), what its handler's write touched, so they count with its run's own reads and are held back
-    by no bound of `B`'s size.
+    run would.
     An open's read holds each open after its first, and each piece of a page after its first, below
     the line the same way: an open it leaves goes in the replica's next read, and a piece stands
     pending.
@@ -86,7 +83,7 @@ Ahead:
     A push's read-ahead reads a record's `B` only while the work its records before it counted, with
     one more as costly as the costliest of them, stays under Convex's warning line on its 1 s
     execution limit over six: each `B` counted, never timed, by
-    the bytes its read answers (fields/base.yaml, Chained), the writer's records it folds past its
+    the bytes its read answers, the writer's records it folds past its
     cursor and those it folds anew, at rates fitted on the local backend's execution. Its first
     record reads whatever it takes; past the line it stops before the record and answers what it
     read, and the push reads ahead again from there, so no read-ahead runs past Convex's limit and

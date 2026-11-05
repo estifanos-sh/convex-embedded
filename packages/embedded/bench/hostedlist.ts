@@ -12,7 +12,6 @@ import { Verdict } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
 import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
 import type { Lookup, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
-import type { Pass } from "../../../docs/spec/fields/floor.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -51,7 +50,7 @@ const FILLS = [
  * all of it reversed, refused `limitExceeded` as a record past 256 commands. Then a paper inserted
  * listing all 8,192 ids and an empty paper written with them ({@link Lookup}): each applied, or
  * refused `limitExceeded` before Convex refuses its reads. The seeding's floor passes are held
- * below Convex's warning line ({@link Pass}). The report's rows are each timed write's wall time,
+ * below Convex's warning line. The report's rows are each timed write's wall time,
  * as the client waited for it.
  *
  * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.hosted-list.json`
