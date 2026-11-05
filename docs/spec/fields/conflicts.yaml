@@ -31,7 +31,7 @@ Seat:
     siblings of smaller id under its anchor on its side and their subtrees, before the first
     sibling of larger id and its subtree, else right before its anchor on the left side or after
     the last sibling's subtree on the right, so it is placed from the pages between its origins
-    alone, whatever stands elsewhere.
+    alone, whatever stands elsewhere, and a fold reads those siblings off its anchor's children.
   from: [Origins, Siblings]
 
 Siblings:
@@ -117,6 +117,16 @@ Cycle:
     At the head, a tree move that closes a cycle is reverted to where the node stood (the root when
     that is now under it).
   from: []
+
+Reflowed:
+  rule: >-
+    A tree's moves are one log in stamp order, each deciding its cycle from the ancestors of its new
+    parent at that point, so a place that changes reaches a later move only where the moved item
+    stands above the change: a row entering or leaving the log decides again its own moves and, one
+    sweep per changed place, the later moves of that place's old and new parents and their ancestors
+    in log order, up to the changed item's next placement no cycle skipped. What it decides equals a
+    replay of the whole log.
+  from: [Cycle, principles.Cost]
 
 Fix:
   rule: >-

@@ -12,7 +12,7 @@ export class Work {
   rendered = 0;
   excluded = 0;
   reheld = 0;
-  reput = 0;
+  reseated = 0;
 
   get counters(): readonly number[] {
     return [
@@ -29,7 +29,7 @@ export class Work {
       this.rendered,
       this.excluded,
       this.reheld,
-      this.reput,
+      this.reseated,
     ];
   }
 }

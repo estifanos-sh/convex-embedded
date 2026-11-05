@@ -6,14 +6,14 @@ mod list;
 mod positions;
 mod row;
 mod rows;
-mod seat;
 mod text;
 mod view;
 
 pub use field::Fold;
+#[cfg(feature = "bench")]
+pub use positions::Placed;
 pub use row::{Form, Frontier, Op, Row, Side};
 pub use rows::PENDING;
-pub use seat::{seat, Placed};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Work {
@@ -30,5 +30,5 @@ pub struct Work {
     pub rendered: u64,
     pub excluded: u64,
     pub reheld: u64,
-    pub reput: u64,
+    pub reseated: u64,
 }

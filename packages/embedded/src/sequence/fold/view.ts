@@ -157,6 +157,20 @@ export class View implements Base {
     return !assigned && !View.reached(this.#container(path), this.#rows, this.#seen, this.#work);
   }
 
+  unset(path: Path): boolean | undefined {
+    const last = path.at(-1);
+    if (last === undefined || !("key" in last)) return undefined;
+    const parent = this.#container(path.slice(0, -1));
+    const best =
+      parent?.kind === "map"
+        ? parent.map.keys.get(last.key)?.best(this.#rows, this.#seen, this.#work)
+        : undefined;
+    if (best !== undefined) return best.value === undefined;
+    return View.reached(this.#container(path), this.#rows, this.#seen, this.#work)
+      ? false
+      : undefined;
+  }
+
   sameItem(): boolean {
     return false;
   }

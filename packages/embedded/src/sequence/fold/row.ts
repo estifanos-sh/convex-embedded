@@ -6,6 +6,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { type Id, WRITER, Writer } from "../id";
 import { type Path, readPath, writePath } from "../op";
 import { Codec, Writers } from "../v2/codec";
+import { Values } from "../values";
 import type {
   Floor,
   Frontier as FrontierLaw,
@@ -117,6 +118,16 @@ export class Frontier {
     return this.#known;
   }
 
+  equals(other: Frontier): boolean {
+    return (
+      this.#known.length === other.#known.length &&
+      this.#known.every(
+        ([writer, counter], at) =>
+          other.#known[at]?.[0].hex === writer.hex && other.#known[at]?.[1] === counter,
+      )
+    );
+  }
+
   /** {@link Floor} */
   static meet(frontiers: readonly Frontier[]): Frontier {
     const [first, ...rest] = frontiers;
@@ -165,38 +176,87 @@ export class Ops {
     for (let offset = 0; offset < length; offset++) each(first.add(offset));
   }
 
-  static names(op: Op, each: (id: Id) => void): void {
-    for (const step of op.path) if ("item" in step) each(step.item);
+  static names(op: Op, each: (id: Id, seated: boolean) => void): void {
+    for (const step of op.path) if ("item" in step) each(step.item, false);
     const form = op.form;
-    const some = (id: Id | undefined): void => {
-      if (id !== undefined) each(id);
+    const some = (id: Id | undefined, seated: boolean): void => {
+      if (id !== undefined) each(id, seated);
     };
     switch (form.kind) {
       case "insert":
-        some(form.left);
-        some(form.right);
+        some(form.left, true);
+        some(form.right, true);
         return;
       case "delete":
       case "mark":
-        each(form.first);
-        each(form.last);
+        each(form.first, true);
+        each(form.last, true);
         return;
       case "place":
-        some(form.parent);
-        some(form.left);
-        some(form.right);
+        some(form.parent, false);
+        some(form.left, true);
+        some(form.right, true);
         return;
       case "move":
-        each(form.item);
-        some(form.parent);
-        some(form.left);
-        some(form.right);
+        each(form.item, false);
+        some(form.parent, false);
+        some(form.left, true);
+        some(form.right, true);
         return;
       case "retract":
-        for (const item of form.items) each(item);
+        for (const item of form.items) each(item, false);
         return;
       default:
     }
+  }
+
+  static sameMint(a: Op, b: Op): boolean {
+    const [left, right] = [a.form, b.form];
+    const ids = (x: Id | undefined, y: Id | undefined): boolean =>
+      x === undefined ? y === undefined : x.equals(y);
+    if (!Ops.samePath(a, b)) return false;
+    if (left.kind === "insert" && right.kind === "insert")
+      return left.first.equals(right.first) && left.text === right.text;
+    if (left.kind === "place" && right.kind === "place")
+      return (
+        ids(left.parent, right.parent) &&
+        left.first.equals(right.first) &&
+        left.values.length === right.values.length &&
+        left.values.every((value, at) => {
+          const other = right.values[at];
+          return other !== undefined && Values.equal(value, other);
+        })
+      );
+    if (left.kind === "move" && right.kind === "move")
+      return (
+        left.item.equals(right.item) && left.key.equals(right.key) && ids(left.parent, right.parent)
+      );
+    return false;
+  }
+
+  static samePath(a: Op, b: Op): boolean {
+    return (
+      a.path.length === b.path.length &&
+      a.path.every((step, at) => {
+        const other = b.path[at];
+        if (other === undefined) return false;
+        if ("key" in step) return "key" in other && step.key === other.key;
+        return "item" in other && step.item.equals(other.item);
+      })
+    );
+  }
+
+  static same(a: Op, b: Op): boolean {
+    const [left, right] = [Ops.bytes([a]), Ops.bytes([b])];
+    return left.length === right.length && left.every((byte, at) => byte === right[at]);
+  }
+
+  static ranged(op: Op): boolean {
+    return op.form.kind === "delete" || op.form.kind === "mark";
+  }
+
+  static parent(op: Op): Id | undefined {
+    return op.form.kind === "place" || op.form.kind === "move" ? op.form.parent : undefined;
   }
 
   static write(op: Op, out: Bytes, ids: Writers): void {

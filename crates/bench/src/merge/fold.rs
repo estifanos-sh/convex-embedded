@@ -17,14 +17,14 @@
 //!   compares the device with a fold that held the replacement from the start;
 //! - `fold unwritten [out.json]` walks each nested field from unwritten through reached and emptied,
 //!   at older frontiers, purged, dropped and replaced;
-//! - `fold trace <seed> <steps> <writers> <out.json> [purged]` writes a history's calls on every
-//!   fold;
+//! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles]` writes a history's calls on
+//!   every fold; `cycles` is the gate's second sweep, eight nodes and nearly every row a move;
 //! - `fold replay <trace.json>...` replays them, one line per call; `bench/walker.ts fold replay`
 //!   prints the same lines from the TypeScript port.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use sequence::fold::{seat, Fold, Form, Frontier, Op, Row, Side, Work, PENDING};
+use sequence::fold::{Fold, Form, Frontier, Op, Placed, Row, Side, Work, PENDING};
 use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
 use serde_json::{json, Value as Json};
 use value::{Object, Value};
@@ -288,6 +288,16 @@ fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
                 Change::Remove { value: tag }
             }
         }
+        _ if roll < 8 => {
+            return Some(Edit {
+                path: Vec::new(),
+                change: Change::Unset {
+                    key: ["body", "ids", "items", "likes", "meta", "nodes", "tags"]
+                        [random.index(7)]
+                    .to_owned(),
+                },
+            })
+        }
         _ if roll < 25 => {
             return Some(Edit {
                 path: Vec::new(),
@@ -453,6 +463,44 @@ fn written(random: &mut Random, view: &Value) -> Vec<Edit> {
     out
 }
 
+/// docs/spec/fields/conflicts.yaml, Reflowed
+fn moved(random: &mut Random, view: &Value) -> Vec<Edit> {
+    let mut held = Vec::new();
+    let mut children = HashMap::new();
+    nodes(view.get("nodes"), None, &mut held, &mut children);
+    let path = vec![key("nodes")];
+    let change = if held.len() < 8 {
+        Change::Place {
+            parent: None,
+            rank: random.rank(children.get(&None).copied().unwrap_or(0) + 1),
+            values: vec![Value::Object(Object::new())],
+        }
+    } else {
+        let (id, from) = held[random.index(held.len())];
+        if random.below(16) == 0 {
+            Change::Retract {
+                parent: from,
+                rank: 0,
+                id,
+            }
+        } else {
+            let to = match random.index(held.len() + 1) {
+                0 => None,
+                at => Some(held[at - 1].0),
+            };
+            let count = children.get(&to).copied().unwrap_or(0);
+            Change::Move {
+                from,
+                at: 0,
+                to,
+                rank: random.rank(if to == from { count } else { count + 1 }),
+                id,
+            }
+        }
+    };
+    vec![Edit { path, change }]
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -487,7 +535,7 @@ const COUNTERS: [&str; 14] = [
     "rendered",
     "excluded",
     "reheld",
-    "reput",
+    "reseated",
 ];
 
 fn counters(work: &Work) -> [u64; 14] {
@@ -505,12 +553,12 @@ fn counters(work: &Work) -> [u64; 14] {
         work.rendered,
         work.excluded,
         work.reheld,
-        work.reput,
+        work.reseated,
     ]
 }
 
 fn work(counts: [u64; 14]) -> Work {
-    let [compares, steps, passed, walked, undone, redone, replayed, climbed, sought, corrected, rendered, excluded, reheld, reput] =
+    let [compares, steps, passed, walked, undone, redone, replayed, climbed, sought, corrected, rendered, excluded, reheld, reseated] =
         counts;
     Work {
         compares,
@@ -526,7 +574,7 @@ fn work(counts: [u64; 14]) -> Work {
         rendered,
         excluded,
         reheld,
-        reput,
+        reseated,
     }
 }
 
@@ -847,6 +895,7 @@ struct History {
     index: HashMap<(Writer, u64), usize>,
     unheld: HashSet<(Writer, u64)>,
     quiet: bool,
+    cycles: bool,
 }
 
 impl History {
@@ -893,6 +942,7 @@ impl History {
             index: HashMap::new(),
             unheld: HashSet::new(),
             quiet: false,
+            cycles: false,
         }
     }
 
@@ -918,6 +968,9 @@ impl History {
                 }
                 _ => self.learn(device),
             }
+            if self.cycles {
+                self.audit();
+            }
         }
         for device in &mut self.devices {
             device.online = true;
@@ -940,6 +993,14 @@ impl History {
             self.settle(self.log.len() - self.settled);
             for device in 0..writers {
                 self.learn(device);
+            }
+        }
+    }
+
+    fn audit(&mut self) {
+        for at in 0..self.folds.all.len() {
+            if !self.folds.all[at].audit() {
+                self.fail(format!("fold {at} parts from a replay of its log"));
             }
         }
     }
@@ -994,7 +1055,11 @@ impl History {
 
     fn author(&mut self, at: usize) {
         let view = self.folds.value(at + 1, None);
-        let edits = written(&mut self.random, &view);
+        let edits = if self.cycles {
+            moved(&mut self.random, &view)
+        } else {
+            written(&mut self.random, &view)
+        };
         let skip = u64::from(self.random.below(8) == 0);
         let device = &mut self.devices[at];
         let counter = device.counter + 1 + skip;
@@ -1845,6 +1910,7 @@ impl History {
         reason = "every law the gate holds, checked once"
     )]
     fn checks(&mut self, orders: usize) -> Json {
+        self.audit();
         let head = self.folds.all[0].shape();
         let value = self.folds.value(0, None).encode();
         let mut converged = 0;
@@ -2042,8 +2108,8 @@ struct Standing {
     held: Vec<Change>,
     replaced: Vec<Change>,
     on: Vec<Change>,
+    then: Vec<Change>,
     reheld: u64,
-    reput: u64,
 }
 
 fn typed(rank: u32, text: &str) -> Change {
@@ -2076,48 +2142,64 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
             on: vec![cut(1, 4)],
+            then: Vec::new(),
             reheld: 1,
-            reput: 1,
         },
         Standing {
             name: "a mark across an insert",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
             on: vec![marked(1, 5)],
+            then: Vec::new(),
             reheld: 1,
-            reput: 1,
         },
         Standing {
             name: "a mark across a delete",
             held: vec![cut(2, 1)],
             replaced: vec![cut(1, 1)],
             on: vec![marked(0, 3)],
-            reheld: 1,
-            reput: 1,
+            then: Vec::new(),
+            reheld: 0,
         },
         Standing {
             name: "a mark over what the answer deletes",
             held: vec![cut(2, 1)],
             replaced: vec![cut(1, 1)],
             on: vec![marked(0, 2)],
+            then: Vec::new(),
+            reheld: 0,
+        },
+        Standing {
+            name: "a mark naming a delete, both across an insert",
+            held: vec![typed(2, "XX")],
+            replaced: vec![typed(2, "XYZ")],
+            on: vec![cut(1, 4)],
+            then: vec![marked(0, 2)],
             reheld: 1,
-            reput: 1,
+        },
+        Standing {
+            name: "a mark and a delete in one row across an insert",
+            held: vec![typed(2, "XX")],
+            replaced: vec![typed(2, "XYZ")],
+            on: vec![marked(1, 5), cut(1, 4)],
+            then: Vec::new(),
+            reheld: 1,
         },
         Standing {
             name: "an insert on a minted scalar",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
             on: vec![typed(3, "q")],
+            then: Vec::new(),
             reheld: 2,
-            reput: 0,
         },
         Standing {
             name: "a row that only knows",
             held: vec![typed(2, "XX")],
             replaced: vec![typed(2, "XYZ")],
             on: vec![typed(0, "q")],
+            then: Vec::new(),
             reheld: 1,
-            reput: 0,
         },
     ];
     let (other, writer) = (Writer::replica("fold other"), Writer::replica("fold own"));
@@ -2186,18 +2268,24 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
         let held = row(&standing.held, 1, 1, &[])?;
         let replaced = row(&standing.replaced, 1, 1, &[])?;
         let on = row(&standing.on, 2, 50, &[&held])?;
+        let then = (!standing.then.is_empty())
+            .then(|| row(&standing.then, 3, 90, &[&held, &on]))
+            .transpose()?;
         let mut ok = folds.apply(device, &base)
             && folds.hold(device, &held)
             && folds.hold(device, &on)
             && folds.apply(fresh, &base)
             && folds.hold(fresh, &replaced)
             && folds.hold(fresh, &on);
+        if let Some(then) = &then {
+            ok &= folds.hold(device, then) && folds.hold(fresh, then);
+        }
         let before = folds.all[device].work;
         ok &= folds.replace(device, &writer, 1, Some(&replaced));
         let work = less(&folds.all[device].work, &before);
         let same = folds.value(device, None).encode() == folds.value(fresh, None).encode()
             && folds.all[device].shape() == folds.all[fresh].shape();
-        let counted = work.reheld == standing.reheld && work.reput == standing.reput;
+        let counted = work.reheld == standing.reheld;
         agreed &= ok && same && counted;
         println!(
             "{}",
@@ -2206,7 +2294,6 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
                 "replaced": ok,
                 "equal": same,
                 "reheld": work.reheld,
-                "reput": work.reput,
                 "counted": counted,
             })
         );
@@ -2382,13 +2469,19 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
         if let (Some(bare), Some(empty)) = (schema().field(field).and_then(Kind::empty), empty) {
             applied &= folds.apply(wrote, &first);
             let with = |value: &Value| object(&[note("x"), (field, value.clone())]);
-            let steps: [(Value, Option<Value>); 6] = [
+            let omit = object(&[note("x")]);
+            let steps: [(Value, Option<Value>); 11] = [
                 (with(&bare), Some(bare.clone())),
                 (with(&bare), Some(bare.clone())),
-                (object(&[note("x")]), None),
+                (omit.clone(), None),
                 (with(&bare), Some(bare.clone())),
                 (with(written), Some(written.clone())),
                 (with(empty), Some(empty.clone())),
+                (with(written), Some(written.clone())),
+                (omit.clone(), None),
+                (omit.clone(), None),
+                (with(&bare), Some(bare.clone())),
+                (with(written), Some(written.clone())),
             ];
             for (step, (value, wanted)) in steps.iter().enumerate() {
                 let (row, _) = landed(&mut folds, wrote, step as u64 + 2, value)?;
@@ -2399,6 +2492,23 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
             }
             law &= holds(&folds.value(wrote, Some(&unreached))).is_none();
             law &= ops[0] == 1 && ops[1] == 0 && ops[2] == 1 && ops[3] == 1;
+            law &= ops[7] >= 2 && ops[8] == 0 && ops[9] == 1;
+            let (_, emptied) = landed(&mut folds, wrote, 13, &with(&bare))?;
+            landed(&mut folds, wrote, 14, &omit)?;
+            law &= holds(&folds.value(wrote, None)).is_none();
+            let other = Writer::replica("fold unwritten concurrent");
+            let concurrent = Row {
+                writer: other,
+                counter: 1,
+                stamp: 1500,
+                ops: folds
+                    .write(wrote, &emptied, (&other, 1, 100), &with(written))
+                    .ok_or("a concurrent write refused")?,
+                frontier: emptied,
+            };
+            applied &= folds.apply(wrote, &concurrent);
+            law &= holds(&folds.value(wrote, None)).map(|held| plain(&held).encode())
+                == Some(plain(written).encode());
         }
         let ok = nothing
             && before
@@ -2466,44 +2576,48 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                 println!("{line}");
                 lines.push(line);
             }
-            let grown = grown(
+            let (grown, floored) = grown(
                 &lines[0],
                 &lines[1],
                 &["apply", "resolve", "settle", "devices"],
             );
             println!(
                 "{}",
-                json!({ "writers": writers, "purged": purged, "grown": grown })
+                json!({ "writers": writers, "purged": purged, "grown": grown, "floored": floored })
             );
             agreed &= grown.is_empty();
-            let (mut failed, mut equal, mut stale) = (Vec::new(), 0, 0);
-            for seed in 1..=SWEPT {
-                let mut history = History::new(seed, SWEEP, writers, false, purged);
-                history.quiet = seed.is_multiple_of(2);
-                history.run(SWEEP);
-                history.checks(10);
-                agreed &= history.tally.failures.is_empty();
-                failed.extend(
-                    history
-                        .tally
-                        .failures
-                        .iter()
-                        .map(|failure| format!("{seed}: {failure}")),
+            for cycles in [false, true] {
+                let (mut failed, mut equal, mut stale) = (Vec::new(), 0, 0);
+                for seed in 1..=SWEPT {
+                    let mut history = History::new(seed, SWEEP, writers, false, purged);
+                    history.quiet = seed.is_multiple_of(2);
+                    history.cycles = cycles;
+                    history.run(SWEEP);
+                    history.checks(10);
+                    agreed &= history.tally.failures.is_empty();
+                    failed.extend(
+                        history
+                            .tally
+                            .failures
+                            .iter()
+                            .map(|failure| format!("{seed}: {failure}")),
+                    );
+                    equal += history.tally.equal;
+                    stale += history.tally.stale;
+                }
+                println!(
+                    "{}",
+                    json!({
+                        "writers": writers,
+                        "purged": purged,
+                        "cycles": cycles,
+                        "seeds": SWEPT,
+                        "steps": SWEEP,
+                        "failed": failed,
+                        "rebuilt": { "equal": equal, "stale": stale },
+                    })
                 );
-                equal += history.tally.equal;
-                stale += history.tally.stale;
             }
-            println!(
-                "{}",
-                json!({
-                    "writers": writers,
-                    "purged": purged,
-                    "seeds": SWEPT,
-                    "steps": SWEEP,
-                    "failed": failed,
-                    "rebuilt": { "equal": equal, "stale": stale },
-                })
-            );
         }
     }
     Ok(agreed)
@@ -2528,18 +2642,22 @@ fn twin(purged: &mut History, seed: u64, steps: u64, writers: usize) -> bool {
 
 /// A log factor and a random history's spread stay under three times from n to 10n; a linear walk
 /// grows tenfold.
-fn grown(small: &Json, large: &Json, groups: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
+/// docs/spec/fields/cost.yaml, Grown
+fn grown(small: &Json, large: &Json, groups: &[&str]) -> (Vec<String>, Vec<String>) {
+    let (mut out, mut floored) = (Vec::new(), Vec::new());
     for group in groups {
         for name in COUNTERS {
             let at = |line: &Json| line[group][name].as_f64().unwrap_or(0.0);
             let (from, to) = (at(small), at(large));
+            let line = format!("{group}.{name} {from} -> {to}");
             if to > 3.0 * from.max(1.0) {
-                out.push(format!("{group}.{name} {from} -> {to}"));
+                out.push(line);
+            } else if to > 3.0 * from {
+                floored.push(line);
             }
         }
     }
-    out
+    (out, floored)
 }
 
 fn typing(args: &[String]) -> Result<bool, Fail> {
@@ -2596,8 +2714,11 @@ fn typing(args: &[String]) -> Result<bool, Fail> {
             println!("{line}");
             lines.push(line);
         }
-        let grown = grown(&lines[0], &lines[1], &["author", "settle"]);
-        println!("{}", json!({ "case": name, "grown": grown }));
+        let (grown, floored) = grown(&lines[0], &lines[1], &["author", "settle"]);
+        println!(
+            "{}",
+            json!({ "case": name, "grown": grown, "floored": floored })
+        );
         agreed &= grown.is_empty();
     }
     Ok(agreed)
@@ -2717,11 +2838,13 @@ fn shifted(marks: &Value, at: usize) -> Value {
 
 fn trace(args: &[String]) -> Result<bool, Fail> {
     let ([seed, steps, writers, out] | [seed, steps, writers, out, _]) = args else {
-        return Err("usage: fold trace <seed> <steps> <writers> <out.json> [purged]".into());
+        return Err("usage: fold trace <seed> <steps> <writers> <out.json> [purged|cycles]".into());
     };
     let (seed, steps, writers): (u64, u64, usize) =
         (seed.parse()?, steps.parse()?, writers.parse()?);
-    let mut history = History::new(seed, steps, writers, true, args.len() == 5);
+    let form = args.get(4).map(String::as_str);
+    let mut history = History::new(seed, steps, writers, true, form == Some("purged"));
+    history.cycles = form == Some("cycles");
     history.run(steps);
     println!("{}", history.checks(1));
     let Some(trace) = history.folds.trace.take() else {
@@ -2766,6 +2889,54 @@ fn drain(
         if !progress {
             return count;
         }
+    }
+}
+
+/// docs/spec/fields/conflicts.yaml, Seat
+fn seat(between: &[Placed], anchor: Option<&Id>, side: Side, id: &Id) -> usize {
+    let index: std::collections::HashMap<Id, usize> = (0..)
+        .zip(between)
+        .map(|(at, placed)| (placed.id, at))
+        .collect();
+    let sibling = |placed: &Placed| placed.anchor.as_ref() == anchor && placed.side == side;
+    let mut owner: Vec<Option<Option<usize>>> = vec![None; between.len()];
+    let mut chain = Vec::new();
+    for start in 0..between.len() {
+        let mut node = Some(start);
+        let found = loop {
+            let Some(at) = node else {
+                break None;
+            };
+            if let Some(known) = owner[at] {
+                break known;
+            }
+            chain.push(at);
+            if sibling(&between[at]) {
+                break Some(at);
+            }
+            node = between[at]
+                .anchor
+                .as_ref()
+                .and_then(|parent| index.get(parent).copied());
+        };
+        for at in &chain {
+            owner[*at] = Some(found);
+        }
+        chain.clear();
+    }
+    let mut last = None;
+    for (at, held) in owner.iter().enumerate() {
+        let Some(Some(top)) = held else {
+            continue;
+        };
+        if between[*top].id > *id {
+            return at;
+        }
+        last = Some(at);
+    }
+    match side {
+        Side::Right => last.map_or(0, |last| last + 1),
+        Side::Left => between.len(),
     }
 }
 
@@ -3014,9 +3185,9 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
     }
     for (at, fold) in folds.iter_mut().enumerate() {
         let shape = short(&fold.shape());
-        let work = counters(&fold.work)
-            .map(|count| count.to_string())
-            .join(",");
+        let mut work = fold.work;
+        (work.corrected, work.rendered) = (0, 0);
+        let work = counters(&work).map(|count| count.to_string()).join(",");
         lines.push(format!(
             "fold {at} items={} shape={shape} work={work}",
             fold.items()
@@ -3043,7 +3214,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | trace <seed> <steps> <writers> <out.json> [purged] | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles] | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

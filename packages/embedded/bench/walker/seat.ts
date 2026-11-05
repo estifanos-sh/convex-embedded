@@ -1,12 +1,7 @@
-import { Id } from "../id";
-import type { Side } from "./row";
-import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
-
-export interface Placed {
-  readonly id: Id;
-  readonly anchor: Id | undefined;
-  readonly side: Side;
-}
+import { Id } from "../../src/sequence/id";
+import type { Placed } from "../../src/sequence/fold/positions";
+import type { Side } from "../../src/sequence/fold/row";
+import type { Seat as SeatLaw } from "../../../../docs/spec/fields/conflicts.yaml";
 
 export class Seat {
   /** {@link SeatLaw} */

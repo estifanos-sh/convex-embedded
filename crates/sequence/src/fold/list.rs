@@ -1,4 +1,5 @@
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::Value;
@@ -14,14 +15,32 @@ pub(super) type Place = (Option<Id>, Id);
 
 pub(super) type Overlay = FxHashMap<Id, Option<Place>>;
 
+#[derive(Clone, Copy)]
+struct Placement {
+    row: u32,
+    index: u32,
+    key: Id,
+    parent: Option<Id>,
+    skipped: bool,
+}
+
 pub(super) struct Item {
     pub(super) value: Option<Value>,
-    placements: Vec<(u32, u32, Id, Option<Id>)>,
+    placements: Vec<Placement>,
     retracts: Vec<u32>,
 }
 
+type Time = (u32, u32, u64);
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Sweep {
+    event: usize,
+    end: usize,
+    from: Option<Id>,
+}
+
 #[derive(Clone)]
-struct Move {
+pub(super) struct Move {
     row: u32,
     index: u32,
     item: Id,
@@ -207,9 +226,9 @@ impl List {
             let newest = held.and_then(|held| {
                 held.placements
                     .iter()
-                    .filter(|placement| seen.knows(rows, placement.0))
-                    .max_by(|a, b| rows.order((a.0, a.1), (b.0, b.1)))
-                    .map(|placement| (placement.3, placement.2))
+                    .filter(|placement| seen.knows(rows, placement.row))
+                    .max_by(|a, b| rows.order((a.row, a.index), (b.row, b.index)))
+                    .map(|placement| (placement.parent, placement.key))
             });
             if newest.as_ref() == current.get(item) {
                 stance.places.remove(item);
@@ -222,18 +241,19 @@ impl List {
         };
         let retracted = held.retracts.iter().any(|row| seen.knows(rows, *row));
         let at_lens = look(&stance.places, current, item).copied();
-        for (_, _, key, parent) in &held.placements {
-            let Some(sequence) = sequences.get(parent) else {
+        for placement in &held.placements {
+            let (parent, key) = (placement.parent, placement.key);
+            let Some(sequence) = sequences.get(&parent) else {
                 continue;
             };
-            let Some(node) = sequence.find(key) else {
+            let Some(node) = sequence.find(&key) else {
                 continue;
             };
-            let flagged = current.get(item) == Some(&(*parent, *key)) && held.retracts.is_empty();
+            let flagged = current.get(item) == Some(&(parent, key)) && held.retracts.is_empty();
             let visible = seen.knows(rows, sequence.nodes[node as usize].row)
-                && at_lens.is_some_and(|place| place.1 == *key)
+                && at_lens.is_some_and(|place| place.1 == key)
                 && !retracted;
-            let shifts = stance.shifts.entry(*parent).or_insert_with(Shifts::new);
+            let shifts = stance.shifts.entry(parent).or_insert_with(Shifts::new);
             shifts.set(
                 sequence,
                 (node, 1),
@@ -373,24 +393,6 @@ impl List {
         dirty
     }
 
-    fn places(&self, from: usize, lenses: usize) -> Vec<(Id, Option<Place>)> {
-        if lenses == 0 {
-            return Vec::new();
-        }
-        self.moves[from..]
-            .iter()
-            .map(|held| (held.item, self.current.get(&held.item).copied()))
-            .collect()
-    }
-
-    fn changed(&mut self, before: Vec<(Id, Option<Place>)>, scope: &mut Scope<'_>) {
-        for (item, place) in before {
-            if self.current.get(&item).copied() != place {
-                self.refresh(&item, scope);
-            }
-        }
-    }
-
     pub(super) fn place(
         &mut self,
         (parent, left, right, side): (Option<&Id>, Option<&Id>, Option<&Id>, Side),
@@ -415,7 +417,7 @@ impl List {
             })
         });
         let mut dirty = Vec::new();
-        let mut before = Vec::new();
+        let placing_len = placing.len();
         if let Some(at) = at {
             let moved: Vec<Move> = (0u32..)
                 .zip(&placing)
@@ -426,12 +428,10 @@ impl List {
                     key: first.add(offset),
                     parent: parent.copied(),
                     prior: None,
-                    skipped: false,
+                    skipped: true,
                 })
                 .collect();
             dirty = self.arrive(at, &moved, scope);
-            before = self.places(at, scope.lenses.len());
-            self.rewind(at, scope.work);
             self.moves.splice(at..at, moved);
         }
         for (offset, (item, fresh, value)) in (0u32..).zip(placing) {
@@ -447,8 +447,18 @@ impl List {
                 );
             }
             self.keys.insert(key, item);
+            let placement = Placement {
+                row,
+                index,
+                key,
+                parent: parent.copied(),
+                skipped: true,
+            };
             if let Some(held) = self.items.get_mut(&item) {
-                held.placements.push((row, index, key, parent.copied()));
+                let seat = held
+                    .placements
+                    .partition_point(|other| Self::earlier(rows, other, Self::timed(&placement)));
+                held.placements.insert(seat, placement);
             }
             self.touch(row, &item);
             if at.is_none() {
@@ -457,9 +467,8 @@ impl List {
             dirty.push(item);
         }
         if let Some(at) = at {
-            self.replay(at, scope.work);
+            self.reflow(rows, at..at + placing_len, None, &mut dirty, scope.work);
         }
-        self.changed(before, scope);
         if !scope.lenses.is_empty() {
             for item in &dirty {
                 self.refresh(item, scope);
@@ -482,8 +491,8 @@ impl List {
             Some(held) => held
                 .placements
                 .iter()
-                .find(|placement| placement.2 == *key)
-                .and_then(|placement| placement.3),
+                .find(|placement| placement.key == *key)
+                .and_then(|placement| placement.parent),
             None => None,
         };
         let Some(node) = self
@@ -506,11 +515,7 @@ impl List {
                 shifts.drop(node);
             }
         }
-        if let Some(held) = self.items.get_mut(&item) {
-            held.placements.retain(|placement| placement.2 != *key);
-        }
         let mut dirty = Vec::new();
-        let mut before = Vec::new();
         if self.tree {
             let (low, high) = self.span(rows, row);
             if let Some(at) = (low..high).rev().find(|at| {
@@ -518,12 +523,14 @@ impl List {
                 held.index == index && held.key == *key
             }) {
                 dirty = self.leave(at, (row, index, key), scope);
-                before = self.places(at, scope.lenses.len());
-                self.rewind(at, scope.work);
+                self.reflow(rows, 0..0, Some(at), &mut dirty, scope.work);
                 self.moves.remove(at);
-                self.replay(at, scope.work);
             }
-        } else {
+        }
+        if let Some(held) = self.items.get_mut(&item) {
+            held.placements.retain(|placement| placement.key != *key);
+        }
+        if !self.tree {
             self.newest(rows, &item, scope.work);
         }
         if first {
@@ -540,7 +547,6 @@ impl List {
             }
         }
         self.keys.remove(key);
-        self.changed(before, scope);
         if !scope.lenses.is_empty() {
             dirty.push(item);
             for item in &dirty {
@@ -554,46 +560,231 @@ impl List {
         let newest = self.items.get(item).and_then(|held| {
             held.placements
                 .iter()
-                .max_by(|a, b| rows.order((a.0, a.1), (b.0, b.1)))
-                .map(|placement| (placement.3, placement.2))
+                .max_by(|a, b| rows.order((a.row, a.index), (b.row, b.index)))
+                .map(|placement| (placement.parent, placement.key))
         });
         self.set(item, newest, work);
     }
 
-    fn rewind(&mut self, at: usize, work: &mut Work) {
-        for index in (at..self.moves.len()).rev() {
-            work.undone += 1;
-            let (skipped, item, prior) = {
-                let held = &self.moves[index];
-                (held.skipped, held.item, held.prior)
-            };
-            if !skipped {
-                self.set(&item, prior, work);
+    fn timed(placement: &Placement) -> Time {
+        (placement.row, placement.index, placement.key.clock)
+    }
+
+    fn earlier(rows: &Rows, placement: &Placement, time: Time) -> bool {
+        rows.order((placement.row, placement.index), (time.0, time.1))
+            .then(placement.key.clock.cmp(&time.2))
+            == Ordering::Less
+    }
+
+    fn time(&self, at: usize) -> Option<Time> {
+        self.moves
+            .get(at)
+            .map(|held| (held.row, held.index, held.key.clock))
+    }
+
+    fn logged(&self, rows: &Rows, time: Time) -> usize {
+        self.moves.partition_point(|held| {
+            rows.order((held.row, held.index), (time.0, time.1))
+                .then(held.key.clock.cmp(&time.2))
+                == Ordering::Less
+        })
+    }
+
+    fn stood(&self, rows: &Rows, item: &Id, time: Option<Time>) -> Option<Place> {
+        let held = self.items.get(item)?;
+        let end = time.map_or(held.placements.len(), |time| {
+            held.placements
+                .partition_point(|placement| Self::earlier(rows, placement, time))
+        });
+        held.placements[..end]
+            .iter()
+            .rev()
+            .find(|placement| !placement.skipped)
+            .map(|placement| (placement.parent, placement.key))
+    }
+
+    fn closes(
+        &self,
+        rows: &Rows,
+        item: &Id,
+        parent: Option<&Id>,
+        time: Time,
+        work: &mut Work,
+    ) -> bool {
+        let mut at = parent.copied();
+        while let Some(node) = at {
+            work.climbed += 1;
+            if node == *item {
+                return true;
+            }
+            at = self
+                .stood(rows, &node, Some(time))
+                .and_then(|place| place.0);
+        }
+        false
+    }
+
+    fn next_event(
+        &self,
+        rows: &Rows,
+        from: Option<Id>,
+        (start, end): (usize, usize),
+        work: &mut Work,
+    ) -> Option<usize> {
+        if start >= end {
+            return None;
+        }
+        let time = self.time(start)?;
+        let mut best: Option<Time> = None;
+        let mut at = from;
+        while let Some(node) = at {
+            work.climbed += 1;
+            if let Some(held) = self.items.get(&node) {
+                let next = held
+                    .placements
+                    .partition_point(|placement| Self::earlier(rows, placement, time));
+                if let Some(placement) = held.placements.get(next) {
+                    let found = Self::timed(placement);
+                    let sooner = best.is_none_or(|known| {
+                        rows.order((found.0, found.1), (known.0, known.1))
+                            .then(found.2.cmp(&known.2))
+                            == Ordering::Less
+                    });
+                    if sooner {
+                        best = Some(found);
+                    }
+                }
+            }
+            at = self
+                .stood(rows, &node, Some(time))
+                .and_then(|place| place.0);
+        }
+        let event = self.logged(rows, best?);
+        (event < end).then_some(event)
+    }
+
+    fn changed(
+        &mut self,
+        rows: &Rows,
+        item: &Id,
+        (from, was, now): (usize, Option<Place>, Option<Place>),
+        (sweeps, dirty): (&mut BinaryHeap<Reverse<Sweep>>, &mut Vec<Id>),
+        work: &mut Work,
+    ) {
+        if was == now {
+            return;
+        }
+        let time = self.time(from);
+        let next = self.items.get(item).and_then(|held| {
+            let first = time.map_or(held.placements.len(), |time| {
+                held.placements
+                    .partition_point(|placement| Self::earlier(rows, placement, time))
+            });
+            held.placements[first..]
+                .iter()
+                .find(|placement| !placement.skipped)
+                .map(Self::timed)
+        });
+        let end = if let Some(next) = next {
+            let at = self.logged(rows, next);
+            self.moves[at].prior = now;
+            at
+        } else {
+            self.set(item, now, work);
+            dirty.push(*item);
+            self.moves.len()
+        };
+        let (old, new) = (was.and_then(|place| place.0), now.and_then(|place| place.0));
+        if old == new {
+            return;
+        }
+        for parent in [old, new].into_iter().flatten() {
+            if let Some(event) = self.next_event(rows, Some(parent), (from, end), work) {
+                sweeps.push(Reverse(Sweep {
+                    event,
+                    end,
+                    from: Some(parent),
+                }));
             }
         }
     }
 
-    fn replay(&mut self, at: usize, work: &mut Work) {
-        for index in at..self.moves.len() {
-            work.redone += 1;
-            let (item, parent, key) = {
-                let held = &self.moves[index];
-                (held.item, held.parent, held.key)
-            };
-            let prior = self.current.get(&item).copied();
-            let skipped = Self::cycles(
-                &Overlay::default(),
-                &self.current,
-                &item,
-                parent.as_ref(),
-                work,
-            );
-            if !skipped {
-                self.set(&item, Some((parent, key)), work);
+    /// docs/spec/fields/conflicts.yaml, Reflowed
+    fn reflow(
+        &mut self,
+        rows: &Rows,
+        fresh: std::ops::Range<usize>,
+        leaving: Option<usize>,
+        dirty: &mut Vec<Id>,
+        work: &mut Work,
+    ) {
+        let mut sweeps = BinaryHeap::new();
+        for event in fresh {
+            sweeps.push(Reverse(Sweep {
+                event,
+                end: event,
+                from: None,
+            }));
+        }
+        if let Some(at) = leaving {
+            let held = self.moves[at].clone();
+            if !held.skipped {
+                self.flip(at, true);
+                let now = self.stood(rows, &held.item, self.time(at));
+                self.changed(
+                    rows,
+                    &held.item,
+                    (at + 1, Some((held.parent, held.key)), now),
+                    (&mut sweeps, dirty),
+                    work,
+                );
             }
-            let held = &mut self.moves[index];
-            held.prior = prior;
-            held.skipped = skipped;
+        }
+        let mut last = None;
+        while let Some(Reverse(sweep)) = sweeps.pop() {
+            if last != Some(sweep.event) {
+                last = Some(sweep.event);
+                work.redone += 1;
+                let held = self.moves[sweep.event].clone();
+                let time = (held.row, held.index, held.key.clock);
+                let skipped = self.closes(rows, &held.item, held.parent.as_ref(), time, work);
+                if skipped != held.skipped {
+                    let prior = self.stood(rows, &held.item, Some(time));
+                    let placed = Some((held.parent, held.key));
+                    self.flip(sweep.event, skipped);
+                    self.moves[sweep.event].prior = prior;
+                    let (was, now) = if skipped {
+                        (placed, prior)
+                    } else {
+                        (prior, placed)
+                    };
+                    self.changed(
+                        rows,
+                        &held.item,
+                        (sweep.event + 1, was, now),
+                        (&mut sweeps, dirty),
+                        work,
+                    );
+                }
+            }
+            if let Some(event) =
+                self.next_event(rows, sweep.from, (sweep.event + 1, sweep.end), work)
+            {
+                sweeps.push(Reverse(Sweep { event, ..sweep }));
+            }
+        }
+    }
+
+    fn flip(&mut self, at: usize, skipped: bool) {
+        let held = &mut self.moves[at];
+        held.skipped = skipped;
+        let (item, key) = (held.item, held.key);
+        if let Some(placement) = self.items.get_mut(&item).and_then(|held| {
+            held.placements
+                .iter_mut()
+                .find(|placement| placement.key == key)
+        }) {
+            placement.skipped = skipped;
         }
     }
 
@@ -629,70 +820,98 @@ impl List {
         (low, high)
     }
 
-    pub(super) fn unlog(&mut self, row: u32, stamp: u64, scope: &mut Scope<'_>) {
-        let (low, high) = self.span(scope.rows, row);
-        if low == high || scope.lenses.is_empty() {
-            return;
+    pub(super) fn unlog(
+        &mut self,
+        row: u32,
+        stamp: u64,
+        scope: &mut Scope<'_>,
+    ) -> (Vec<Move>, Vec<Id>) {
+        let rows = scope.rows;
+        let (low, high) = self.span(rows, row);
+        let mut dirty = Vec::new();
+        if low == high {
+            return (Vec::new(), dirty);
         }
-        self.stand(scope.lenses.len());
-        let (_, writer, counter, _) = scope.rows.key(row, 0);
+        let (_, writer, counter, _) = rows.key(row, 0);
         let landing: Order = (stamp, writer, counter, 0);
         let into = self
             .moves
-            .partition_point(|held| scope.rows.key(held.row, held.index) < landing);
-        let Self {
-            moves,
-            current,
-            stances,
-            ..
-        } = self;
-        for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
-            stance.lower(scope.rows, moves, current, into.min(low));
-            if lens.seen.knows(scope.rows, row) {
-                let from = stance.position(scope.rows, row, 0);
-                stance.rewind(from, scope.work);
-                let mut kept = stance.log.split_off(from);
-                kept.retain(|held| held.row != row);
-                stance.log.append(&mut kept);
-                stance.replay(from, current, scope.work);
+            .partition_point(|held| rows.key(held.row, held.index) < landing);
+        if !scope.lenses.is_empty() {
+            self.stand(scope.lenses.len());
+            let Self {
+                moves,
+                current,
+                stances,
+                ..
+            } = self;
+            for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
+                stance.lower(rows, moves, current, into.min(low));
+                if lens.seen.knows(rows, row) {
+                    let from = stance.position(rows, row, 0);
+                    stance.rewind(from, scope.work);
+                    let mut kept = stance.log.split_off(from);
+                    kept.retain(|held| held.row != row);
+                    stance.log.append(&mut kept);
+                    stance.replay(from, current, scope.work);
+                }
             }
         }
+        if into == low || into == high {
+            return (Vec::new(), dirty);
+        }
+        let block = self.moves[low..high].to_vec();
+        for at in (low..high).rev() {
+            self.reflow(rows, 0..0, Some(at), &mut dirty, scope.work);
+            let held = self.moves.remove(at);
+            if let Some(item) = self.items.get_mut(&held.item) {
+                item.placements
+                    .retain(|placement| placement.key != held.key);
+            }
+        }
+        (block, dirty)
     }
 
     /// docs/spec/fields/merge.yaml, Pending
-    pub(super) fn restamp(&mut self, row: u32, (low, high): (usize, usize), scope: &mut Scope<'_>) {
+    pub(super) fn restamp(
+        &mut self,
+        row: u32,
+        (block, mut dirty): (Vec<Move>, Vec<Id>),
+        scope: &mut Scope<'_>,
+    ) {
         let rows = scope.rows;
         if self.tree {
-            if low == high {
-                return;
-            }
-            let order = |held: &Move| rows.order((held.row, held.index), (row, 0));
-            let before = low.checked_sub(1).map(|at| &self.moves[at]);
-            let after = self.moves.get(high);
-            if !(before.is_none_or(|held| order(held) == Ordering::Less)
-                && after.is_none_or(|held| order(held) == Ordering::Greater))
-            {
-                let into = self.moves[..low]
-                    .partition_point(|held| order(held) == Ordering::Less)
-                    .min(low);
-                let past =
-                    high + self.moves[high..].partition_point(|held| order(held) == Ordering::Less);
-                let from = into.min(low);
-                let earlier = self.places(from, scope.lenses.len());
-                self.rewind(from, scope.work);
-                let block: Vec<Move> = self.moves.drain(low..high).collect();
-                let landing = if past > high {
-                    past - (high - low)
-                } else {
-                    into
-                };
-                for (offset, held) in block.into_iter().enumerate() {
-                    self.moves.insert(landing + offset, held);
+            if !block.is_empty() {
+                let at = self.moves.partition_point(|held| {
+                    rows.order((held.row, held.index), (row, 0)) == Ordering::Less
+                });
+                let len = block.len();
+                for held in &block {
+                    let placement = Placement {
+                        row: held.row,
+                        index: held.index,
+                        key: held.key,
+                        parent: held.parent,
+                        skipped: true,
+                    };
+                    if let Some(item) = self.items.get_mut(&held.item) {
+                        let seat = item.placements.partition_point(|other| {
+                            Self::earlier(rows, other, Self::timed(&placement))
+                        });
+                        item.placements.insert(seat, placement);
+                    }
                 }
-                self.replay(from.min(landing), scope.work);
-                self.changed(earlier, scope);
+                self.moves.splice(
+                    at..at,
+                    block.into_iter().map(|held| Move {
+                        prior: None,
+                        skipped: true,
+                        ..held
+                    }),
+                );
+                self.reflow(rows, at..at + len, None, &mut dirty, scope.work);
             }
-            self.relog(row, scope);
+            self.relog(row, &mut dirty, scope);
         } else if let Some(items) = self.touched.get(&row).cloned() {
             for item in items {
                 self.newest(rows, &item, scope.work);
@@ -701,36 +920,100 @@ impl List {
         }
     }
 
-    fn relog(&mut self, row: u32, scope: &mut Scope<'_>) {
+    fn relog(&mut self, row: u32, dirty: &mut Vec<Id>, scope: &mut Scope<'_>) {
         if scope.lenses.is_empty() {
             return;
         }
         let (low, high) = self.span(scope.rows, row);
-        if low == high {
-            return;
-        }
-        let mut dirty: Vec<Id> = self.moves[low..high].iter().map(|held| held.item).collect();
-        let key = scope.rows.key(row, 0);
-        let Self {
-            moves,
-            current,
-            stances,
-            ..
-        } = self;
-        for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
-            stance.start = Some(stance.start.map_or(key, |start| start.min(key)));
-            if lens.seen.knows(scope.rows, row) {
-                let from = stance.position(scope.rows, row, 0);
-                stance.rewind(from, scope.work);
-                stance
-                    .log
-                    .splice(from..from, moves[low..high].iter().cloned());
-                stance.replay(from, current, scope.work);
-                dirty.extend(stance.log[from..].iter().map(|held| held.item));
+        dirty.extend(self.moves[low..high].iter().map(|held| held.item));
+        if low < high {
+            let key = scope.rows.key(row, 0);
+            let Self {
+                moves,
+                current,
+                stances,
+                ..
+            } = self;
+            for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
+                stance.start = Some(stance.start.map_or(key, |start| start.min(key)));
+                if lens.seen.knows(scope.rows, row) {
+                    let from = stance.position(scope.rows, row, 0);
+                    stance.rewind(from, scope.work);
+                    stance
+                        .log
+                        .splice(from..from, moves[low..high].iter().cloned());
+                    stance.replay(from, current, scope.work);
+                    dirty.extend(stance.log[from..].iter().map(|held| held.item));
+                }
             }
         }
-        for item in &dirty {
+        for item in dirty.iter() {
             self.refresh(item, scope);
+        }
+    }
+
+    pub(super) fn minter(&self, parent: Option<&Id>, id: &Id) -> Option<u32> {
+        let sequence = self.sequences.get(&parent.copied())?;
+        sequence
+            .find(id)
+            .map(|node| sequence.nodes[node as usize].row)
+    }
+
+    pub(super) fn unseat(
+        &mut self,
+        parent: Option<&Id>,
+        first: &Id,
+        len: u32,
+        work: &mut Work,
+    ) -> bool {
+        let Some(sequence) = self.sequences.get_mut(&parent.copied()) else {
+            return false;
+        };
+        for offset in (0..len).rev() {
+            let Some(node) = sequence.find(&first.add(offset)) else {
+                return false;
+            };
+            if !sequence.leaf(node) {
+                return false;
+            }
+            for stance in &mut self.stances {
+                if let Some(shifts) = stance.shifts.get_mut(&parent.copied()) {
+                    shifts.drop(node);
+                }
+            }
+            sequence.unseat(node, work);
+        }
+        true
+    }
+
+    pub(super) fn reseat(
+        &mut self,
+        (parent, left, right, side): (Option<&Id>, Option<&Id>, Option<&Id>, Side),
+        first: &Id,
+        len: u32,
+        scope: &mut Scope<'_>,
+    ) {
+        self.stand(scope.lenses.len());
+        let Some(sequence) = self.sequences.get_mut(&parent.copied()) else {
+            return;
+        };
+        let left = left.and_then(|id| sequence.find(id)).unwrap_or(ROOT);
+        let right = right.and_then(|id| sequence.find(id)).unwrap_or(NONE);
+        sequence.reseat((left, right, side), first, len, false, scope.work);
+        for offset in 0..len {
+            let key = first.add(offset);
+            let Some(item) = self.keys.get(&key).copied() else {
+                continue;
+            };
+            let shown = self.current.get(&item) == Some(&(parent.copied(), key))
+                && self
+                    .items
+                    .get(&item)
+                    .is_some_and(|held| held.retracts.is_empty());
+            if shown {
+                self.flag(&(parent.copied(), key), true, scope.work);
+            }
+            self.refresh(&item, scope);
         }
     }
 
@@ -810,9 +1093,9 @@ impl List {
                     let newest = self.items.get(item).and_then(|held| {
                         held.placements
                             .iter()
-                            .filter(|placement| seen.knows(rows, placement.0))
-                            .max_by(|a, b| rows.order((a.0, a.1), (b.0, b.1)))
-                            .map(|placement| (placement.3, placement.2))
+                            .filter(|placement| seen.knows(rows, placement.row))
+                            .max_by(|a, b| rows.order((a.row, a.index), (b.row, b.index)))
+                            .map(|placement| (placement.parent, placement.key))
                     });
                     overlay.insert(*item, newest);
                 }
@@ -993,11 +1276,11 @@ impl List {
             let newest = held
                 .placements
                 .iter()
-                .filter(|placement| covered(placement.0))
-                .max_by(|a, b| rows.order((a.0, a.1), (b.0, b.1)))
-                .map(|placement| (placement.0, placement.1));
+                .filter(|placement| covered(placement.row))
+                .max_by(|a, b| rows.order((a.row, a.index), (b.row, b.index)))
+                .map(|placement| (placement.row, placement.index));
             held.placements.retain(|placement| {
-                !covered(placement.0) || Some((placement.0, placement.1)) == newest
+                !covered(placement.row) || Some((placement.row, placement.index)) == newest
             });
             if let Some(kept) = held.retracts.iter().copied().find(|row| covered(*row)) {
                 held.retracts.retain(|row| *row == kept || !covered(*row));
@@ -1008,6 +1291,28 @@ impl List {
 
 #[cfg(feature = "bench")]
 impl List {
+    pub(super) fn audit(&self) -> bool {
+        let mut places: FxHashMap<Id, Place> = FxHashMap::default();
+        let mut work = Work::default();
+        for held in &self.moves {
+            let prior = places.get(&held.item).copied();
+            let skipped = Self::cycles(
+                &Overlay::default(),
+                &places,
+                &held.item,
+                held.parent.as_ref(),
+                &mut work,
+            );
+            if skipped != held.skipped || (!skipped && prior != held.prior) {
+                return false;
+            }
+            if !skipped {
+                places.insert(held.item, (held.parent, held.key));
+            }
+        }
+        !self.tree || places == self.current
+    }
+
     pub(super) fn slots(&self) -> (usize, usize) {
         self.sequences
             .values()
@@ -1017,7 +1322,7 @@ impl List {
             })
     }
 
-    pub(super) fn placed(&self, parent: Option<&Id>) -> Vec<super::seat::Placed> {
+    pub(super) fn placed(&self, parent: Option<&Id>) -> Vec<super::Placed> {
         self.sequences
             .get(&parent.copied())
             .map_or_else(Vec::new, Positions::placed)

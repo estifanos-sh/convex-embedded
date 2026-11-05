@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
@@ -15,25 +15,43 @@ use crate::v2::{Leaf, Rendered, Set};
 use super::field::Container;
 use super::list::Overlay;
 use super::rows::{Rows, Seen};
+use super::text::Text;
 use super::Work;
 
-struct Shown(String, usize, Vec<Rendered>);
+struct Shown<'a> {
+    text: &'a Text,
+    rows: &'a Rows,
+    seen: &'a Seen,
+    rich: bool,
+    scalars: OnceCell<usize>,
+    read: Cell<u64>,
+}
 
-impl Prose for Shown {
+impl Prose for Shown<'_> {
     fn scalars(&self) -> usize {
-        self.1
+        *self
+            .scalars
+            .get_or_init(|| self.text.visibles(self.rows, self.seen, &self.read))
     }
 
-    fn ahead(&self) -> Box<dyn Iterator<Item = &str> + '_> {
-        Box::new(std::iter::once(self.0.as_str()))
+    fn ahead(&self) -> Box<dyn Iterator<Item = char> + '_> {
+        Box::new(self.text.ahead(self.rows, self.seen, &self.read))
     }
 
-    fn behind(&self) -> Box<dyn Iterator<Item = &str> + '_> {
-        Box::new(std::iter::once(self.0.as_str()))
+    fn behind(&self) -> Box<dyn Iterator<Item = char> + '_> {
+        Box::new(self.text.behind(self.rows, self.seen, &self.read))
     }
 
     fn marks(&self) -> Result<Vec<Rendered>, Error> {
-        Ok(self.2.clone())
+        if !self.rich {
+            return Ok(Vec::new());
+        }
+        let mut work = Work::default();
+        let marks = self
+            .text
+            .rendered(self.rows, self.seen, true, &mut work, &mut |_| {});
+        self.read.set(self.read.get() + work.rendered);
+        Ok(marks)
     }
 
     /// A fold's mark names its first and last scalars, never covers.
@@ -47,7 +65,7 @@ pub(super) struct View<'a> {
     containers: &'a BTreeMap<Path, Container>,
     seen: &'a Seen,
     work: RefCell<&'a mut Work>,
-    texts: BTreeMap<&'a [Step], OnceCell<Shown>>,
+    texts: BTreeMap<&'a [Step], OnceCell<Shown<'a>>>,
     overlays: BTreeMap<&'a [Step], OnceCell<Overlay>>,
 }
 
@@ -83,6 +101,18 @@ impl<'a> View<'a> {
     }
 }
 
+impl Drop for View<'_> {
+    fn drop(&mut self) {
+        let read: u64 = self
+            .texts
+            .values()
+            .filter_map(OnceCell::get)
+            .map(|shown| shown.read.get())
+            .sum();
+        self.work.get_mut().rendered += read;
+    }
+}
+
 impl Base for View<'_> {
     fn kind(&self) -> &Kind {
         self.kind
@@ -94,12 +124,13 @@ impl Base for View<'_> {
         else {
             return None;
         };
-        Some(cell.get_or_init(|| {
-            let rich = matches!(Kind::at(self.kind, path), Some(Kind::Rich));
-            let (shown, marks) =
-                text.rendered(self.rows, self.seen, rich, &mut self.work.borrow_mut());
-            let scalars = shown.chars().count();
-            Shown(shown, scalars, marks)
+        Some(cell.get_or_init(|| Shown {
+            text,
+            rows: self.rows,
+            seen: self.seen,
+            rich: matches!(Kind::at(self.kind, path), Some(Kind::Rich)),
+            scalars: OnceCell::new(),
+            read: Cell::new(0),
         }) as &dyn Prose)
     }
 
@@ -203,6 +234,29 @@ impl Base for View<'_> {
                 .containers
                 .get(path)
                 .is_some_and(|held| held.reached(self.rows, self.seen, &mut work))
+    }
+
+    fn unset(&self, path: &[Step]) -> Option<bool> {
+        let (Step::Key(key), parent) = path.split_last()? else {
+            return None;
+        };
+        let mut work = self.work.borrow_mut();
+        let best = match self.containers.get(parent) {
+            Some(Container::Map(map)) => map
+                .0
+                .get(key)
+                .and_then(|held| held.best(self.rows, self.seen, &mut work)),
+            _ => None,
+        };
+        match best {
+            Some(entry) if entry.value.is_none() => Some(true),
+            Some(_) => Some(false),
+            None => self
+                .containers
+                .get(path)
+                .is_some_and(|held| held.reached(self.rows, self.seen, &mut work))
+                .then_some(false),
+        }
     }
 
     fn same_item(&self, _: &[Step], _: &Id, _: &Value) -> bool {

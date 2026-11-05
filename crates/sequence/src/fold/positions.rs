@@ -8,10 +8,17 @@ use crate::tree::{At, Total, Tree, Unit, Write};
 
 use super::row::Side;
 use super::rows::{Rows, Seen, NONE};
-use super::seat::{seat, Placed};
 use super::Work;
 
 pub(super) const ROOT: u32 = 0;
+
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Placed {
+    pub id: Id,
+    pub anchor: Option<Id>,
+    pub side: Side,
+}
 
 #[derive(Clone)]
 pub(super) struct Node {
@@ -387,6 +394,24 @@ impl Positions {
         }
     }
 
+    pub(super) fn ahead(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.order
+            .spans()
+            .flat_map(|run| (run.first..run.first + run.len).map(|node| (node, run.shown)))
+    }
+
+    pub(super) fn behind(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.order.spans_rev().flat_map(|run| {
+            (run.first..run.first + run.len)
+                .rev()
+                .map(|node| (node, run.shown))
+        })
+    }
+
+    pub(super) fn shown(&self) -> u64 {
+        self.order.total().shown
+    }
+
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
         let mut reached = false;
         self.each(work, &mut |node, _, _| {
@@ -405,6 +430,7 @@ impl Positions {
         self.nodes[node as usize].next = next;
     }
 
+    #[cfg(feature = "bench")]
     fn placed_at(&self, node: u32) -> Placed {
         let held = &self.nodes[node as usize];
         Placed {
@@ -421,22 +447,12 @@ impl Positions {
         (first, len): (&Id, u32),
         (row, shown): (u32, bool),
         work: &mut Work,
-    ) -> (u32, u32, u32) {
+    ) -> u32 {
         let anchor = match side {
             Side::Left => right,
             Side::Right => left,
         };
-        let mut between = Vec::new();
-        let mut at = self.next(left, work);
-        while at != NONE && at != right {
-            between.push(at);
-            at = self.next(at, work);
-        }
-        let placed: Vec<Placed> = between.iter().map(|node| self.placed_at(*node)).collect();
-        let anchored = (anchor != ROOT).then(|| self.nodes[anchor as usize].id);
-        let seated = seat(&placed, anchored.as_ref(), side, first);
-        let after = seated.checked_sub(1).map_or(left, |at| between[at]);
-        let ahead = between.get(seated).copied().unwrap_or(right);
+        let place = self.seat((left, right, side), first, work);
         let start = self.claim(len);
         let (mut parent, mut on) = (anchor, side);
         for offset in 0..len {
@@ -459,11 +475,6 @@ impl Positions {
             self.ids.insert(id, node);
             (parent, on) = (node, Side::Right);
         }
-        let place = if after == ROOT {
-            self.start()
-        } else {
-            self.at(after, work).map(|at| self.order.after(at))
-        };
         work.sought += 1;
         if let Some(place) = place {
             self.order.insert(
@@ -475,16 +486,103 @@ impl Positions {
                 },
             );
         }
-        (start, after, ahead)
+        start
     }
 
-    pub(super) fn unlink(&mut self, node: u32, work: &mut Work) {
+    fn among(
+        &self,
+        node: u32,
+        side: Side,
+        (low, high): (Option<u64>, Option<u64>),
+        work: &mut Work,
+    ) -> Vec<(u64, u32)> {
+        let mut at = match side {
+            Side::Left => self.nodes[node as usize].left,
+            Side::Right => self.nodes[node as usize].right,
+        };
+        let mut found = Vec::new();
+        while at != NONE {
+            work.steps += 1;
+            let rank = self.before(at, work).0;
+            if low.is_none_or(|low| rank > low) && high.is_none_or(|high| rank < high) {
+                found.push((rank, at));
+            }
+            at = self.nodes[at as usize].next;
+        }
+        found.sort_unstable();
+        found
+    }
+
+    fn seat(
+        &self,
+        (left, right, side): (u32, u32, Side),
+        first: &Id,
+        work: &mut Work,
+    ) -> Option<At> {
+        let anchor = match side {
+            Side::Left => right,
+            Side::Right => left,
+        };
+        let children = match side {
+            Side::Left => self.nodes[anchor as usize].left,
+            Side::Right => self.nodes[anchor as usize].right,
+        };
+        let after = |node: u32, work: &mut Work| {
+            if node == ROOT {
+                self.start()
+            } else {
+                self.at(node, work).map(|at| self.order.after(at))
+            }
+        };
+        let ahead = |work: &mut Work| match side {
+            Side::Left => self.at(right, work),
+            Side::Right => after(left, work),
+        };
+        if children == NONE {
+            return ahead(work);
+        }
+        let low = (left != ROOT).then(|| self.before(left, work).0);
+        let high = (right != NONE).then(|| self.before(right, work).0);
+        let siblings = self.among(anchor, side, (low, high), work);
+        if let Some((_, larger)) = siblings
+            .iter()
+            .find(|(_, node)| self.nodes[*node as usize].id > *first)
+        {
+            let mut opening = *larger;
+            while let Some((_, node)) = self.among(opening, Side::Left, (low, high), work).first() {
+                opening = *node;
+            }
+            return self.at(opening, work);
+        }
+        match (side, siblings.last()) {
+            (Side::Right, Some((_, last))) => {
+                let mut closing = *last;
+                while let Some((_, node)) =
+                    self.among(closing, Side::Right, (low, high), work).last()
+                {
+                    closing = *node;
+                }
+                after(closing, work)
+            }
+            _ => ahead(work),
+        }
+    }
+
+    pub(super) fn neighbours(&self, (node, len): (u32, u32), work: &mut Work) -> (u32, u32) {
+        let rank = self.before(node, work).0;
+        let at = |rank: u64, work: &mut Work| {
+            work.sought += 1;
+            self.order
+                .seek(&|sum| sum.items, rank)
+                .map_or(NONE, |found| self.handle(found.at))
+        };
+        let before = rank.checked_sub(1).map_or(ROOT, |rank| at(rank, work));
+        (before, at(rank + u64::from(len), work))
+    }
+
+    pub(super) fn unseat(&mut self, node: u32, work: &mut Work) {
         let Node {
-            id,
-            parent,
-            side,
-            next,
-            ..
+            parent, side, next, ..
         } = self.nodes[node as usize].clone();
         let head = match side {
             Side::Left => &mut self.nodes[parent as usize].left,
@@ -504,6 +602,48 @@ impl Positions {
         let (at, _) = self.before(node, work);
         work.sought += 1;
         self.order.write(at, at + 1, &mut Write::Remove);
+    }
+
+    pub(super) fn reseat(
+        &mut self,
+        (left, right, side): (u32, u32, Side),
+        first: &Id,
+        len: u32,
+        shown: bool,
+        work: &mut Work,
+    ) {
+        let Some(start) = self.find(first) else {
+            return;
+        };
+        let place = self.seat((left, right, side), first, work);
+        let mut parent = match side {
+            Side::Left => right,
+            Side::Right => left,
+        };
+        let mut on = side;
+        for node in start..start + len {
+            let held = &mut self.nodes[node as usize];
+            held.parent = parent;
+            held.side = on;
+            self.link(parent, on, node);
+            (parent, on) = (node, Side::Right);
+        }
+        work.sought += 1;
+        if let Some(place) = place {
+            self.order.insert(
+                place,
+                Run {
+                    first: start,
+                    len,
+                    shown,
+                },
+            );
+        }
+    }
+
+    pub(super) fn unlink(&mut self, node: u32, work: &mut Work) {
+        let id = self.nodes[node as usize].id;
+        self.unseat(node, work);
         self.ids.remove(&id);
         self.release(node);
     }
@@ -543,14 +683,15 @@ impl Positions {
         if self.before(from, work).0 > self.before(to, work).0 {
             return;
         }
-        let mut at = from;
-        while at != NONE {
+        let mut place = self.at(from, work);
+        while let Some(at) = place.and_then(|place| self.order.item(place)) {
+            let node = self.handle(at);
             work.walked += 1;
-            each(at);
-            if at == to {
+            each(node);
+            if node == to {
                 return;
             }
-            at = self.next(at, work);
+            place = Some(self.order.after(at));
         }
     }
 

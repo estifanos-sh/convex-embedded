@@ -20,3 +20,11 @@ Read:
     gate's `reads`, whose `rendered` per read tracks the field's items, so no per-operation bound
     holds it; a fold renders nothing, and a write only the texts its value reaches.
   from: [principles.Cost]
+
+Grown:
+  rule: >-
+    The gate fails a counter per operation that grows past 3x at 10x the operations, measured from at
+    least 1: below one per operation a counter names no per-operation cost but how often a rare path
+    ran, a third of operations doing one step reading .33. A counter past 3x beneath that floor is
+    reported as `floored`, never silent, with both its sizes.
+  from: [principles.Cost]

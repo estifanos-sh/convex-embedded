@@ -3,9 +3,8 @@ import type { Value } from "convex/values";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Id } from "../id";
 import type { Covered } from "./keyed";
-import { Positions, ROOT } from "./positions";
+import { type Placed, Positions, ROOT } from "./positions";
 import type { Side } from "./row";
-import type { Placed } from "./seat";
 import {
   compareOrder,
   type Lens,
@@ -21,6 +20,7 @@ import type { Filter, Pending, Purged } from "../../../../../docs/spec/fields/me
 import type {
   Origins,
   Placements,
+  Reflowed,
   Retracted,
 } from "../../../../../docs/spec/fields/conflicts.yaml";
 
@@ -29,7 +29,27 @@ interface Placement {
   readonly index: number;
   readonly key: Id;
   readonly parent: Id | undefined;
+  skipped: boolean;
 }
+
+type Time = readonly [number, number, number];
+
+interface Sweep {
+  readonly event: number;
+  readonly end: number;
+  readonly from: Id | undefined;
+}
+
+const compareSweep = (a: Sweep, b: Sweep): number =>
+  a.event - b.event ||
+  a.end - b.end ||
+  (a.from === undefined
+    ? b.from === undefined
+      ? 0
+      : -1
+    : b.from === undefined
+      ? 1
+      : Id.compare(a.from, b.from));
 
 export interface Item {
   readonly value: Value | undefined;
@@ -61,6 +81,53 @@ const same = (a: Place | undefined, b: Place | undefined): boolean =>
       (a.parent === undefined ? b.parent === undefined : a.parent.equals(b.parent));
 
 const NO_OVERLAY: Overlay = new Map();
+
+const push = (heap: Sweep[], sweep: Sweep): void => {
+  let at = heap.length;
+  heap.push(sweep);
+  while (at > 0) {
+    const up = (at - 1) >>> 1;
+    const parent = heap[up];
+    if (parent === undefined || compareSweep(parent, sweep) <= 0) break;
+    heap[at] = parent;
+    at = up;
+  }
+  heap[at] = sweep;
+};
+
+const pop = (heap: Sweep[]): Sweep | undefined => {
+  const top = heap[0];
+  const last = heap.pop();
+  if (top === undefined || last === undefined || heap.length === 0) return top;
+  let at = 0;
+  for (;;) {
+    const [left, right] = [2 * at + 1, 2 * at + 2];
+    const [a, b] = [heap[left], heap[right]];
+    const child = b !== undefined && a !== undefined && compareSweep(b, a) < 0 ? right : left;
+    const held = heap[child];
+    if (held === undefined || compareSweep(last, held) <= 0) break;
+    heap[at] = held;
+    at = child;
+  }
+  heap[at] = last;
+  return top;
+};
+
+const timed = (placement: Placement): Time => [placement.row, placement.index, placement.key.clock];
+
+const earlier = (rows: Rows, placement: Placement, [row, index, clock]: Time): boolean =>
+  (rows.order(placement.row, placement.index, row, index) || placement.key.clock - clock) < 0;
+
+const seated = (placements: readonly Placement[], rows: Rows, time: Time): number => {
+  let [low, high] = [0, placements.length];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const placement = placements[middle];
+    if (placement !== undefined && earlier(rows, placement, time)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+};
 
 /** {@link Placements} */
 export class List {
@@ -251,21 +318,6 @@ export class List {
     return dirty;
   }
 
-  #places(from: number, lenses: number): (readonly [Id, Place | undefined])[] {
-    if (lenses === 0) return [];
-    const before: (readonly [Id, Place | undefined])[] = [];
-    for (let at = from; at < this.#moves.length; at++) {
-      const held = this.#moves[at];
-      if (held !== undefined) before.push([held.item, this.#current.get(held.item.key)]);
-    }
-    return before;
-  }
-
-  #changed(before: readonly (readonly [Id, Place | undefined])[], scope: Scope): void {
-    for (const [item, place] of before)
-      if (!same(this.#current.get(item.key), place)) this.#refresh(item, scope);
-  }
-
   place(
     [parent, left, right, side]: readonly [Id | undefined, Id | undefined, Id | undefined, Side],
     first: Id,
@@ -299,7 +351,6 @@ export class List {
         )
       : undefined;
     let dirty: Id[] = [];
-    let before: (readonly [Id, Place | undefined])[] = [];
     if (at !== undefined) {
       const moved = placing.map(([item], offset): Move => ({
         row,
@@ -308,24 +359,23 @@ export class List {
         key: first.add(offset),
         parent,
         prior: undefined,
-        skipped: false,
+        skipped: true,
       }));
       dirty = this.#arrive(at, moved, scope);
-      before = this.#places(at, scope.lenses.length);
-      this.#rewind(at, work);
       this.#moves.splice(at, 0, ...moved);
     }
     for (const [offset, [item, fresh, value]] of placing.entries()) {
       const key = first.add(offset);
       if (fresh) this.items.set(item.key, [item, { value, placements: [], retracts: [] }]);
       this.#keys.set(key.key, item);
-      this.items.get(item.key)?.[1].placements.push({ row, index, key, parent });
+      const held = this.items.get(item.key)?.[1];
+      const placement: Placement = { row, index, key, parent, skipped: true };
+      held?.placements.splice(seated(held.placements, rows, timed(placement)), 0, placement);
       this.#touch(row, item);
       if (at === undefined) this.#newest(rows, item, work);
       dirty.push(item);
     }
-    if (at !== undefined) this.#replay(at, work);
-    this.#changed(before, scope);
+    if (at !== undefined) this.#reflow(rows, [at, at + placing.length], undefined, dirty, work);
     if (scope.lenses.length > 0) for (const item of dirty) this.#refresh(item, scope);
   }
 
@@ -340,24 +390,22 @@ export class List {
     if (sequence === undefined || node === undefined || !sequence.leaf(node)) return false;
     this.#stand(scope.lenses.length);
     for (const stance of this.#stances) stance.shifts.get(slot(parent))?.drop(node);
-    if (held !== undefined)
-      held.placements = held.placements.filter((placement) => !placement.key.equals(key));
     let dirty: Id[] = [];
-    let before: (readonly [Id, Place | undefined])[] = [];
     if (this.tree) {
       const [low, high] = this.span(rows, row);
       for (let at = high - 1; at >= low; at--) {
         const move = this.#moves[at];
         if (move?.index === index && move.key.equals(key)) {
           dirty = this.#leave(at, [row, index, key], scope);
-          before = this.#places(at, scope.lenses.length);
-          this.#rewind(at, work);
+          this.#reflow(rows, [0, 0], at, dirty, work);
           this.#moves.splice(at, 1);
-          this.#replay(at, work);
           break;
         }
       }
-    } else this.#newest(rows, item, work);
+    }
+    if (held !== undefined)
+      held.placements = held.placements.filter((placement) => !placement.key.equals(key));
+    if (!this.tree) this.#newest(rows, item, work);
     if (first) {
       this.#set(item, undefined, work);
       this.items.delete(item.key);
@@ -368,7 +416,6 @@ export class List {
       for (const stance of this.#stances) stance.shifts.delete(slot(parent));
     }
     this.#keys.delete(key.key);
-    this.#changed(before, scope);
     if (scope.lenses.length > 0) {
       dirty.push(item);
       for (const moved of dirty) this.#refresh(moved, scope);
@@ -398,25 +445,171 @@ export class List {
     this.#set(item, newest === undefined ? undefined : newest, work);
   }
 
-  #rewind(at: number, work: Work): void {
-    for (let index = this.#moves.length - 1; index >= at; index--) {
-      work.undone += 1;
-      const held = this.#moves[index];
-      if (held !== undefined && !held.skipped) this.#set(held.item, held.prior, work);
+  #time(at: number): Time | undefined {
+    const held = this.#moves[at];
+    return held === undefined ? undefined : [held.row, held.index, held.key.clock];
+  }
+
+  #logged(rows: Rows, [row, index, clock]: Time): number {
+    return this.#partition(
+      0,
+      this.#moves.length,
+      (held) => (rows.order(held.row, held.index, row, index) || held.key.clock - clock) < 0,
+    );
+  }
+
+  #stood(rows: Rows, item: Id, time: Time | undefined): Place | undefined {
+    const placements = this.items.get(item.key)?.[1].placements;
+    if (placements === undefined) return undefined;
+    const end = time === undefined ? placements.length : seated(placements, rows, time);
+    for (let at = end - 1; at >= 0; at--) {
+      const placement = placements[at];
+      if (placement !== undefined && !placement.skipped)
+        return { parent: placement.parent, key: placement.key };
+    }
+    return undefined;
+  }
+
+  #closes(rows: Rows, item: Id, parent: Id | undefined, time: Time, work: Work): boolean {
+    let at = parent;
+    while (at !== undefined) {
+      work.climbed += 1;
+      if (at.equals(item)) return true;
+      at = this.#stood(rows, at, time)?.parent;
+    }
+    return false;
+  }
+
+  #nextEvent(
+    rows: Rows,
+    from: Id | undefined,
+    [start, end]: readonly [number, number],
+    work: Work,
+  ): number | undefined {
+    if (start >= end) return undefined;
+    const time = this.#time(start);
+    if (time === undefined) return undefined;
+    let best: Time | undefined;
+    let at = from;
+    while (at !== undefined) {
+      work.climbed += 1;
+      const placements = this.items.get(at.key)?.[1].placements;
+      const placement = placements?.[seated(placements, rows, time)];
+      if (placement !== undefined) {
+        const found = timed(placement);
+        if (
+          best === undefined ||
+          (rows.order(found[0], found[1], best[0], best[1]) || found[2] - best[2]) < 0
+        )
+          best = found;
+      }
+      at = this.#stood(rows, at, time)?.parent;
+    }
+    if (best === undefined) return undefined;
+    const event = this.#logged(rows, best);
+    return event < end ? event : undefined;
+  }
+
+  #moved(
+    rows: Rows,
+    item: Id,
+    [from, was, now]: readonly [number, Place | undefined, Place | undefined],
+    [sweeps, dirty]: readonly [Sweep[], Id[]],
+    work: Work,
+  ): void {
+    if (same(was, now)) return;
+    const time = this.#time(from);
+    const placements = this.items.get(item.key)?.[1].placements ?? [];
+    let next: Placement | undefined;
+    for (
+      let at = time === undefined ? placements.length : seated(placements, rows, time);
+      at < placements.length;
+      at++
+    ) {
+      const placement = placements[at];
+      if (placement !== undefined && !placement.skipped) {
+        next = placement;
+        break;
+      }
+    }
+    let end = this.#moves.length;
+    if (next !== undefined) {
+      end = this.#logged(rows, timed(next));
+      const held = this.#moves[end];
+      if (held !== undefined) held.prior = now;
+    } else {
+      this.#set(item, now, work);
+      dirty.push(item);
+    }
+    const [old, fresh] = [was?.parent, now?.parent];
+    if (old === undefined ? fresh === undefined : old.equals(fresh)) return;
+    for (const parent of [old, fresh]) {
+      if (parent === undefined) continue;
+      const event = this.#nextEvent(rows, parent, [from, end], work);
+      if (event !== undefined) push(sweeps, { event, end, from: parent });
     }
   }
 
-  #replay(at: number, work: Work): void {
-    for (let index = at; index < this.#moves.length; index++) {
-      work.redone += 1;
-      const held = this.#moves[index];
-      if (held === undefined) continue;
-      const prior = this.#current.get(held.item.key);
-      const skipped = Stance.cycles(NO_OVERLAY, this.#current, held.item, held.parent, work);
-      if (!skipped) this.#set(held.item, { parent: held.parent, key: held.key }, work);
-      held.prior = prior;
-      held.skipped = skipped;
+  /** {@link Reflowed} */
+  #reflow(
+    rows: Rows,
+    [start, stop]: readonly [number, number],
+    leaving: number | undefined,
+    dirty: Id[],
+    work: Work,
+  ): void {
+    const sweeps: Sweep[] = [];
+    for (let event = start; event < stop; event++)
+      push(sweeps, { event, end: event, from: undefined });
+    const gone = leaving === undefined ? undefined : this.#moves[leaving];
+    if (leaving !== undefined && gone !== undefined && !gone.skipped) {
+      this.#flip(leaving, true);
+      const now = this.#stood(rows, gone.item, this.#time(leaving));
+      this.#moved(
+        rows,
+        gone.item,
+        [leaving + 1, { parent: gone.parent, key: gone.key }, now],
+        [sweeps, dirty],
+        work,
+      );
     }
+    let last: number | undefined;
+    for (let sweep = pop(sweeps); sweep !== undefined; sweep = pop(sweeps)) {
+      if (last !== sweep.event) {
+        last = sweep.event;
+        work.redone += 1;
+        const held = this.#moves[sweep.event];
+        if (held !== undefined) {
+          const time: Time = [held.row, held.index, held.key.clock];
+          const skipped = this.#closes(rows, held.item, held.parent, time, work);
+          if (skipped !== held.skipped) {
+            const prior = this.#stood(rows, held.item, time);
+            const placed = { parent: held.parent, key: held.key };
+            this.#flip(sweep.event, skipped);
+            held.prior = prior;
+            this.#moved(
+              rows,
+              held.item,
+              [sweep.event + 1, skipped ? placed : prior, skipped ? prior : placed],
+              [sweeps, dirty],
+              work,
+            );
+          }
+        }
+      }
+      const event = this.#nextEvent(rows, sweep.from, [sweep.event + 1, sweep.end], work);
+      if (event !== undefined) push(sweeps, { ...sweep, event });
+    }
+  }
+
+  #flip(at: number, skipped: boolean): void {
+    const held = this.#moves[at];
+    if (held === undefined) return;
+    held.skipped = skipped;
+    const placement = this.items
+      .get(held.item.key)?.[1]
+      .placements.find((placed) => placed.key.equals(held.key));
+    if (placement !== undefined) placement.skipped = skipped;
   }
 
   span(rows: Rows, row: number): readonly [number, number] {
@@ -428,11 +621,11 @@ export class List {
     ];
   }
 
-  unlog(row: number, stamp: number, scope: Scope): void {
+  unlog(row: number, stamp: number, scope: Scope): readonly [Move[], Id[]] {
     const { rows, work } = scope;
     const [low, high] = this.span(rows, row);
-    if (low === high || scope.lenses.length === 0) return;
-    this.#stand(scope.lenses.length);
+    const dirty: Id[] = [];
+    if (low === high) return [[], dirty];
     const [, writer, counter] = rows.key(row, 0);
     const landing: Order = [stamp, writer, counter, 0];
     const into = this.#partition(
@@ -440,20 +633,33 @@ export class List {
       this.#moves.length,
       (held) => compareOrder(rows.key(held.row, held.index), landing) < 0,
     );
-    for (const [place, lens] of scope.lenses.entries()) {
-      const stance = this.#stances[place];
-      if (stance === undefined) continue;
-      stance.lower(rows, this.#moves, this.#current, Math.min(into, low));
-      if (!lens.seen.knows(rows, row)) continue;
-      const from = stance.position(rows, row, 0);
-      stance.rewind(from, work);
-      stance.rewrite(from, (above) => above.filter((held) => held.row !== row));
-      stance.replay(from, this.#current, work);
+    if (scope.lenses.length > 0) {
+      this.#stand(scope.lenses.length);
+      for (const [place, lens] of scope.lenses.entries()) {
+        const stance = this.#stances[place];
+        if (stance === undefined) continue;
+        stance.lower(rows, this.#moves, this.#current, Math.min(into, low));
+        if (!lens.seen.knows(rows, row)) continue;
+        const from = stance.position(rows, row, 0);
+        stance.rewind(from, work);
+        stance.rewrite(from, (above) => above.filter((held) => held.row !== row));
+        stance.replay(from, this.#current, work);
+      }
     }
+    if (into === low || into === high) return [[], dirty];
+    const block = this.#moves.slice(low, high).map((held) => ({ ...held }));
+    for (let at = high - 1; at >= low; at--) {
+      this.#reflow(rows, [0, 0], at, dirty, work);
+      const [gone] = this.#moves.splice(at, 1);
+      const item = gone === undefined ? undefined : this.items.get(gone.item.key)?.[1];
+      if (item !== undefined && gone !== undefined)
+        item.placements = item.placements.filter((placement) => !placement.key.equals(gone.key));
+    }
+    return [block, dirty];
   }
 
   /** {@link Pending} */
-  restamp(row: number, [low, high]: readonly [number, number], scope: Scope): void {
+  restamp(row: number, [block, dirty]: readonly [Move[], Id[]], scope: Scope): void {
     const { rows, work } = scope;
     if (!this.tree) {
       for (const item of this.#touched.get(row) ?? []) {
@@ -462,46 +668,104 @@ export class List {
       }
       return;
     }
-    if (low === high) return;
-    const order = (held: Move): number => rows.order(held.row, held.index, row, 0);
-    const before = this.#moves[low - 1];
-    const after = this.#moves[high];
-    if (
-      !((before === undefined || order(before) < 0) && (after === undefined || order(after) > 0))
-    ) {
-      const into = this.#partition(0, low, (held) => order(held) < 0);
-      const past = this.#partition(high, this.#moves.length, (held) => order(held) < 0);
-      const earlier = this.#places(into, scope.lenses.length);
-      this.#rewind(into, work);
-      const block = this.#moves.splice(low, high - low);
-      const landing = past > high ? past - (high - low) : into;
-      this.#moves.splice(landing, 0, ...block);
-      this.#replay(Math.min(into, landing), work);
-      this.#changed(earlier, scope);
+    if (block.length > 0) {
+      const at = this.#partition(
+        0,
+        this.#moves.length,
+        (held) => rows.order(held.row, held.index, row, 0) < 0,
+      );
+      for (const held of block) {
+        const placements = this.items.get(held.item.key)?.[1].placements;
+        const placement: Placement = {
+          row: held.row,
+          index: held.index,
+          key: held.key,
+          parent: held.parent,
+          skipped: true,
+        };
+        placements?.splice(seated(placements, rows, timed(placement)), 0, placement);
+      }
+      this.#moves.splice(
+        at,
+        0,
+        ...block.map((held): Move => ({ ...held, prior: undefined, skipped: true })),
+      );
+      this.#reflow(rows, [at, at + block.length], undefined, dirty, work);
     }
-    this.#relog(row, scope);
+    this.#relog(row, dirty, scope);
   }
 
-  #relog(row: number, scope: Scope): void {
+  #relog(row: number, dirty: Id[], scope: Scope): void {
     if (scope.lenses.length === 0) return;
     const { rows, work } = scope;
     const [low, high] = this.span(rows, row);
-    if (low === high) return;
     const block = this.#moves.slice(low, high);
-    const dirty = block.map((held) => held.item);
-    const key = rows.key(row, 0);
-    for (const [place, lens] of scope.lenses.entries()) {
-      const stance = this.#stances[place];
-      if (stance === undefined) continue;
-      stance.from(key);
-      if (!lens.seen.knows(rows, row)) continue;
-      const from = stance.position(rows, row, 0);
-      stance.rewind(from, work);
-      stance.rewrite(from, (above) => block.map((held) => ({ ...held })).concat(above));
-      stance.replay(from, this.#current, work);
-      stance.dirty(from, dirty);
+    for (const held of block) dirty.push(held.item);
+    if (low < high) {
+      const key = rows.key(row, 0);
+      for (const [place, lens] of scope.lenses.entries()) {
+        const stance = this.#stances[place];
+        if (stance === undefined) continue;
+        stance.from(key);
+        if (!lens.seen.knows(rows, row)) continue;
+        const from = stance.position(rows, row, 0);
+        stance.rewind(from, work);
+        stance.rewrite(from, (above) => block.map((held) => ({ ...held })).concat(above));
+        stance.replay(from, this.#current, work);
+        stance.dirty(from, dirty);
+      }
     }
     for (const item of dirty) this.#refresh(item, scope);
+  }
+
+  minter(parent: Id | undefined, id: Id): number | undefined {
+    const positions = this.#sequences.get(slot(parent))?.positions;
+    const node = positions?.find(id);
+    return node === undefined ? undefined : positions?.node(node).row;
+  }
+
+  unseat(parent: Id | undefined, first: Id, length: number, work: Work): boolean {
+    const positions = this.#sequences.get(slot(parent))?.positions;
+    if (positions === undefined) return false;
+    for (let offset = length - 1; offset >= 0; offset--) {
+      const node = positions.find(first.add(offset));
+      if (node === undefined || !positions.leaf(node)) return false;
+      for (const stance of this.#stances) stance.shifts.get(slot(parent))?.drop(node);
+      positions.unseat(node, work);
+    }
+    return true;
+  }
+
+  reseat(
+    [parent, left, right, side]: readonly [Id | undefined, Id | undefined, Id | undefined, Side],
+    first: Id,
+    length: number,
+    scope: Scope,
+  ): void {
+    this.#stand(scope.lenses.length);
+    const positions = this.#sequences.get(slot(parent))?.positions;
+    if (positions === undefined) return;
+    positions.reseat(
+      [
+        (left === undefined ? undefined : positions.find(left)) ?? ROOT,
+        (right === undefined ? undefined : positions.find(right)) ?? NONE,
+        side,
+      ],
+      first,
+      length,
+      false,
+      scope.work,
+    );
+    for (let offset = 0; offset < length; offset++) {
+      const key = first.add(offset);
+      const item = this.#keys.get(key.key);
+      if (item === undefined) continue;
+      const shown =
+        same(this.#current.get(item.key), { parent, key }) &&
+        this.items.get(item.key)?.[1].retracts.length === 0;
+      if (shown) this.#flag({ parent, key }, true, scope.work);
+      this.#refresh(item, scope);
+    }
   }
 
   retract(items: readonly Id[], row: number, scope: Scope): void {

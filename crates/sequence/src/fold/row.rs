@@ -219,31 +219,34 @@ impl Op {
         }
     }
 
-    pub(super) fn names(&self, each: &mut dyn FnMut(Id)) {
+    pub(super) fn names(&self, each: &mut dyn FnMut(Id, bool)) {
         for step in &self.path {
             if let Step::Item(item) = step {
-                each(*item);
+                each(*item, false);
             }
         }
-        match &self.form {
-            Form::Insert { left, right, .. } => {
-                left.iter().chain(right).copied().for_each(each);
+        let origins = |left: &Option<Id>, right: &Option<Id>, each: &mut dyn FnMut(Id, bool)| {
+            for id in left.iter().chain(right) {
+                each(*id, true);
             }
+        };
+        match &self.form {
+            Form::Insert { left, right, .. } => origins(left, right, each),
             Form::Delete { first, last } | Form::Mark { first, last, .. } => {
-                each(*first);
-                each(*last);
+                each(*first, true);
+                each(*last, true);
             }
             Form::Place {
                 parent,
                 left,
                 right,
                 ..
-            } => parent
-                .iter()
-                .chain(left)
-                .chain(right)
-                .copied()
-                .for_each(each),
+            } => {
+                if let Some(id) = parent {
+                    each(*id, false);
+                }
+                origins(left, right, each);
+            }
             Form::Move {
                 item,
                 parent,
@@ -251,17 +254,70 @@ impl Op {
                 right,
                 ..
             } => {
-                each(*item);
-                parent
-                    .iter()
-                    .chain(left)
-                    .chain(right)
-                    .copied()
-                    .for_each(each);
+                each(*item, false);
+                if let Some(id) = parent {
+                    each(*id, false);
+                }
+                origins(left, right, each);
             }
-            Form::Retract { items } => items.iter().copied().for_each(each),
+            Form::Retract { items } => {
+                for item in items {
+                    each(*item, false);
+                }
+            }
             _ => {}
         }
+    }
+
+    pub(super) fn same_mint(&self, other: &Self) -> bool {
+        self.path == other.path
+            && match (&self.form, &other.form) {
+                (
+                    Form::Insert { first, text, .. },
+                    Form::Insert {
+                        first: other_first,
+                        text: other_text,
+                        ..
+                    },
+                ) => first == other_first && text == other_text,
+                (
+                    Form::Place {
+                        parent,
+                        first,
+                        values,
+                        ..
+                    },
+                    Form::Place {
+                        parent: other_parent,
+                        first: other_first,
+                        values: other_values,
+                        ..
+                    },
+                ) => parent == other_parent && first == other_first && values == other_values,
+                (
+                    Form::Move {
+                        item, key, parent, ..
+                    },
+                    Form::Move {
+                        item: other_item,
+                        key: other_key,
+                        parent: other_parent,
+                        ..
+                    },
+                ) => item == other_item && key == other_key && parent == other_parent,
+                _ => false,
+            }
+    }
+
+    pub(super) const fn parent(&self) -> Option<&Id> {
+        match &self.form {
+            Form::Place { parent, .. } | Form::Move { parent, .. } => parent.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn ranged(&self) -> bool {
+        matches!(self.form, Form::Delete { .. } | Form::Mark { .. })
     }
 
     #[expect(clippy::too_many_lines, reason = "one encoding per op form")]

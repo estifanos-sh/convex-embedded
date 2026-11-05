@@ -194,6 +194,10 @@ export class Rows {
     }
   }
 
+  names(frontier: Frontier, own: number, row: number): boolean {
+    return row === own || frontier.get(this.writer(row)) >= this.meta(row).counter;
+  }
+
   namesAll(frontier: Frontier, own: number): boolean {
     for (const [slot, held] of this.#counters.entries()) {
       const writer = this.#writers[slot];

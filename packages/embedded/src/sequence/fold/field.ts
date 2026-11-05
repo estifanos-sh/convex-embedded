@@ -12,14 +12,14 @@ import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Writers } from "../v2/codec";
 import { Mint } from "../v2/mint";
-import { type Job, Jobs, type Standing } from "./jobs";
+import { Jobs, type Standing } from "./jobs";
 import { Count, Mapping, Members, Register } from "./keyed";
 import { List } from "./list";
+import type { Placed } from "./positions";
 import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
-import type { Placed } from "./seat";
 import { type Lens, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
 import type { Overlay } from "./stance";
-import { Text } from "./text";
+import { type Holds, Text } from "./text";
 import { View } from "./view";
 import { Work } from "./work";
 import type {
@@ -59,6 +59,8 @@ interface Holding {
   readonly ops: readonly Op[];
   at: number | undefined;
 }
+
+type Seat = readonly [Holding, number];
 
 const dot = (slot: number, counter: number): string => `${slot}:${counter}`;
 
@@ -140,12 +142,18 @@ const entries = (rows: Rows, register: Register, out: Bytes): void => {
   }
 };
 
+interface Naming {
+  readonly by: string;
+  readonly index: number;
+  readonly seated: boolean;
+}
+
 /** {@link FoldLaw} */
 export class Fold {
   readonly #rows = new Rows();
   readonly #containers = new Map<string, Held>();
   readonly #held = new Map<string, Holding>();
-  readonly #named = new Map<string, Set<string>>();
+  readonly #named = new Map<string, Map<string, Naming>>();
   readonly #reach = new Map<number, string[]>();
   readonly #lenses: Lens[] = [];
   #order = 0;
@@ -241,21 +249,24 @@ export class Fold {
 
   #enroll(slot: number, counter: number, ops: readonly Op[]): void {
     const by = dot(slot, counter);
-    for (const op of ops)
-      Ops.names(op, (id) => {
-        const named = this.#named.get(id.key);
-        if (named === undefined) this.#named.set(id.key, new Set([by]));
-        else named.add(by);
+    for (const [index, op] of ops.entries())
+      Ops.names(op, (id, seated) => {
+        let named = this.#named.get(id.key);
+        if (named === undefined) {
+          named = new Map();
+          this.#named.set(id.key, named);
+        }
+        named.set(`${by}:${index}:${seated}`, { by, index, seated });
       });
   }
 
   #disenroll(slot: number, counter: number, ops: readonly Op[]): void {
     const by = dot(slot, counter);
-    for (const op of ops)
-      Ops.names(op, (id) => {
+    for (const [index, op] of ops.entries())
+      Ops.names(op, (id, seated) => {
         const named = this.#named.get(id.key);
         if (named === undefined) return;
-        named.delete(by);
+        named.delete(`${by}:${index}:${seated}`);
         if (named.size === 0) this.#named.delete(id.key);
       });
   }
@@ -420,40 +431,15 @@ export class Fold {
 
   /** {@link Dependents} */
   #dependents(replaced: Holding, jobs: Jobs): void {
-    const writer = this.#rows.named(replaced.slot);
     const own = dot(replaced.slot, replaced.counter);
     const whole = (id: Id): void => {
-      for (const by of this.#named.get(id.key) ?? []) {
+      for (const { by } of this.#named.get(id.key)?.values() ?? []) {
         if (by === own) continue;
         const standing = this.#held.get(by);
-        if (standing !== undefined) jobs.entry(standing).whole = true;
+        if (standing !== undefined) jobs.add(standing);
       }
     };
-    for (const op of replaced.ops) {
-      Ops.mints(op, whole);
-      const container = this.#containers.get(slot(op.path))?.container;
-      if (container?.kind !== "text") continue;
-      const { text } = container;
-      const reach = (node: number, marks: boolean): void => {
-        for (const [row, index] of text.covering(node)) {
-          const meta = this.#rows.meta(row);
-          const key = dot(meta.writer, meta.counter);
-          const by = this.#held.get(key);
-          if (by === undefined || by.frontier.get(writer) < replaced.counter || key === own)
-            continue;
-          if (marks && by.ops[index]?.form.kind !== "mark") continue;
-          jobs.entry(by).ops.add(index);
-        }
-      };
-      const form = op.form;
-      if (form.kind === "insert")
-        Ops.mints(op, (id) => {
-          const node = text.pos.find(id);
-          if (node !== undefined) reach(node, false);
-        });
-      else if (form.kind === "delete")
-        for (const node of text.range(form.first, form.last, new Work())) reach(node, true);
-    }
+    for (const op of replaced.ops) Ops.mints(op, whole);
   }
 
   /** {@link Replaced} */
@@ -462,13 +448,20 @@ export class Fold {
     const key = dot(slotted, counter);
     const first = this.#held.get(key);
     if (first === undefined) return mismatch("a row replaced that is not pending");
+    if (row !== undefined) {
+      const seats = this.#seats(first, row);
+      if (seats !== undefined) {
+        this.#reseat(first, row, seats);
+        return;
+      }
+    }
     const jobs = new Jobs();
-    jobs.entry(first).whole = true;
+    jobs.add(first);
     let walked: Standing | undefined = first;
     while (walked !== undefined) {
       const reached = this.#held.get(dot(walked.slot, walked.counter));
       if (reached !== undefined) this.#dependents(reached, jobs);
-      walked = jobs.whole(walked);
+      walked = jobs.after(walked);
     }
     for (const job of [...jobs.ascending].reverse()) this.#take(job);
     this.#held.delete(key);
@@ -487,45 +480,147 @@ export class Fold {
     }
     for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
       const held = this.#held.get(dot(job.slot, job.counter));
-      if (held === undefined) continue;
-      if (job.whole) this.#rehold(held, jobs);
-      else
-        this.#reput(
-          held,
-          [...job.ops].sort((a, b) => a - b),
-        );
+      if (held !== undefined) this.#rehold(held, jobs);
     }
   }
 
-  #take(job: Job): void {
+  /** {@link Replaced} */
+  #seats(first: Holding, row: Row): Seat[] | undefined {
+    if (first.at === undefined || first.ops.length !== row.ops.length || !this.ready(row))
+      return undefined;
+    const moved = !first.frontier.equals(row.frontier);
+    const seats = new Map<string, Seat>();
+    const work: Seat[] = [];
+    const seat = (held: Holding, index: number): void => {
+      const key = `${dot(held.slot, held.counter)}:${index}`;
+      if (seats.has(key)) return;
+      const found: Seat = [held, index];
+      seats.set(key, found);
+      work.push(found);
+    };
+    for (const [index, was] of first.ops.entries()) {
+      const now = row.ops[index];
+      if (now === undefined) return undefined;
+      if (Ops.same(was, now)) {
+        if (moved && Ops.ranged(was)) seat(first, index);
+        continue;
+      }
+      const same = Ops.sameMint(was, now);
+      if (!same && !(Ops.ranged(was) && Ops.ranged(now) && Ops.samePath(was, now)))
+        return undefined;
+      if (!this.#admits(now, same) || !this.#beneath(now, first)) return undefined;
+      seat(first, index);
+    }
+    for (let next = work.pop(); next !== undefined; next = work.pop()) {
+      const [held, index] = next;
+      const op = held.ops[index];
+      if (op === undefined) continue;
+      Ops.mints(op, (id) => {
+        for (const naming of this.#named.get(id.key)?.values() ?? []) {
+          if (!naming.seated) continue;
+          const standing = this.#held.get(naming.by);
+          if (standing?.at !== undefined) seat(standing, naming.index);
+        }
+      });
+    }
+    return [...seats.values()].sort(
+      ([a, at], [b, bt]) =>
+        a.order - b.order || a.slot - b.slot || a.counter - b.counter || at - bt,
+    );
+  }
+
+  #beneath(op: Op, first: Holding): boolean {
+    const container = this.#containers.get(slot(op.path))?.container;
+    let below = true;
+    Ops.names(op, (id, seated) => {
+      if (!seated) return;
+      const row =
+        container?.kind === "text"
+          ? container.text.minter(id)
+          : container?.kind === "list"
+            ? container.list.minter(Ops.parent(op), id)
+            : undefined;
+      if (row === undefined) return;
+      const meta = this.#rows.meta(row);
+      const key = dot(meta.writer, meta.counter);
+      if (key === dot(first.slot, first.counter)) return;
+      const minter = this.#held.get(key);
+      if (minter !== undefined && minter.order >= first.order) below = false;
+    });
+    return below;
+  }
+
+  #reseat(first: Holding, row: Row, seats: readonly Seat[]): void {
+    for (const [held, index] of [...seats].reverse()) {
+      const op = held.ops[index];
+      if (op === undefined || held.at === undefined) continue;
+      if (Ops.minted(op) === 0) this.#unput(op, held.at, index);
+      else if (!this.#unseat(op)) mismatch("a row moved under a row still held");
+    }
+    this.#disenroll(first.slot, first.counter, first.ops);
+    this.#enroll(first.slot, first.counter, row.ops);
+    const key = dot(first.slot, first.counter);
+    const swapped: Holding = { ...first, frontier: row.frontier, ops: row.ops };
+    this.#held.set(key, swapped);
+    if (first.at !== undefined) this.#rows.meta(first.at).sum = sum(row.ops);
+    for (const [was, index] of seats) {
+      const held = was === first ? swapped : was;
+      const op = held.ops[index];
+      if (op === undefined || held.at === undefined) continue;
+      this.work.reseated += 1;
+      if (Ops.minted(op) === 0)
+        this.#put(op, this.#rows.knows(held.frontier, held.at), held.at, index, true);
+      else this.#settleSeat(op, held.at, index);
+    }
+  }
+
+  #unseat(op: Op): boolean {
+    const container = this.#containers.get(slot(op.path))?.container;
+    const form = op.form;
+    if (form.kind === "insert" && container?.kind === "text")
+      return container.text.unseat(form.first, Array.from(form.text).length, this.work);
+    if (form.kind === "place" && container?.kind === "list")
+      return container.list.unseat(form.parent, form.first, form.values.length, this.work);
+    if (form.kind === "move" && container?.kind === "list")
+      return container.list.unseat(form.parent, form.key, 1, this.work);
+    return false;
+  }
+
+  #settleSeat(op: Op, row: number, index: number): void {
+    const container = this.#containers.get(slot(op.path))?.container;
+    const scope: Scope = { rows: this.#rows, lenses: this.#lenses, work: this.work };
+    const form = op.form;
+    if (form.kind === "insert" && container?.kind === "text")
+      container.text.reseat(
+        [form.left, form.right, form.side],
+        form.first,
+        Array.from(form.text).length,
+        [row, index],
+        this.#holding,
+        scope,
+      );
+    else if (form.kind === "place" && container?.kind === "list")
+      container.list.reseat(
+        [form.parent, form.left, form.right, form.side],
+        form.first,
+        form.values.length,
+        scope,
+      );
+    else if (form.kind === "move" && container?.kind === "list")
+      container.list.reseat([form.parent, form.left, form.right, form.side], form.key, 1, scope);
+  }
+
+  #take(job: Standing): void {
     const held = this.#held.get(dot(job.slot, job.counter));
     if (held?.at === undefined) return;
     const { at, ops } = held;
-    if (job.whole) {
-      for (let undo = ops.length - 1; undo >= 0; undo--) {
-        const op = ops[undo];
-        if (op !== undefined && !this.#unput(op, at, undo))
-          mismatch("a row removed under a row still held");
-      }
-      this.#forget(at);
-      held.at = undefined;
-      return;
+    for (let undo = ops.length - 1; undo >= 0; undo--) {
+      const op = ops[undo];
+      if (op !== undefined && !this.#unput(op, at, undo))
+        mismatch("a row removed under a row still held");
     }
-    for (const index of [...job.ops].sort((a, b) => b - a)) {
-      const op = ops[index];
-      if (op !== undefined) this.#unput(op, at, index);
-    }
-  }
-
-  #reput(held: Holding, indexes: readonly number[]): void {
-    if (held.at === undefined) return;
-    const seen = this.#rows.knows(held.frontier, held.at);
-    for (const index of indexes) {
-      const op = held.ops[index];
-      if (op === undefined) continue;
-      this.work.reput += 1;
-      this.#put(op, seen, held.at, index, true);
-    }
+    this.#forget(at);
+    held.at = undefined;
   }
 
   #rehold(held: Holding, jobs: Jobs): void {
@@ -548,19 +643,18 @@ export class Fold {
     const found = new Jobs();
     this.#dependents(held, found);
     for (const job of found.ascending) {
-      if (jobs.get(job)?.whole === true) continue;
-      if (job.whole) {
-        this.#take(job);
-        jobs.entry(job).whole = true;
-        continue;
-      }
-      const known = jobs.get(job)?.ops;
-      const fresh = [...job.ops].filter((index) => known?.has(index) !== true);
-      this.#take({ ...job, ops: new Set(fresh) });
-      const entry = jobs.entry(job);
-      for (const index of fresh) entry.ops.add(index);
+      if (jobs.has(job)) continue;
+      this.#take(job);
+      jobs.add(job);
     }
   }
+
+  readonly #holding: Holds = (row, index) => {
+    const meta = this.#rows.meta(row);
+    const by = this.#held.get(dot(meta.writer, meta.counter));
+    const op = by?.ops[index];
+    return by === undefined || op === undefined ? undefined : [by.frontier, op.form];
+  };
 
   #lift(op: Op, row: number, stamp: number, landing: (() => void)[], listed: Set<string>): void {
     const rows = this.#rows;
@@ -615,9 +709,8 @@ export class Fold {
         if (container.kind === "list" && !listed.has(key)) {
           listed.add(key);
           const { list } = container;
-          list.unlog(row, stamp, scope);
-          const span = list.span(rows, row);
-          landing.push(() => list.restamp(row, span, scope));
+          const taken = list.unlog(row, stamp, scope);
+          landing.push(() => list.restamp(row, taken, scope));
         }
         return;
       default:
@@ -703,15 +796,26 @@ export class Fold {
     return held?.kind === "text" ? held.text : undefined;
   }
 
-  #check(op: Op): void {
+  #admits(op: Op, held: boolean): boolean {
+    try {
+      this.#check(op, held);
+      return true;
+    } catch (error) {
+      if (error instanceof EmbeddedInvariantError) return false;
+      throw error;
+    }
+  }
+
+  #check(op: Op, held = false): void {
     const kind = Schema.at(this.kind, op.path) ?? mismatch("a path the schema does not declare");
-    for (const [at, held] of op.path.entries())
-      if ("item" in held && this.#list(op.path.slice(0, at))?.items.has(held.item.key) !== true)
+    for (const [at, step] of op.path.entries())
+      if ("item" in step && this.#list(op.path.slice(0, at))?.items.has(step.item.key) !== true)
         mismatch("an item its list does not hold");
     const text = this.#text(op.path);
     const list = this.#list(op.path);
     const holds = (id: Id): boolean => text?.holds(id) === true;
     const fresh = (first: Id, length: number): boolean => {
+      if (held) return true;
       if (first.clock + Math.max(length, 1) - 1 > Number.MAX_SAFE_INTEGER) return false;
       for (let offset = 0; offset < length; offset++) {
         const id = first.add(offset);
@@ -848,13 +952,20 @@ export class Fold {
             [form.left, form.right, form.side],
             form.first,
             form.text,
-            row,
+            [row, index],
+            this.#holding,
             scope,
           );
         return;
       case "delete":
         if (container.kind === "text")
-          container.text.delete(seen, [form.first, form.last], [row, index, pending], scope);
+          container.text.delete(
+            seen,
+            [form.first, form.last],
+            [row, index, pending],
+            this.#holding,
+            scope,
+          );
         return;
       case "mark":
         if (container.kind === "text")
@@ -946,7 +1057,7 @@ export class Fold {
         break;
       case "delete":
         if (container.kind === "text")
-          container.text.undelete([form.first, form.last], [row, index], scope);
+          container.text.undelete([form.first, form.last], [row, index], this.#holding, scope);
         break;
       case "mark":
         if (container.kind === "text")
@@ -1122,12 +1233,6 @@ export class Fold {
     return { path: edit.path, form };
   }
 
-  walk(path: Path, parent: Id | undefined): Placed[] {
-    const held = this.#containers.get(slot(path))?.container;
-    if (held?.kind === "text") return held.text.pos.placed;
-    return held?.kind === "list" ? held.list.placed(parent) : [];
-  }
-
   get slots(): readonly [number, number, number, number] {
     const [rows, live] = this.#rows.slots;
     let [nodes, held] = [0, 0];
@@ -1146,6 +1251,12 @@ export class Fold {
 
   #sorted(): Held[] {
     return [...this.#containers.values()].sort((a, b) => order(a.path, b.path));
+  }
+
+  walk(path: Path, parent: Id | undefined): Placed[] {
+    const held = this.#containers.get(slot(path))?.container;
+    if (held?.kind === "text") return held.text.pos.placed;
+    return held?.kind === "list" ? held.list.placed(parent) : [];
   }
 
   shape(): Uint8Array {
@@ -1204,6 +1315,22 @@ export class Fold {
   }
 
   #render(seen: Seen, kind: Kind, path: Step[], depth: number): Value | undefined {
+    const value = this.#rendered(seen, kind, path, depth);
+    return value !== undefined && this.#omitted(seen, kind, path, value) ? undefined : value;
+  }
+
+  #omitted(seen: Seen, kind: Kind, path: Step[], value: Value): boolean {
+    const last = path.at(-1);
+    if (last === undefined || !("key" in last)) return false;
+    const parent = this.#containers.get(slot(path.slice(0, -1)))?.container;
+    if (parent?.kind !== "map") return false;
+    const best = parent.map.keys.get(last.key)?.best(this.#rows, seen, this.work);
+    if (best === undefined || best.value !== undefined) return false;
+    const empty = Schema.empty(kind);
+    return empty !== undefined && Values.equal(value, empty);
+  }
+
+  #rendered(seen: Seen, kind: Kind, path: Step[], depth: number): Value | undefined {
     if (depth > LIMITS.valueNesting) deep();
     const held = this.#containers.get(slot(path))?.container;
     const rows = this.#rows;

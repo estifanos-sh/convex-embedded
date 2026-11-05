@@ -14,7 +14,7 @@ use crate::v2::Mint;
 use crate::values::Values;
 
 use super::keyed::{Count, Entry, Map, Register, Set};
-use super::list::List;
+use super::list::{List, Move};
 use super::row::{Form, Frontier, Op, Row, Side};
 use super::rows::{Lens, Rows, Scope, Seen, NONE, PENDING};
 use super::text::Lifted as Marks;
@@ -58,12 +58,14 @@ enum Lifted {
     Entries(Path, Slot, Vec<Entry>),
     Counts(Path, Vec<(u32, u32, i64)>),
     Marks(Path, Marks),
-    Moves(Path, (usize, usize)),
+    Moves(Path, Vec<Move>, Vec<Id>),
 }
 
 type Dot = (u32, u64);
 
 type Standing = (u64, u32, u64);
+
+type Seat = (u64, u32, u64, u32);
 
 struct Held {
     stamp: u64,
@@ -73,19 +75,13 @@ struct Held {
     at: Option<u32>,
 }
 
-#[derive(Default)]
-struct Job {
-    whole: bool,
-    ops: BTreeSet<u32>,
-}
-
 /// docs/spec/fields/merge.yaml, Fold
 pub struct Fold {
     kind: Kind,
     rows: Rows,
     containers: BTreeMap<Path, Container>,
     held: FxHashMap<Dot, Held>,
-    named: BTreeSet<(Id, u32, u64)>,
+    named: BTreeSet<(Id, u32, u64, u32, bool)>,
     reach: FxHashMap<u32, Vec<Path>>,
     lenses: Vec<Lens>,
     order: u64,
@@ -229,17 +225,17 @@ impl Fold {
     }
 
     fn enroll(&mut self, (slot, counter): Dot, ops: &[Op]) {
-        for op in ops {
-            op.names(&mut |id| {
-                self.named.insert((id, slot, counter));
+        for (index, op) in (0u32..).zip(ops) {
+            op.names(&mut |id, seated| {
+                self.named.insert((id, slot, counter, index, seated));
             });
         }
     }
 
     fn disenroll(&mut self, (slot, counter): Dot, ops: &[Op]) {
-        for op in ops {
-            op.names(&mut |id| {
-                self.named.remove(&(id, slot, counter));
+        for (index, op) in (0u32..).zip(ops) {
+            op.names(&mut |id, seated| {
+                self.named.remove(&(id, slot, counter, index, seated));
             });
         }
     }
@@ -408,14 +404,18 @@ impl Fold {
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
         let seen = self.rows.seen(frontier, NONE);
-        let view = View::new(
-            &self.kind,
-            &self.rows,
-            &self.containers,
-            &seen,
-            &mut self.work,
-        );
-        let mut edits = Diff::edits(&view, written, *mint.0, mint.1)?;
+        let mut edits = Diff::edits(
+            &View::new(
+                &self.kind,
+                &self.rows,
+                &self.containers,
+                &seen,
+                &mut self.work,
+            ),
+            written,
+            *mint.0,
+            mint.1,
+        )?;
         Mint::renumber(&mut edits, *mint.0, mint.1);
         self.author(frontier, dot, mint, &edits)
     }
@@ -465,68 +465,23 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
-    fn dependents(&self, (slot, counter): Dot, jobs: &mut BTreeMap<Standing, Job>) {
+    fn dependents(&self, (slot, counter): Dot, jobs: &mut BTreeSet<Standing>) {
         let Some(held) = self.held.get(&(slot, counter)) else {
             return;
         };
-        let writer = *self.rows.named(slot);
-        let knows = |row: u32| {
-            let dot = (
-                self.rows.metas[row as usize].writer,
-                self.rows.metas[row as usize].counter,
-            );
-            self.held
-                .get(&dot)
-                .is_some_and(|by| by.frontier.get(&writer) >= counter)
-                .then_some(dot)
-        };
         for op in &held.ops {
             op.mints(&mut |id| {
-                for (_, by, on) in self.named.range((id, 0, 0)..=(id, u32::MAX, u64::MAX)) {
+                for (_, by, on, ..) in self
+                    .named
+                    .range((id, 0, 0, 0, false)..=(id, u32::MAX, u64::MAX, u32::MAX, true))
+                {
                     if (*by, *on) != (slot, counter) {
                         if let Some(standing) = self.standing((*by, *on)) {
-                            jobs.entry(standing).or_default().whole = true;
+                            jobs.insert(standing);
                         }
                     }
                 }
             });
-            let Some(Container::Text(text)) = self.containers.get(&op.path) else {
-                continue;
-            };
-            let mut reach = |node: u32, marks: bool| {
-                for (row, index) in text.covering(node) {
-                    let Some(dot) = knows(*row) else {
-                        continue;
-                    };
-                    if dot == (slot, counter) {
-                        continue;
-                    }
-                    let Some(by) = self.held.get(&dot) else {
-                        continue;
-                    };
-                    let form = by.ops.get(*index as usize).map(|op| &op.form);
-                    if marks && !matches!(form, Some(Form::Mark { .. })) {
-                        continue;
-                    }
-                    if let Some(standing) = self.standing(dot) {
-                        jobs.entry(standing).or_default().ops.insert(*index);
-                    }
-                }
-            };
-            match &op.form {
-                Form::Insert { .. } => op.mints(&mut |id| {
-                    if let Some(node) = text.pos.find(&id) {
-                        reach(node, false);
-                    }
-                }),
-                Form::Delete { first, last } => {
-                    let mut unseen = Work::default();
-                    for node in text.range(first, last, &mut unseen) {
-                        reach(node, true);
-                    }
-                }
-                _ => {}
-            }
         }
     }
 
@@ -542,25 +497,28 @@ impl Fold {
         let Some(first) = self.standing(replaced) else {
             return Err(Error::mismatch("a row replaced that is not pending"));
         };
-        let mut jobs: BTreeMap<Standing, Job> = BTreeMap::new();
-        jobs.entry(first).or_default().whole = true;
-        let mut walked: Option<Standing> = None;
+        if let Some(row) = row {
+            if let Some(seats) = self.seats(replaced, first, row) {
+                return self.reseat(replaced, row, &seats);
+            }
+        }
+        let mut jobs = BTreeSet::from([first]);
+        let mut walked = first;
         loop {
-            let next = match walked {
-                Some(key) => jobs
-                    .range((std::ops::Bound::Excluded(key), std::ops::Bound::Unbounded))
-                    .find(|(_, job)| job.whole)
-                    .map(|(key, _)| *key),
-                None => Some(first),
-            };
-            let Some(key) = next else {
+            self.dependents((walked.1, walked.2), &mut jobs);
+            let Some(next) = jobs
+                .range((
+                    std::ops::Bound::Excluded(walked),
+                    std::ops::Bound::Unbounded,
+                ))
+                .next()
+            else {
                 break;
             };
-            walked = Some(key);
-            self.dependents((key.1, key.2), &mut jobs);
+            walked = *next;
         }
-        for (key, job) in jobs.iter().rev() {
-            self.take((key.1, key.2), job)?;
+        for key in jobs.iter().rev() {
+            self.take((key.1, key.2))?;
         }
         let dropped = self.held.remove(&replaced);
         let stamp = dropped.as_ref().map_or(PENDING, |held| held.stamp);
@@ -580,18 +538,243 @@ impl Fold {
                 },
             );
         }
-        while let Some((key, job)) = jobs.pop_first() {
-            if job.whole {
-                self.rehold((key.1, key.2), &mut jobs)?;
+        while let Some(key) = jobs.pop_first() {
+            self.rehold((key.1, key.2), &mut jobs)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced
+    fn seats(&self, replaced: Dot, first: Standing, row: &Row) -> Option<BTreeSet<Seat>> {
+        let held = self.held.get(&replaced)?;
+        held.at?;
+        if held.ops.len() != row.ops.len() || !self.ready(row) {
+            return None;
+        }
+        let moved = held.frontier != row.frontier;
+        let mut seats = BTreeSet::new();
+        for ((index, was), now) in (0u32..).zip(&held.ops).zip(&row.ops) {
+            let seat = (first.0, first.1, first.2, index);
+            if was == now {
+                if moved && was.ranged() {
+                    seats.insert(seat);
+                }
+                continue;
+            }
+            let same = was.same_mint(now);
+            let ended = was.ranged() && now.ranged() && was.path == now.path;
+            if !same && !ended {
+                return None;
+            }
+            let admitted = if same {
+                self.reseatable(now)
             } else {
-                let ops: Vec<u32> = job.ops.into_iter().collect();
-                self.reput((key.1, key.2), &ops);
+                self.check(now)
+            };
+            if admitted.is_err() || !self.beneath(now, first.0, replaced) {
+                return None;
+            }
+            seats.insert(seat);
+        }
+        let mut walked = None;
+        while let Some(seat) = match walked {
+            Some(walked) => seats
+                .range((
+                    std::ops::Bound::Excluded(walked),
+                    std::ops::Bound::Unbounded,
+                ))
+                .next()
+                .copied(),
+            None => seats.iter().next().copied(),
+        } {
+            walked = Some(seat);
+            let ops = &self.held.get(&(seat.1, seat.2))?.ops;
+            ops.get(seat.3 as usize)?.mints(&mut |id| {
+                for (_, by, on, index, seated) in self
+                    .named
+                    .range((id, 0, 0, 0, false)..=(id, u32::MAX, u64::MAX, u32::MAX, true))
+                {
+                    if !*seated {
+                        continue;
+                    }
+                    if let Some(standing) = self.standing((*by, *on)) {
+                        if self
+                            .held
+                            .get(&(*by, *on))
+                            .is_some_and(|held| held.at.is_some())
+                        {
+                            seats.insert((standing.0, standing.1, standing.2, *index));
+                        }
+                    }
+                }
+            });
+        }
+        Some(seats)
+    }
+
+    fn beneath(&self, op: &Op, order: u64, replaced: Dot) -> bool {
+        let mut below = true;
+        op.names(&mut |id, seated| {
+            if !seated {
+                return;
+            }
+            let row = match self.containers.get(&op.path) {
+                Some(Container::Text(held)) => held.minter(&id),
+                Some(Container::List(held)) => held.minter(op.parent(), &id),
+                _ => None,
+            };
+            let Some(meta) = row.map(|row| self.rows.metas[row as usize]) else {
+                return;
+            };
+            let dot = (meta.writer, meta.counter);
+            below &= dot == replaced
+                || self
+                    .held
+                    .get(&dot)
+                    .is_none_or(|minter| minter.order < order);
+        });
+        below
+    }
+
+    fn reseat(&mut self, replaced: Dot, row: &Row, seats: &BTreeSet<Seat>) -> Result<(), Error> {
+        for seat in seats.iter().rev() {
+            let Some(held) = self.held.get(&(seat.1, seat.2)) else {
+                continue;
+            };
+            let (Some(at), Some(op)) = (held.at, held.ops.get(seat.3 as usize).cloned()) else {
+                continue;
+            };
+            if op.minted() == 0 {
+                self.unput(&op, at, seat.3);
+            } else if !self.unseat(&op) {
+                return Err(Error::mismatch("a row moved under a row still held"));
+            }
+        }
+        let Some(mut held) = self.held.remove(&replaced) else {
+            return Ok(());
+        };
+        self.disenroll(replaced, &held.ops);
+        self.enroll(replaced, &row.ops);
+        held.frontier.clone_from(&row.frontier);
+        held.ops.clone_from(&row.ops);
+        let at = held.at;
+        self.held.insert(replaced, held);
+        if let Some(at) = at {
+            self.rows.metas[at as usize].sum = Self::sum(&row.ops);
+        }
+        for seat in seats {
+            let Some(held) = self.held.get(&(seat.1, seat.2)) else {
+                continue;
+            };
+            let (Some(at), Some(op)) = (held.at, held.ops.get(seat.3 as usize).cloned()) else {
+                continue;
+            };
+            let frontier = held.frontier.clone();
+            self.work.reseated += 1;
+            if op.minted() == 0 {
+                let seen = self.rows.knows(&frontier, at);
+                self.put(&op, &seen, at, seat.3, true);
+            } else {
+                self.settle_seat(&op, at, seat.3);
             }
         }
         Ok(())
     }
 
-    fn take(&mut self, dot: Dot, job: &Job) -> Result<(), Error> {
+    fn unseat(&mut self, op: &Op) -> bool {
+        let Self {
+            containers, work, ..
+        } = self;
+        match (&op.form, containers.get_mut(&op.path)) {
+            (Form::Insert { first, text, .. }, Some(Container::Text(held))) => {
+                held.unseat(first, ordinal(text.chars().count()), work)
+            }
+            (
+                Form::Place {
+                    parent,
+                    first,
+                    values,
+                    ..
+                },
+                Some(Container::List(held)),
+            ) => held.unseat(parent.as_ref(), first, ordinal(values.len()), work),
+            (Form::Move { key, parent, .. }, Some(Container::List(held))) => {
+                held.unseat(parent.as_ref(), key, 1, work)
+            }
+            _ => false,
+        }
+    }
+
+    fn settle_seat(&mut self, op: &Op, row: u32, index: u32) {
+        let Self {
+            rows,
+            containers,
+            work,
+            lenses,
+            held: holding,
+            ..
+        } = self;
+        let holds = |row: u32, index: u32| {
+            let meta = &rows.metas[row as usize];
+            let by = holding.get(&(meta.writer, meta.counter))?;
+            Some((&by.frontier, &by.ops.get(index as usize)?.form))
+        };
+        let mut scope = Scope { rows, lenses, work };
+        match (&op.form, containers.get_mut(&op.path)) {
+            (
+                Form::Insert {
+                    left,
+                    right,
+                    side,
+                    first,
+                    text,
+                },
+                Some(Container::Text(held)),
+            ) => held.reseat(
+                (left.as_ref(), right.as_ref(), *side),
+                first,
+                ordinal(text.chars().count()),
+                (row, index),
+                &holds,
+                &mut scope,
+            ),
+            (
+                Form::Place {
+                    parent,
+                    left,
+                    right,
+                    side,
+                    first,
+                    values,
+                },
+                Some(Container::List(held)),
+            ) => held.reseat(
+                (parent.as_ref(), left.as_ref(), right.as_ref(), *side),
+                first,
+                ordinal(values.len()),
+                &mut scope,
+            ),
+            (
+                Form::Move {
+                    key,
+                    parent,
+                    left,
+                    right,
+                    side,
+                    ..
+                },
+                Some(Container::List(held)),
+            ) => held.reseat(
+                (parent.as_ref(), left.as_ref(), right.as_ref(), *side),
+                key,
+                1,
+                &mut scope,
+            ),
+            _ => {}
+        }
+    }
+
+    fn take(&mut self, dot: Dot) -> Result<(), Error> {
         let Some(held) = self.held.get(&dot) else {
             return Ok(());
         };
@@ -599,44 +782,19 @@ impl Fold {
             return Ok(());
         };
         let ops = held.ops.clone();
-        if job.whole {
-            for (undo, op) in ops.iter().enumerate().rev() {
-                if !self.unput(op, at, ordinal(undo)) {
-                    return Err(Error::mismatch("a row removed under a row still held"));
-                }
+        for (undo, op) in ops.iter().enumerate().rev() {
+            if !self.unput(op, at, ordinal(undo)) {
+                return Err(Error::mismatch("a row removed under a row still held"));
             }
-            self.forget(at);
-            if let Some(held) = self.held.get_mut(&dot) {
-                held.at = None;
-            }
-        } else {
-            for index in job.ops.iter().rev() {
-                if let Some(op) = ops.get(*index as usize) {
-                    self.unput(op, at, *index);
-                }
-            }
+        }
+        self.forget(at);
+        if let Some(held) = self.held.get_mut(&dot) {
+            held.at = None;
         }
         Ok(())
     }
 
-    fn reput(&mut self, dot: Dot, indexes: &[u32]) {
-        let Some(held) = self.held.get(&dot) else {
-            return;
-        };
-        let Some(at) = held.at else {
-            return;
-        };
-        let (frontier, ops) = (held.frontier.clone(), held.ops.clone());
-        let seen = self.rows.knows(&frontier, at);
-        for index in indexes {
-            if let Some(op) = ops.get(*index as usize) {
-                self.work.reput += 1;
-                self.put(op, &seen, at, *index, true);
-            }
-        }
-    }
-
-    fn rehold(&mut self, dot: Dot, jobs: &mut BTreeMap<Standing, Job>) -> Result<(), Error> {
+    fn rehold(&mut self, dot: Dot, jobs: &mut BTreeSet<Standing>) -> Result<(), Error> {
         let Some(held) = self.held.get(&dot) else {
             return Ok(());
         };
@@ -658,39 +816,12 @@ impl Fold {
             held.at = Some(at);
             held.order = self.order;
         }
-        let mut found = BTreeMap::new();
+        let mut found = BTreeSet::new();
         self.dependents(dot, &mut found);
-        for (key, job) in found {
-            let by = (key.1, key.2);
-            if jobs.get(&key).is_some_and(|known| known.whole) {
-                continue;
+        for key in found {
+            if jobs.insert(key) {
+                self.take((key.1, key.2))?;
             }
-            if job.whole {
-                let out = self.held.get(&by).is_some_and(|held| held.at.is_none());
-                if out {
-                    jobs.entry(key).or_default().whole = true;
-                } else {
-                    self.take(by, &job)?;
-                    jobs.entry(key).or_default().whole = true;
-                }
-                continue;
-            }
-            let fresh: Vec<u32> = job
-                .ops
-                .iter()
-                .copied()
-                .filter(|index| {
-                    !jobs
-                        .get(&key)
-                        .is_some_and(|known| known.ops.contains(index))
-                })
-                .collect();
-            let single = Job {
-                whole: false,
-                ops: fresh.iter().copied().collect(),
-            };
-            self.take(by, &single)?;
-            jobs.entry(key).or_default().ops.extend(fresh);
         }
         Ok(())
     }
@@ -755,11 +886,11 @@ impl Fold {
             (Form::Place { .. } | Form::Move { .. }, Container::List(list)) => {
                 let spanned = lifted
                     .iter()
-                    .any(|held| matches!(held, Lifted::Moves(at, _) if at == path));
+                    .any(|held| matches!(held, Lifted::Moves(at, ..) if at == path));
                 if !spanned {
                     let mut scope = Scope { rows, lenses, work };
-                    list.unlog(row, stamp, &mut scope);
-                    lifted.push(Lifted::Moves(path.clone(), list.span(rows, row)));
+                    let (block, dirty) = list.unlog(row, stamp, &mut scope);
+                    lifted.push(Lifted::Moves(path.clone(), block, dirty));
                 }
             }
             _ => {}
@@ -796,10 +927,10 @@ impl Fold {
                         text.land(rows, marks);
                     }
                 }
-                Lifted::Moves(path, span) => {
+                Lifted::Moves(path, block, dirty) => {
                     if let Some(Container::List(list)) = containers.get_mut(&path) {
                         let mut scope = Scope { rows, lenses, work };
-                        list.restamp(row, span, &mut scope);
+                        list.restamp(row, (block, dirty), &mut scope);
                     }
                 }
             }
@@ -913,8 +1044,16 @@ impl Fold {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "one admission rule per op form")]
     fn check(&self, op: &Op) -> Result<(), Error> {
+        self.admits(op, false)
+    }
+
+    fn reseatable(&self, op: &Op) -> Result<(), Error> {
+        self.admits(op, true)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one admission rule per op form")]
+    fn admits(&self, op: &Op, held: bool) -> Result<(), Error> {
         let kind = Kind::at(&self.kind, &op.path)
             .ok_or_else(|| Error::mismatch("a path the schema does not declare"))?;
         for (at, step) in op.path.iter().enumerate() {
@@ -930,7 +1069,7 @@ impl Fold {
         let holds = |id: &Id| self.text(&op.path).is_some_and(|text| text.holds(id));
         let list = self.list(&op.path);
         let fresh = |first: &Id, len: u64| {
-            first.clock + len.max(1) - 1 <= SAFE
+            held || first.clock + len.max(1) - 1 <= SAFE
                 && (0..len).all(|offset| {
                     let id = Id {
                         writer: first.writer,
@@ -1076,10 +1215,16 @@ impl Fold {
             work,
             lenses,
             reach,
+            held,
             ..
         } = self;
         let Some(container) = containers.get_mut(&op.path) else {
             return;
+        };
+        let holds = |row: u32, index: u32| {
+            let meta = &rows.metas[row as usize];
+            let by = held.get(&(meta.writer, meta.counter))?;
+            Some((&by.frontier, &by.ops.get(index as usize)?.form))
         };
         if matches!(container, Container::Text(_) | Container::List(_)) {
             let paths = reach.entry(row).or_default();
@@ -1103,12 +1248,19 @@ impl Fold {
                     (left.as_ref(), right.as_ref(), *side),
                     first,
                     text,
-                    row,
+                    (row, index),
+                    &holds,
                     &mut scope,
                 );
             }
             (Form::Delete { first, last }, Container::Text(held)) => {
-                held.delete(seen, (first, last), (row, index, pending), &mut scope);
+                held.delete(
+                    seen,
+                    (first, last),
+                    (row, index, pending),
+                    &holds,
+                    &mut scope,
+                );
             }
             (
                 Form::Mark {
@@ -1201,8 +1353,14 @@ impl Fold {
             containers,
             work,
             lenses,
+            held: holding,
             ..
         } = self;
+        let holds = |row: u32, index: u32| {
+            let meta = &rows.metas[row as usize];
+            let by = holding.get(&(meta.writer, meta.counter))?;
+            Some((&by.frontier, &by.ops.get(index as usize)?.form))
+        };
         let mut scope = Scope { rows, lenses, work };
         if let Form::Place { first, values, .. } = &op.form {
             for offset in 0..ordinal(values.len()) {
@@ -1224,7 +1382,7 @@ impl Fold {
                 held.uninsert(first, ordinal(text.chars().count()), scope.work)
             }
             (Form::Delete { first, last }, Container::Text(held)) => {
-                held.undelete((first, last), (row, index), &mut scope);
+                held.undelete((first, last), (row, index), &holds, &mut scope);
                 true
             }
             (Form::Mark { first, last, .. }, Container::Text(held)) => {
@@ -1445,6 +1603,15 @@ impl Fold {
 
     #[cfg(feature = "bench")]
     #[must_use]
+    pub fn audit(&self) -> bool {
+        self.containers.values().all(|container| match container {
+            Container::List(list) => list.audit(),
+            _ => true,
+        })
+    }
+
+    #[cfg(feature = "bench")]
+    #[must_use]
     pub fn slots(&self) -> [usize; 4] {
         let (rows, live) = self.rows.slots();
         let (mut nodes, mut held) = (0, 0);
@@ -1542,7 +1709,7 @@ impl Render<'_> {
         if field && !matches!(kind, Kind::Map(_)) && !reached(self.work) {
             return Ok(None);
         }
-        Ok(Some(match kind {
+        let value = match kind {
             Kind::Text | Kind::Rich => {
                 let rich = matches!(kind, Kind::Rich);
                 match held {
@@ -1600,7 +1767,24 @@ impl Render<'_> {
                 _ => Value::Array(Vec::new()),
             },
             Kind::Value => Value::Null,
-        }))
+        };
+        Ok((!self.omitted(kind, path, &value)).then_some(value))
+    }
+
+    fn omitted(&mut self, kind: &Kind, path: &[Step], value: &Value) -> bool {
+        let Some((Step::Key(key), parent)) = path.split_last() else {
+            return false;
+        };
+        let Some(Container::Map(map)) = self.containers.get(parent) else {
+            return false;
+        };
+        map.0
+            .get(key)
+            .and_then(|held| held.best(self.rows, self.seen, self.work))
+            .is_some_and(|entry| entry.value.is_none())
+            && kind
+                .empty()
+                .is_some_and(|empty| Values::same(value, &empty))
     }
 
     #[expect(

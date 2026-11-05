@@ -71,6 +71,17 @@ Unwritten:
     their kind's empty value.
   from: [Nesting, Diff, fields/merge.Filter]
 
+Omitted:
+  rule: >-
+    A write omitting a declared field its view renders removes it, as a plain Convex write of that
+    value does: it authors what a write of the kind's empty value authors and, unless the key is
+    already unset, an `Unset` of its key. While its key's latest write known to a view is that
+    `Unset` and the field's value there is the kind's empty value, the field renders absent; a row
+    that reached it after or beside the `Unset` and left a value renders that value, so no write is
+    lost and the fold is one value in every order. A write of the empty value on a key so unset
+    `Assign`s it, for its rows alone would leave it absent. Omitting an absent field authors nothing.
+  from: [Unwritten, principles.Convex, principles.NoLoss, fields/merge.Fold]
+
 Rich:
   rule: >-
     A rich text is `{ text, marks }`; its insert seeds characters alone (`EMBEDDED_INVALID_ARGUMENT`

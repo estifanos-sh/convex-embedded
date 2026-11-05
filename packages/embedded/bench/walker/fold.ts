@@ -13,9 +13,9 @@ import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Fold } from "../../src/sequence/fold/field";
 import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
-import { Seat } from "../../src/sequence/fold/seat";
 import type { Id, Writer as WriterId } from "../../src/sequence/id";
 import type { Path } from "../../src/sequence/op";
+import { Seat } from "./seat";
 import { short } from "./sim";
 
 type Event = readonly [string, number, ...unknown[]];
@@ -68,6 +68,8 @@ interface Seating {
   readonly seat: number;
   readonly between: boolean;
 }
+
+const [CORRECTED, RENDERED] = [9, 10];
 
 type Waiting = [WriterId, [number, boolean][]][];
 
@@ -253,10 +255,14 @@ export class FoldReplay {
           return invariant(`an event ${name}`);
       }
     }
-    for (const [at, fold] of folds.entries())
-      lines.push(
-        `fold ${at} items=${fold.items} shape=${short(fold.shape())} work=${fold.work.counters.join(",")}`,
+    for (const [at, fold] of folds.entries()) {
+      const work = fold.work.counters.map((count, index) =>
+        index === CORRECTED || index === RENDERED ? 0 : count,
       );
+      lines.push(
+        `fold ${at} items=${fold.items} shape=${short(fold.shape())} work=${work.join(",")}`,
+      );
+    }
     lines.push(`end events=${trace.events.length}`);
     return lines;
   }

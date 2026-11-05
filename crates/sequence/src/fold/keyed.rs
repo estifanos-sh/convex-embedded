@@ -33,6 +33,11 @@ impl Register {
         self.0.insert(at, Entry { row, index, value });
     }
 
+    pub(super) fn holds(&self, rows: &Rows, row: u32, index: u32) -> bool {
+        let (low, high) = span(&self.0, rows, row, &|entry| (entry.row, entry.index));
+        self.0[low..high].iter().any(|entry| entry.index == index)
+    }
+
     pub(super) fn drop(&mut self, rows: &Rows, row: u32, index: u32) {
         let (low, high) = span(&self.0, rows, row, &|entry| (entry.row, entry.index));
         if let Some(at) = (low..high).find(|at| self.0[*at].index == index) {

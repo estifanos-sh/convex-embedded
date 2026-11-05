@@ -139,17 +139,23 @@ Pending:
 
 Dependents:
   rule: >-
-    What depends on a held row is, whole, each held row naming an id it minted (a path's item, an
-    origin, a range's end, a parent or a moved item) and, op by op, each delete or mark of a held
-    row whose frontier names it whose range spans a node it minted, or each such mark over a node
-    it deleted. A held row that only knows it depends on nothing of it.
+    What depends on a held row is each held row naming an id it minted (a path's item, an origin, a
+    range's end, a parent or a moved item). A held delete or mark whose ends it does not name reads
+    it node by node: a node entering a range takes what that range owes a node its frontier names,
+    its row's own earlier ops and other rows' deletes deciding a mark, and a node struck or restored
+    has the marks over it read again. A held row that only knows it depends on nothing of it.
   from: [Pending, Filter, fields/conflicts.Seat]
 
 Replaced:
   rule: >-
-    A held row is replaced in place: its dependents leave in reverse of the order they were held,
-    each after what stands on it, the row is swapped or dropped, and they return in that order, a
-    range-only op put again alone. A row that cannot return, naming what is gone, stays held out of
+    A held row is replaced in place. An answer minting the same ids, its ops differing only in
+    origins, or in a range's ends, or its frontier alone, moves just those ops and the ops standing
+    where they stood: they leave in reverse of the order rows were held, each node keeping its
+    handle, and return in that order, a node re-reading the held ranges either side of it and what
+    no longer spans it taken off. Any other answer, a refusal, or one naming what was held after it,
+    for a row's held order stays above what it stands on, moves whole rows: its dependents leave in
+    reverse of the order they were held, each after what stands on it, the row is swapped or dropped,
+    and they return in that order. A row that cannot return, naming what is gone, stays held out of
     the fold until what it names returns or its answer arrives. Until a row re-resolved beneath it
     is answered, a held row's origins stand on a view its answer corrects, so its seat among the
     replaced row's scalars and a range its ends now invert, which covers nothing, are its device's

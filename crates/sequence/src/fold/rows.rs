@@ -166,6 +166,10 @@ impl Rows {
             .then(at.cmp(&bt))
     }
 
+    pub(super) fn names(&self, frontier: &Frontier, own: u32, row: u32) -> bool {
+        row == own || frontier.get(self.writer(row)) >= self.metas[row as usize].counter
+    }
+
     pub(super) fn through(&self, frontier: &Frontier) -> Vec<u64> {
         self.writers
             .iter()

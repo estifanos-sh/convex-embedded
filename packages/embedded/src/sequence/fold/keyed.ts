@@ -42,6 +42,12 @@ export class Register {
     ];
   }
 
+  holds(rows: Rows, row: number, index: number): boolean {
+    const [low, high] = this.#span(rows, row);
+    for (let at = low; at < high; at++) if (this.entries[at]?.index === index) return true;
+    return false;
+  }
+
   drop(rows: Rows, row: number, index: number): void {
     const [low, high] = this.#span(rows, row);
     for (let at = low; at < high; at++)

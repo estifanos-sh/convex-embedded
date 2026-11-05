@@ -4,16 +4,11 @@ export interface Standing {
   readonly counter: number;
 }
 
-export interface Job extends Standing {
-  whole: boolean;
-  readonly ops: Set<number>;
-}
-
 const compare = (a: Standing, b: Standing): number =>
   a.order - b.order || a.slot - b.slot || a.counter - b.counter;
 
 export class Jobs {
-  readonly #sorted: Job[] = [];
+  readonly #sorted: Standing[] = [];
   #head = 0;
 
   #seat(standing: Standing): number {
@@ -27,41 +22,35 @@ export class Jobs {
     return low;
   }
 
-  get(standing: Standing): Job | undefined {
+  has(standing: Standing): boolean {
     const job = this.#sorted[this.#seat(standing)];
-    return job !== undefined && compare(job, standing) === 0 ? job : undefined;
+    return job !== undefined && compare(job, standing) === 0;
   }
 
-  entry(standing: Standing): Job {
-    const at = this.#seat(standing);
-    const held = this.#sorted[at];
-    if (held !== undefined && compare(held, standing) === 0) return held;
-    const job: Job = {
+  add(standing: Standing): void {
+    if (this.has(standing)) return;
+    this.#sorted.splice(this.#seat(standing), 0, {
       order: standing.order,
       slot: standing.slot,
       counter: standing.counter,
-      whole: false,
-      ops: new Set(),
-    };
-    this.#sorted.splice(at, 0, job);
-    return job;
+    });
   }
 
-  whole(after: Standing): Job | undefined {
-    for (let at = this.#seat(after); at < this.#sorted.length; at++) {
+  after(standing: Standing): Standing | undefined {
+    for (let at = this.#seat(standing); at < this.#sorted.length; at++) {
       const job = this.#sorted[at];
-      if (job !== undefined && job.whole && compare(job, after) > 0) return job;
+      if (job !== undefined && compare(job, standing) > 0) return job;
     }
     return undefined;
   }
 
-  pop(): Job | undefined {
+  pop(): Standing | undefined {
     const job = this.#sorted[this.#head];
     if (job !== undefined) this.#head += 1;
     return job;
   }
 
-  get ascending(): readonly Job[] {
+  get ascending(): readonly Standing[] {
     return this.#sorted.slice(this.#head);
   }
 }

@@ -23,7 +23,7 @@ import { advance, scalars, type Text } from "./text/delta";
 import { Values } from "./values";
 import { Members } from "./v2/keyed";
 import type { Leaf } from "./v2/view";
-import type { Diff as DiffLaw, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Diff as DiffLaw, Omitted, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
 export interface Prose {
   render(): string;
@@ -63,6 +63,8 @@ export interface Base {
   sameItem(path: Path, item: Id, written: Value): boolean;
   /** {@link Unwritten} */
   unreached?(path: Path): boolean;
+  /** {@link Omitted} */
+  unset?(path: Path): boolean | undefined;
 }
 
 /** A count of present slots below each slot. */
@@ -934,14 +936,25 @@ export class Diff {
       const nested = Values.get(written, key);
       if (nested !== undefined) {
         if (fresh || !base.same(at, nested)) {
-          const before = this.edits.length;
           this.#container(at, nested, fresh);
-          if (this.edits.length === before && base.unreached?.(at) === true) {
-            const empty = Schema.empty(declared);
-            if (empty !== undefined) this.#push(path, { kind: "assign", key, value: empty });
-          }
+          const empty = Schema.empty(declared);
+          if (
+            empty !== undefined &&
+            Values.equal(nested, empty) &&
+            (base.unreached?.(at) === true || base.unset?.(at) === true)
+          )
+            this.#push(path, { kind: "assign", key, value: empty });
         }
-      } else if (!fresh && base.cell(at) !== undefined) this.#push(at, { kind: "clear" });
+      } else if (fresh) continue;
+      else if (base.cell(at) !== undefined) this.#push(at, { kind: "clear" });
+      else {
+        const unset = base.unset?.(at);
+        const empty = Schema.empty(declared);
+        if (unset !== undefined && empty !== undefined) {
+          this.#container(at, empty, false);
+          if (!unset && !base.map(path).has(key)) this.#push(path, { kind: "unset", key });
+        }
+      }
     }
   }
 

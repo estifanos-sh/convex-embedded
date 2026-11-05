@@ -55,35 +55,29 @@ struct Trim {
 impl Trim {
     /// The base is its length in scalars and its chunks from the first (`ahead`) and from the
     /// last (`behind`), so the prefix and the suffix are each read from their own end.
-    fn of<'a>(
+    fn of(
         (old, ahead, behind): (
             usize,
-            impl Iterator<Item = &'a str>,
-            impl Iterator<Item = &'a str>,
+            impl Iterator<Item = char>,
+            impl Iterator<Item = char>,
         ),
         written: &str,
     ) -> Self {
         let (mut prefix, mut from, mut json) = (0, 0, 2);
         let mut wanted = written.char_indices();
-        'ahead: for chunk in ahead {
-            for ch in chunk.chars() {
-                match wanted.next() {
-                    Some((at, held)) if held == ch => {
-                        prefix += 1;
-                        from = at + held.len_utf8();
-                        json += Fits::scalar(held);
-                    }
-                    _ => break 'ahead,
+        for ch in ahead {
+            match wanted.next() {
+                Some((at, held)) if held == ch => {
+                    prefix += 1;
+                    from = at + held.len_utf8();
+                    json += Fits::scalar(held);
                 }
+                _ => break,
             }
         }
         let rest = &written[from..];
         let (mut suffix, mut to) = (0, written.len());
-        for (old, (at, new)) in behind
-            .flat_map(|chunk| chunk.chars().rev())
-            .zip(rest.char_indices().rev())
-            .take(old - prefix)
-        {
+        for (old, (at, new)) in behind.zip(rest.char_indices().rev()).take(old - prefix) {
             if old != new {
                 break;
             }
@@ -105,6 +99,18 @@ impl Trim {
             to,
             json,
         }
+    }
+
+    fn chunked<'a>(
+        (old, ahead, behind): (
+            usize,
+            impl Iterator<Item = &'a str>,
+            impl Iterator<Item = &'a str>,
+        ),
+        written: &str,
+    ) -> Self {
+        let behind = behind.flat_map(|chunk| chunk.chars().rev());
+        Self::of((old, ahead.flat_map(str::chars), behind), written)
     }
 
     /// The window between the shared ends: one delete of the base's scalars there, then one
@@ -175,8 +181,8 @@ impl Paint {
 
 pub trait Prose {
     fn scalars(&self) -> usize;
-    fn ahead(&self) -> Box<dyn Iterator<Item = &str> + '_>;
-    fn behind(&self) -> Box<dyn Iterator<Item = &str> + '_>;
+    fn ahead(&self) -> Box<dyn Iterator<Item = char> + '_>;
+    fn behind(&self) -> Box<dyn Iterator<Item = char> + '_>;
     fn marks(&self) -> Result<Vec<crate::v2::Rendered>, Error>;
     fn pieces(&self, from: u64, to: u64, each: &mut dyn FnMut(Id, u32));
 }
@@ -186,12 +192,12 @@ impl Prose for crate::v2::Text {
         Self::scalars(self)
     }
 
-    fn ahead(&self) -> Box<dyn Iterator<Item = &str> + '_> {
-        Box::new(self.chunks())
+    fn ahead(&self) -> Box<dyn Iterator<Item = char> + '_> {
+        Box::new(self.chunks().flat_map(str::chars))
     }
 
-    fn behind(&self) -> Box<dyn Iterator<Item = &str> + '_> {
-        Box::new(self.chunks_rev())
+    fn behind(&self) -> Box<dyn Iterator<Item = char> + '_> {
+        Box::new(self.chunks_rev().flat_map(|chunk| chunk.chars().rev()))
     }
 
     fn marks(&self) -> Result<Vec<crate::v2::Rendered>, Error> {
@@ -235,6 +241,10 @@ pub trait Base {
     /// docs/spec/fields/kinds.yaml, Unwritten
     fn unreached(&self, _: &[Step]) -> bool {
         false
+    }
+    /// docs/spec/fields/kinds.yaml, Omitted
+    fn unset(&self, _: &[Step]) -> Option<bool> {
+        None
     }
 }
 
@@ -584,7 +594,7 @@ impl<'a> Diff<'a> {
         ),
         written: &str,
     ) -> Result<Vec<Change>, Error> {
-        let trim = Trim::of(base, written);
+        let trim = Trim::chunked(base, written);
         Fits::text(trim.json)?;
         Ok(trim.changes(written))
     }
@@ -611,7 +621,7 @@ impl<'a> Diff<'a> {
             return Err(Error::invalid("a rich text's value is { text, marks }"));
         }
         let text = Values::text(Values::get(written, "text").unwrap_or(&Value::Null));
-        let trim = Trim::of(base, text);
+        let trim = Trim::chunked(base, text);
         let mut changes = trim.changes(text);
         for (from, to, key, value) in Self::marked(&trim, held, written)? {
             changes.push(Change::Mark {
@@ -912,18 +922,32 @@ impl<'a> Diff<'a> {
             match Values::get(written, key) {
                 Some(nested) if !fresh && base.same(&at, nested) => {}
                 Some(nested) => {
-                    let before = self.edits.len();
                     self.container(&at, nested, fresh)?;
-                    if self.edits.len() == before && base.unreached(&at) {
-                        if let Some(empty) = declared.empty() {
+                    if let Some(empty) = declared.empty() {
+                        if Values::same(nested, &empty)
+                            && (base.unreached(&at) || base.unset(&at) == Some(true))
+                        {
                             self.assign(path, key, &empty);
                         }
                     }
                 }
-                None if !fresh && base.cell(&at).is_some() => {
+                None if fresh => {}
+                None if base.cell(&at).is_some() => {
                     self.push(&at, Change::Clear);
                 }
-                None => {}
+                None => {
+                    if let (Some(unset), Some(empty)) = (base.unset(&at), declared.empty()) {
+                        self.container(&at, &empty, false)?;
+                        if !unset && base.map(path).get(key).is_none() {
+                            self.push(
+                                path,
+                                Change::Unset {
+                                    key: key.to_owned(),
+                                },
+                            );
+                        }
+                    }
+                }
             }
         }
         Ok(())
