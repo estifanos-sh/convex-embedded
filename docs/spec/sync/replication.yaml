@@ -51,6 +51,16 @@ Terminal:
   from: [Mismatch, Waiting, Ended, principles.Convex, principles.Events, principles.NoLoss]
   checked: [terminal]
 
+Answers:
+  rule: >-
+    A failure of one function of the deployment's is that query's, field's or write's, as Convex's
+    client fails one query of many; replication ends only for what no retry changes in any of them: a
+    protocol failure (an answer that does not decode, or names what was not asked) or a contract
+    failure (the deployment's contract is not this device's, its endpoint is missing, or it refuses
+    its arguments or return value by validator).
+  from: [Terminal, Mismatch, principles.Convex, principles.Typed]
+  checked: [pulled]
+
 Failing:
   rule: >-
     The identity read's query failing (its function threw) is neither the transport's failure nor

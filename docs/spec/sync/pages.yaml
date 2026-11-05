@@ -253,9 +253,21 @@ Predicted:
   from: [Order, principles.Cost, principles.Authorization]
 
 Alone:
-  rule: A refused open is refused alone, as Convex fails one query of many.
+  rule: >-
+    A refused open is refused alone, as Convex fails one query of many. A read of several opens that
+    fails for a reason the deployment gives, its handler's throw or a limit it hit, names no one of
+    them: each then goes in a read of its own, and only the one that fails again reports it.
   from: [principles.Convex]
-  checked: [withheld]
+  checked: [withheld, pulled]
+
+Standing:
+  rule: >-
+    A read that fails stays subscribed: its query holds the error Convex's client would surface, and
+    the deployment's next result for it, on a change to what the failed run read or on the reconnect
+    that asks it again, is its next answer. The device sends nothing until then, so a failure loops
+    no read. A failure answering the same reason reports nothing new (Owed).
+  from: [Alone, Owed, principles.Convex, principles.Events]
+  checked: [pulled]
 
 Held:
   rule: >-
@@ -363,8 +375,9 @@ Cost:
     which carries the row at the field's new seq and the Applied floor past its commit. So a one-row change to a held page costs the deployment its
     mutation, the watch's run, which carries the snapshot of a field the change starts
     (fields/feeds.yaml, Carried), the watch held again, and, for each device holding the page, that
-    field's first pin (fields/pins.yaml, Carried, Opened): one run each, and nothing that grows with
-    the rows the page holds. An open costs its read, and a snapshot `open` for each field it discloses afresh that
+    field's first pin (fields/pins.yaml, Carried, Opened): one run each; a run reads the rows of the page
+    as a plain query's re-run of that page does (queries/pagination.yaml, Pass), and what the wire
+    carries past their fingerprints is the changed row. An open costs its read, and a snapshot `open` for each field it discloses afresh that
     its answer does not carry, and writes no page on the deployment; a page that never changes costs
     only that. Its first change costs the open's whole run before those two (Watch), and one more
     `rows` run where the change moved its span.

@@ -149,6 +149,12 @@ export default defineEmbeddedSchema({
     n: v.number(),
     body: v.string(),
   }).index("by_run", ["run", "n"]),
+  // The `pulled` check's rows (`bench/pulled.ts`): one large run, and the rows whose gate fails a pull.
+  pulled: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    body: v.string(),
+  }).index("by_run", ["run", "n"]),
   // The `parts` check's list, whose value grows past a Convex document's bytes.
   parts: replicatedTable({
     run: v.string(),

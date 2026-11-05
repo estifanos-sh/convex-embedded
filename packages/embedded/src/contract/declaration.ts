@@ -88,7 +88,6 @@ export const WIRE_DECLARATION = {
    */
   requests: {
     owner: "server",
-    pageRows: 64,
     reasonChars: 512,
   },
 } as const;

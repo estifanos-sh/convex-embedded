@@ -1240,6 +1240,24 @@ impl RemoteDriver {
             let kept = identity
                 && !self.session.ops.watching()
                 && self.session.epoch()? == Some(Epoch::Before);
+            // docs/spec/sync/pages.yaml, Standing
+            if matches!(waiter, Waiter::Page | Waiter::Open { .. }) && !self.authenticating {
+                let failed = results
+                    .get(&subscriber)
+                    .filter(|result| !matches!(result, FunctionResult::Value(_)))
+                    .cloned();
+                if let Some(failed) = failed {
+                    let stamp = results.stamp(&subscriber).unwrap_or_default();
+                    tick.merge(self.rows.read_failed(
+                        &mut self.session,
+                        &mut self.pulls,
+                        &failed,
+                        waiter.front(),
+                        (subscriber, stamp),
+                    )?);
+                    continue;
+                }
+            }
             let result = if kept {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 let result = results.get(&subscriber).cloned();

@@ -8,7 +8,6 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { WIRE_PAGE_ROWS } from "../src/contract/generated";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { record, text } from "../src/lib/record";
 import { Kinds as KindOf } from "../src/server/kinds";
@@ -65,8 +64,9 @@ const ROWS = 3;
 /** The list a device opened mid-reset pages through: three pages of `LISTED_PAGE` rows. */
 const LISTED = 24;
 const LISTED_PAGE = 8;
-/** The searched page a device opens mid-reset: a call runs one search of `PAGE_ROWS`. */
-const TAILED = 12 * WIRE_PAGE_ROWS;
+/** The searched rows behind the page a device opens mid-reset, written `TAILED_WRITES` at a time. */
+const TAILED = 768;
+const TAILED_WRITES = 64;
 /** What the deployment's bulk texts weigh together: past what one slice reads (16 MiB). */
 const BULK_BYTES = 24 << 20;
 const WORD = "zebra";
@@ -316,9 +316,9 @@ export class ResetCheck {
     for (let n = 0; n < LISTED; n += 1)
       await hosted.mutation(seed, { run: listed, n, text: `${WORD} ${n}` });
     const tailed = `${run}:tailed`;
-    for (let from = 0; from < TAILED; from += WIRE_PAGE_ROWS)
+    for (let from = 0; from < TAILED; from += TAILED_WRITES)
       await Promise.all(
-        Array.from({ length: WIRE_PAGE_ROWS }, (_, at) =>
+        Array.from({ length: TAILED_WRITES }, (_, at) =>
           hosted.mutation(tie, {
             run: tailed,
             n: from + at,

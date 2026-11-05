@@ -147,6 +147,7 @@ const CHECKS = [
   "watch",
   "refused",
   "withheld",
+  "pulled",
   "mismatch",
   "reset",
   "restore",

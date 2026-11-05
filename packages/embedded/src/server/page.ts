@@ -11,7 +11,6 @@ import { Meter } from "../component/meter";
 import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
-import { WIRE_PAGE_ROWS } from "../contract/generated";
 import { fingerprint, hashDocument } from "../lib/hash";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
@@ -46,9 +45,7 @@ import type {
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
-
-/** Rows per page: a page, opened or re-run, past twice this splits into pieces of this. */
-export const PAGE_ROWS = WIRE_PAGE_ROWS;
+import type { Pass, Spent } from "../../../../docs/spec/queries/pagination.yaml";
 
 /** {@link Watch} */
 export const openValidator = v.object({
@@ -446,21 +443,10 @@ export class Page {
   }
 
   /**
-   * The pieces `span` is held in, one run of its handler each, at the call's one snapshot. A page's
-   * run over an index spends no Convex `paginate` (`ProjectedQuery`), so the call runs one after
-   * another until the span is tiled; what it cannot take is one pending page its watch splits, so
-   * the device's re-run of it, on the split answer, goes on: the rest past a search, which spends
-   * the call's one `paginate` (`MultiplePaginatedDatabaseQueries`), or past the run the call's
-   * transaction no longer holds back as much as its largest run spent. A span whose end is pinned
-   * runs to its end, as Convex runs a page with its `endCursor` again, a run returning the rows
-   * its transaction can still take (`server/hosted.ts`, `rendered`) and the rest past its last row the
-   * next piece; one
-   * the device's count says holds more is read `PAGE_ROWS` at a time with the rows it counted. Any other span reads `rows` when a count of at most twice `PAGE_ROWS` bounds
-   * it, else `PAGE_ROWS` (twice that with no count, to the range's end), never more than the device
-   * asked for. A run that holds the row `pin` names before its last reads the span again to
-   * exactly that row's count, and a pin no run can count to (the handler refuses to, or it stands
-   * before the span) bounds nothing: the span is held by its count. Each row is read once, but for
-   * a span read again to its end or to the pin's row, so a tiling costs what it covers.
+   * The pieces `span` is held in at the call's one snapshot ({@link Pass}): one run asking what the
+   * device asked, and past it only what that run could not take. What the call's transaction no
+   * longer holds back as much as its largest run spent, or what a search's one `paginate` leaves
+   * ({@link Spent}), is one pending page its watch splits.
    */
   private async tile(
     ctx: Reader,
@@ -505,45 +491,16 @@ export class Page {
     rows: number | undefined,
     pin: Boundary | undefined,
   ): Promise<{ tiled?: Tiled; rest?: Rest; run: Run }> {
-    const asked = record(span.args.paginationOpts)?.numItems;
-    const most = typeof asked === "number" ? asked : 2 * PAGE_ROWS;
-    const size = Math.min(most, PAGE_ROWS);
     if (span.end !== undefined) {
-      if (rows === undefined || rows <= 2 * PAGE_ROWS) {
-        const run = await this.run(ctx, span, undefined);
-        const { paged, continueCursor } = run;
-        if (
-          run.refused !== undefined ||
-          paged === undefined ||
-          continueCursor === null ||
-          continueCursor === span.end.endCursor
-        )
-          return { tiled: { span, run, endCursor: span.end.endCursor }, run };
-        const rest = {
-          ...span,
-          cursor: continueCursor,
-          order: paged.order,
-          near: paged.edge ?? undefined,
-        };
-        return {
-          tiled: { span: { ...span, end: undefined }, run, endCursor: continueCursor },
-          rest: { span: rest, rows: undefined },
-          run,
-        };
-      }
-      const at: Span = { ...span, end: undefined };
-      const run = await this.run(ctx, at, size);
-      if (run.refused !== undefined)
-        return { tiled: { span, run, endCursor: span.end.endCursor }, run };
+      const run = await this.run(ctx, span, undefined);
       const { paged, continueCursor } = run;
       if (
+        run.refused !== undefined ||
         paged === undefined ||
         continueCursor === null ||
-        run.isDone ||
-        Page.reaches(paged, span.end)
-      ) {
-        return { rest: { span: Page.ordered(span, run), rows: undefined }, run };
-      }
+        continueCursor === span.end.endCursor
+      )
+        return { tiled: { span, run, endCursor: span.end.endCursor }, run };
       const rest = {
         ...span,
         cursor: continueCursor,
@@ -551,15 +508,14 @@ export class Page {
         near: paged.edge ?? undefined,
       };
       return {
-        tiled: { span: at, run, endCursor: continueCursor },
-        rest: { span: rest, rows: rows - run.count },
+        tiled: { span: { ...span, end: undefined }, run, endCursor: continueCursor },
+        rest: { span: rest, rows: undefined },
         run,
       };
     }
+    const asked = record(span.args.paginationOpts)?.numItems;
     const numItems =
-      pin !== undefined || (rows !== undefined && rows > 2 * PAGE_ROWS)
-        ? size
-        : Math.min(most, rows ?? 2 * PAGE_ROWS);
+      typeof asked === "number" ? Math.min(asked, Math.max(rows ?? asked, 1)) : undefined;
     const run = await this.run(ctx, span, numItems, pin);
     let pinned = pin;
     const { paged, continueCursor, measured } = run;
@@ -606,22 +562,6 @@ export class Page {
   /** `span` in the order a run of it read, or the one it already holds. */
   private static ordered(span: Span, run: Run): Span {
     return { ...span, order: run.paged?.order ?? span.order ?? "asc" };
-  }
-
-  /** Whether a run from inside a pinned span read to its end, or past it. */
-  private static reaches(paged: NonNullable<Run["paged"]>, end: NonNullable<Span["end"]>): boolean {
-    if (paged.edge === null) return true;
-    const edge = new Uint8Array(paged.edge);
-    const bound = new Uint8Array(end.edge ?? end.far);
-    let order = edge.length - bound.length;
-    for (let index = 0; index < Math.min(edge.length, bound.length); index += 1) {
-      const byte = (edge[index] ?? 0) - (bound[index] ?? 0);
-      if (byte !== 0) {
-        order = byte;
-        break;
-      }
-    }
-    return paged.order === "asc" ? order >= 0 : order <= 0;
   }
 
   /**

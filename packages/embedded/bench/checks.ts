@@ -29,6 +29,7 @@ import { InsertsCheck } from "./inserts";
 import { LetgoCheck } from "./letgo";
 import { PushesCheck } from "./pushes";
 import { LogsCheck } from "./logs";
+import { PulledCheck } from "./pulled";
 import { WithheldCheck } from "./withheld";
 import { MismatchCheck } from "./mismatch";
 import { ResetCheck } from "./reset";
@@ -268,6 +269,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `withheld`: {@link Withheld}: a query whose open its read refuses `limitExceeded` reports the
  *   refusal once, typed, goes out again on no device write, and opens once more on a reconnect,
  *   which it then answers (`withheld.ts`).
+ * - `pulled`: a query whose read fails for the deployment's reason reports it alone, typed, and
+ *   answers again on its next result; and a large pull's cost beside plain (`pulled.ts`).
  * - `open`: {@link Order}: a dropped page sends nothing, a first page's read carries the snapshot
  *   of the body it discloses, and the body and rows show after one round trip each (`open.ts`).
  * - `mismatch`: {@link Identities} (a deployment of another wire contract), in each
@@ -484,6 +487,7 @@ const SPECS: Record<string, Spec> = {
   watch: { devices: 1, notes: 0, into: one },
   refused: { devices: 1, notes: 0, into: one },
   withheld: { devices: 1, notes: 0, into: one },
+  pulled: { devices: 1, notes: 0, into: one },
   mismatch: { devices: 1, notes: 0, into: one },
   reset: { devices: 1, notes: 0, into: one },
   restore: { devices: 0, notes: 0, into: one },
@@ -838,6 +842,8 @@ if (workload === "search") {
   await new RefusedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "withheld") {
   await new WithheldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "pulled") {
+  await new PulledCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "mismatch") {
   await new MismatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "batched") {

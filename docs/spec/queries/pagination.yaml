@@ -92,6 +92,16 @@ Position:
   from: [Sent]
   checked: [watch]
 
+Pass:
+  rule: >-
+    A page is one run of its query at the count the device asked, or to its pinned end, as a Convex
+    `paginate` is one read and one subscription; a second run happens only past what the first could
+    not take (Spent, a transaction's limits), since each run reads its range again. A query has no
+    clock (its `Date.now` is frozen for the transaction), so what stops further runs is the
+    transaction's counted usage, never time spent.
+  from: [Sent, principles.Convex, principles.Cost]
+  checked: [pulled]
+
 Spent:
   rule: >-
     A pinned page whose transaction renders none of the rows its scan kept ends at the last row

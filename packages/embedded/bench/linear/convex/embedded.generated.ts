@@ -191,6 +191,12 @@ export const embeddedManifest = {
     create: { kind: "mutation", placement: "remote", visibility: "public" },
     insert: { kind: "mutation", placement: "remote", visibility: "public" },
   },
+  pulled: {
+    gated: { kind: "query", placement: "replicated", visibility: "public" },
+    rows: { kind: "query", placement: "replicated", visibility: "public" },
+    seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    set: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
   raw: {
     count: { kind: "query", placement: "remote", visibility: "internal" },
     patch: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -351,9 +357,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "881965cfee16322e6c3198617d004062dd98e02c1a3fcff77da8e6ce0f713cb4";
+export const moduleGraphHash = "30cf7206ab5d5ccb3824e67a3db493884caa9a7f55efafa17f0fccdb0ead2f1d";
 
-export const schemaHash = "c3194ce51fde3e793ea1f3cd9a1462a15059a07945158926f4c3167664d4603b";
+export const schemaHash = "c5aa9cf99522795bd805d38d62f1bc5620273c4ca6163fc7d5e74bcd87de9df6";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

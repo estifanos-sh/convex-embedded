@@ -11,7 +11,7 @@ use super::{
     front::Front,
     ops::Waiter,
     scope::{ResultKey, Scope},
-    session::{function_result_error, Session},
+    session::{contract_failure, failure_parts, function_result_error, Session},
     subscription::{Disclosure, HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
@@ -65,7 +65,8 @@ impl Refused {
         data: Option<Value>,
     ) -> Self {
         if code.is_none() && data.is_none() {
-            return RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
+            let endpoint = storage::WIRE_ENDPOINT_PULL;
+            return RemoteError::Protocol(format!("{endpoint} refused: {refused}"))
                 .cause()
                 .into();
         }
@@ -565,6 +566,13 @@ struct Opening {
 /// the pin its entry is opened at.
 type Opened = (HeldPage, ::value::Object, String);
 
+/// docs/spec/sync/pages.yaml, Standing
+struct Failing {
+    subscriber: SubscriberId,
+    stamp: u64,
+    held: HeldPage,
+}
+
 /// What a take puts on the wire: the page it re-runs.
 struct Work {
     rerun: Option<Arc<str>>,
@@ -680,6 +688,8 @@ pub(crate) struct RowsLane {
     refusals: BTreeMap<Arc<str>, Option<Refused>>,
     /// docs/spec/sync/pages.yaml, Owed: the reason each entry last reported of its handler.
     said: BTreeMap<Arc<str>, Refused>,
+    /// docs/spec/sync/pages.yaml, Standing
+    failing: BTreeMap<Arc<str>, Failing>,
     /// Entries whose first page landed since the turn last reported them: a host holding an entry
     /// anew learns its retained result is the deployment's copy again, changed or not.
     stood: BTreeSet<Arc<str>>,
@@ -1819,6 +1829,9 @@ impl RowsLane {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
+        for failing in std::mem::take(&mut self.failing).into_values() {
+            session.base.unsubscribe(failing.subscriber);
+        }
         for page_id in std::mem::take(&mut self.current) {
             if let Some(at) = self.answered.get(&page_id) {
                 self.answered_order.insert((*at, page_id));
@@ -1894,7 +1907,7 @@ impl RowsLane {
         }
         // Both marks refuse and wait on nothing, so the counts stand.
         for (key, standing) in &mut self.standings {
-            if standing.back == Some(Mark::Withheld) {
+            if standing.back == Some(Mark::Withheld) && !self.failing.contains_key(key) {
                 standing.back = Some(Mark::Reasked);
                 self.opening.insert(Arc::clone(key));
                 self.reopening = true;
@@ -2048,6 +2061,7 @@ impl RowsLane {
     /// whose page an application waits on opened beside it.
     fn drive(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        self.recover(session, pulls, &mut tick)?;
         loop {
             // A pass owed begins first: it takes up the store and the replica the opens go under.
             if !(matches!(self.pass, Pass::Idle) && self.owed) {
@@ -2523,22 +2537,33 @@ impl RowsLane {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
+        self.unask(&then);
+        let subscriber = subscriber.filter(|_| matches!(then, Then::Open { .. }));
+        if !matches!(result, FunctionResult::Value(_)) {
+            let standing = subscriber.map(|subscriber| {
+                let stamp = session.base.latest_results().stamp(&subscriber);
+                (subscriber, stamp.unwrap_or_default())
+            });
+            return self.read_refused(session, pulls, &result, rebases, then, standing);
+        }
+        let tick = self.then(session, pulls, then, result, rebases);
+        if let Some(subscriber) = subscriber {
+            self.stand(session, subscriber);
+        }
+        tick
+    }
+
+    /// An interactive open is watched and settled by the pass it owes.
+    fn unask(&mut self, then: &Then) {
         let mut interactive = false;
-        if let Then::Open { open, own } = &then {
+        if let Then::Open { open, own } = then {
             self.asked.remove(&open.scope);
             self.owning -= usize::from(*own);
             interactive = !*own;
         }
-        // An interactive open is watched and settled by the pass it owes.
         if interactive || !self.repinning.is_empty() {
             self.owed = true;
         }
-        let opens = matches!(then, Then::Open { .. });
-        let tick = self.then(session, pulls, then, result, rebases);
-        if let Some(subscriber) = subscriber.filter(|_| opens) {
-            self.stand(session, subscriber);
-        }
-        tick
     }
 
     fn then(
@@ -2550,9 +2575,6 @@ impl RowsLane {
         rebases: u64,
     ) -> RemoteResult<RemoteTick> {
         if let Then::Remove { bytes } = then {
-            if !matches!(result, FunctionResult::Value(_)) {
-                return Err(function_result_error(PAGE_ENDPOINT, &result));
-            }
             session
                 .store
                 .write(move |store| Ok(store.remote().retired().delete(&bytes)?))?;
@@ -2565,7 +2587,7 @@ impl RowsLane {
             return Ok(RemoteTick::default());
         }
         let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, &result));
+            return Ok(RemoteTick::default());
         };
         self.read(session, pulls, then, value)
     }
@@ -2606,6 +2628,150 @@ impl RowsLane {
             self.applied(&page_id);
         }
         session.base.unsubscribe(subscriber);
+    }
+
+    /// docs/spec/sync/replication.yaml, Answers; docs/spec/sync/pages.yaml, Standing
+    pub(crate) fn read_failed(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        result: &FunctionResult,
+        front: Option<u64>,
+        standing: (SubscriberId, u64),
+    ) -> RemoteResult<RemoteTick> {
+        let Some(Asking { rebases, then, .. }) = self.unslot(front) else {
+            session.ops.stale = session.ops.stale.saturating_add(1);
+            self.unstand(session, Some(standing));
+            return Ok(RemoteTick::default());
+        };
+        self.unask(&then);
+        self.read_refused(session, pulls, result, rebases, then, Some(standing))
+    }
+
+    fn read_refused(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        result: &FunctionResult,
+        rebases: u64,
+        then: Then,
+        standing: Option<(SubscriberId, u64)>,
+    ) -> RemoteResult<RemoteTick> {
+        if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
+            return Err(error);
+        }
+        let mut tick = RemoteTick::default();
+        if rebases != self.rebases {
+            self.unstand(session, standing);
+            self.left(then);
+            return Ok(tick);
+        }
+        let (refused, code, refusal, data) = failure_parts(result);
+        match then {
+            Then::Remove { .. } => {
+                tick.diagnostic(function_result_error(PAGE_ENDPOINT, result).cause());
+                self.retiring = Some(session.replica()?.as_str().to_owned());
+            }
+            Then::Rerun { page_id } => {
+                self.unstand(session, standing);
+                let answer = PageAnswer::Refused {
+                    page_id: page_id.to_string(),
+                    refused,
+                    code,
+                    refusal,
+                    data,
+                    seam: None,
+                };
+                return self.rerun(session, pulls, &page_id, vec![answer]);
+            }
+            Then::Open { open, .. } => {
+                let why = Refused::answered(&refused, code, refusal, data);
+                self.withhold(Arc::clone(&open.scope), why.clone());
+                self.said.insert(Arc::clone(&open.scope), why);
+                if let Some((subscriber, stamp)) = standing {
+                    self.failing.insert(
+                        Arc::clone(&open.scope),
+                        Failing {
+                            subscriber,
+                            stamp,
+                            held: *open,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(tick)
+    }
+
+    fn unstand(&mut self, session: &mut Session, standing: Option<(SubscriberId, u64)>) {
+        if let Some((subscriber, _)) = standing {
+            self.released(subscriber.query());
+            session.base.unsubscribe(subscriber);
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Standing
+    fn recover(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        if self.failing.is_empty() {
+            return Ok(());
+        }
+        let reaches = self.reaches(session);
+        let scopes = self.failing.keys().map(Arc::clone).collect::<Vec<_>>();
+        for scope in scopes {
+            if !self.standings.contains_key(&scope) {
+                let dropped = self.failing.remove(&scope);
+                self.unstand(session, dropped.map(|failing| (failing.subscriber, 0)));
+                continue;
+            }
+            let Some(failing) = self.failing.get_mut(&scope) else {
+                continue;
+            };
+            let results = session.base.latest_results();
+            let Some(stamp) = results
+                .stamp(&failing.subscriber)
+                .filter(|stamp| *stamp != failing.stamp)
+            else {
+                continue;
+            };
+            match results.get(&failing.subscriber) {
+                Some(FunctionResult::Value(_)) if !reaches => {}
+                Some(FunctionResult::Value(_)) => {
+                    let Some(Failing {
+                        subscriber, held, ..
+                    }) = self.failing.remove(&scope)
+                    else {
+                        continue;
+                    };
+                    self.mark(&scope, Mark::Withheld, false);
+                    self.released(subscriber.query());
+                    self.owed = true;
+                    if let Some(FunctionResult::Value(value)) = session.base.lift(subscriber) {
+                        let then = Then::Open {
+                            open: Box::new(held),
+                            own: false,
+                        };
+                        tick.merge(self.read(session, pulls, then, value)?);
+                    }
+                    self.stand(session, subscriber);
+                }
+                Some(result) => {
+                    if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
+                        return Err(error);
+                    }
+                    failing.stamp = stamp;
+                    let (refused, code, refusal, data) = failure_parts(result);
+                    let why = Refused::answered(&refused, code, refusal, data);
+                    self.report_refused(scope, why);
+                }
+                None => {}
+            }
+        }
+        Ok(())
     }
 
     /// Takes up what an open or a re-run read, as of the newest transition, which nothing has
@@ -3092,18 +3258,13 @@ impl RowsLane {
         if watch.open {
             return self.reopened(session, page_id, &mut answers.0);
         }
-        match results.get(&subscriber_id) {
-            Some(FunctionResult::Value(_)) => {}
-            Some(result) => return Err(function_result_error(storage::WIRE_ENDPOINT_PULL, result)),
-            None => return Ok(()),
-        }
-        let Some(FunctionResult::Value(value)) = session.base.lift(subscriber_id) else {
+        let Some(fetched) = self.fetched(session, page_id, subscriber_id)? else {
             return Ok(());
         };
         let Some(held) = self.pages.get(&**page_id) else {
             return Ok(());
         };
-        let answer = match Span::fetched(value, page_id, &held.prints) {
+        let answer = match fetched {
             Ok(Spanned::Rows(answer) | Spanned::Refused(answer)) => answer,
             Ok(Spanned::Holds) if held.stale.is_empty() => {
                 self.refusing.remove(&**page_id);
@@ -3262,6 +3423,40 @@ impl RowsLane {
             self.watch(session, page_id, true, printed)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/replication.yaml, Answers
+    fn fetched(
+        &self,
+        session: &mut Session,
+        page_id: &str,
+        subscriber_id: SubscriberId,
+    ) -> RemoteResult<Option<RemoteResult<Spanned>>> {
+        match session.base.latest_results().get(&subscriber_id) {
+            Some(FunctionResult::Value(_)) => {}
+            Some(result) => {
+                if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
+                    return Err(error);
+                }
+                let (refused, code, refusal, data) = failure_parts(result);
+                return Ok(Some(Ok(Spanned::Refused(Box::new(PageAnswer::Refused {
+                    page_id: page_id.to_owned(),
+                    refused,
+                    code,
+                    refusal,
+                    data,
+                    seam: None,
+                })))));
+            }
+            None => return Ok(None),
+        }
+        let Some(FunctionResult::Value(value)) = session.base.lift(subscriber_id) else {
+            return Ok(None);
+        };
+        let Some(held) = self.pages.get(page_id) else {
+            return Ok(None);
+        };
+        Ok(Some(Span::fetched(value, page_id, &held.prints)))
     }
 
     /// The watch of `page_id` answered `latest` naming what the page holds.

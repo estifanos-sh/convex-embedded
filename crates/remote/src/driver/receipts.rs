@@ -7,7 +7,7 @@ use storage::{StorageError, WIRE_ENDPOINT_PULL};
 
 use super::{
     feeds::Feeds,
-    session::{function_result_error, Session},
+    session::{contract_failure, Session},
 };
 use crate::{
     codec::Object,
@@ -141,7 +141,11 @@ impl Receipts {
                 continue;
             };
             let FunctionResult::Value(value) = result else {
-                return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
+                // docs/spec/sync/replication.yaml, Answers
+                if let Some(error) = contract_failure(WIRE_ENDPOINT_PULL, &result) {
+                    return Err(error);
+                }
+                continue;
             };
             match Fields::exact(value, "placed answer", &["placed"])?.required("placed")? {
                 Value::Null => session.base.settle(subscriber),

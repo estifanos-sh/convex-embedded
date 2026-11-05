@@ -984,6 +984,58 @@ fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
         })
 }
 
+/// docs/spec/sync/replication.yaml, Answers
+#[cold]
+#[inline(never)]
+pub(crate) fn contract_failure(
+    function_name: &str,
+    result: &FunctionResult,
+) -> Option<RemoteError> {
+    let failed = match result {
+        FunctionResult::Value(_) => true,
+        FunctionResult::ErrorMessage(message) => [
+            "ArgumentValidationError",
+            "ReturnsValidationError",
+            "Could not find public function",
+        ]
+        .iter()
+        .any(|shape| message.contains(shape)),
+        FunctionResult::ConvexError(error) => {
+            convex_error_code(&error.data) == Some("EMBEDDED_PROTOCOL_MISMATCH")
+        }
+    };
+    failed.then(|| function_result_error(function_name, result))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn failure_parts(
+    result: &FunctionResult,
+) -> (String, Option<String>, Option<String>, Option<Value>) {
+    match result {
+        FunctionResult::Value(_) => (String::new(), None, None, None),
+        FunctionResult::ErrorMessage(message) => (message.clone(), None, None, None),
+        FunctionResult::ConvexError(error) => match convex_error_code(&error.data) {
+            Some(code) if code.starts_with("EMBEDDED_") => (
+                error
+                    .data
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&error.message)
+                    .to_owned(),
+                Some(code.to_owned()),
+                error
+                    .data
+                    .get("refusal")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                None,
+            ),
+            _ => (error.message.clone(), None, None, Some(error.data.clone())),
+        },
+    }
+}
+
 #[must_use]
 #[cold]
 #[inline(never)]

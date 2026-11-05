@@ -14,7 +14,9 @@ use super::{
     dispatch::{local_id_of, PushLane},
     ops::Waiter,
     receipts::Heads,
-    session::{capability_refusal, capability_refused, function_result_error, Session},
+    session::{
+        capability_refusal, capability_refused, contract_failure, function_result_error, Session,
+    },
     subscription::Disclosure,
 };
 use crate::{
@@ -2212,9 +2214,12 @@ impl Feeds {
         };
         let mut answers = match result {
             FunctionResult::Value(value) => Snapshot::answers(value, key)?,
-            refused @ FunctionResult::ConvexError(_) => vec![refused; named.len()],
-            failed @ FunctionResult::ErrorMessage(_) => {
-                return Err(function_result_error(endpoint, &failed));
+            refused => {
+                // docs/spec/sync/replication.yaml, Answers
+                if let Some(error) = contract_failure(endpoint, &refused) {
+                    return Err(error);
+                }
+                vec![refused; named.len()]
             }
         }
         .into_iter();
@@ -2283,7 +2288,7 @@ impl Feeds {
             FunctionResult::Value(opened) => opened,
             // An open ahead of its disclosure took no hold: the field opens as any other once
             // its disclosure is held.
-            FunctionResult::ConvexError(_) if install.disclosing != Disclosing::Held => {
+            _ if install.disclosing != Disclosing::Held => {
                 return Ok(tick);
             }
             // docs/spec/mutations/delete.yaml, Gone
@@ -2295,14 +2300,11 @@ impl Feeds {
                 self.gone(session, &mut tick, &install.reference)?;
                 return Ok(tick);
             }
-            refused @ FunctionResult::ConvexError(_) => {
+            refused => {
                 Self::report(&mut tick, WIRE_ENDPOINT_PUSH, &refused);
                 self.opened_pin(session, &mut tick, &install, None)?;
                 self.refuse(session, &install.reference, install.capability)?;
                 return Ok(tick);
-            }
-            failed @ FunctionResult::ErrorMessage(_) => {
-                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
             }
         };
         match install.disclosing {
@@ -2412,12 +2414,9 @@ impl Feeds {
                 }
                 Some(staged)
             }
-            refused @ FunctionResult::ConvexError(_) => {
+            refused => {
                 Self::report(&mut tick, WIRE_ENDPOINT_PULL, &refused);
                 None
-            }
-            failed @ FunctionResult::ErrorMessage(_) => {
-                return Err(function_result_error(WIRE_ENDPOINT_PULL, &failed));
             }
         };
         match hold {
@@ -2468,11 +2467,8 @@ impl Feeds {
         match result {
             FunctionResult::Value(_) => {}
             // A hold the deployment refuses to close is one its next open, or a reset, ends.
-            refused @ FunctionResult::ConvexError(_) => {
+            refused => {
                 Self::report(&mut tick, WIRE_ENDPOINT_PUSH, &refused);
-            }
-            failed @ FunctionResult::ErrorMessage(_) => {
-                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
             }
         }
         pushes.wait_for(at);
