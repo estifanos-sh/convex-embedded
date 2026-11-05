@@ -1,14 +1,15 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::Value;
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::Id;
+use crate::v2::codec::Writers;
 
 use super::positions::{Positions, Shifts, ROOT};
 use super::row::Side;
-use super::rows::{Lens, Order, Rows, Scope, Seen, NONE};
+use super::rows::{Lens, Order, Rows, Scope, Seen, FLOOR, NONE};
 use super::Work;
 
 pub(super) type Place = (Option<Id>, Id);
@@ -70,6 +71,7 @@ pub(super) struct List {
     current: FxHashMap<Id, Place>,
     touched: FxHashMap<u32, Vec<Id>>,
     stances: Vec<Stance>,
+    dropped: usize,
 }
 
 fn look<'a>(
@@ -145,7 +147,127 @@ impl List {
             current: FxHashMap::default(),
             touched: FxHashMap::default(),
             stances: Vec::new(),
+            dropped: 0,
         }
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn live(&self) -> FxHashSet<Id> {
+        let mut live = FxHashSet::default();
+        let mut queue = VecDeque::from([None]);
+        while let Some(parent) = queue.pop_front() {
+            let Some(sequence) = self.sequences.get(&parent) else {
+                continue;
+            };
+            for (node, shown) in sequence.ahead() {
+                if shown {
+                    let key = sequence.nodes[node as usize].id;
+                    let item = self.keys.get(&key).copied().unwrap_or(key);
+                    live.insert(item);
+                    if self.tree {
+                        queue.push_back(Some(item));
+                    }
+                }
+            }
+        }
+        live
+    }
+
+    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
+        out.u64(self.len() as u64);
+        out.bool(self.sequences.contains_key(&None));
+        let mut queue = VecDeque::from([None]);
+        while let Some(parent) = queue.pop_front() {
+            let Some(sequence) = self.sequences.get(&parent) else {
+                continue;
+            };
+            sequence.encode(out, ids);
+            for (node, shown) in sequence.ahead() {
+                if !shown {
+                    continue;
+                }
+                let key = sequence.nodes[node as usize].id;
+                let item = self.keys.get(&key).copied().unwrap_or(key);
+                out.bool(item == key);
+                if item != key {
+                    ids.id(out, &item);
+                }
+                let value = self.items.get(&item).and_then(|held| held.value.as_ref());
+                out.option(value, &mut |out, value| value.write(out));
+                if self.tree {
+                    let parents = self.sequences.contains_key(&Some(item));
+                    out.bool(parents);
+                    if parents {
+                        queue.push_back(Some(item));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn decode(
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+        tree: bool,
+    ) -> Result<Self, Refusal> {
+        let mut out = Self::new(tree);
+        let total = usize::try_from(reader.u64()?).unwrap_or(usize::MAX);
+        let mut queue = VecDeque::new();
+        if reader.bool()? {
+            queue.push_back(None);
+        }
+        let mut index = 0;
+        while let Some(parent) = queue.pop_front() {
+            let sequence = Positions::decode(reader, ids)?;
+            let shown: Vec<Id> = sequence
+                .ahead()
+                .filter(|(_, shown)| *shown)
+                .map(|(node, _)| sequence.nodes[node as usize].id)
+                .collect();
+            out.sequences.insert(parent, sequence);
+            for key in shown {
+                let item = if reader.bool()? {
+                    key
+                } else {
+                    ids.read_id(reader)?
+                };
+                let value = reader.option(&mut |reader| Value::read(reader))?;
+                let placement = Placement {
+                    row: FLOOR,
+                    index,
+                    key,
+                    parent,
+                    skipped: !tree,
+                };
+                out.items.insert(
+                    item,
+                    Item {
+                        value,
+                        placements: vec![placement],
+                        retracts: Vec::new(),
+                    },
+                );
+                out.keys.insert(key, item);
+                out.current.insert(item, (parent, key));
+                if tree {
+                    out.moves.push(Move {
+                        row: FLOOR,
+                        index,
+                        item,
+                        key,
+                        parent,
+                        prior: None,
+                        skipped: false,
+                    });
+                    if reader.bool()? {
+                        queue.push_back(Some(item));
+                    }
+                }
+                index += 1;
+            }
+        }
+        out.dropped = total.saturating_sub(out.keys.len());
+        Ok(out)
     }
 
     pub(super) fn holds_key(&self, parent: Option<&Id>, key: &Id) -> bool {
@@ -159,7 +281,7 @@ impl List {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.keys.len()
+        self.keys.len() + self.dropped
     }
 
     pub(super) fn forget(&mut self, row: u32) {

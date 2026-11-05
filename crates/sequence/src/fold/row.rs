@@ -173,14 +173,14 @@ const COUNT: u8 = 0x0C;
 const CELL: u8 = 0x0D;
 const CLEAR: u8 = 0x0E;
 
-fn write_side(out: &mut Bytes, side: Side) {
+pub(super) fn write_side(out: &mut Bytes, side: Side) {
     out.byte(match side {
         Side::Left => 0,
         Side::Right => 1,
     });
 }
 
-fn read_side(reader: &mut Reader<'_>) -> Result<Side, Refusal> {
+pub(super) fn read_side(reader: &mut Reader<'_>) -> Result<Side, Refusal> {
     Ok(match reader.tag(2)? {
         0 => Side::Left,
         _ => Side::Right,

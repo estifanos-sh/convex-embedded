@@ -1,11 +1,14 @@
 import type { Value } from "convex/values";
 
+import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Id } from "../id";
+import type { Writers } from "../v2/codec";
 import type { Covered } from "./keyed";
 import { type Placed, Positions, ROOT } from "./positions";
 import type { Side } from "./row";
 import {
+  FLOOR,
   compareOrder,
   type Lens,
   NONE,
@@ -16,7 +19,7 @@ import {
 } from "./rows";
 import { look, type Move, type Overlay, type Place, Stance } from "./stance";
 import type { Work } from "./work";
-import type { Filter, Pending, Purged } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Filter, Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Origins,
   Placements,
@@ -138,8 +141,96 @@ export class List {
   readonly #current = new Map<string, Place>();
   readonly #touched = new Map<number, Id[]>();
   readonly #stances: Stance[] = [];
+  #dropped = 0;
 
   constructor(readonly tree: boolean) {}
+
+  /** {@link Seed} */
+  get live(): ReadonlySet<string> {
+    const live = new Set<string>();
+    const queue: (Id | undefined)[] = [undefined];
+    for (let at = 0; at < queue.length; at++) {
+      const positions = this.#sequences.get(slot(queue[at]))?.positions;
+      for (const run of positions?.stretches ?? []) {
+        if (!run.shown || positions === undefined) continue;
+        for (let node = run.first; node < run.first + run.len; node++) {
+          const key = positions.node(node).id;
+          const item = this.#keys.get(key.key) ?? key;
+          live.add(item.key);
+          if (this.tree) queue.push(item);
+        }
+      }
+    }
+    return live;
+  }
+
+  encode(out: Bytes, ids: Writers): void {
+    out.count(this.length);
+    out.bool(this.#sequences.has(slot(undefined)));
+    const queue: (Id | undefined)[] = [undefined];
+    for (let at = 0; at < queue.length; at++) {
+      const positions = this.#sequences.get(slot(queue[at]))?.positions;
+      if (positions === undefined) continue;
+      positions.encode(out, ids);
+      for (const run of positions.stretches) {
+        if (!run.shown) continue;
+        for (let node = run.first; node < run.first + run.len; node++) {
+          const key = positions.node(node).id;
+          const item = this.#keys.get(key.key) ?? key;
+          const own = item.equals(key);
+          out.bool(own);
+          if (!own) ids.id(out, item);
+          const value = this.items.get(item.key)?.[1].value;
+          out.bool(value !== undefined);
+          if (value !== undefined) out.value(value);
+          if (this.tree) {
+            const parents = this.#sequences.has(slot(item));
+            out.bool(parents);
+            if (parents) queue.push(item);
+          }
+        }
+      }
+    }
+  }
+
+  static decode(reader: Reader, ids: Writers, tree: boolean): List {
+    const out = new List(tree);
+    const total = reader.count();
+    const queue: (Id | undefined)[] = reader.bool() ? [undefined] : [];
+    let index = 0;
+    for (let at = 0; at < queue.length; at++) {
+      const parent = queue[at];
+      const positions = Positions.decode(reader, ids);
+      out.#sequences.set(slot(parent), { parent, positions });
+      for (const run of positions.stretches) {
+        if (!run.shown) continue;
+        for (let node = run.first; node < run.first + run.len; node++) {
+          const key = positions.node(node).id;
+          const item = reader.bool() ? key : ids.readId(reader);
+          const value = reader.bool() ? reader.value() : undefined;
+          const placement = { row: FLOOR, index, key, parent, skipped: !tree };
+          out.items.set(item.key, [item, { value, placements: [placement], retracts: [] }]);
+          out.#keys.set(key.key, item);
+          out.#current.set(item.key, { parent, key });
+          if (tree) {
+            out.#moves.push({
+              row: FLOOR,
+              index,
+              item,
+              key,
+              parent,
+              prior: undefined,
+              skipped: false,
+            });
+            if (reader.bool()) queue.push(item);
+          }
+          index += 1;
+        }
+      }
+    }
+    out.#dropped = Math.max(total - out.#keys.size, 0);
+    return out;
+  }
 
   holdsKey(parent: Id | undefined, key: Id): boolean {
     return this.#sequences.get(slot(parent))?.positions.find(key) !== undefined;
@@ -150,7 +241,7 @@ export class List {
   }
 
   get length(): number {
-    return this.#keys.size;
+    return this.#keys.size + this.#dropped;
   }
 
   forget(row: number): void {

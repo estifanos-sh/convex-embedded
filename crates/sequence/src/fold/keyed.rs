@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use value::{Object, Value};
+use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::key::Key;
 
-use super::rows::{Rows, Seen, NONE};
+use super::rows::{Rows, Seen, FLOOR, NONE};
 use super::Work;
 
 pub(super) struct Entry {
@@ -26,6 +26,40 @@ fn span<T>(entries: &[T], rows: &Rows, row: u32, dot: &dyn Fn(&T) -> (u32, u32))
 }
 
 impl Register {
+    pub(super) fn seeded(value: Option<Value>) -> Self {
+        Self(vec![Entry {
+            row: FLOOR,
+            index: 0,
+            value,
+        }])
+    }
+
+    pub(super) fn winner(&self) -> Option<&Value> {
+        self.0.last().and_then(|entry| entry.value.as_ref())
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn encode(&self, out: &mut Bytes) {
+        match self.0.last() {
+            None => out.byte(0),
+            Some(Entry { value: None, .. }) => out.byte(1),
+            Some(Entry {
+                value: Some(value), ..
+            }) => {
+                out.byte(2);
+                value.write(out);
+            }
+        }
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match reader.tag(3)? {
+            0 => Self::default(),
+            1 => Self::seeded(None),
+            _ => Self::seeded(Some(Value::read(reader)?)),
+        })
+    }
+
     pub(super) fn push(&mut self, rows: &Rows, row: u32, index: u32, value: Option<Value>) {
         let at = self.0.partition_point(|entry| {
             rows.order((entry.row, entry.index), (row, index)) == Ordering::Less
@@ -114,6 +148,23 @@ fn reached<'a>(
 }
 
 impl Map {
+    pub(super) fn encode(&self, out: &mut Bytes) {
+        out.count(self.0.len());
+        for (key, register) in &self.0 {
+            out.str(key);
+            register.encode(out);
+        }
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let mut out = Self::default();
+        for _ in 0..reader.count()? {
+            let key = reader.str()?;
+            out.0.insert(key, Register::decode(reader)?);
+        }
+        Ok(out)
+    }
+
     pub(super) fn drop(&mut self, rows: &Rows, key: &str, row: u32, index: u32) {
         if let Some(register) = self.0.get_mut(key) {
             register.drop(rows, row, index);
@@ -137,9 +188,27 @@ impl Map {
 }
 
 #[derive(Default)]
-pub(super) struct Set(pub BTreeMap<Vec<u8>, Register>);
+pub(super) struct Set(pub BTreeMap<Vec<u8>, Register>, pub bool);
 
 impl Set {
+    pub(super) fn encode(&self, out: &mut Bytes) {
+        let members: Vec<&Value> = self.0.values().filter_map(Register::winner).collect();
+        out.bool(members.is_empty() && (self.1 || !self.0.is_empty()));
+        out.count(members.len());
+        for value in members {
+            value.write(out);
+        }
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let mut out = Self(BTreeMap::new(), reader.bool()?);
+        for _ in 0..reader.count()? {
+            let value = Value::read(reader)?;
+            out.0.insert(Key::of(&value), Register::seeded(Some(value)));
+        }
+        Ok(out)
+    }
+
     pub(super) fn member(&mut self, value: &Value) -> &mut Register {
         self.0.entry(Key::of(value)).or_default()
     }
@@ -155,7 +224,7 @@ impl Set {
     }
 
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
-        reached(self.0.values(), rows, seen, work)
+        self.1 || reached(self.0.values(), rows, seen, work)
     }
 
     pub(super) fn members(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Vec<Value> {
@@ -175,6 +244,19 @@ pub(super) struct Count {
 }
 
 impl Count {
+    pub(super) fn encode(&self, out: &mut Bytes) {
+        out.raw(&self.total.to_be_bytes());
+        out.bool(self.collapsed || !self.entries.is_empty());
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            entries: Vec::new(),
+            total: i128::from_be_bytes(reader.array::<16>()?),
+            collapsed: reader.bool()?,
+        })
+    }
+
     pub(super) fn push(&mut self, rows: &Rows, row: u32, index: u32, diff: i64) {
         let at = self.entries.partition_point(|entry| {
             rows.order((entry.0, entry.1), (row, index)) == Ordering::Less

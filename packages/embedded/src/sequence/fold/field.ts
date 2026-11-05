@@ -2,12 +2,13 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Hex } from "../../lib/digest";
 import { Diff } from "../diff";
 import { Id, type Writer } from "../id";
 import { Key } from "../key";
-import { type Edit, type Path, type Step, child, writePath } from "../op";
+import { type Edit, type Path, type Step, child, readPath, writePath } from "../op";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Writers } from "../v2/codec";
@@ -33,6 +34,7 @@ import type {
   Ready,
   Replaced,
   Resolved,
+  Seed,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Diff as DiffLaw } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -69,6 +71,8 @@ const mismatch = (what: string): never => {
 };
 
 const BEHIND = "a counter at or below its writer's last";
+
+const BENEATH = "a frontier or stamp below its snapshot's floor";
 
 /** 32-bit FNV-1a: only ever compared with a sum this fold took, never written. */
 const sum = (ops: readonly Op[]): number => {
@@ -150,7 +154,7 @@ interface Naming {
 
 /** {@link FoldLaw} */
 export class Fold {
-  readonly #rows = new Rows();
+  #rows = new Rows();
   readonly #containers = new Map<string, Held>();
   readonly #held = new Map<string, Holding>();
   readonly #named = new Map<string, Map<string, Naming>>();
@@ -161,8 +165,63 @@ export class Fold {
 
   constructor(readonly kind: Kind) {}
 
+  /** {@link Seed} */
+  encode(): Uint8Array {
+    if (this.#held.size > 0) mismatch("a snapshot of a pending row");
+    const sorted = this.#sorted();
+    const live = new Map<string, ReadonlySet<string>>();
+    for (const { path, container } of sorted)
+      if (container.kind === "list") live.set(slot(path), container.list.live);
+    const kept = sorted.filter(({ path }) =>
+      path.every(
+        (step, at) =>
+          "key" in step || live.get(slot(path.slice(0, at)))?.has(step.item.key) === true,
+      ),
+    );
+    return Bytes.encode((out) => {
+      const ids = new Writers();
+      this.#rows.encode(out, ids);
+      out.count(kept.length);
+      for (const { path, container } of kept) {
+        writePath(out, path, ids);
+        if (container.kind === "text") container.text.encode(out, ids);
+        else if (container.kind === "list") container.list.encode(out, ids);
+        else if (container.kind === "map") container.map.encode(out);
+        else if (container.kind === "set") container.set.encode(out);
+        else if (container.kind === "count") container.count.encode(out);
+        else container.cell.encode(out);
+      }
+    });
+  }
+
+  static decode(kind: Kind, bytes: Uint8Array): Fold {
+    const fold = new Fold(kind);
+    const reader = new Reader(bytes);
+    const ids = new Writers();
+    fold.#rows = Rows.decode(reader, ids);
+    for (let at = reader.count(); at > 0; at--) {
+      const path = readPath(reader, ids);
+      const held = Schema.at(kind, path)?.kind ?? mismatch("a path the schema does not declare");
+      const container: Container =
+        held === "text" || held === "rich"
+          ? { kind: "text", text: Text.decode(reader, ids) }
+          : held === "list" || held === "tree"
+            ? { kind: "list", list: List.decode(reader, ids, held === "tree") }
+            : held === "set"
+              ? { kind: "set", set: Members.decode(reader) }
+              : held === "count"
+                ? { kind: "count", count: Count.decode(reader) }
+                : held === "cell"
+                  ? { kind: "cell", cell: Register.decode(reader) }
+                  : { kind: "map", map: Mapping.decode(reader) };
+      fold.#containers.set(slot(path), { path, container });
+    }
+    reader.finish();
+    return fold;
+  }
+
   holds(writer: Writer, counter: number): boolean {
-    return this.#rows.find(writer, counter) !== undefined;
+    return this.#rows.find(writer, counter) !== undefined || this.#rows.floored(writer, counter);
   }
 
   get items(): number {
@@ -184,6 +243,8 @@ export class Fold {
   }
 
   #admit(row: Row, removable: boolean): void {
+    if (this.#rows.floored(row.writer, row.counter)) return;
+    if (this.#rows.below(row.frontier, row.writer) || this.#rows.sunk(row.stamp)) mismatch(BENEATH);
     const held = this.#rows.find(row.writer, row.counter);
     if (held !== undefined) {
       if (this.#rows.meta(held).sum !== sum(row.ops)) mismatch("a row held under other ops");
@@ -290,6 +351,7 @@ export class Fold {
     [minter, clock]: readonly [Writer, number],
     edits: readonly Edit[],
   ): Op[] {
+    if (frontier !== undefined && this.#rows.below(frontier, writer)) mismatch(BENEATH);
     if (this.holds(writer, counter)) mismatch("a record authored twice");
     if (counter <= this.#rows.highest(writer)) mismatch(BEHIND);
     const named = frontier ?? this.#rows.frontier();
@@ -392,6 +454,7 @@ export class Fold {
     mint: readonly [Writer, number],
     written: Value,
   ): Op[] {
+    if (frontier !== undefined && this.#rows.below(frontier, dot[0])) mismatch(BENEATH);
     const seen = this.#rows.seen(frontier, NONE);
     const view = new View(this.kind, this.#rows, this.#containers, slot, seen, this.work);
     const edits = Mint.renumber(Diff.edits(view, written, mint[0], mint[1]), mint[0], mint[1]);
@@ -400,6 +463,7 @@ export class Fold {
 
   /** {@link Pending} */
   settle(writer: Writer, counter: number, stamp: number): void {
+    if (this.#rows.sunk(stamp)) mismatch(BENEATH);
     const at = this.#rows.find(writer, counter);
     if (at === undefined) return mismatch("a row settled that is not held");
     const meta = this.#rows.meta(at);
@@ -780,6 +844,7 @@ export class Fold {
 
   /** {@link Filter} */
   value(frontier: Frontier | undefined): Value {
+    if (frontier !== undefined && this.#rows.below(frontier, undefined)) mismatch(BENEATH);
     const seen = frontier === undefined ? Seen.all() : this.#rows.seen(frontier, NONE);
     const value = this.#render(seen, this.kind, [], 0) ?? null;
     if (nesting(value) > LIMITS.valueNesting) deep();
@@ -1107,7 +1172,7 @@ export class Fold {
           : held.kind === "map"
             ? held.map.keys.size === 0
             : held.kind === "set"
-              ? held.set.keys.size === 0
+              ? held.set.keys.size === 0 && !held.set.collapsed
               : held.kind === "count"
                 ? held.count.empty
                 : held.cell.empty;

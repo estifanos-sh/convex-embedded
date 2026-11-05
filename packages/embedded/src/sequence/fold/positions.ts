@@ -1,11 +1,14 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Reader } from "../../lib/reader";
+import type { Writer as Bytes } from "../../lib/writer";
 import { Id, WRITER, Writer } from "../id";
 import { Starts } from "../starts";
 import { type At, type Kind, Tree } from "../tree";
+import type { Writers } from "../v2/codec";
 import type { Side } from "./row";
-import { NONE, type Rows, type Seen } from "./rows";
+import { FLOOR, NONE, type Rows, type Seen } from "./rows";
 import type { Work } from "./work";
-import type { Replaced } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Replaced, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export const ROOT = 0;
@@ -26,7 +29,7 @@ export interface Node {
   readonly row: number;
 }
 
-interface Run {
+export interface Run {
   first: number;
   len: number;
   shown: boolean;
@@ -106,6 +109,95 @@ export class Positions {
 
   node(at: number): Node {
     return this.nodes[at] ?? missing();
+  }
+
+  get stretches(): readonly Run[] {
+    return this.#order.runs();
+  }
+
+  /** {@link Seed} */
+  encode(out: Bytes, ids: Writers): void {
+    const chains: [number, number][] = [];
+    const stretches: number[] = [];
+    let [before, showing, stretch] = [ROOT, true, 0];
+    for (const run of this.stretches)
+      for (let node = run.first; node < run.first + run.len; node++) {
+        const held = this.node(node);
+        const last = chains.at(-1);
+        if (
+          before !== ROOT &&
+          last !== undefined &&
+          held.parent === before &&
+          held.side === "right" &&
+          held.id.equals(this.node(before).id.add(1))
+        )
+          last[1] += 1;
+        else chains.push([node, 1]);
+        if (run.shown !== showing) {
+          stretches.push(stretch);
+          [showing, stretch] = [run.shown, 0];
+        }
+        stretch += 1;
+        before = node;
+      }
+    stretches.push(stretch);
+    out.count(chains.length);
+    for (const [node, len] of chains) {
+      const held = this.node(node);
+      ids.optId(out, held.parent === ROOT ? undefined : this.node(held.parent).id);
+      out.byte(held.side === "left" ? 0 : 1);
+      ids.id(out, held.id);
+      out.count(len);
+    }
+    out.count(stretches.length);
+    for (const held of stretches) out.count(held);
+  }
+
+  static decode(reader: Reader, ids: Writers): Positions {
+    const out = new Positions();
+    const anchors: (readonly [number, Id | undefined, Side])[] = [];
+    for (let chain = reader.count(); chain > 0; chain--) {
+      const anchor = ids.readOptId(reader);
+      const side: Side = reader.tag(2) === 0 ? "left" : "right";
+      const first = ids.readId(reader);
+      const len = reader.u32();
+      const start = out.nodes.length;
+      anchors.push([start, anchor, side]);
+      for (let offset = 0; offset < len; offset++) {
+        const id = first.add(offset);
+        const node = start + offset;
+        out.#ids.set(id.key, node);
+        out.nodes.push({
+          id,
+          parent: offset === 0 ? ROOT : node - 1,
+          side: offset === 0 ? side : "right",
+          left: NONE,
+          right: NONE,
+          next: NONE,
+          row: FLOOR,
+        });
+        if (offset > 0) out.#link(node - 1, "right", node);
+      }
+    }
+    for (const [start, anchor, side] of anchors) {
+      const parent =
+        anchor === undefined ? ROOT : (out.find(anchor) ?? reader.refuse("a chain's anchor"));
+      out.node(start).parent = parent;
+      out.#link(parent, side, start);
+    }
+    let [first, shown] = [1, true];
+    let place = out.#order.start();
+    for (let stretch = reader.count(); stretch > 0; stretch--) {
+      const len = reader.u32();
+      if (len > 0) {
+        const landed = out.#order.insert(place, { first, len, shown });
+        place = out.#order.after({ ...landed, item: len - 1 });
+        first += len;
+      }
+      shown = !shown;
+    }
+    if (first !== out.nodes.length) reader.refuse("a shown stretch per position");
+    return out;
   }
 
   find(id: Id): number | undefined {

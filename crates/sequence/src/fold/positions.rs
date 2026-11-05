@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
+use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::id::{Id, Writer, WRITER};
 use crate::shared::Shared;
 use crate::tree::{At, Total, Tree, Unit, Write};
+use crate::v2::codec::Writers;
 
-use super::row::Side;
-use super::rows::{Rows, Seen, NONE};
+use super::row::{read_side, write_side, Side};
+use super::rows::{Rows, Seen, FLOOR, NONE};
 use super::Work;
 
 pub(super) const ROOT: u32 = 0;
@@ -266,6 +268,109 @@ impl Positions {
             free: BTreeMap::new(),
             freeing: (0, 0),
         }
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
+        let mut chains: Vec<(u32, u32)> = Vec::new();
+        let mut stretches: Vec<u64> = Vec::new();
+        let (mut before, mut showing, mut stretch) = (ROOT, true, 0);
+        for (node, shown) in self.ahead() {
+            let held = &self.nodes[node as usize];
+            if before != ROOT
+                && held.parent == before
+                && held.side == Side::Right
+                && held.id == self.nodes[before as usize].id.add(1)
+            {
+                if let Some(chain) = chains.last_mut() {
+                    chain.1 += 1;
+                }
+            } else {
+                chains.push((node, 1));
+            }
+            if shown != showing {
+                stretches.push(stretch);
+                (showing, stretch) = (shown, 0);
+            }
+            stretch += 1;
+            before = node;
+        }
+        stretches.push(stretch);
+        out.count(chains.len());
+        for (node, len) in chains {
+            let held = &self.nodes[node as usize];
+            let anchor = (held.parent != ROOT).then(|| self.nodes[held.parent as usize].id);
+            ids.opt_id(out, anchor.as_ref());
+            write_side(out, held.side);
+            ids.id(out, &held.id);
+            out.u64(u64::from(len));
+        }
+        out.count(stretches.len());
+        for stretch in stretches {
+            out.u64(stretch);
+        }
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+        let mut out = Self::new();
+        let chains = reader.count()?;
+        let mut anchors = Vec::with_capacity(chains.min(1024));
+        for _ in 0..chains {
+            let anchor = ids.read_opt_id(reader)?;
+            let side = read_side(reader)?;
+            let first = ids.read_id(reader)?;
+            let len = reader.u32()?;
+            let start = u32::try_from(out.nodes.len()).unwrap_or(NONE);
+            anchors.push((start, anchor, side));
+            for offset in 0..len {
+                let id = first.add(offset);
+                let node = start + offset;
+                out.ids.insert(id, node);
+                out.nodes.push(Node {
+                    id,
+                    parent: if offset == 0 { ROOT } else { node - 1 },
+                    side: if offset == 0 { side } else { Side::Right },
+                    left: NONE,
+                    right: NONE,
+                    next: NONE,
+                    row: FLOOR,
+                });
+                if offset > 0 {
+                    out.link(node - 1, Side::Right, node);
+                }
+            }
+        }
+        for (start, anchor, side) in anchors {
+            let parent = match anchor {
+                Some(anchor) => out
+                    .find(&anchor)
+                    .ok_or_else(|| reader.refusal_at(reader.at(), "a chain's anchor"))?,
+                None => ROOT,
+            };
+            out.nodes[start as usize].parent = parent;
+            out.link(parent, side, start);
+        }
+        let (mut first, mut shown) = (1, true);
+        let mut place = out.start();
+        for _ in 0..reader.count()? {
+            let len = reader.u32()?;
+            if len > 0 {
+                if let Some(at) = place {
+                    let run = Run { first, len, shown };
+                    let landed = out.order.insert(at, run);
+                    place = Some(out.order.after(At {
+                        item: len - 1,
+                        ..landed
+                    }));
+                }
+                first += len;
+            }
+            shown = !shown;
+        }
+        if first as usize != out.nodes.len() {
+            return Err(reader.refusal_at(reader.at(), "a shown stretch per position"));
+        }
+        Ok(out)
     }
 
     fn shelve(&mut self) {

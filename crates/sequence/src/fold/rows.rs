@@ -2,13 +2,17 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
+use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{Writer, SAFE};
+use crate::id::{Writer, SAFE, WRITER};
+use crate::v2::codec::Writers;
 
 use super::row::Frontier;
 use super::Work;
 
 pub(super) const NONE: u32 = u32::MAX;
+
+pub(super) const FLOOR: u32 = 0;
 
 /// docs/spec/fields/merge.yaml, Pending
 pub const PENDING: u64 = SAFE;
@@ -31,6 +35,8 @@ pub(super) struct Rows {
     counters: Vec<BTreeSet<u64>>,
     spent: FxHashMap<Writer, u64>,
     free: Vec<u32>,
+    floor: Frontier,
+    ground: u64,
 }
 
 /// docs/spec/fields/merge.yaml, Filter
@@ -54,7 +60,87 @@ pub(super) struct Scope<'a> {
 
 pub(super) type Order = (u64, Writer, u64, u32);
 
+fn write_counters(out: &mut Bytes, ids: &mut Writers, counters: &[(Writer, u64)]) {
+    out.count(counters.len());
+    for (writer, counter) in counters {
+        ids.writer(out, writer);
+        out.u64(*counter);
+    }
+}
+
+fn read_counters(
+    reader: &mut Reader<'_>,
+    ids: &mut Writers,
+) -> Result<Vec<(Writer, u64)>, Refusal> {
+    let count = reader.count()?;
+    let mut out = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let writer = ids.read_writer(reader)?;
+        out.push((writer, reader.u64()?));
+    }
+    Ok(out)
+}
+
 impl Rows {
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
+        let frontier = self.frontier();
+        write_counters(out, ids, frontier.entries());
+        let mut spent: Vec<(Writer, u64)> = self
+            .spent
+            .iter()
+            .filter(|(writer, counter)| **counter > frontier.get(writer))
+            .map(|(writer, counter)| (*writer, *counter))
+            .collect();
+        spent.sort_unstable();
+        write_counters(out, ids, &spent);
+        let stamp = self
+            .dots
+            .values()
+            .map(|row| self.metas[*row as usize].stamp)
+            .max()
+            .unwrap_or(0);
+        out.u64(stamp.max(self.ground));
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+        let mut rows = Self::default();
+        let writer = rows.slot(&Writer([0; WRITER]));
+        let floor = read_counters(reader, ids)?;
+        for (named, counter) in &floor {
+            let slot = rows.slot(named);
+            rows.counters[slot as usize].insert(*counter);
+        }
+        for (named, counter) in read_counters(reader, ids)? {
+            rows.spend(&named, counter);
+        }
+        rows.ground = reader.u64()?;
+        rows.metas.push(Meta {
+            writer,
+            counter: 0,
+            stamp: rows.ground,
+            sum: 0,
+            pending: false,
+        });
+        rows.floor = Frontier::new(floor);
+        Ok(rows)
+    }
+
+    pub(super) fn floored(&self, writer: &Writer, counter: u64) -> bool {
+        counter <= self.floor.get(writer)
+    }
+
+    pub(super) fn below(&self, frontier: &Frontier, own: Option<&Writer>) -> bool {
+        self.floor
+            .entries()
+            .iter()
+            .any(|(writer, counter)| Some(writer) != own && frontier.get(writer) < *counter)
+    }
+
+    pub(super) const fn sunk(&self, stamp: u64) -> bool {
+        stamp < self.ground
+    }
+
     pub(super) fn slot(&mut self, writer: &Writer) -> u32 {
         if let Some(slot) = self.slots.get(writer) {
             return *slot;

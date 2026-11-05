@@ -167,6 +167,24 @@ export class FoldReplay {
       const row = rows[number(event[2])];
       if (fold === undefined) return invariant(`a trace's fold ${at}`);
       switch (name) {
+        case "renew": {
+          const seeded = done(() => {
+            folds[at] =
+              typeof event[2] === "string"
+                ? Fold.decode(SCHEMA, bytes(event[2]))
+                : new Fold(SCHEMA);
+          });
+          lines.push(`renew ${seeded}`);
+          break;
+        }
+        case "encode": {
+          let encoded = "refused";
+          done(() => {
+            encoded = short(fold.encode());
+          });
+          lines.push(`encode ${encoded}`);
+          break;
+        }
         case "apply": {
           if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
           lines.push(`apply ${landed(fold, row, () => fold.apply(row))}`);

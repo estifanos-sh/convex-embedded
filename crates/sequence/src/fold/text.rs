@@ -3,16 +3,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use value::{Object, Value};
+use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::Id;
+use crate::v2::codec::Writers;
 use crate::v2::Rendered;
 use crate::values::Values;
 
 use super::keyed::{Entry, Register};
 use super::positions::{Positions, Shifts, ROOT};
 use super::row::{Form, Frontier, Side};
-use super::rows::{Rows, Scope, Seen, NONE};
+use super::rows::{Rows, Scope, Seen, FLOOR, NONE};
 use super::Work;
 
 pub(super) type Lifted = Vec<(u32, Arc<str>, Vec<Entry>)>;
@@ -48,6 +49,83 @@ impl Text {
             covers: FxHashMap::default(),
             shifts: Vec::new(),
         }
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
+        self.pos.encode(out, ids);
+        let mut live = String::new();
+        let mut marks: BTreeMap<&str, Vec<(u64, u64, &Value)>> = BTreeMap::new();
+        let mut ordinal = 0;
+        for (node, shown) in self.pos.ahead() {
+            if !shown {
+                continue;
+            }
+            live.push(self.scalars[node as usize]);
+            for (key, register) in self.marks.get(&node).into_iter().flatten() {
+                let Some(value) = register.winner() else {
+                    continue;
+                };
+                let held = marks.entry(key).or_default();
+                match held.last_mut() {
+                    Some((start, len, last))
+                        if *start + *len == ordinal && Values::same(last, value) =>
+                    {
+                        *len += 1;
+                    }
+                    _ => held.push((ordinal, 1, value)),
+                }
+            }
+            ordinal += 1;
+        }
+        out.str(&live);
+        out.count(marks.len());
+        for (key, runs) in marks {
+            out.str(key);
+            out.count(runs.len());
+            for (start, len, value) in runs {
+                out.u64(start);
+                out.u64(len);
+                value.write(out);
+            }
+        }
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+        let mut out = Self::new();
+        out.pos = Positions::decode(reader, ids)?;
+        out.scalars.resize(out.pos.nodes.len(), '\0');
+        let text = reader.text()?;
+        let mut scalars = text.chars();
+        let mut live = Vec::new();
+        for (node, shown) in out.pos.ahead() {
+            if shown {
+                live.push(node);
+                if let Some(scalar) = scalars.next() {
+                    out.scalars[node as usize] = scalar;
+                }
+            } else {
+                out.deleters.insert(node, vec![FLOOR]);
+            }
+        }
+        for _ in 0..reader.count()? {
+            let key: Arc<str> = Arc::from(reader.text()?);
+            for _ in 0..reader.count()? {
+                let (start, len) = (reader.u64()?, reader.u64()?);
+                let value = Value::read(reader)?;
+                for ordinal in start..start + len {
+                    let node = usize::try_from(ordinal)
+                        .ok()
+                        .and_then(|ordinal| live.get(ordinal))
+                        .ok_or_else(|| reader.refusal_at(reader.at(), "a mark over live text"))?;
+                    out.marks
+                        .entry(*node)
+                        .or_default()
+                        .insert(Arc::clone(&key), Register::seeded(Some(value.clone())));
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn deleted(&self, rows: &Rows, seen: &Seen, node: u32) -> bool {

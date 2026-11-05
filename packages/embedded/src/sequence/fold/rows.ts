@@ -1,10 +1,15 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import type { Writer } from "../id";
+import type { Reader } from "../../lib/reader";
+import type { Writer as Bytes } from "../../lib/writer";
+import { WRITER, Writer } from "../id";
+import { Codec, type Writers } from "../v2/codec";
 import { Frontier } from "./row";
 import type { Work } from "./work";
-import type { Filter, Pending, Purged } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Filter, Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const NONE = 0xffff_ffff;
+
+export const FLOOR = 0;
 
 /** {@link Pending} */
 export const PENDING = Number.MAX_SAFE_INTEGER;
@@ -21,6 +26,27 @@ export type Order = readonly [number, string, number, number];
 
 const missing = (): never => {
   throw new EmbeddedInvariantError("a fold's row it does not hold");
+};
+
+const writeCounters = (
+  out: Bytes,
+  ids: Writers,
+  counters: readonly (readonly [Writer, number])[],
+): void => {
+  out.count(counters.length);
+  for (const [writer, counter] of counters) {
+    ids.writer(out, writer);
+    out.count(counter);
+  }
+};
+
+const readCounters = (reader: Reader, ids: Writers): (readonly [Writer, number])[] => {
+  const out: (readonly [Writer, number])[] = [];
+  for (let at = reader.count(); at > 0; at--) {
+    const writer = ids.readWriter(reader);
+    out.push([writer, Codec.number(reader, "a counter")]);
+  }
+  return out;
 };
 
 const past = (held: readonly number[], counter: number): number => {
@@ -75,8 +101,50 @@ export class Rows {
   readonly #metas: Meta[] = [];
   readonly #dots = new Map<string, number>();
   readonly #counters: number[][] = [];
-  readonly #spent = new Map<string, number>();
+  readonly #spent = new Map<string, readonly [Writer, number]>();
   readonly #free: number[] = [];
+  #floor = new Frontier();
+  #ground = 0;
+
+  /** {@link Seed} */
+  encode(out: Bytes, ids: Writers): void {
+    const frontier = this.frontier();
+    writeCounters(out, ids, frontier.entries);
+    const spent = [...this.#spent.values()]
+      .filter(([writer, counter]) => counter > frontier.get(writer))
+      .sort(([a], [b]) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
+    writeCounters(out, ids, spent);
+    let stamp = this.#ground;
+    for (const row of this.#dots.values()) stamp = Math.max(stamp, this.meta(row).stamp);
+    out.count(stamp);
+  }
+
+  static decode(reader: Reader, ids: Writers): Rows {
+    const rows = new Rows();
+    const writer = rows.#slot(new Writer(new Uint8Array(WRITER)));
+    const floor = readCounters(reader, ids);
+    for (const [named, counter] of floor)
+      (rows.#counters[rows.#slot(named)] ?? missing()).push(counter);
+    for (const [named, counter] of readCounters(reader, ids)) rows.spend(named, counter);
+    rows.#ground = Codec.number(reader, "a stamp");
+    rows.#metas.push({ writer, counter: 0, stamp: rows.#ground, sum: 0, pending: false });
+    rows.#floor = new Frontier(floor);
+    return rows;
+  }
+
+  floored(writer: Writer, counter: number): boolean {
+    return counter <= this.#floor.get(writer);
+  }
+
+  below(frontier: Frontier, own: Writer | undefined): boolean {
+    return this.#floor.entries.some(
+      ([writer, counter]) => writer.hex !== own?.hex && frontier.get(writer) < counter,
+    );
+  }
+
+  sunk(stamp: number): boolean {
+    return stamp < this.#ground;
+  }
 
   meta(row: number): Meta {
     return this.#metas[row] ?? missing();
@@ -104,11 +172,11 @@ export class Rows {
   highest(writer: Writer): number {
     const slot = this.#slots.get(writer.hex);
     const held = slot === undefined ? undefined : this.#counters[slot]?.at(-1);
-    return Math.max(held ?? 0, this.#spent.get(writer.hex) ?? 0);
+    return Math.max(held ?? 0, this.#spent.get(writer.hex)?.[1] ?? 0);
   }
 
   spend(writer: Writer, counter: number): void {
-    this.#spent.set(writer.hex, Math.max(this.#spent.get(writer.hex) ?? 0, counter));
+    this.#spent.set(writer.hex, [writer, Math.max(this.#spent.get(writer.hex)?.[1] ?? 0, counter)]);
   }
 
   add(writer: Writer, counter: number, stamp: number): number {

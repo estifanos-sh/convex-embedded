@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 
-use rustc_hash::{FxHashMap, FxHasher};
-use value::{Limits, Object, Value};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::diff::Diff;
 use crate::error::Error;
@@ -10,6 +10,7 @@ use crate::id::{Id, Writer, SAFE};
 use crate::key::Key;
 use crate::op::{Change, Edit, Path, Step};
 use crate::schema::Kind;
+use crate::v2::codec::Writers;
 use crate::v2::Mint;
 use crate::values::Values;
 
@@ -115,9 +116,86 @@ impl Fold {
         }
     }
 
+    /// docs/spec/fields/merge.yaml, Seed
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        if !self.held.is_empty() {
+            return Err(Error::mismatch("a snapshot of a pending row"));
+        }
+        let mut out = Bytes::new();
+        let mut ids = Writers::default();
+        self.rows.encode(&mut out, &mut ids);
+        let mut live: BTreeMap<&[Step], FxHashSet<Id>> = BTreeMap::new();
+        for (path, container) in &self.containers {
+            if let Container::List(list) = container {
+                live.insert(path, list.live());
+            }
+        }
+        let alive = |path: &Path| {
+            path.iter().enumerate().all(|(at, step)| match step {
+                Step::Item(item) => live
+                    .get(&path[..at])
+                    .is_some_and(|held| held.contains(item)),
+                Step::Key(_) => true,
+            })
+        };
+        let kept: Vec<_> = self
+            .containers
+            .iter()
+            .filter(|(path, _)| alive(path))
+            .collect();
+        out.count(kept.len());
+        for (path, container) in kept {
+            Step::write(path, &mut out, &mut ids);
+            match container {
+                Container::Text(text) => text.encode(&mut out, &mut ids),
+                Container::List(list) => list.encode(&mut out, &mut ids),
+                Container::Map(map) => map.encode(&mut out),
+                Container::Set(set) => set.encode(&mut out),
+                Container::Count(count) => count.encode(&mut out),
+                Container::Cell(register) => register.encode(&mut out),
+            }
+        }
+        Ok(out.finish())
+    }
+
+    pub fn decode(kind: Kind, bytes: &[u8]) -> Result<Self, Error> {
+        let mut reader = Reader::new(bytes);
+        let mut ids = Writers::default();
+        let rows = Rows::decode(&mut reader, &mut ids)?;
+        let mut containers = BTreeMap::new();
+        for _ in 0..reader.count()? {
+            let path = Step::read(&mut reader, &mut ids)?;
+            let container = match Kind::at(&kind, &path) {
+                Some(Kind::Text | Kind::Rich) => {
+                    Container::Text(Box::new(Text::decode(&mut reader, &mut ids)?))
+                }
+                Some(Kind::List(_)) => Container::List(List::decode(&mut reader, &mut ids, false)?),
+                Some(Kind::Tree(_)) => Container::List(List::decode(&mut reader, &mut ids, true)?),
+                Some(Kind::Set) => Container::Set(Set::decode(&mut reader)?),
+                Some(Kind::Count) => Container::Count(Count::decode(&mut reader)?),
+                Some(Kind::Cell) => Container::Cell(Register::decode(&mut reader)?),
+                Some(_) => Container::Map(Map::decode(&mut reader)?),
+                None => return Err(Error::mismatch("a path the schema does not declare")),
+            };
+            containers.insert(path, container);
+        }
+        reader.finish()?;
+        Ok(Self {
+            rows,
+            containers,
+            ..Self::new(kind)
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn beneath_floor() -> Error {
+        Error::mismatch("a frontier or stamp below its snapshot's floor")
+    }
+
     #[must_use]
     pub fn holds(&self, writer: &Writer, counter: u64) -> bool {
-        self.rows.find(writer, counter).is_some()
+        self.rows.find(writer, counter).is_some() || self.rows.floored(writer, counter)
     }
 
     #[must_use]
@@ -148,6 +226,12 @@ impl Fold {
     }
 
     fn admit(&mut self, row: &Row, removable: bool) -> Result<(), Error> {
+        if self.rows.floored(&row.writer, row.counter) {
+            return Ok(());
+        }
+        if self.rows.below(&row.frontier, Some(&row.writer)) || self.rows.sunk(row.stamp) {
+            return Err(Self::beneath_floor());
+        }
         if let Some(at) = self.rows.find(&row.writer, row.counter) {
             return if self.rows.metas[at as usize].sum == Self::sum(&row.ops) {
                 Ok(())
@@ -268,6 +352,9 @@ impl Fold {
         (minter, mut clock): (&Writer, u64),
         edits: &[Edit],
     ) -> Result<Vec<Op>, Error> {
+        if frontier.is_some_and(|frontier| self.rows.below(frontier, Some(writer))) {
+            return Err(Self::beneath_floor());
+        }
         if self.holds(writer, counter) {
             return Err(Error::mismatch("a record authored twice"));
         }
@@ -403,6 +490,9 @@ impl Fold {
         mint: (&Writer, u64),
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
+        if frontier.is_some_and(|frontier| self.rows.below(frontier, Some(dot.0))) {
+            return Err(Self::beneath_floor());
+        }
         let seen = self.rows.seen(frontier, NONE);
         let mut edits = Diff::edits(
             &View::new(
@@ -422,6 +512,9 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Pending
     pub fn settle(&mut self, writer: &Writer, counter: u64, stamp: u64) -> Result<(), Error> {
+        if self.rows.sunk(stamp) {
+            return Err(Self::beneath_floor());
+        }
         let Some(at) = self.rows.find(writer, counter) else {
             return Err(Error::mismatch("a row settled that is not held"));
         };
@@ -1002,6 +1095,9 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Filter
     pub fn value(&mut self, frontier: Option<&Frontier>) -> Result<Value, Error> {
+        if frontier.is_some_and(|frontier| self.rows.below(frontier, None)) {
+            return Err(Self::beneath_floor());
+        }
         let seen = match frontier {
             Some(frontier) => self.rows.seen(Some(frontier), NONE),
             None => Seen::all(),
@@ -1428,7 +1524,7 @@ impl Fold {
             Some(Container::Text(text)) => text.pos.len() == 0,
             Some(Container::List(list)) => list.len() == 0 && list.items.is_empty(),
             Some(Container::Map(map)) => map.0.is_empty(),
-            Some(Container::Set(set)) => set.0.is_empty(),
+            Some(Container::Set(set)) => set.0.is_empty() && !set.1,
             Some(Container::Count(count)) => count.is_empty(),
             Some(Container::Cell(register)) => register.is_empty(),
             None => false,

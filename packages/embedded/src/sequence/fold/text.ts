@@ -1,17 +1,19 @@
 import type { Value } from "convex/values";
 
+import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Rendered } from "../diff";
 import type { Id } from "../id";
+import type { Writers } from "../v2/codec";
 import { Values } from "../values";
 import { type Covered, type Entry, Register } from "./keyed";
 import { Positions, ROOT } from "./positions";
 import type { Form, Frontier, Side } from "./row";
-import { NONE, type Rows, type Scope, type Seen } from "./rows";
+import { FLOOR, NONE, type Rows, type Scope, type Seen } from "./rows";
 import { Shifts } from "./shifts";
 import type { Work } from "./work";
 import type { Marks, Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Dependents, Filter, Purged } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Dependents, Filter, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 
 export type Lifted = (readonly [number, string, Entry[]])[];
 
@@ -38,13 +40,82 @@ const seat = (covers: readonly Cover[], dot: Cover): readonly [number, boolean] 
 
 /** {@link Marks} */
 export class Text {
-  readonly pos = new Positions();
+  pos = new Positions();
   readonly #scalars: string[] = ["\0"];
   readonly #deleters = new Map<number, number[]>();
   readonly #marks = new Map<number, Map<string, Register>>();
   readonly #touched = new Map<number, [number, number][]>();
   readonly #covers = new Map<number, Cover[]>();
   readonly #shifts: Shifts[] = [];
+
+  /** {@link Seed} */
+  encode(out: Bytes, ids: Writers): void {
+    this.pos.encode(out, ids);
+    const live: string[] = [];
+    const marks = new Map<string, [number, number, Value][]>();
+    for (const run of this.pos.stretches) {
+      if (!run.shown) continue;
+      for (let node = run.first; node < run.first + run.len; node++) {
+        const ordinal = live.length;
+        live.push(this.#scalars[node] ?? "\0");
+        for (const [key, register] of this.#marks.get(node) ?? []) {
+          const value = register.winner;
+          if (value === undefined) continue;
+          const held = marks.get(key);
+          const last = held?.at(-1);
+          if (last !== undefined && last[0] + last[1] === ordinal && Values.equal(last[2], value))
+            last[1] += 1;
+          else if (held === undefined) marks.set(key, [[ordinal, 1, value]]);
+          else held.push([ordinal, 1, value]);
+        }
+      }
+    }
+    out.str(live.join(""));
+    out.count(marks.size);
+    for (const [key, runs] of [...marks].sort(([a], [b]) => Values.compare(a, b))) {
+      out.str(key);
+      out.count(runs.length);
+      for (const [start, len, value] of runs) {
+        out.count(start);
+        out.count(len);
+        out.value(value);
+      }
+    }
+  }
+
+  static decode(reader: Reader, ids: Writers): Text {
+    const out = new Text();
+    out.pos = Positions.decode(reader, ids);
+    const scalars = reader.str()[Symbol.iterator]();
+    const live: number[] = [];
+    for (const run of out.pos.stretches)
+      for (let node = run.first; node < run.first + run.len; node++) {
+        if (run.shown) {
+          live.push(node);
+          out.#scalars[node] = String(scalars.next().value ?? "\0");
+        } else {
+          out.#scalars[node] = "\0";
+          out.#deleters.set(node, [FLOOR]);
+        }
+      }
+    for (let keys = reader.count(); keys > 0; keys--) {
+      const key = reader.str();
+      for (let runs = reader.count(); runs > 0; runs--) {
+        const [start, len] = [reader.u32(), reader.u32()];
+        const value = reader.value();
+        for (let ordinal = start; ordinal < start + len; ordinal++) {
+          const node = live[ordinal] ?? reader.refuse("a mark over live text");
+          let held = out.#marks.get(node);
+          if (held === undefined) {
+            held = new Map();
+            out.#marks.set(node, held);
+          }
+          held.set(key, Register.seeded(value));
+        }
+      }
+    }
+    return out;
+  }
 
   #shifted(lens: number): Shifts {
     while (this.#shifts.length <= lens) this.#shifts.push(new Shifts());

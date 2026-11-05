@@ -1173,6 +1173,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const cycles = join(folder, "fold-cycles.json");
   workspace.read(harness, ["merge", "fold", "trace", "3", "600", "3", cycles, "cycles"]);
   paths.push(cycles);
+  const seeded = join(folder, "fold-seeded.json");
+  workspace.read(harness, ["merge", "fold", "trace", "3", "1200", "3", seeded, "seeded"]);
+  paths.push(seeded);
   const [rust, typescript] = await Promise.all([
     workspace.capture(harness, ["merge", "fold", "replay", ...paths], {}, false),
     workspace.capture("node", [runner, "fold", "replay", ...paths], {}, false),
