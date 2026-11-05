@@ -354,3 +354,27 @@ Wedged:
         transaction limit it set and the 1 s user timeout, each with the nested writes rolled back
         and its own commit standing
       url: https://docs.convex.dev/production/state/limits
+
+Answer:
+  rule: >-
+    A device holds each row it authored or an answer carried until the log answers it: the feed's
+    row settles it at the feed's stamp, replacing it if the row differs, and the feed's refused row
+    takes it out of the fold, spending its counter. A push's answer only names what stands or is
+    replaced, so the device writes no settled state outside the row's own arrival.
+  from: [Feed, Refused, fields/merge.Pending, fields/merge.Carried, principles.OnePath]
+
+Flipped:
+  rule: >-
+    A row answered merged whose settle later refuses it keeps a `rejected` revision on its device,
+    holding what the row rendered, when the log answers it refused, and each row that named it
+    arrives refused the same way. The log hands only rows the deployment showed and a row flips only
+    before it is shown, so the log refusing a row the device holds settled is `EMBEDDED_INVARIANT`.
+  from: [Answer, Refused, fields/merge.Unheld, principles.NoLoss, mutations/revisions.Named]
+
+Followed:
+  rule: >-
+    A device follows a field from its first local write, or a run's read of a field it holds no
+    value of, for as long as it holds the row. A write to a field it has not landed waits for the
+    feed online and is refused `EMBEDDED_FIELD_PENDING` offline; a list's read never folds. Pages
+    never overwrite a landed field: the row's value is what its fold renders.
+  from: [Feed, Rendered, principles.Deterministic, principles.NoLoss]

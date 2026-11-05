@@ -68,6 +68,14 @@ fn corrupt(what: &'static str) -> StorageError {
     }
 }
 
+/// docs/spec/fields/merge.yaml, Unheld: the feed hands only rows the deployment showed, and a row
+/// flips only before it is shown, so the log refusing a row filed settled is no path a store holds.
+#[cold]
+#[inline(never)]
+fn refused_settled() -> StorageError {
+    StorageError::Invariant("the log refused a row the device holds settled".to_owned())
+}
+
 #[cold]
 #[inline(never)]
 fn too_large() -> StorageError {
@@ -621,14 +629,19 @@ impl Txn<'_> {
                 continue;
             }
             let own = Some(row.writer) == writer;
-            if meta.known.get(&row.writer) >= row.counter
-                && !(own
-                    && !held.refused
-                    && !self.fields_fold(place, &kind, &mut |fold| {
-                        Ok(fold.holds(&row.writer, row.counter))
-                    })?)
-            {
-                continue;
+            if meta.known.get(&row.writer) >= row.counter {
+                if !(own || held.refused) {
+                    continue;
+                }
+                let holds = self.fields_fold(place, &kind, &mut |fold| {
+                    Ok(fold.holds(&row.writer, row.counter))
+                })?;
+                if held.refused && holds {
+                    return Err(refused_settled());
+                }
+                if holds || held.refused {
+                    continue;
+                }
             }
             if !held.refused && !known_covers(&meta.known, &row) {
                 stalled = true;

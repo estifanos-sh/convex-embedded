@@ -577,6 +577,245 @@ fn killed(dir: &Path) -> Result<bool, Failed> {
     Ok(pass)
 }
 
+/// docs/spec/fields/merge.yaml, Ready: a row the log refuses that the device never held is spent,
+/// so a later row naming it folds; and the log refusing a row the device filed settled is a typed
+/// refusal, never a silent divergence.
+fn spent(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-spent")?;
+    let first = device.write(Some("a"))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.clone() else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    let base = stamped(&base, 1);
+    device.feed(vec![(&base, false)])?;
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Text);
+    model
+        .apply(&base)
+        .map_err(|_| invariant("base".to_owned()))?;
+    let refused = Row {
+        writer: other,
+        counter: 1,
+        stamp: 2,
+        frontier: Frontier::new(Vec::new()),
+        ops: Vec::new(),
+    };
+    model.spend(&other, 1);
+    let frontier = model.frontier();
+    let ops = model
+        .write(
+            None,
+            (&other, 2),
+            (&other, 1),
+            &Value::String("aQ".to_owned()),
+        )
+        .map_err(|_| invariant("the later row".to_owned()))?;
+    let later = Row {
+        writer: other,
+        counter: 2,
+        stamp: 3,
+        frontier,
+        ops,
+    };
+    device.feed(vec![(&refused, true)])?;
+    device.feed(vec![(&later, false)])?;
+    let body = device.body()?;
+    let mut device = device.reopen()?;
+    let reopened = device.body()?;
+    let rendered = body.as_deref() == Some("aQ") && reopened.as_deref() == Some("aQ");
+    let typed = matches!(
+        device.feed(vec![(&later, true)]),
+        Err(StorageError::Invariant(_))
+    );
+    println!("spent: {body:?}, reopened {reopened:?}, a settled row refused is typed: {typed}");
+    Ok(rendered && typed)
+}
+
+/// docs/spec/fields/disclosure.yaml, Forwarded: `n` followed fields each read their feed, and the
+/// deployment refuses every capability: each read leaves, none comes back until a page hands
+/// another, and a frame beside them all costs what it costs beside none. Answers the reads the
+/// driver put on the wire and removed, the fields left with a capability, and a frame's
+/// allocations before and after.
+fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), String> {
+    let (store, entropy) = super::driver::store(dir, &format!("fold-refusing-{n}"))?;
+    let failed = |error: StorageError| error.to_string();
+    store.migration().prepare(&schema()).map_err(failed)?;
+    let ids: Vec<String> = (1..=n).map(convex_id).collect();
+    let rows = ids
+        .iter()
+        .map(|id| {
+            let mut row = Object::new();
+            row.insert("_id", Value::String(id.clone()));
+            row.insert("_creationTime", Value::Float64(1.0));
+            AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: id.clone(),
+                plain_hash: "0".repeat(64),
+                row: Some(Value::Object(row)),
+                logical_clock: Some(1),
+                received_time: 1,
+                lazy: Vec::new(),
+            }
+        })
+        .collect::<Vec<_>>();
+    store
+        .remote()
+        .page()
+        .write(RemotePageWrite {
+            subscription: "s".to_owned(),
+            members: Membership::Whole(
+                ids.iter()
+                    .map(|id| RemoteMember {
+                        table: NOTES.to_owned(),
+                        server_document_id: id.clone(),
+                    })
+                    .collect(),
+            ),
+            projections: rows,
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+        })
+        .map_err(failed)?;
+    store
+        .run()
+        .start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: "seed".to_owned(),
+                function: "notes:put".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+            }),
+        })
+        .map_err(failed)?;
+    for id in &ids {
+        let mut patch = Object::new();
+        patch.insert(BODY, Value::String("x".to_owned()));
+        store
+            .run()
+            .write(
+                &RunWrite::Patch {
+                    table: NOTES.to_owned(),
+                    id: id.clone(),
+                    unset: Vec::new(),
+                    time: None,
+                    root: true,
+                },
+                ROOM,
+                &Value::Object(patch).encode(),
+            )
+            .map_err(failed)?;
+    }
+    store
+        .run()
+        .finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })
+        .map_err(failed)?;
+    let grants: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            (
+                NOTES.to_owned(),
+                id.clone(),
+                BODY.to_owned(),
+                "cap".to_owned(),
+                1,
+            )
+        })
+        .collect();
+    store.fields().grant_all(&grants).map_err(failed)?;
+    let read = std::sync::Arc::clone(&store);
+    let (mut driver, socket) = super::driver::scoped(store, entropy, Vec::new())?;
+    let ping = |driver: &mut remote::RemoteDriver| {
+        driver.input(
+            value::Time::ZERO,
+            remote::Input::Frame {
+                socket,
+                text: "{\"type\":\"Ping\"}",
+            },
+        );
+    };
+    ping(&mut driver);
+    let mut reads = Vec::new();
+    let mut version = 0;
+    let frames = |effects: &[remote::Effect]| -> Vec<serde_json::Value> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                remote::Effect::Send { frame, .. } => serde_json::from_str(frame).ok(),
+                _ => None,
+            })
+            .collect()
+    };
+    for frame in frames(&driver.effects()) {
+        if frame["type"] != "ModifyQuerySet" {
+            continue;
+        }
+        version = frame["newVersion"].as_u64().unwrap_or(version);
+        for add in frame["modifications"].as_array().into_iter().flatten() {
+            if add["type"] == "Add" && add["args"][0]["request"]["kind"] == "feed" {
+                reads.push(add["queryId"].as_u64().unwrap_or(0));
+            }
+        }
+    }
+    let (before, ()) = HEAP.measure(|| ping(&mut driver));
+    let failures: Vec<String> = reads
+        .iter()
+        .map(|query| {
+            format!(
+                r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
+            )
+        })
+        .collect();
+    let text = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+        super::driver::timestamp(0),
+        super::driver::timestamp(1),
+        failures.join(",")
+    );
+    driver.input(
+        value::Time::ZERO,
+        remote::Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let mut again = 0;
+    for frame in frames(&driver.effects()) {
+        for add in frame["modifications"].as_array().into_iter().flatten() {
+            if add["type"] == "Add" {
+                again += 1;
+            }
+        }
+    }
+    let left = read
+        .fields()
+        .followed()
+        .map_err(failed)?
+        .iter()
+        .filter(|follow| follow.cap.is_some())
+        .count();
+    ping(&mut driver);
+    driver.effects();
+    let (after, ()) = HEAP.measure(|| ping(&mut driver));
+    Ok((reads.len(), again, left, before.blocks, after.blocks))
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = args
         .first()
@@ -623,5 +862,37 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         b_settled,
     );
     held &= killed(dir)?;
+    held &= spent(dir)?;
+    let refused = |n| refusing(dir, n).map_err(invariant);
+    let (small, large) = (refused(100)?, refused(1_000)?);
+    println!(
+        "refusing: {} and {} reads, {} and {} again, {} and {} capabilities left",
+        small.0, large.0, small.1, large.1, small.2, large.2
+    );
+    held &= small.0 == 100 && large.0 == 1_000;
+    held &= super::none(
+        "S5",
+        "refused capabilities: reads again",
+        "reads",
+        100,
+        u64::try_from(small.1 + small.2).unwrap_or(u64::MAX),
+        u64::try_from(large.1 + large.2).unwrap_or(u64::MAX),
+    );
+    held &= super::flat(
+        "B1",
+        "followed fields: a frame",
+        "allocations",
+        100,
+        small.3,
+        large.3,
+    );
+    held &= super::flat(
+        "B1",
+        "refused capabilities: a frame",
+        "allocations",
+        100,
+        small.4,
+        large.4,
+    );
     Ok(held)
 }

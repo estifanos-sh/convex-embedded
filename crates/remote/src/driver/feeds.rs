@@ -3,7 +3,7 @@
 //! rows past its cursor up to the capability's bound; a field whose capability holds no row of a
 //! row that holds a value asks the deployment to seed it (docs/spec/fields/log.yaml, Seeded).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{Cursor, Fed, Follow, Tail, TailRow, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 
@@ -41,6 +41,10 @@ struct Asked {
 #[derive(Default)]
 pub(crate) struct Feeds {
     held: BTreeMap<String, Held>,
+    /// The fields whose read `follow` has yet to bring in line, so a turn costs what moved.
+    moved: BTreeSet<String>,
+    /// The fields holding an answer a settled push lets go on.
+    waiting: BTreeSet<String>,
     queries: BTreeMap<QueryId, String>,
     seen: u64,
     restored: bool,
@@ -65,6 +69,7 @@ impl Feeds {
 
     fn track(&mut self, follow: Follow) {
         let name = follow.name.clone();
+        self.moved.insert(name.clone());
         match self.held.get_mut(&name) {
             Some(held) => {
                 held.follow = follow;
@@ -94,6 +99,8 @@ impl Feeds {
             }
         }
         self.held.clear();
+        self.moved.clear();
+        self.waiting.clear();
         self.queries.clear();
         self.restored = false;
     }
@@ -111,7 +118,10 @@ impl Feeds {
         }
         let mut gone = Vec::new();
         let mut opens = Vec::new();
-        for (name, held) in &mut self.held {
+        for name in std::mem::take(&mut self.moved) {
+            let Some(held) = self.held.get_mut(&name) else {
+                continue;
+            };
             let want = held.follow.cap.is_some().then(|| Asked {
                 cursor: held.follow.cursor,
                 cap: held.follow.cap.clone(),
@@ -120,7 +130,7 @@ impl Feeds {
             if held.read.as_ref().map(|(_, asked)| asked) == want.as_ref() {
                 if want.is_none() && !held.opened {
                     held.opened = true;
-                    opens.push(name.clone());
+                    opens.push(name);
                 }
                 continue;
             }
@@ -132,9 +142,9 @@ impl Feeds {
             };
             let subscriber = session.base.subscribe(
                 protocol::pull_function()?.into_udf_path(),
-                feed_args(session, name, &asked),
+                feed_args(session, &name, &asked),
             );
-            self.queries.insert(subscriber.query(), name.clone());
+            self.queries.insert(subscriber.query(), name);
             held.read = Some((subscriber, asked));
         }
         for subscriber in gone {
@@ -162,13 +172,7 @@ impl Feeds {
         for name in answered {
             self.answer(session, tick, &name)?;
         }
-        let parked = self
-            .held
-            .iter()
-            .filter(|(_, held)| held.parked.is_some())
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        for name in parked {
+        for name in std::mem::take(&mut self.waiting) {
             let Some((tail, up_to)) = self.held.get_mut(&name).and_then(|held| held.parked.take())
             else {
                 continue;
@@ -281,6 +285,7 @@ impl Feeds {
             Fed::Wait(_) => {
                 if let Some(held) = self.held.get_mut(name) {
                     held.parked = Some((tail, up_to));
+                    self.waiting.insert(name.to_owned());
                 }
             }
             Fed::Unseeded => {
@@ -303,6 +308,7 @@ impl Feeds {
             for name in &names {
                 if let Some(held) = self.held.get_mut(name) {
                     held.opened = false;
+                    self.moved.insert(name.clone());
                 }
             }
             return Ok(());
