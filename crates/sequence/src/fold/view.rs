@@ -99,6 +99,27 @@ impl<'a> View<'a> {
             overlays,
         }
     }
+
+    /// docs/spec/fields/kinds.yaml, Unwritten
+    fn renders(&self, path: &[Step], kind: Option<&Kind>, work: &mut Work) -> bool {
+        if self
+            .containers
+            .get(path)
+            .is_some_and(|held| held.reached(self.rows, self.seen, work))
+        {
+            return true;
+        }
+        let Some(Kind::Map(fields)) = kind else {
+            return false;
+        };
+        fields.iter().any(|(key, nested)| {
+            self.renders(
+                &Step::child(path, Step::Key(key.clone())),
+                Some(nested),
+                work,
+            )
+        })
+    }
 }
 
 impl Drop for View<'_> {
@@ -229,11 +250,7 @@ impl Base for View<'_> {
                 .get(key)
                 .is_some_and(|held| held.value(self.rows, self.seen, &mut work).is_some())
         );
-        !assigned
-            && !self
-                .containers
-                .get(path)
-                .is_some_and(|held| held.reached(self.rows, self.seen, &mut work))
+        !assigned && !self.renders(path, Kind::at(self.kind, path), &mut work)
     }
 
     fn unset(&self, path: &[Step]) -> Option<bool> {
@@ -252,9 +269,7 @@ impl Base for View<'_> {
             Some(entry) if entry.value.is_none() => Some(true),
             Some(_) => Some(false),
             None => self
-                .containers
-                .get(path)
-                .is_some_and(|held| held.reached(self.rows, self.seen, &mut work))
+                .renders(path, Kind::at(self.kind, path), &mut work)
                 .then_some(false),
         }
     }

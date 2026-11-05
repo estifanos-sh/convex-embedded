@@ -149,7 +149,12 @@ impl Fold {
             match container {
                 Container::Text(text) => text.encode(&mut out, &mut ids),
                 Container::List(list) => list.encode(&mut out, &mut ids),
-                Container::Map(map) => map.encode(&mut out),
+                Container::Map(map) => {
+                    let kind = Kind::at(&self.kind, path);
+                    map.encode(&mut out, &|key| {
+                        kind.and_then(|kind| kind.field(key)).is_some()
+                    });
+                }
                 Container::Set(set) => set.encode(&mut out),
                 Container::Count(count) => count.encode(&mut out),
                 Container::Cell(register) => register.encode(&mut out),
@@ -1523,7 +1528,7 @@ impl Fold {
         let empty = match containers.get(path) {
             Some(Container::Text(text)) => text.pos.len() == 0,
             Some(Container::List(list)) => list.len() == 0 && list.items.is_empty(),
-            Some(Container::Map(map)) => map.0.is_empty(),
+            Some(Container::Map(map)) => map.0.is_empty() && !map.1,
             Some(Container::Set(set)) => set.0.is_empty() && !set.1,
             Some(Container::Count(count)) => count.is_empty(),
             Some(Container::Cell(register)) => register.is_empty(),

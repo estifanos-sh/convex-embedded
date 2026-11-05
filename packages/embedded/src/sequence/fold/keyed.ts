@@ -135,10 +135,16 @@ const reached = (registers: Iterable<Register>, rows: Rows, seen: Seen, work: Wo
 
 export class Mapping {
   readonly keys = new Map<string, Register>();
+  collapsed = false;
 
-  encode(out: Bytes): void {
-    out.count(this.keys.size);
-    for (const [key, register] of this.sorted) {
+  /** {@link Seed} */
+  encode(out: Bytes, declared: (key: string) => boolean): void {
+    const kept = this.sorted.filter(
+      ([key, register]) => register.winner !== undefined || declared(key),
+    );
+    out.bool(kept.length === 0 && (this.collapsed || this.keys.size > 0));
+    out.count(kept.length);
+    for (const [key, register] of kept) {
       out.str(key);
       register.encode(out);
     }
@@ -146,6 +152,7 @@ export class Mapping {
 
   static decode(reader: Reader): Mapping {
     const out = new Mapping();
+    out.collapsed = reader.bool();
     for (let at = reader.count(); at > 0; at--) {
       const key = reader.str();
       out.keys.set(key, Register.decode(reader));
@@ -154,7 +161,7 @@ export class Mapping {
   }
 
   reached(rows: Rows, seen: Seen, work: Work): boolean {
-    return reached(this.keys.values(), rows, seen, work);
+    return this.collapsed || reached(this.keys.values(), rows, seen, work);
   }
 
   register(key: string): Register {

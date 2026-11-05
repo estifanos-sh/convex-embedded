@@ -186,8 +186,13 @@ export class Fold {
         writePath(out, path, ids);
         if (container.kind === "text") container.text.encode(out, ids);
         else if (container.kind === "list") container.list.encode(out, ids);
-        else if (container.kind === "map") container.map.encode(out);
-        else if (container.kind === "set") container.set.encode(out);
+        else if (container.kind === "map") {
+          const declared = Schema.at(this.kind, path);
+          container.map.encode(
+            out,
+            (key) => declared !== undefined && Schema.field(declared, key) !== undefined,
+          );
+        } else if (container.kind === "set") container.set.encode(out);
         else if (container.kind === "count") container.count.encode(out);
         else container.cell.encode(out);
       }
@@ -1170,7 +1175,7 @@ export class Fold {
         : held.kind === "list"
           ? held.list.length === 0 && held.list.items.size === 0
           : held.kind === "map"
-            ? held.map.keys.size === 0
+            ? held.map.keys.size === 0 && !held.map.collapsed
             : held.kind === "set"
               ? held.set.keys.size === 0 && !held.set.collapsed
               : held.kind === "count"

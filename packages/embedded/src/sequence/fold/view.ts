@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import type { Base, Prose, Rendered } from "../diff";
 import type { Id } from "../id";
-import type { Path } from "../op";
+import { type Path, child } from "../op";
 import type { Kind } from "../schema";
 import { Schema } from "../schema";
 import { Members as Leaves } from "../v2/keyed";
@@ -154,7 +154,7 @@ export class View implements Base {
     const assigned =
       parent?.kind === "map" &&
       parent.map.keys.get(last.key)?.value(this.#rows, this.#seen, this.#work) !== undefined;
-    return !assigned && !View.reached(this.#container(path), this.#rows, this.#seen, this.#work);
+    return !assigned && !this.#renders(path, Schema.at(this.kind, path));
   }
 
   unset(path: Path): boolean | undefined {
@@ -166,9 +166,16 @@ export class View implements Base {
         ? parent.map.keys.get(last.key)?.best(this.#rows, this.#seen, this.#work)
         : undefined;
     if (best !== undefined) return best.value === undefined;
-    return View.reached(this.#container(path), this.#rows, this.#seen, this.#work)
-      ? false
-      : undefined;
+    return this.#renders(path, Schema.at(this.kind, path)) ? false : undefined;
+  }
+
+  /** {@link Unwritten} */
+  #renders(path: Path, kind: Kind | undefined): boolean {
+    if (View.reached(this.#container(path), this.#rows, this.#seen, this.#work)) return true;
+    if (kind?.kind !== "map") return false;
+    for (const [key, nested] of kind.fields)
+      if (this.#renders(child(path, { key }), nested)) return true;
+    return false;
   }
 
   sameItem(): boolean {

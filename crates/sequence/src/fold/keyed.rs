@@ -132,7 +132,7 @@ impl Register {
 }
 
 #[derive(Default)]
-pub(super) struct Map(pub BTreeMap<String, Register>);
+pub(super) struct Map(pub BTreeMap<String, Register>, pub bool);
 
 fn reached<'a>(
     registers: impl Iterator<Item = &'a Register>,
@@ -148,16 +148,23 @@ fn reached<'a>(
 }
 
 impl Map {
-    pub(super) fn encode(&self, out: &mut Bytes) {
-        out.count(self.0.len());
-        for (key, register) in &self.0 {
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn encode(&self, out: &mut Bytes, declared: &dyn Fn(&str) -> bool) {
+        let kept: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(key, register)| register.winner().is_some() || declared(key))
+            .collect();
+        out.bool(kept.is_empty() && (self.1 || !self.0.is_empty()));
+        out.count(kept.len());
+        for (key, register) in kept {
             out.str(key);
             register.encode(out);
         }
     }
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let mut out = Self::default();
+        let mut out = Self(BTreeMap::new(), reader.bool()?);
         for _ in 0..reader.count()? {
             let key = reader.str()?;
             out.0.insert(key, Register::decode(reader)?);
@@ -175,7 +182,7 @@ impl Map {
     }
 
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
-        reached(self.0.values(), rows, seen, work)
+        self.1 || reached(self.0.values(), rows, seen, work)
     }
 
     pub(super) fn plain(&self, rows: &Rows, seen: &Seen, work: &mut Work, out: &mut Object) {

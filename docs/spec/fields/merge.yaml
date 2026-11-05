@@ -236,9 +236,11 @@ Seed:
     pending is at the floor. The bytes hold the floor frontier, the counters spent above it, the
     stamp, every position (tombstones among them, for an author anchors on one) as chains of
     consecutive ids, its shown stretches, the live text, each live position's winning marks, the
-    winning map registers (a removed key's name stays, for it reaches its map), a set's live members
-    and whether it held others, a count's total, a cell's winner, a list's length, and of its items
-    those reachable through shown positions with their fields. They hold no deleted text, retracted
-    value or removed member. Two folds at one history encode one set of bytes, and one loaded from
+    winning map registers, a removed key's name only where its map declares the key (that removal
+    decides whether the field renders absent), a set's live members and whether a set or map held
+    others, a count's total, a cell's winner, a list's length, and of its items those reachable
+    through shown positions with their fields. They hold no deleted text, retracted value, removed
+    member or removed undeclared key: every row above the floor names it, so such a removal can only
+    lose to a later write. Two folds at one history encode one set of bytes, and one loaded from
     them authors and reads as one that replayed its rows.
   from: [Floor, Purged, Filter, Ready, principles.Authorization, fields/conflicts.Origins]

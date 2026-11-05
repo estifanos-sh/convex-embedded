@@ -835,6 +835,7 @@ struct Own {
     ops: Vec<Op>,
     bytes: Rc<[u8]>,
     view: Vec<Viewed>,
+    reordered: bool,
     answered: bool,
 }
 
@@ -1351,6 +1352,7 @@ impl History {
                 )
             }))
             .collect();
+        let reordered = self.reordered(at, &frontier);
         let Some(ops) = self.folds.author(
             at + 1,
             &frontier,
@@ -1373,6 +1375,7 @@ impl History {
             ops,
             bytes,
             view,
+            reordered,
             answered: false,
         });
     }
@@ -1405,26 +1408,23 @@ impl History {
             .unwrap_or(Value::Null)
     }
 
+    /// docs/spec/fields/merge.yaml, Ready
     fn exact(&self, frontier: &Frontier, built: &[Committed]) -> Fold {
         let mut fold = Fold::new(schema());
         let known = |row: &Row| row.counter <= frontier.get(&row.writer);
+        let mut queue = Vec::new();
         for (at, entry) in self.log.iter().enumerate() {
             if at < self.settled && entry.applied != Some(true) {
                 fold.spend(&entry.row.writer, entry.row.counter);
-                continue;
+            } else if known(&entry.row) && (at < self.settled || entry.root.is_none()) {
+                queue.push((&entry.row, at < self.settled));
             }
-            if !known(&entry.row) {
-                continue;
-            }
-            if at < self.settled {
-                fold.apply(&entry.row).ok();
-            } else if entry.root.is_none() {
-                fold.hold(&entry.row).ok();
-            }
+            waited(&mut fold, &mut queue);
         }
         for entry in built {
             if known(&entry.row) && entry.root.is_none() {
-                fold.hold(&entry.row).ok();
+                queue.push((&entry.row, false));
+                waited(&mut fold, &mut queue);
             }
         }
         fold
@@ -1476,7 +1476,7 @@ impl History {
             let named = own.frontier.clone();
             let (edits, device_ops) = (own.edits.clone(), Rc::clone(&own.bytes));
             let frontier = self.closed(at, &named, &built);
-            let tainted = self.tainted(&own.view, &built) || frontier != named;
+            let tainted = self.tainted(&own.view, &built) || own.reordered || frontier != named;
             let roll = self.random.below(100);
             if roll < 5 {
                 let frontier = self.folds.all[0].frontier();
@@ -1635,6 +1635,22 @@ impl History {
             }
         }
         closed
+    }
+
+    /// docs/spec/fields/merge.yaml, Pending
+    fn reordered(&self, at: usize, frontier: &Frontier) -> bool {
+        let writer = self.devices[at].writer;
+        let Some(first) = self.devices[at]
+            .own
+            .iter()
+            .filter_map(|own| self.index.get(&(writer, own.counter)))
+            .min()
+        else {
+            return false;
+        };
+        self.log[first + 1..].iter().any(|entry| {
+            entry.row.writer != writer && entry.row.counter <= frontier.get(&entry.row.writer)
+        })
     }
 
     fn tainted(&self, view: &[Viewed], built: &[Committed]) -> bool {
@@ -2581,6 +2597,28 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
     Ok(agreed)
 }
 
+fn waited(fold: &mut Fold, queue: &mut Vec<(&Row, bool)>) {
+    let mut at = 0;
+    while at < queue.len() {
+        let (row, applied) = queue[at];
+        if queue[..at]
+            .iter()
+            .all(|(held, _)| held.writer != row.writer)
+            && fold.ready(row)
+        {
+            queue.remove(at);
+            if applied {
+                fold.apply(row).ok();
+            } else {
+                fold.hold(row).ok();
+            }
+            at = 0;
+        } else {
+            at += 1;
+        }
+    }
+}
+
 fn object(fields: &[(&str, Value)]) -> Value {
     let mut out = Object::new();
     for (name, value) in fields {
@@ -2592,7 +2630,7 @@ fn object(fields: &[(&str, Value)]) -> Value {
 /// docs/spec/fields/kinds.yaml, Unwritten
 #[expect(clippy::too_many_lines, reason = "one table of what reaches a field")]
 fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
-    const FOLDS: usize = 6;
+    const FOLDS: usize = 9;
     let text = |text: &str| {
         object(&[
             ("marks", Value::Array(Vec::new())),
@@ -2600,33 +2638,60 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
         ])
     };
     let table = [
-        ("body", text("hi"), Some(text(""))),
+        ("body", text("hi"), Some(text("")), text("hi!")),
         (
             "ids",
             Value::Array(vec![Value::String("a".to_owned())]),
             Some(Value::Array(Vec::new())),
+            Value::Array(vec![
+                Value::String("a".to_owned()),
+                Value::String("b".to_owned()),
+            ]),
         ),
         (
             "items",
             Value::Array(vec![object(&[("n", Value::Float64(2.0))])]),
             Some(Value::Array(Vec::new())),
+            Value::Array(vec![
+                object(&[("n", Value::Float64(2.0))]),
+                object(&[("n", Value::Float64(5.0))]),
+            ]),
         ),
-        ("likes", Value::Float64(3.0), Some(Value::Float64(0.0))),
+        (
+            "likes",
+            Value::Float64(3.0),
+            Some(Value::Float64(0.0)),
+            Value::Float64(5.0),
+        ),
         (
             "meta",
             object(&[("n", Value::Float64(2.0))]),
             Some(object(&[("n", Value::Float64(0.0))])),
+            object(&[("n", Value::Float64(5.0))]),
         ),
         (
             "nodes",
             Value::Array(vec![object(&[("children", Value::Array(Vec::new()))])]),
             Some(Value::Array(Vec::new())),
+            Value::Array(vec![
+                object(&[("children", Value::Array(Vec::new()))]),
+                object(&[("children", Value::Array(Vec::new()))]),
+            ]),
         ),
-        ("state", Value::String("s".to_owned()), None),
+        (
+            "state",
+            Value::String("s".to_owned()),
+            None,
+            Value::String("t".to_owned()),
+        ),
         (
             "tags",
             Value::Array(vec![Value::String("x".to_owned())]),
             Some(Value::Array(Vec::new())),
+            Value::Array(vec![
+                Value::String("x".to_owned()),
+                Value::String("y".to_owned()),
+            ]),
         ),
     ];
     let mut folds = Folds {
@@ -2642,7 +2707,7 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
     let writer = Writer::replica("fold unwritten");
     let note = |other: &str| ("note", Value::String(other.to_owned()));
     let mut agreed = true;
-    for (at, (field, written, empty)) in table.iter().enumerate() {
+    for (at, (field, written, empty, more)) in table.iter().enumerate() {
         let (full, purged, dropped, replaced, fresh, wrote) = (
             at * FOLDS,
             at * FOLDS + 1,
@@ -2781,6 +2846,41 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
             law &= holds(&folds.value(wrote, None)).map(|held| plain(&held).encode())
                 == Some(plain(written).encode());
         }
+        let mut beside = true;
+        if let Some(empty) = empty {
+            let (omitted, cleared, reversed) = (at * FOLDS + 6, at * FOLDS + 7, at * FOLDS + 8);
+            let with = |value: &Value| object(&[note("x"), (field, value.clone())]);
+            let (first, after) = landed(&mut folds, omitted, 1, &with(written))?;
+            applied &= folds.apply(cleared, &first) && folds.apply(reversed, &first);
+            let other = Writer::replica("fold unwritten beside");
+            let mut beneath = Fold::new(schema());
+            beneath
+                .apply(&first)
+                .map_err(|error| format!("{error:?}"))?;
+            let theirs = Row {
+                writer: other,
+                counter: 1,
+                stamp: 1500,
+                ops: beneath
+                    .write(Some(&after), (&other, 1), (&other, 100), &with(more))
+                    .map_err(|error| format!("{error:?}"))?,
+                frontier: after,
+            };
+            let (omit, _) = landed(&mut folds, omitted, 2, &object(&[note("x")]))?;
+            landed(&mut folds, cleared, 2, &with(empty))?;
+            applied &= folds.apply(omitted, &theirs)
+                && folds.apply(cleared, &theirs)
+                && folds.apply(reversed, &theirs)
+                && folds.apply(reversed, &omit);
+            let shown = |folds: &mut Folds, fold: usize| {
+                holds(&folds.value(fold, None)).map(|held| plain(&held).encode())
+            };
+            let kept = shown(&mut folds, omitted);
+            beside = kept.is_some()
+                && kept != Some(plain(empty).encode())
+                && kept == shown(&mut folds, cleared)
+                && kept == shown(&mut folds, reversed);
+        }
         let ok = nothing
             && before
             && reached
@@ -2789,7 +2889,8 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
             && survives
             && alone
             && swapped
-            && law;
+            && law
+            && beside;
         agreed &= ok;
         println!(
             "{}",
@@ -2803,6 +2904,7 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
                 "dropped": alone,
                 "replaced": swapped,
                 "written": law,
+                "beside": beside,
                 "ops": ops,
                 "agreed": ok,
             })
