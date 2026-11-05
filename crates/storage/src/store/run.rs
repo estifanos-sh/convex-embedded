@@ -625,8 +625,8 @@ impl Txn<'_> {
     }
 
     /// The row `id` of `table` as the run's handler reads it, and its size as Convex counts the
-    /// document; refused where a page stripped a field of it (docs/spec/fields/disclosure.yaml,
-    /// Absent).
+    /// document: a field a page stripped is absent from it, refused only when the handler reads it
+    /// (docs/spec/fields/disclosure.yaml, Accessors).
     pub(super) fn run_read(&self, table: &str, id: &str) -> Result<Option<RunRow>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let mut run = self.store().run.lock();
@@ -650,13 +650,6 @@ impl Txn<'_> {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
                 return Ok(None);
             };
-            let fields: Vec<String> = runtime
-                .def
-                .merge_fields
-                .iter()
-                .map(|field| field.field.clone())
-                .collect();
-            self.fields_guard(&runtime, id, doc.data(), &fields)?;
             data.object(id, doc.creation_time(), doc.data(), &[])?
         };
         Ok(Some(RunRow {
@@ -742,7 +735,12 @@ impl Txn<'_> {
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
         let merged = sized(&written, &fields);
-        let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.numbers())?;
+        let (fields, size) = stage_check(
+            target.runtime,
+            fields,
+            (target.hosted, false),
+            &self.numbers(),
+        )?;
         if size > target.room.written {
             return Ok(RunWritten {
                 read: 0,
@@ -848,7 +846,13 @@ impl Txn<'_> {
                 cleared.push(Arc::clone(field));
             }
         }
-        let (merged, size) = stage_check(target.runtime, merged, target.hosted, &self.numbers())?;
+        let manifests = self.run_manifests(target, &merged)?;
+        let (merged, size) = stage_check(
+            target.runtime,
+            merged,
+            (target.hosted, manifests),
+            &self.numbers(),
+        )?;
         let answer = RunWritten {
             read,
             written: size,
@@ -873,6 +877,23 @@ impl Txn<'_> {
             data_only,
         });
         Ok(answer)
+    }
+
+    /// Whether the row a patch leaves lacks collaborative fields, every one a field a page stripped
+    /// of it: the device holds those as manifests (docs/spec/fields/disclosure.yaml, Accessors).
+    fn run_manifests(&self, target: &Target<'_>, merged: &Object) -> Result<bool, StorageError> {
+        let mut lacks = false;
+        for field in &target.runtime.def.merge_fields {
+            let root = field.field.split('.').next().unwrap_or(&field.field);
+            if merged.get(root).is_some() {
+                continue;
+            }
+            if !self.fields_stripped(target.table, target.id, &field.field)? {
+                return Ok(false);
+            }
+            lacks = true;
+        }
+        Ok(lacks)
     }
 
     fn run_replace(
@@ -901,8 +922,12 @@ impl Txn<'_> {
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
         let merged = sized(&written, &replaced);
-        let (replaced, size) =
-            stage_check(target.runtime, replaced, target.hosted, &self.numbers())?;
+        let (replaced, size) = stage_check(
+            target.runtime,
+            replaced,
+            (target.hosted, false),
+            &self.numbers(),
+        )?;
         let answer = RunWritten {
             read,
             written: size,
@@ -1403,11 +1428,12 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
 
 /// Checks the row a write leaves as Convex checks a document, and answers it with its size: its
 /// fields with `_id` and `_creationTime` at most 1,024, nested at most 16 levels, held to the
-/// table's validator, and no larger than a document.
+/// table's validator, or with `manifests` its collaborative fields left unchecked, and no larger
+/// than a document.
 fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
-    hosted: usize,
+    (hosted, manifests): (usize, bool),
     numbers: &dyn Fn(&str) -> Option<u32>,
 ) -> Result<(Object, usize), StorageError> {
     if fields.len() + 2 > Limits::OBJECT_FIELDS {
@@ -1421,7 +1447,12 @@ fn stage_check(
     if let Some(nested) = DocumentSize::nested(row.nesting()) {
         return Err(exceeded(nested));
     }
-    if let Some(validator) = &runtime.validator {
+    let validator = if manifests {
+        &runtime.manifest
+    } else {
+        &runtime.validator
+    };
+    if let Some(validator) = validator {
         if let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers) {
             return Err(refused(refusal));
         }

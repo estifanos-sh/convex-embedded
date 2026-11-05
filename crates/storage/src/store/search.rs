@@ -70,15 +70,13 @@ fn broken(what: &str, name: &str) -> StorageError {
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
     /// index's rows with the mutation's staged rows laid over them, the first [`value::Limits::SEARCH_RESULTS`] of that
-    /// order, with the stored rows of the first `rows` of them; a read of a mutation (`guarded`) refuses a row
-    /// a page stripped (docs/spec/fields/disclosure.yaml, Absent). Ranking and rows are one read, so a row answers as it
-    /// stood when it was scored.
+    /// order, with the stored rows of the first `rows` of them. Ranking and rows are one read, so a
+    /// row answers as it stood when it was scored.
     #[inline(never)]
     pub(super) fn search_read(
         &self,
         spec: &SearchSpec<'_>,
         rows: usize,
-        guarded: bool,
     ) -> Result<SearchRanked, StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
         let layout = runtime
@@ -130,19 +128,6 @@ impl Txn<'_> {
             .collect::<Vec<_>>();
         let mut rows_read = Objects::default();
         self.rows_read(&runtime, &stored, &mut rows_read)?;
-        if guarded && !runtime.def.merge_fields.is_empty() {
-            let fields: Vec<String> = runtime
-                .def
-                .merge_fields
-                .iter()
-                .map(|field| field.field.clone())
-                .collect();
-            for (id, _) in &stored {
-                if let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? {
-                    self.fields_guard(&runtime, id, doc.data(), &fields)?;
-                }
-            }
-        }
         Ok(SearchRanked {
             ids: ranked.into_iter().map(|(id, _, _, _)| id).collect(),
             capped,

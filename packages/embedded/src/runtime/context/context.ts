@@ -65,7 +65,10 @@ export class Context {
   private readonly parts: Parts;
   /** What the collaborative fields each table declares, which the core answers once. */
   private declared: ReturnType<typeof Disclosing.declared> | undefined;
-  /** The disclosure of the query run now: its rows build their collaborative fields on read. */
+  /**
+   * The disclosure of the run now: a query's rows build their collaborative fields on read, a
+   * mutation's those a page stripped.
+   */
   disclosing: Disclosing | undefined;
   private readonly metas = new Map<string, () => Record<string, unknown>>();
 
@@ -81,7 +84,7 @@ export class Context {
         await nestedCall(port, { kind, ...address(reference), args: argsOf(args) });
     this.parts = {
       reader: new Database(port, false, () => this.disclosing),
-      writer: new Writer(port, commitTs),
+      writer: new Writer(port, commitTs, () => this.disclosing),
       storage: new Storage(port),
       storageWriter: new StorageWriter(port),
       actionStorage: new ActionStorage(port),
@@ -113,15 +116,15 @@ export class Context {
 
   /**
    * Begins a run of `registered`, ending the last one's disclosure: a query's rows disclose the
-   * fields its handler reads.
+   * fields its handler reads, and a mutation's refuse a field a page stripped only when read.
    */
   begin(registered: Registered): void {
     this.disclosing?.close();
     this.disclosing = undefined;
-    if (registered.kind !== "query") return;
+    if (registered.kind === "action") return;
     this.declared ??= Disclosing.declared(this.port);
     if (this.declared.size === 0) return;
-    this.disclosing = new Disclosing(this.port, this.declared);
+    this.disclosing = new Disclosing(this.port, this.declared, registered.kind === "mutation");
   }
 
   for(registered: Registered): object {

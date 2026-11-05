@@ -720,7 +720,7 @@ impl Session<'_, '_> {
             .store
             .doc()
             .search()
-            .read(&spec, want, self.state.mutation)
+            .read(&spec, want)
             .map_err(typed)?;
         inputs.filters = spec.filters;
         inputs.deleted = spec.deleted;

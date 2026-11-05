@@ -92,8 +92,9 @@ Frontier:
     A frontier is each writer's highest counter its reader had folded in this field's log, never a
     counter of another field, a writer's rows folded in counter order; a row names what its author
     saw whatever order the rows reached it, never by one known seq. A device raises it only for a
-    row it folded applied, wrote itself or holds from an answer, and a Head row's names only rows
-    the head folded. A committed row's frontier is closed: a row resolved at the deployment after
+    row it folded applied, wrote itself or holds from an answer, a row it wrote itself named even
+    while held out of its fold (Replaced), so the deployment's run of its next row reads that row's
+    committed version; and a Head row's names only rows the head folded. A committed row's frontier is closed: a row resolved at the deployment after
     a row of its writer it names resolves at, and names, the join of its own frontier and that
     row's, for an order among rows that share a view holds only where each names what the rows it
     names name.

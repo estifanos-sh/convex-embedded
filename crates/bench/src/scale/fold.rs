@@ -9,6 +9,10 @@
 //! - `killed`: a store closed between the answer and the log's: the wait outlives it.
 //! - `ordered`: an own row answered merged or at head and another writer's row on it, the log's
 //!   copies after the answer, before it, or before it across a reopen.
+//! - `known`: own rows run at head on a row the device has not seen, a carried row on the first,
+//!   the log whole or split around the second answer.
+//! - `unheld`: a refused own row another writer's row names.
+//! - `wedged`: a refused row's dependents held out across a reopen.
 //! - `unlanded`: a row's field typed into before its log lands, before and after the landing, on
 //!   the log as the grant reaches it, on a seed a later bound reads past, and on no log that holds
 //!   the value (docs/spec/fields/log.yaml, Unlanded).
@@ -303,6 +307,22 @@ impl Device {
         )
     }
 
+    fn carried(&self, sent: &Sent, row: &Row, carried: &[&Row]) -> Result<(), Failed> {
+        self.answer(
+            sent,
+            SettledRows::Stamped {
+                stamp: 1,
+                named: vec![FieldAnswer {
+                    field: self.reference(),
+                    row: Some(row.encode()),
+                    carried: carried.iter().map(|row| row.encode()).collect(),
+                    spent: Vec::new(),
+                }],
+                archives: false,
+            },
+        )
+    }
+
     fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<(), Failed> {
         self.cursor += 1;
         let tail = Tail {
@@ -422,6 +442,32 @@ fn refused(dir: &Path, n: usize) -> Result<u64, Failed> {
     Ok(u64::try_from(n).unwrap_or(u64::MAX).saturating_sub(kept))
 }
 
+/// docs/spec/fields/merge.yaml, Replaced
+fn wedged(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-wedged")?;
+    let first = device.write(Some("a"))?;
+    let second = device.write(Some("ab"))?;
+    let third = device.write(Some("abc"))?;
+    device.named(&first, None)?;
+    let held = device.body()?;
+    device = device.reopen()?;
+    let next = match device.write(Some("z")) {
+        Ok(next) => next,
+        Err(error) => {
+            println!("wedged: held {held:?}, then the next keystroke failed: {error}");
+            return Ok(false);
+        }
+    };
+    let typed = device.body()?;
+    device.named(&second, None)?;
+    device.named(&third, None)?;
+    device.merged(&next)?;
+    let (body, kept) = (device.body()?, device.revisions()?);
+    let pass = typed.as_deref() == Some("z") && body.as_deref() == Some("z") && kept == 3;
+    println!("wedged: held {held:?}, typed {typed:?}, then {body:?}, {kept} revisions: {pass}");
+    Ok(pass)
+}
+
 /// How the deployment's row for a record that carried none reaches the device.
 #[derive(Clone, Copy)]
 enum Arrives {
@@ -517,9 +563,127 @@ fn ordered(dir: &Path, how: Arrives, head: bool) -> Result<bool, Failed> {
     let device = device.reopen()?;
     let reopened = device.body()?;
     let want = Some(written);
-    let pass = settled.as_deref() == want && reopened.as_deref() == want;
+    let pass = settled.as_deref() == want
+        && reopened.as_deref() == want
+        && early
+            .as_ref()
+            .is_none_or(|early| early.as_deref() == Some("a"));
     println!(
         "ordered {label} head={head}: before the answer {early:?}, settled {settled:?}, reopened {reopened:?}, want {written:?}: {pass}"
+    );
+    Ok(pass)
+}
+
+/// A row `model` commits at `stamp`: `writer`'s `counter`, minting from `mint`.
+fn committed(
+    model: &mut Fold,
+    (writer, counter): (&Writer, u64),
+    mint: u64,
+    text: &str,
+    stamp: u64,
+) -> Result<Row, Failed> {
+    let frontier = model.frontier();
+    let ops = model
+        .write(
+            None,
+            (writer, counter),
+            (writer, mint),
+            &Value::String(text.to_owned()),
+        )
+        .map_err(sequence_error)?;
+    model
+        .settle(writer, counter, stamp)
+        .map_err(sequence_error)?;
+    Ok(Row {
+        writer: *writer,
+        counter,
+        stamp,
+        frontier,
+        ops,
+    })
+}
+
+/// docs/spec/fields/merge.yaml, Head, Carried, Replaced: renders what the deployment's fold of the
+/// same rows renders.
+fn known(dir: &Path, split: bool) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, &format!("fold-known-{split}"))?;
+    let first = device.write(Some("a"))?;
+    let second = device.write(Some("ab"))?;
+    let (Some(one), Some(two)) = (first.row.clone(), second.row.clone()) else {
+        return Err(invariant("a write carried no row".to_owned()));
+    };
+    let (other, third) = (Writer([7; sequence::WRITER]), Writer([9; sequence::WRITER]));
+    let mut model = Fold::new(Kind::Text);
+    let theirs = committed(&mut model, (&other, 1), 1, "Q", 1)?;
+    let head = committed(&mut model, (&one.writer, one.counter), 1 << 40, "Qa", 2)?;
+    let on = committed(&mut model, (&third, 1), 1, "QaR", 3)?;
+    let next = committed(
+        &mut model,
+        (&two.writer, two.counter),
+        (1 << 40) + 64,
+        "QabR",
+        4,
+    )?;
+    let Value::String(want) = model.value(None).map_err(sequence_error)? else {
+        return Err(invariant("the model renders no text".to_owned()));
+    };
+    let early = device.body()?;
+    device.carried(&first, &head, &[])?;
+    if split {
+        device.feed(vec![(&theirs, false)])?;
+        device.carried(&second, &next, &[&on])?;
+        device.feed(vec![(&head, false), (&on, false), (&next, false)])?;
+    } else {
+        device.carried(&second, &next, &[&on])?;
+        device.feed(vec![
+            (&theirs, false),
+            (&head, false),
+            (&on, false),
+            (&next, false),
+        ])?;
+    }
+    let settled = device.body()?;
+    let device = device.reopen()?;
+    let reopened = device.body()?;
+    let want = Some(want.as_str());
+    let pass =
+        early.as_deref() == Some("ab") && settled.as_deref() == want && reopened.as_deref() == want;
+    println!(
+        "known split={split}: before the answers {early:?}, settled {settled:?}, reopened {reopened:?}, want {want:?}: {pass}"
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/merge.yaml, Unheld: renders what the deployment's fold of the same rows renders.
+fn unheld(dir: &Path, written: &str) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, &format!("fold-unheld-{written}"))?;
+    let sent = device.write(Some("a"))?;
+    let Some(own) = sent.row.clone() else {
+        return Err(invariant("the write carried no row".to_owned()));
+    };
+    let other = Writer([7; sequence::WRITER]);
+    let mut seen = Fold::new(Kind::Text);
+    seen.hold(&own).map_err(sequence_error)?;
+    let theirs = committed(&mut seen, (&other, 1), 1, written, 1)?;
+    let mut deployment = Fold::new(Kind::Text);
+    deployment.spend(&own.writer, own.counter);
+    let refused = deployment.apply(&theirs).is_err();
+    if refused {
+        deployment.spend(&other, 1);
+    }
+    let Value::String(want) = deployment.value(None).map_err(sequence_error)? else {
+        return Err(invariant("the model renders no text".to_owned()));
+    };
+    device.named(&sent, None)?;
+    device.feed(vec![(&own, true), (&theirs, refused)])?;
+    let settled = device.body()?;
+    let kept = device.revisions()?;
+    let device = device.reopen()?;
+    let reopened = device.body()?;
+    let shows = |body: &Option<String>| body.as_deref().unwrap_or("") == want;
+    let pass = shows(&settled) && shows(&reopened) && kept == 1;
+    println!(
+        "unheld {written:?}: the other row refused {refused}, settled {settled:?}, reopened {reopened:?}, want {want:?}, {kept} revisions: {pass}"
     );
     Ok(pass)
 }
@@ -575,7 +739,7 @@ fn written(dir: &Path, how: Arrives, later: usize) -> Result<bool, Failed> {
         ops,
     };
     model
-        .apply(&head)
+        .settle(&writer, dot, 2)
         .map_err(|_| invariant("model head".to_owned()))?;
     let mut settled = Vec::with_capacity(rows.len());
     for (at, row) in rows.iter().enumerate() {
@@ -1269,6 +1433,12 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
             held &= ordered(dir, how, head)?;
         }
     }
+    for split in [false, true] {
+        held &= known(dir, split)?;
+    }
+    for written in ["Qa", "aQ"] {
+        held &= unheld(dir, written)?;
+    }
     for (seeded, reopened) in [(false, false), (false, true), (true, false), (true, true)] {
         unlanded(dir, 16, 16, seeded, reopened)?;
     }
@@ -1290,6 +1460,7 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         landing,
         landing_large,
     );
+    held &= wedged(dir)?;
     let (let_go, wrong, kept) = unreachable_base(dir, 16)?;
     println!("unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions");
     held &= let_go == 1 && wrong == 0 && kept == 16;

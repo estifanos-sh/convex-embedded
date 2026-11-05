@@ -459,6 +459,7 @@ impl Txn<'_> {
         let Some(base) = base else {
             return self.fields_fold(place, kind, &mut |fold| Ok(Some(fold.frontier())));
         };
+        self.fields_rendering();
         let reached = self.fields_fold(place, kind, &mut |fold| {
             let value = fold.value(None).map_err(engine)?;
             Ok((digest_of(&value) == base).then(|| fold.frontier()))
@@ -484,6 +485,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         let seed = Frontier::new(vec![(writer, counter)]);
+        self.fields_rendering();
         let seeded = self.fields_fold(place, kind, &mut |fold| {
             let value = fold.value(Some(&seed)).map_err(engine)?;
             Ok(digest_of(&value) == base)
@@ -544,6 +546,7 @@ impl Txn<'_> {
             let Some(mut push) = self.queued_push_held(&typed.mutation_id)? else {
                 continue;
             };
+            self.fields_rendering();
             let value = shadow.value(None).map_err(engine)?;
             let dot = count(push.counter) + 1;
             let mint = count(push.clock) + typed.offset;
@@ -658,6 +661,7 @@ impl Txn<'_> {
             let Some(mut push) = self.queued_push_held(&typed.mutation_id)? else {
                 continue;
             };
+            self.fields_rendering();
             let mut value = shadow.value(None).map_err(engine)?;
             self.localize_ids(&runtime.def, &place.2, &mut value)?;
             for image in &mut push.after_images {
@@ -665,12 +669,10 @@ impl Txn<'_> {
                     table,
                     row_id,
                     value: Value::Object(fields),
-                    collaborative,
                     ..
                 } = image
                 {
                     if *table == place.0 && *row_id == place.1 {
-                        collaborative.retain(|field| *field != place.2);
                         put_path(fields, &place.2, Some(value.clone()));
                     }
                 }
@@ -727,6 +729,7 @@ impl Txn<'_> {
             let crate::push::Image::Value {
                 table,
                 row_id,
+                value,
                 collaborative,
                 ..
             } = image
@@ -734,10 +737,12 @@ impl Txn<'_> {
                 continue;
             };
             for field in collaborative {
-                if push
-                    .fields
-                    .iter()
-                    .any(|row| &row.field == field && &row.table == table && &row.row_id == row_id)
+                let shown =
+                    matches!(value, Value::Object(fields) if at_path(fields, field).is_some());
+                if shown
+                    || push.fields.iter().any(|row| {
+                        &row.field == field && &row.table == table && &row.row_id == row_id
+                    })
                 {
                     continue;
                 }
@@ -862,20 +867,6 @@ impl Txn<'_> {
 
     pub(crate) fn fields_met_count(&self) -> u64 {
         self.store().met.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// Refuses a read of a stored row lacking one of `fields` a page stripped of it
-    /// (docs/spec/fields/disclosure.yaml, Absent).
-    pub(super) fn fields_guard(
-        &self,
-        runtime: &super::documents::TableRuntime,
-        id: &str,
-        stored: &[u8],
-        fields: &[String],
-    ) -> Result<(), StorageError> {
-        let mut unheld = Vec::new();
-        Self::fields_unheld(runtime, id, stored, fields, &mut unheld)?;
-        self.fields_refuse(runtime.def.name.as_str(), &unheld)
     }
 
     /// Adds to `unheld` each of `fields` that `stored` holds no value of. A scan's visitor calls
@@ -1116,6 +1107,7 @@ impl Txn<'_> {
         let kind = self.fields_kind(&place.0, &place.2)?;
         let mut moved = false;
         let mut stalled = false;
+        let mut answered = false;
         let mut committed = Vec::new();
         for held in &tail.rows {
             let row = Row::decode(&held.row).map_err(|_| corrupt("a feed's row"))?;
@@ -1144,6 +1136,7 @@ impl Txn<'_> {
                     deferred.as_ref(),
                 )?);
                 moved = true;
+                answered = true;
                 continue;
             }
             let own = Some(row.writer) == writer;
@@ -1216,6 +1209,9 @@ impl Txn<'_> {
         if meta.landed && (moved || landing) {
             committed.extend(self.fields_render(place, &kind)?);
         }
+        if answered {
+            self.fields_unfollow(&place.0, &place.1)?;
+        }
         Ok((
             Fed::Applied {
                 moved: landing || !committed.is_empty(),
@@ -1267,7 +1263,7 @@ impl Txn<'_> {
             self.fields_fold(place, kind, &mut |fold| {
                 match logged {
                     Logged::Settled(row) => fold.apply(row),
-                    Logged::Held(row) => fold.hold(row),
+                    Logged::Held(row) => fold.restore(row),
                     Logged::Spent(writer, counter) => {
                         fold.spend(writer, *counter);
                         Ok(())
@@ -1397,6 +1393,7 @@ impl Txn<'_> {
         };
         let mut seen = row.frontier.clone();
         seen.raise(row.writer, row.counter);
+        self.fields_rendering();
         let mut value = self.fields_fold(place, kind, &mut |fold| {
             fold.value(Some(&seen)).map_err(engine)
         })?;
@@ -1439,6 +1436,19 @@ impl Txn<'_> {
         )
     }
 
+    fn fields_rendering(&self) {
+        self.store()
+            .rendered
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many times a fold rendered a field's value.
+    pub(crate) fn fields_rendered_count(&self) -> u64 {
+        self.store()
+            .rendered
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// How many merged writes the feed later refused (docs/spec/fields/log.yaml, Flipped).
     pub(crate) fn fields_flipped_count(&self) -> u64 {
         self.store()
@@ -1456,6 +1466,7 @@ impl Txn<'_> {
     }
 
     fn fields_value(&self, place: &FieldPlace, kind: &Kind) -> Result<Value, StorageError> {
+        self.fields_rendering();
         let mut value =
             self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))?;
         let runtime = self.store().runtime(&place.0)?;
@@ -1502,7 +1513,7 @@ impl Txn<'_> {
     /// The landed collaborative fields of the row `id`, and those a page stripped (`lazy`), keep
     /// what the device's document holds of them: the fold renders the first, and a page's value of
     /// one only trails it (docs/spec/fields/log.yaml, Feed). A stripped field the document does
-    /// not hold is marked pending; a field a page carries is not.
+    /// not hold is marked pending until the document holds it.
     pub(super) fn fields_overlay(
         &self,
         table: &str,
@@ -1541,14 +1552,15 @@ impl Txn<'_> {
                 None => None,
             };
             if landed || stripped {
-                put_path(object, &def.field, kept.clone());
+                put_path(object, &def.field, kept);
             }
+            let holds = at_path(object, &def.field).is_some();
             let marked = self.driver.keys(&mut |keys| {
                 Ok(keys
                     .field_grant_read(at)?
                     .is_some_and(|grant| grant.cap.is_empty()))
             })?;
-            if stripped && kept.is_none() && !marked {
+            if stripped && !holds && !marked {
                 self.driver.keys(&mut |keys| {
                     keys.field_grant_write(
                         at,
@@ -1558,7 +1570,7 @@ impl Txn<'_> {
                         },
                     )
                 })?;
-            } else if marked && !stripped {
+            } else if marked && holds {
                 self.driver.keys(&mut |keys| keys.field_grant_delete(at))?;
             }
         }
@@ -1604,6 +1616,7 @@ impl Txn<'_> {
         let dot = count(push.counter) + 1;
         let mut moved = Vec::new();
         let mut carried = FxHashSet::default();
+        let mut spent = FxHashSet::default();
         for wrote in &push.fields {
             let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
             carried.insert(super::reference(&wrote.table, &row, &wrote.field));
@@ -1676,6 +1689,7 @@ impl Txn<'_> {
                         keys.field_row_write(at, ordinal, &Logged::Spent(writer, dot))?;
                         keys.field_own_delete(at, &writer, dot)
                     })?;
+                    spent.insert((place.0.clone(), place.1.clone()));
                     if resident {
                         self.fields_fold(&place, &kind, &mut |fold| {
                             fold.replace(&writer, dot, None).map_err(engine)
@@ -1710,6 +1724,9 @@ impl Txn<'_> {
                     }
                 }
             }
+        }
+        for (table, row) in &spent {
+            self.fields_unfollow(table, row)?;
         }
         Ok(moved)
     }
@@ -1813,6 +1830,7 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             let mut through = authored.frontier.clone();
             through.raise(authored.writer, authored.counter);
+            self.fields_rendering();
             let mut value = self.fields_fold(&place, &kind, &mut |fold| {
                 fold.value(Some(&through)).map_err(engine)
             })?;
@@ -1913,6 +1931,14 @@ impl Txn<'_> {
         }
         self.driver
             .keys(&mut |keys| keys.fields_forget_row(&identity, table, row))
+    }
+
+    /// docs/spec/fields/log.yaml, Followed
+    fn fields_unfollow(&self, table: &str, row: &str) -> Result<(), StorageError> {
+        if self.doc_before(table, row)?.is_some() || self.row_has_pending_edit(table, row)? {
+            return Ok(());
+        }
+        self.fields_row_left(table, row)
     }
 
     /// The counter of the oldest queued record.
@@ -2064,7 +2090,7 @@ fn replay(fold: &mut Fold, logged: Logged, waiting: &mut Vec<Logged>) -> Result<
         return Ok(());
     }
     match &logged {
-        Logged::Held(row) => fold.hold(row),
+        Logged::Held(row) => fold.restore(row),
         Logged::Settled(row) => fold.apply(row),
         Logged::Spent(..) => Ok(()),
     }

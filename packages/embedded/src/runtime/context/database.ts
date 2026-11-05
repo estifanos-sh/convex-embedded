@@ -99,8 +99,8 @@ async function read(
 export class Writer extends Database {
   readonly vars: { commitTs: unknown };
 
-  constructor(port: Port, commitTs: unknown) {
-    super(port);
+  constructor(port: Port, commitTs: unknown, disclosing: () => Disclosing | undefined) {
+    super(port, false, disclosing);
     this.vars = { commitTs };
   }
 

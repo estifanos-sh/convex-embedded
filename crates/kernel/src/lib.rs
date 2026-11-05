@@ -681,6 +681,13 @@ impl Core {
         self.store.maintenance().counters().operations
     }
 
+    /// How many times the store's folds rendered a field's value, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn field_renders(&self) -> u64 {
+        self.store.fields().rendered()
+    }
+
     /// The key buffers the store keeps between operations, and the bytes they hold, which the
     /// scale gates count.
     #[cfg(feature = "bench")]

@@ -35,6 +35,7 @@ interface Counted {
   archived: number;
   rejected: number;
   heads: number;
+  unclaimed: number;
   cascade: number;
   idleMs: number;
 }
@@ -93,11 +94,12 @@ export class MidrunCheck {
         await device.mutation(edit, { id, pos: 1, remove: 0, text: "+" });
         await device.idle();
         const settledFrom = device.settled.length;
-        const retainedFrom = device.retained.length;
+        const unclaimedFrom = device.unclaimed;
         const edits = () =>
-          device.settled.slice(settledFrom).filter((event) => event.function === "notes:edit");
-        let cascade = 0;
-        let chained = false;
+          device.settled
+            .slice(settledFrom)
+            .map((event, at) => ({ event, claimed: device.claimed[settledFrom + at] ?? 0 }))
+            .filter(({ event }) => event.function === "notes:edit");
         await hosted.mutation(edit, { id: plainId, pos: 1, remove: 0, text: "+" });
         if (offline) await device.online(false);
         const thrown = Math.floor(size / 3);
@@ -108,8 +110,6 @@ export class MidrunCheck {
             text: LETTERS[at % LETTERS.length] as string,
             ...(at === thrown ? { mode: "fail" as const } : {}),
           };
-          chained = at === thrown || (chained && edits().length < at);
-          if (chained && at > thrown) cascade += 1;
           await device.mutation(edit, { id, ...args });
           await hosted.mutation(edit, { id: plainId, ...args }).catch((error: unknown) => {
             if (at !== thrown) throw error;
@@ -137,21 +137,23 @@ export class MidrunCheck {
             `${name}: the row holds ${count(there)} of plain's ${count(expected)} keystrokes, the device ${count(shown)}: ${there.slice(0, 80)} against ${expected.slice(0, 80)}, the device ${shown.slice(0, 80)}`,
           );
         const archived = ((await device.query(archive, { id })) as string[]).length;
-        const rejected = edits().filter((event) => event.outcome === "rejected").length;
-        const retained = device.retained.length - retainedFrom;
-        const heads = retained - rejected;
+        const settledEdits = edits();
+        const rejected = settledEdits.filter(({ event }) => event.outcome === "rejected").length;
+        const heads = settledEdits.filter(
+          ({ event, claimed }) => event.outcome === "applied" && claimed > 0,
+        ).length;
+        const unclaimed = device.unclaimed - unclaimedFrom;
+        const cascade = size - thrown - 1;
         if (rejected !== 1)
           failures.push(
             `${name}: ${rejected} keystrokes settled rejected, not the thrown one alone`,
           );
-        if (heads !== cascade)
+        if (offline ? heads !== cascade : heads > cascade)
           failures.push(
-            `${name}: ${heads} keystrokes were Head'ed, against the ${cascade} typed on the thrown one before what they built on settled`,
+            `${name}: ${heads} applied keystrokes kept a revision, against the ${cascade} typed after the thrown one${offline ? "" : " at most"}`,
           );
-        if (archived !== retained)
-          failures.push(
-            `${name}: the device archived ${archived} revisions, against the ${retained} its settlements retained`,
-          );
+        if (unclaimed !== 0)
+          failures.push(`${name}: ${unclaimed} revisions no settlement kept (flips)`);
         cases[name] = {
           keystrokes: size,
           onRow: count(there),
@@ -161,6 +163,7 @@ export class MidrunCheck {
           archived,
           rejected,
           heads,
+          unclaimed,
           cascade,
           idleMs,
         };

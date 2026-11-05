@@ -29,6 +29,14 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
+    /// How many times a fold rendered a field's value.
+    #[must_use]
+    pub fn rendered(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_rendered_count()))
+            .unwrap_or(0)
+    }
+
     /// How many merged writes a feed later refused.
     #[must_use]
     pub fn flipped(&self) -> u64 {

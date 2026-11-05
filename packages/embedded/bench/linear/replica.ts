@@ -79,6 +79,11 @@ export class Replica implements ReplicaPort {
   /** Each `retained` event the client's ticks published: a revision a settled write archived. */
   readonly retained: Attributes[] = [];
 
+  /** Beside `settled`, the `retained` events its settlement emitted just before it. */
+  readonly claimed: number[] = [];
+
+  unclaimed = 0;
+
   readonly #waiters: {
     readonly events: readonly Attributes[];
     readonly count: number;
@@ -105,11 +110,20 @@ export class Replica implements ReplicaPort {
       if (failed.startsWith("embedded:push failed")) this.pushes.failed += 1;
       this.pushes.error = failed;
     }
+    let run = 0;
     for (const event of span.events)
-      if (event.name === "settled" && event.attributes !== undefined)
+      if (event.name === "settled" && event.attributes !== undefined) {
         this.settled.push(event.attributes);
-      else if (event.name === "retained" && event.attributes !== undefined)
+        this.claimed.push(run);
+        run = 0;
+      } else if (event.name === "retained" && event.attributes !== undefined) {
         this.retained.push(event.attributes);
+        run += 1;
+      } else {
+        this.unclaimed += run;
+        run = 0;
+      }
+    this.unclaimed += run;
     for (const waiter of this.#waiters.filter(({ events, count }) => events.length >= count)) {
       this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
       waiter.resolve();

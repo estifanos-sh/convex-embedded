@@ -137,8 +137,7 @@ impl Search<'_> {
         &self,
         spec: &crate::types::SearchSpec,
         rows: usize,
-        guarded: bool,
     ) -> Result<crate::types::SearchRanked, StorageError> {
-        self.store.read(|txn| txn.search_read(spec, rows, guarded))
+        self.store.read(|txn| txn.search_read(spec, rows))
     }
 }

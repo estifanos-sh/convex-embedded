@@ -535,11 +535,17 @@ impl<'a, 'e> Session<'a, 'e> {
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let mut handed = Buffer::default();
         let (row, table) = match self.locate(argument)? {
-            Located::Row(def, local, _) if self.state.mutation => (
-                self.written(&def, &local)?
-                    .map_or(Cow::Borrowed(&[Tag::NULL][..]), Cow::Owned),
-                Some(def),
-            ),
+            Located::Row(def, local, _) if self.state.mutation => {
+                match self.written(&def, &local)? {
+                    Some(row) => {
+                        let end = row.len();
+                        handed.replace(row, vec![end]);
+                        self.hand(&def, &mut handed)?;
+                        (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
+                    }
+                    None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
+                }
+            }
             Located::Row(def, local, unmapped) => {
                 let row = self.found(&def, &local, unmapped)?.encode();
                 let end = row.len();
@@ -804,15 +810,14 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    /// Hands `rows` of `def` to a query's handler (`Disclosure.watch`), each the value encoding of
-    /// its document: a key the row lacks because a page stripped it stands in the row as `null`,
-    /// where a row holding the field holds it, and `rows` flags which keys stand so, row by row,
-    /// each row's keys in name order (docs/spec/fields/disclosure.yaml, Absent). A mutation reads
-    /// through the store, which refuses such a row, and the store's own tables declare none to the
-    /// handler (`tables`).
+    /// Hands `rows` of `def` to a handler (`Disclosure.watch`), each the value encoding of its
+    /// document: a key the row lacks because a page stripped it stands in the row as `null`, where
+    /// a row holding the field holds it, and `rows` flags which keys stand so, row by row, each
+    /// row's keys in name order (docs/spec/fields/disclosure.yaml, Absent). The store's own tables
+    /// declare none to the handler (`tables`).
     pub(crate) fn hand(&self, def: &TableDef, rows: &mut Buffer) -> Result<(), Fault> {
         rows.width = 0;
-        if self.state.mutation || def.merge_fields.is_empty() || def.name.starts_with('_') {
+        if def.merge_fields.is_empty() || def.name.starts_with('_') {
             return Ok(());
         }
         let mut roots: Vec<(&str, Vec<&str>)> = Vec::new();

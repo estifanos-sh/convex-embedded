@@ -226,11 +226,17 @@ impl Fold {
 
     /// docs/spec/fields/ids.yaml, Mismatch
     pub fn apply(&mut self, row: &Row) -> Result<(), Error> {
-        self.admit(row, false)
+        self.admit(row, Some(false))
     }
 
     pub fn hold(&mut self, row: &Row) -> Result<(), Error> {
-        self.admit(row, true)
+        self.admit(row, Some(true))
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced: holds `row` as a device held it before it reopened,
+    /// out of the fold while what it names is gone, until that returns or its answer arrives.
+    pub fn restore(&mut self, row: &Row) -> Result<(), Error> {
+        self.admit(row, None)
     }
 
     fn sum(ops: &[Op]) -> u64 {
@@ -239,7 +245,9 @@ impl Fold {
         hasher.finish()
     }
 
-    fn admit(&mut self, row: &Row, removable: bool) -> Result<(), Error> {
+    /// Admits `row`, held when `removable` is not `Some(false)`; `None` holds it out of the fold
+    /// where it does not fold.
+    fn admit(&mut self, row: &Row, removable: Option<bool>) -> Result<(), Error> {
         if self.rows.floored(&row.writer, row.counter) {
             return Ok(());
         }
@@ -253,35 +261,39 @@ impl Fold {
                 Err(Error::mismatch("a row held under other ops"))
             };
         }
-        if !self.ready(row) || (!removable && self.waits(row)) {
+        if !self.ready(row) || (removable == Some(false) && self.waits(row)) {
             return Err(Error::missing("a row before a row its frontier names"));
         }
         if row.counter <= self.rows.highest(&row.writer) {
             return Err(Self::behind());
         }
-        let at = self.fold(
+        let folded = self.fold(
             row.writer,
             row.counter,
             row.stamp,
             &row.frontier,
             &row.ops,
-            removable,
-        )?;
-        if removable {
-            let dot = (self.rows.metas[at as usize].writer, row.counter);
-            self.enroll(dot, &row.ops);
-            self.order += 1;
-            self.held.insert(
-                dot,
-                Held {
-                    stamp: row.stamp,
-                    order: self.order,
-                    frontier: row.frontier.clone(),
-                    ops: row.ops.clone(),
-                    at: Some(at),
-                },
-            );
-        }
+            removable != Some(false),
+        );
+        let at = match (folded, removable) {
+            (Ok(_), Some(false)) => return Ok(()),
+            (Ok(at), _) => Some(at),
+            (Err(_), None) => None,
+            (Err(error), Some(_)) => return Err(error),
+        };
+        let dot = (self.rows.slot(&row.writer), row.counter);
+        self.enroll(dot, &row.ops);
+        self.order += 1;
+        self.held.insert(
+            dot,
+            Held {
+                stamp: row.stamp,
+                order: self.order,
+                frontier: row.frontier.clone(),
+                ops: row.ops.clone(),
+                at,
+            },
+        );
         Ok(())
     }
 

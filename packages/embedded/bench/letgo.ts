@@ -92,6 +92,13 @@ export class LetgoCheck {
           `${held}: not idle within ${settleMs} ms: ${device.fault ?? JSON.stringify(device.state())}`,
         );
       const settled = await device.hold<{ note: string | null } | null>(one, { n }, () => true);
+      if (settled?.note !== "hello")
+        failures.push(
+          `${held}: the device's held page reads ${JSON.stringify(settled)} of the note`,
+        );
+      const once = (await device.query(one, { n })) as { note: string | null } | null;
+      if (once?.note !== "hello")
+        failures.push(`${held}: the device's one-shot read online answers ${JSON.stringify(once)}`);
       const deployed = (await hosted.query(one, { n })) as { note: string | null } | null;
       notes[held] = deployed?.note;
       if (deployed?.note !== "hello")

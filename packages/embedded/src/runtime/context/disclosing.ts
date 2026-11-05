@@ -11,9 +11,12 @@ import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure
 export class Disclosing {
   readonly #disclosure: Disclosure;
   readonly #declared: Map<string, readonly Declared[]>;
+  /** A mutation's: only a row a page stripped a field of holds accessors. */
+  readonly #stripped: boolean;
 
-  constructor(port: Port, declared: Map<string, readonly Declared[]>) {
+  constructor(port: Port, declared: Map<string, readonly Declared[]>, stripped: boolean) {
     this.#declared = declared;
+    this.#stripped = stripped;
     const rows: Rows = {
       read: (table, ids, times, fields, reader) => {
         const built = record(
@@ -70,8 +73,9 @@ export class Disclosing {
    */
   rows<T>(table: string, rows: T[], unbuilt: unknown): T[] {
     const declared = this.#declared.get(table);
-    if (declared !== undefined)
-      this.#disclosure.watch(table, rows, declared, Array.isArray(unbuilt) ? unbuilt : []);
+    const flags = Array.isArray(unbuilt) ? unbuilt : [];
+    if (declared === undefined || (this.#stripped && !flags.includes(true))) return rows;
+    this.#disclosure.watch(table, rows, declared, flags);
     return rows;
   }
 

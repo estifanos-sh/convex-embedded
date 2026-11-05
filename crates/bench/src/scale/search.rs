@@ -165,7 +165,7 @@ fn prefixed(dir: &Path, n: usize) -> Result<u64, StorageError> {
         ..SearchSpec::default()
     };
     let before = work(&store);
-    let ranked = store.doc().search().read(&spec, 0, false)?;
+    let ranked = store.doc().search().read(&spec, 0)?;
     let work = work(&store) - before;
     if ranked.ids.len() != 64 {
         return Err(StorageError::Invariant(format!(

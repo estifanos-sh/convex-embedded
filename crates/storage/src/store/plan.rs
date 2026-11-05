@@ -19,8 +19,8 @@ use crate::query::Filters;
 use crate::types::{Bound, Order, Plan, PlanAnswer};
 
 /// What a read reads of a stored row: the top-level fields its filters read, in ascending order;
-/// and the collaborative fields it refuses a row for lacking, those its filters read and, for a
-/// mutation's read, every one (docs/spec/fields/disclosure.yaml, Absent).
+/// and the collaborative fields it refuses a row for lacking, those its filters read
+/// (docs/spec/fields/disclosure.yaml, Absent).
 struct Reads {
     read: Vec<String>,
     guarded: Vec<String>,
@@ -40,10 +40,8 @@ impl Reads {
             .iter()
             .filter(|field| {
                 let root = field.field.split('.').next().unwrap_or(&field.field);
-                plan.run.is_some()
-                    || read
-                        .binary_search_by(|held| held.as_str().cmp(root))
-                        .is_ok()
+                read.binary_search_by(|held| held.as_str().cmp(root))
+                    .is_ok()
             })
             .map(|field| field.field.clone())
             .collect();

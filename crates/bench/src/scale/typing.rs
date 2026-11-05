@@ -27,6 +27,8 @@
 //! allocates a count of blocks the row's size does not move; into the title it allocates bytes
 //! the body does not move, and into the body the bytes of the field it rewrites
 //! (docs/spec/storage/outbox.md, Append).
+//!
+//! The renders a keystroke into a collaborative title takes are counted with three readers open.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -146,7 +148,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultFields":[],"resultHash":"{start}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultHash":"{start}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
@@ -375,6 +377,43 @@ fn typed(
     })
 }
 
+fn rendered(pack: &str, dir: &Path, watches: &[&str], keystrokes: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, dir)?;
+    let run = || object(vec![("run", Value::String(RUN.to_owned()))]);
+    let retitle = |at: u32| {
+        object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("at", Value::Float64(f64::from(at))),
+            ("text", Value::String("a".to_owned())),
+        ])
+    };
+    driven.call(
+        CallKind::Mutation,
+        "structured:create",
+        &object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("name", Value::String("sheet".to_owned())),
+        ]),
+    )?;
+    driven.drive(
+        (1..)
+            .zip(watches)
+            .map(|(watch, name)| CoreInput::Watch {
+                watch,
+                provider: 0,
+                request: request(CallKind::Query, name, &run()),
+                hosted: false,
+            })
+            .collect(),
+    )?;
+    driven.call(CallKind::Mutation, "structured:retitle", &retitle(0))?;
+    let renders = driven.core.field_renders();
+    for at in 1..=keystrokes {
+        driven.call(CallKind::Mutation, "structured:retitle", &retitle(at))?;
+    }
+    Ok(driven.core.field_renders() - renders)
+}
+
 fn per(total: u64, keystrokes: u32) -> u64 {
     total / u64::from(keystrokes)
 }
@@ -528,6 +567,35 @@ fn seeded(pack: &str, dir: &Path) -> Result<(), String> {
     }
 }
 
+fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
+    let watches = [
+        "structured:snapshot",
+        "structured:outline",
+        "structured:listing",
+    ];
+    let typed_n = 30;
+    let none = rendered(pack, &dir.join("rendered-none"), &[], typed_n)?;
+    let (small, large) = (
+        rendered(pack, &dir.join("rendered-n"), &watches, typed_n)?,
+        rendered(pack, &dir.join("rendered-10n"), &watches, 10 * typed_n)?,
+    );
+    println!("typing renders, no watch: {none} over {typed_n} keystrokes");
+    let held = small <= u64::from(typed_n) && large <= u64::from(10 * typed_n);
+    println!(
+        "{}",
+        super::gate(
+            "Rendered",
+            "renders per keystroke",
+            "renders",
+            (u64::from(typed_n), u64::from(10 * typed_n)),
+            (small, large),
+            "<= keystrokes",
+            held,
+        )
+    );
+    Ok(held)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     seeded(pack, dir)?;
     let ids = 10_000;
@@ -550,6 +618,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         edited(rows)?,
         edited(10 * rows)?,
     );
+    pass &= renders(pack, dir)?;
     let (n, keystrokes) = (200, 20);
     for size in [n, 10 * n] {
         let typed = typed(
