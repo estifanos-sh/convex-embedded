@@ -1,5 +1,6 @@
 import { Hex } from "../../lib/digest";
 import { Row } from "../../sequence/fold/row";
+import { Writer } from "../../sequence/id";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { View } from "./view";
@@ -171,7 +172,6 @@ export class Log {
     past: Past | null;
     more: boolean;
     values: unknown[];
-    shown: View | undefined;
   }> {
     const rows: { row: ArrayBuffer; refused?: true }[] = [];
     const values: unknown[] = [];
@@ -181,7 +181,7 @@ export class Log {
     let shown: View | undefined;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
       bytes += doc.row.byteLength;
-      if (rows.length > 0 && bytes > SLICE_BYTES) return false;
+      if ((rows.length > 0 || !holding) && bytes > SLICE_BYTES) return false;
       shown ??= await open();
       if (!shown.knows(doc.writer, doc.counter)) {
         holding = false;
@@ -201,12 +201,26 @@ export class Log {
         .withIndex("by_cursor", (q) =>
           q.eq("field", field).eq("ts", after.ts).gt("seq", after.seq),
         ))
-        if (!(await read(doc))) return { rows, past, more: true, values, shown };
+        if (!(await read(doc))) return { rows, past, more: holding, values };
     for await (const doc of db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.ts).lte("ts", upTo)))
-      if (!(await read(doc))) return { rows, past, more: true, values, shown };
-    return { rows, past, more: false, values, shown };
+      if (!(await read(doc))) return { rows, past, more: holding, values };
+    return { rows, past, more: false, values };
+  }
+
+  /** {@link Seeded} */
+  static async seed(this: void, db: QueryCtx["db"], field: string): Promise<bigint | undefined> {
+    const [first, second] = await db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field))
+      .take(2);
+    return first !== undefined &&
+      second === undefined &&
+      first.writer === Writer.deployment().hex &&
+      typeof first.ts === "bigint"
+      ? first.ts
+      : undefined;
   }
 
   /** {@link Stated} */

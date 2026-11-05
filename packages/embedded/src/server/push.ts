@@ -75,7 +75,7 @@ const pushRequestValidator = v.union(
         table: v.string(),
         rowId: v.string(),
         field: v.string(),
-        digest: v.optional(v.string()),
+        digest: v.string(),
         cap: v.optional(v.string()),
         upTo: v.optional(v.int64()),
       }),

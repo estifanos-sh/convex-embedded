@@ -336,7 +336,11 @@ export class Meter {
     if (crossed !== undefined) {
       const { used, remaining } = metrics[crossed];
       message = Limit.text(crossed, used + remaining);
-    } else if (error.message.includes("This is a Convex limit") || NESTED.test(error.message)) {
+    } else if (
+      error.message.includes("This is a Convex limit") ||
+      error.message.includes("ran out of memory") ||
+      NESTED.test(error.message)
+    ) {
       // A nested run past its own `transactionLimits` leaves the outer metrics uncrossed, so only
       // its text names the limit. That text is untrusted (an application can throw it), so the
       // refusal names the ceiling this meter handed the run, never the message.

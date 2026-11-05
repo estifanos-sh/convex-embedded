@@ -31,8 +31,9 @@ import type {
   Root,
   Whole,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Pairs}, {@link Frozen} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Pairs}, {@link Frozen} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -94,6 +95,12 @@ export default defineSchema({
     index: v.number(),
     value: v.optional(v.any()),
   }).index("by_key", ["field", "slot", "key", "stamp", "writer", "counter", "index"]),
+  fieldReached: defineTable({
+    field: v.string(),
+    slot: v.string(),
+    writer: v.string(),
+    counter: v.number(),
+  }).index("by_slot", ["field", "slot", "writer"]),
   fieldLists: defineTable({
     field: v.string(),
     slot: v.string(),

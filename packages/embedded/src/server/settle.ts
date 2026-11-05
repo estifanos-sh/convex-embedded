@@ -250,7 +250,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
       table: string;
       rowId: string;
       field: string;
-      digest?: string | undefined;
+      digest: string;
       cap?: string | undefined;
       upTo?: bigint | undefined;
     }[],
@@ -259,21 +259,26 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     const writes = [];
     const named = new Map<string, { table: string; rowId: string; field: string }>();
     for (const { table, rowId, field, digest, cap, upTo } of fields) {
+      const kind = installation.kinds.get(table)?.get(field);
+      if (kind === undefined) continue;
       const id = ctx.db.normalizeId(table, rowId);
       const row = id === null ? null : await ctx.db.get(table, id);
-      const kind = installation.kinds.get(table)?.get(field);
-      if (row === null || kind === undefined) continue;
-      const held = fieldValue(row, field) as Value | undefined;
+      const held = row === null ? undefined : (fieldValue(row, field) as Value | undefined);
       const value = held === undefined ? undefined : await lineages.lineage(table, field, held);
-      if (digest !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null)) continue;
       const ref = Lineage.ref(table, rowId, field);
       writes.push({
         field: ref,
-        kind,
-        ...(value === undefined ? {} : { value }),
-        digest: hashValue(Domain.PLAIN, held ?? null),
         ...(cap === undefined ? {} : { cap }),
         ...(upTo === undefined ? {} : { upTo }),
+        ...(row === null || digest !== hashValue(Domain.PLAIN, value ?? null)
+          ? {}
+          : {
+              proof: {
+                kind,
+                ...(value === undefined ? {} : { value }),
+                digest: hashValue(Domain.PLAIN, held ?? null),
+              },
+            }),
       });
       named.set(ref, { table, rowId, field });
     }

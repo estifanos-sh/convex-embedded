@@ -32,6 +32,7 @@ import { View } from "./sequenced/view";
 import { stamp, Writing } from "./sequenced/writing";
 import type {
   Adopted,
+  Answered,
   Collected,
   Control,
   Dead,
@@ -274,11 +275,11 @@ export const seed = mutation({
     writes: v.array(
       v.object({
         field: v.string(),
-        kind: v.any(),
-        value: v.optional(v.any()),
-        digest: v.string(),
         cap: v.optional(v.string()),
         upTo: v.optional(v.int64()),
+        proof: v.optional(
+          v.object({ kind: v.any(), value: v.optional(v.any()), digest: v.string() }),
+        ),
       }),
     ),
   },
@@ -296,11 +297,16 @@ export const seed = mutation({
     const snapshot = ctx.meta.getSnapshotTs();
     const writing = new Writing(ctx.db, stamp(snapshot));
     const out = [];
-    for (const { field, kind, value, digest, cap, upTo } of writes) {
-      capabilities.check(identity, field, upTo, cap);
-      const seeded = (await Field.open(ctx.db, field, kind)).root === null;
+    for (const { field, cap, upTo, proof } of writes) {
+      const held = capabilities.check(identity, field, upTo, cap);
+      if (proof === undefined) continue;
+      const { kind, value, digest } = proof;
+      const opened = await Field.open(ctx.db, field, kind);
+      const seeded = opened.root === null;
       if (seeded) await writing.adopt({ field, kind, started: false }, value, digest, snapshot);
-      out.push({ field, cap: capabilities.cap(identity, field, snapshot), upTo: snapshot, seeded });
+      const lone = !seeded && opened.digest === digest ? await Log.seed(ctx.db, field) : undefined;
+      const bound = seeded ? snapshot : lone !== undefined && lone > held ? lone : held;
+      out.push({ field, cap: capabilities.cap(identity, field, bound), upTo: bound, seeded });
     }
     return out;
   },
@@ -397,9 +403,10 @@ export const fold = mutation({
         await ctx.db.replace("fieldControl", held._id, { field, term });
         return { cuts: [], more: true, term };
       }
-      if (held.job !== undefined || held.failure !== undefined)
-        await ctx.db.replace("fieldControl", held._id, { field, term: held.term });
-      return { cuts: [], more: false, term: held.term };
+      if (held.job === undefined && held.failure === undefined)
+        return { cuts: [], more: false, term: held.term };
+      await ctx.db.replace("fieldControl", held._id, { field, term: held.term });
+      return { cuts: [], more: await Log.pending(ctx.db, field, opened.past), term: held.term };
     }
     const cuts = await opened.fold(ctx.db, slice);
     const last = slice[slice.length - 1];
@@ -425,7 +432,7 @@ export const hand = mutation({
   },
 });
 
-/** {@link Unshown} */
+/** {@link Unshown}, {@link Answered} */
 export const flip = mutation({
   args: { field: v.string(), kind: v.any() },
   returns: v.boolean(),
@@ -439,6 +446,16 @@ export const flip = mutation({
       row: Bytes.buffer(new Row(writer, counter, stamp, frontier, []).encode()),
       refused: true,
     });
+    const receipt = await ctx.db
+      .query("receipts")
+      .withIndex("by_writer_and_counter", (q) =>
+        q.eq("writer", writer.hex).eq("counter", counter - 1),
+      )
+      .unique();
+    if (receipt !== null)
+      await ctx.db.patch("receipts", receipt._id, {
+        fields: [...(receipt.fields ?? []), { field }],
+      });
     return true;
   },
 });
@@ -500,17 +517,16 @@ export const feed = query({
     const lineage = new Lineage(ctx.db);
     return await Promise.all(
       fields.map(async ({ field, cursor, cap, upTo }) => {
-        capabilities.check(identity, field, upTo, cap);
-        const { rows, past, more, values, shown } = await Log.feed(
+        const bound = capabilities.check(identity, field, upTo, cap);
+        const { rows, past, more, values } = await Log.feed(
           ctx.db,
           field,
           cursor,
-          upTo ?? 0n,
+          bound,
           async () => (await Field.open(ctx.db, field, { kind: "value" })).shown,
         );
         return {
           rows,
-          ...(shown === undefined ? {} : { shown: shown.bytes }),
           cursor: past,
           more,
           named: await lineage.pairs(values),

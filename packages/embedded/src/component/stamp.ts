@@ -19,6 +19,7 @@ export const CLEARED = [
   "fieldRendered",
   "fieldRoots",
   "fieldLists",
+  "fieldReached",
   "fieldKeys",
   "fieldIds",
   "fieldNodes",

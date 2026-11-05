@@ -79,8 +79,10 @@ export const embeddedManifest = {
     hold: { kind: "mutation", placement: "remote", visibility: "public" },
     kick: { kind: "mutation", placement: "remote", visibility: "public" },
     kind: { kind: "query", placement: "remote", visibility: "public" },
+    late: { kind: "mutation", placement: "remote", visibility: "public" },
     outside: { kind: "mutation", placement: "remote", visibility: "public" },
     outsideDelete: { kind: "mutation", placement: "remote", visibility: "public" },
+    outsideKind: { kind: "mutation", placement: "remote", visibility: "public" },
     owner: { kind: "mutation", placement: "remote", visibility: "public" },
     probe: { kind: "mutation", placement: "remote", visibility: "public" },
     probed: { kind: "query", placement: "remote", visibility: "public" },
@@ -116,9 +118,11 @@ export const embeddedManifest = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
+    presence: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    spread: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   lates: {
@@ -347,9 +351,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "6029464072d191193224397ec4960d05be68639c6ffe07ea0e56e6afb84afbe9";
+export const moduleGraphHash = "881965cfee16322e6c3198617d004062dd98e02c1a3fcff77da8e6ce0f713cb4";
 
-export const schemaHash = "5b695f70f8888705a4175ffa8ee044d305805f181f4166e7988ccd82d3b0bc12";
+export const schemaHash = "c3194ce51fde3e793ea1f3cd9a1462a15059a07945158926f4c3167664d4603b";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

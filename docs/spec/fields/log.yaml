@@ -247,12 +247,16 @@ Feed:
 Seeded:
   rule: >-
     Opening a field names the capability a page gave and, as proof, the digest of the value the
-    device holds: a capability that verifies and a digest the row still renders answer a capability
-    bound to the open's snapshot, later than a cached page's, and a field no write started is seeded
-    from the row by a row under the deployment's writer, taking the empty value to what the row
-    holds, stamped with that snapshot so the bound answered covers it. Any other open starts
-    nothing. With no secret yet, it mints the secret and answers no capability, so the device opens
-    again from the page's rerun.
+    device holds. The capability is checked first, whatever the row holds or the digest names, so a
+    refused caller learns nothing of either. With a capability that verifies and a digest the row
+    still renders, a field no write started is seeded from the row by a row under the deployment's
+    writer, taking the empty value to what the row holds, stamped with the open's snapshot, and the
+    answer is bound to that snapshot, so the bound covers it. A started field keeps the bound named,
+    save that a log still holding only that seed row, rendering the digest named, answers a bound
+    covering it: no row changed, so no page rerun would. Any other open starts nothing and answers
+    no capability; a later bound over a later row comes only from a page (fields/disclosure.yaml,
+    Capability). With no secret yet, it mints the secret and answers no capability, so the device
+    opens again from the page's rerun.
   from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:
@@ -269,7 +273,9 @@ Idle:
   rule: >-
     A fold with no more at or below its snapshot reads the log past its new cursor unbounded before it
     commits without a successor: a push committing a row first conflicts it, so the retry folds that
-    row; a push after it has a wake of its own, which finds no owner. An empty fold writes nothing.
+    row; a push after it has a wake of its own, which finds no owner. An empty fold with no owner to
+    clear writes nothing; one clearing an owner reads the log as a fold does, for a wake that found
+    that owner live has already exited.
   from: [Control]
 
 Exit:
@@ -300,7 +306,8 @@ Unshown:
     and nothing lowers it. A flip runs in the transaction of the settle whose fold failed, at that
     fold's snapshot, so it names the row that fold could not hold, and a concurrent fold, a takeover
     or a retried settle that moves the cursor or raises what is shown conflicts with it and runs
-    again from there. A failing row already shown does not flip: its field is Wedged.
+    again from there. The flip names the field on the record's receipt, so a resend answers the
+    refusal (Answered). A failing row already shown does not flip: its field is Wedged.
   from: [Feed, Rendered, Control, principles.NoLoss]
 
 Collected:

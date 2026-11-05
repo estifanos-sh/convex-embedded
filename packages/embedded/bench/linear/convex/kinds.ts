@@ -54,6 +54,26 @@ export const put = replicated.mutation({
   },
 });
 
+export const spread = replicated.mutation({
+  args: { id: v.id("kinds"), cell: v.string() },
+  handler: async (ctx, { id, cell }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error("no row");
+    await ctx.db.patch(id, { nested: { ...row.nested, cell } });
+  },
+});
+
+export const presence = replicated.mutation({
+  args: { id: v.id("kinds") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error("no row");
+    await ctx.db.patch(id, {
+      nested: { ...row.nested, cell: row.nested.list === undefined ? "absent" : "present" },
+    });
+  },
+});
+
 /** Writes the run's row and throws: `edit` catches it, and every replica undoes its writes. */
 export const spoil = replicated.internalMutation({
   args: { id: v.id("kinds") },

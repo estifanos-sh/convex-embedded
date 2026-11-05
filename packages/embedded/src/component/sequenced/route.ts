@@ -2,6 +2,7 @@ import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import type { Op } from "../../sequence/fold/row";
 import type { Containers } from "../../../../../docs/spec/fields/log.yaml";
+import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 /** {@link Containers} */
 export type Route =
@@ -19,6 +20,33 @@ export class Routes {
     for (const step of path)
       at = at !== undefined && "key" in step ? Schema.field(at, step.key) : undefined;
     return at === undefined ? undefined : Schema.field(at, key);
+  }
+
+  /** {@link Unwritten} */
+  static reaches(this: void, kind: Kind, op: Op): string[] {
+    const keys: string[] = [];
+    let at: Kind | undefined = kind;
+    for (const step of op.path) {
+      if (at === undefined || at.kind !== "map" || !("key" in step)) return Routes.#slots(keys);
+      keys.push(step.key);
+      at = Schema.field(at, step.key);
+    }
+    if (
+      op.form.kind === "assign" &&
+      at?.kind === "map" &&
+      Schema.field(at, op.form.key) !== undefined
+    )
+      keys.push(op.form.key);
+    return Routes.#slots(keys);
+  }
+
+  static keys(this: void, slot: string): string[] {
+    const keys: unknown = JSON.parse(slot);
+    return Array.isArray(keys) ? keys.filter((key) => typeof key === "string") : [];
+  }
+
+  static #slots(this: void, keys: readonly string[]): string[] {
+    return keys.map((_, depth) => JSON.stringify(keys.slice(0, depth + 1)));
   }
 
   static of(this: void, kind: Kind, op: Op): Route | undefined {

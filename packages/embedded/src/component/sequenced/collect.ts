@@ -70,6 +70,7 @@ export class Collect {
       | "fieldIds"
       | "fieldKeys"
       | "fieldLists"
+      | "fieldReached"
       | "fieldRendered"
       | "fieldRoots"
       | "fieldControl"
@@ -79,6 +80,7 @@ export class Collect {
     yield* db.query("fieldLog").withIndex("by_cursor", (q) => q.eq("field", field));
     yield* db.query("fieldLists").withIndex("by_cursor", (q) => q.eq("field", field));
     yield* db.query("fieldKeys").withIndex("by_key", (q) => q.eq("field", field));
+    yield* db.query("fieldReached").withIndex("by_slot", (q) => q.eq("field", field));
     yield* db.query("fieldIds").withIndex("by_lo", (q) => q.eq("field", field));
     yield* db.query("fieldPages").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldNodes").withIndex("by_field", (q) => q.eq("field", field));

@@ -93,7 +93,6 @@ export const cursorValidator = v.object({ ts: v.int64(), seq: v.number() });
 /** {@link Feed} */
 export const feedValidator = v.object({
   rows: v.array(v.object({ row: v.bytes(), refused: v.optional(v.literal(true)) })),
-  shown: v.optional(v.bytes()),
   cursor: v.union(cursorValidator, v.null()),
   more: v.boolean(),
   named: v.array(namedValidator),

@@ -22,6 +22,7 @@ import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
 import { FieldAuth } from "./fieldauth";
 import { FieldFinish } from "./fieldfinish";
+import { FieldReview } from "./fieldreview";
 import type {
   Bounded,
   Cursor,
@@ -369,6 +370,7 @@ export class FieldLog {
       ["H4: a push's cost at a tail of 500", () => gate.tail()],
       ["authorization: another identity, a forged or stale capability", () => FieldAuth.run(gate)],
       ...FieldFinish.sections(gate),
+      ...FieldReview.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
         continue;

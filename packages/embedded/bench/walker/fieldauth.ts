@@ -47,7 +47,7 @@ const refusal = (error: unknown): string =>
       ? error.message.slice(0, 160)
       : String(error);
 
-class Caller {
+export class Caller {
   readonly hosted: ConvexHttpClient;
   epoch: string | null;
   partition = "";
@@ -175,7 +175,7 @@ class Caller {
   }
 }
 
-const inserted = (tail: Tail): string =>
+export const inserted = (tail: Tail): string =>
   tail.rows
     .flatMap(({ row: bytes }) => Row.decode(new Uint8Array(bytes)).ops)
     .flatMap(({ form }) => (form.kind === "insert" ? [form.text] : []))
@@ -306,7 +306,7 @@ export class FieldAuth {
     const again = await this.#alice.seed(id, grant, "imported");
     this.gate.check(
       typeof again !== "string" && again.cap !== undefined,
-      "a second device's open of a started field was handed no later bound",
+      `a second device's open of the field a seed started answered ${typeof again === "string" ? again : "no capability"}`,
     );
   }
 

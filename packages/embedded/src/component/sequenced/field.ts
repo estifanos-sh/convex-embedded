@@ -50,6 +50,7 @@ interface Routed {
 
 /** {@link RootLaw}, {@link Containers} */
 export class Field {
+  #viewing: Ids | undefined;
   readonly #read = new Map<string, Logged[]>();
 
   private constructor(
@@ -255,7 +256,7 @@ export class Field {
     after: View,
   ): Promise<Cut[]> {
     const out: Cut[] = [];
-    const ids = this.#ids();
+    const ids = (this.#viewing ??= this.#ids());
     const writes: Write[] = [];
     const differing: Write[] = [];
     for (const { route, units, regions: ops } of this.#routes(rows, regions).values()) {
@@ -310,7 +311,72 @@ export class Field {
         after.knows,
       )),
     );
+    return await this.#unreached(out, regions, rows, after);
+  }
+
+  /** {@link Unwritten} */
+  async #unreached(
+    cuts: readonly Cut[],
+    regions: readonly Row[],
+    rows: readonly Logged[],
+    after: View,
+  ): Promise<Cut[]> {
+    const slots = new Set(
+      regions.flatMap(({ ops }) => ops.flatMap((op) => Routes.reaches(this.kind, op))),
+    );
+    let out = [...cuts];
+    const gone: string[][] = [];
+    for (const slot of slots) {
+      const path = Routes.keys(slot);
+      if (gone.some((held) => held.every((key, at) => path[at] === key))) continue;
+      if (await this.#reachedAt(slot, rows, after)) continue;
+      gone.push(path);
+      const key = path.at(-1);
+      if (key === undefined) continue;
+      out = out.filter((cut) => !path.every((step, at) => cut.path[at] === step));
+      out.push({ kind: "key", path: path.slice(0, -1), key });
+    }
     return out;
+  }
+
+  async #reachedAt(slot: string, rows: readonly Logged[], after: View): Promise<boolean> {
+    for (const { row } of rows)
+      if (
+        after.knows(row.writer.hex, row.counter) &&
+        row.ops.some((op) => Routes.reaches(this.kind, op).includes(slot))
+      )
+        return true;
+    for await (const { writer, counter } of this.db
+      .query("fieldReached")
+      .withIndex("by_slot", (q) => q.eq("field", this.ref).eq("slot", slot)))
+      if (after.knows(writer, counter)) return true;
+    return false;
+  }
+
+  /** {@link Unwritten} */
+  async #reach(db: MutationCtx["db"], slice: readonly Logged[]): Promise<void> {
+    const seen = new Set<string>();
+    for (const { row } of slice)
+      for (const op of row.ops)
+        for (const slot of Routes.reaches(this.kind, op)) {
+          const writer = row.writer.hex;
+          const held = `${slot}\u0000${writer}`;
+          if (seen.has(held)) continue;
+          seen.add(held);
+          const known = await db
+            .query("fieldReached")
+            .withIndex("by_slot", (q) =>
+              q.eq("field", this.ref).eq("slot", slot).eq("writer", writer),
+            )
+            .first();
+          if (known === null)
+            await db.insert("fieldReached", {
+              field: this.ref,
+              slot,
+              writer,
+              counter: row.counter,
+            });
+        }
   }
 
   /** {@link Unwritten} */
@@ -434,6 +500,7 @@ export class Field {
     const { root, rendered } = this;
     if (root === null || rendered === null)
       throw new EmbeddedInvariantError("a fold of a field with no root");
+    await this.#reach(db, slice);
     const before = this.shown;
     const keep = this.state;
     const clocks = View.decode(root.clocks);

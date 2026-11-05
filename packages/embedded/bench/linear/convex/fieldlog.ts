@@ -152,6 +152,14 @@ export const outside = mutation({
   },
 });
 
+export const outsideKind = mutation({
+  args: { id: v.id("kinds"), fields: v.any() },
+  handler: async (ctx, { id, fields }) => {
+    await ctx.db.patch(id, fields);
+    return null;
+  },
+});
+
 export const outsideDelete = mutation({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => {
@@ -179,5 +187,21 @@ export const grant = mutation({
     const upTo = ctx.meta.getSnapshotTs();
     const [cap] = await ctx.runQuery(components.embedded.fields.caps, { fields: [field], upTo });
     return { cap, upTo };
+  },
+});
+
+const SPIN = 100_000_000;
+
+export const late = mutation({
+  args: { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() },
+  handler: async (ctx, named) => {
+    const before = await ctx.runQuery(components.embedded.fields.control, { field: named.ref });
+    let spun = 0;
+    for (let n = 0; n < SPIN; n += 1) spun = (spun + n) % 7;
+    const answer: { more: boolean } = await ctx.runMutation(
+      makeFunctionReference<"mutation">("_embedded/transport/_settle:fold"),
+      named,
+    );
+    return { job: before?.job ?? null, more: answer.more, spun };
   },
 });

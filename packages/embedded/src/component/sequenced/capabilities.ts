@@ -81,9 +81,10 @@ export class Capabilities {
     field: string,
     upTo: bigint | undefined,
     cap: string | undefined,
-  ): void {
+  ): bigint {
     const refusal = this.refusal(identity, field, upTo, cap);
     if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal));
+    return upTo ?? 0n;
   }
 
   static #refused(this: void, refusal: CapabilityCode): CapabilityRefusal {

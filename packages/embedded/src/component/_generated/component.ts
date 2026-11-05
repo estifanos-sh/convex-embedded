@@ -93,7 +93,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           more: boolean;
           named: Array<{ id: string; lineage: string; table: string }>;
           rows: Array<{ refused?: true; row: ArrayBuffer }>;
-          shown?: ArrayBuffer;
         }>,
         Name
       >;
@@ -305,11 +304,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           identity?: string;
           writes: Array<{
             cap?: string;
-            digest: string;
             field: string;
-            kind: any;
+            proof?: { digest: string; kind: any; value?: any };
             upTo?: bigint;
-            value?: any;
           }>;
         },
         Array<{ cap: string; field: string; seeded: boolean; upTo: bigint }>,
