@@ -307,16 +307,16 @@ impl Session {
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
+    /// Whether the session runs signed out after the deployment refused its tokens.
+    pub(crate) const fn refused(&self) -> bool {
+        self.auth_refused
+    }
+
     fn refuse(&mut self) {
         self.auth_refused = true;
         self.effects.push(Effect::Refused);
         let lanes = self.ops.lanes().collect::<Vec<_>>();
         self.base.withhold(lanes);
-    }
-
-    /// Whether the session runs signed out after the deployment refused its tokens.
-    pub(crate) const fn refused(&self) -> bool {
-        self.auth_refused
     }
 
     /// The provider whose token the session asks for: none once the deployment refused it.
@@ -1067,17 +1067,6 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
     }
 }
 
-/// A capability the deployment refused (`CAPABILITY_CODES`), as its typed cause: the code and
-/// refusal its `ConvexError` data carries and the deployment's words, which production redaction
-/// leaves in the data while the error's message reads `Server Error`. Nothing for any other result.
-pub(crate) fn capability_refusal(
-    function_name: &str,
-    result: &FunctionResult,
-) -> Option<RemoteMutationCause> {
-    let (refusal, message) = capability_refused(result)?;
-    Some(refused(function_name, refusal, message))
-}
-
 /// The capability refusal (`CAPABILITY_CODES`) a result is, with the deployment's words.
 pub(crate) fn capability_refused(result: &FunctionResult) -> Option<(&'static str, &str)> {
     let FunctionResult::ConvexError(error) = result else {
@@ -1100,15 +1089,6 @@ pub(crate) fn capability_refused(result: &FunctionResult) -> Option<(&'static st
         _ => error.message.as_str(),
     };
     Some((refusal, message))
-}
-
-#[cold]
-#[inline(never)]
-fn refused(function_name: &str, refusal: &str, message: &str) -> RemoteMutationCause {
-    RemoteMutationCause::new(
-        Some("EMBEDDED_INVALID_ARGUMENT"),
-        &format!("{function_name} refused the capability ({refusal}): {message}"),
-    )
 }
 
 fn convex_error_code(data: &Value) -> Option<&str> {

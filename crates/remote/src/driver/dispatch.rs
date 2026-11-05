@@ -863,20 +863,3 @@ pub(super) fn hosted_id_of(
         None => None,
     })
 }
-
-/// The id the row hosted id `text` of `table` is filed under while its mapping is live, else
-/// `text`.
-pub(super) fn local_id_of(
-    store: &EmbeddedStore,
-    table: &str,
-    text: &str,
-) -> Result<String, storage::StorageError> {
-    let Some(id) = value::RowId::decode(text) else {
-        return Ok(text.to_owned());
-    };
-    Ok(store
-        .id()
-        .local()
-        .read(table, id)?
-        .unwrap_or_else(|| text.to_owned()))
-}

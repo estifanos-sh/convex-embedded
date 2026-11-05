@@ -104,16 +104,9 @@ use storage::{
 };
 use value::Object;
 
-use crate::fixture::device::{schema, FIELD, ROW, TABLE};
+use crate::fixture::device::{schema, TABLE};
 use crate::fixture::fresh;
 use crate::HEAP;
-
-static LIST: std::sync::LazyLock<sequence::Kind> =
-    std::sync::LazyLock::new(|| sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))));
-
-static COUNT: sequence::Kind = sequence::Kind::Count;
-
-const TYPED: usize = 64;
 
 const ITEMS: &str = "items";
 
@@ -468,9 +461,6 @@ fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
-/// The bytes of the document `queued` types into.
-const DOCUMENT: usize = 16 * 1024;
-
 /// A keystroke-sized title: the same length whichever keystroke wrote it.
 fn title(at: usize) -> Value {
     Value::String(format!("title {at:026}"))
@@ -483,21 +473,6 @@ fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
         .iter()
         .map(|(_, _, keys, values)| keys + values)
         .sum())
-}
-
-/// The bytes the files beside the store at `path` hold for its outbox, up to the zeros each holds
-/// past its last frame (docs/spec/storage/outbox.md, Reserve).
-fn outbox(path: &str) -> u64 {
-    [0, 1]
-        .iter()
-        .filter_map(|at| std::fs::read(format!("{path}-outbox-{at}")).ok())
-        .map(|bytes| {
-            bytes
-                .iter()
-                .rposition(|&byte| byte != 0)
-                .map_or(0, |last| last as u64 + 1)
-        })
-        .sum()
 }
 
 const KNOWN: usize = 16;

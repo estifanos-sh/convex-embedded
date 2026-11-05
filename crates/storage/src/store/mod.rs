@@ -143,9 +143,6 @@ pub struct EmbeddedStore {
     met: AtomicU64,
     /// How many merged writes a feed later refused (docs/spec/fields/log.yaml, Flipped).
     flipped: AtomicU64,
-    /// How many times a collaborative field's value was rendered from its engine state.
-    #[cfg(feature = "bench")]
-    renders: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).

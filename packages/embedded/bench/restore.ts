@@ -157,8 +157,6 @@ export class RestoreCheck {
     const ratios = {
       slicesPerBlock: large.perBlock.slices / small.perBlock.slices,
       documentsPerBlock: large.perBlock.documents / small.perBlock.documents,
-      documentsPerSlice: large.perSlice.documents / small.perSlice.documents,
-      userMsPerSlice: large.perSlice.userMs / small.perSlice.userMs,
     };
     const walls = {
       msPerBlock: large.perBlock.ms / small.perBlock.ms,

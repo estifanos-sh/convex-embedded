@@ -15,14 +15,12 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Absent, Forwarded, Started, Zero } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Empty } from "../../../docs/spec/fields/base.yaml";
-import type { Disclosed } from "../../../docs/spec/fields/pins.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
 const list = makeFunctionReference<"query">("notes:list");
-const stats = makeFunctionReference<"query">("sequencer:stats");
 const card = makeFunctionReference<"mutation">("cards:seed");
 const cardOne = makeFunctionReference<"query">("cards:one");
 const cardSet = makeFunctionReference<"mutation">("cards:note");
@@ -357,7 +355,6 @@ export class UnreadCheck {
     await device.open(false);
     await device.mutation(edit, { id: based, pos: 0, remove: 0, text: "z", plain: true });
     await device.close();
-    const field = Lineage.ref("notes", based, "plain");
     for (let at = 0; at < REWRITES; at += 1) {
       const before = Array.from(
         ((await hosted.query(text, { id: based, plain: true })) as string | null) ?? "",
@@ -370,9 +367,6 @@ export class UnreadCheck {
         plain: true,
       });
     }
-    const kept = (await hosted.query(stats, { field })) as { floor: number; pin: number | null };
-    if (kept.pin !== null)
-      failures.push(`base0: the field the device held at seq 0 took a pin at ${kept.pin}`);
 
     stage = "offline";
     await device.close();

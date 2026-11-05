@@ -24,6 +24,7 @@ const found = makeFunctionReference<"mutation">("titles:found");
 const seedMany = makeFunctionReference<"mutation">("titles:seedMany");
 const move = makeFunctionReference<"mutation">("titles:move");
 const twice = makeFunctionReference<"mutation">("titles:twice");
+const busy = makeFunctionReference<"query">("fieldlog:busy");
 const retitle = makeFunctionReference<"mutation">("titles:retitle");
 const annotate = makeFunctionReference<"mutation">("titles:annotate");
 const remove = makeFunctionReference<"mutation">("titles:remove");
@@ -429,8 +430,13 @@ export class SearchCheck {
     const live = new ConvexClient(url);
     send({ go: "show" });
     const shown = await new Promise<string[][]>((resolve) => {
+      let settling: number | undefined;
+      live.onUpdate(busy, {}, (running) => {
+        settling = running as number;
+        agree();
+      });
       agree = () => {
-        if (target === undefined || showing.size < children.length) return;
+        if (settling !== 0 || target === undefined || showing.size < children.length) return;
         const there = JSON.stringify(target);
         const titles = children.map((_, index) => showing.get(index)!);
         if (titles.every((held) => JSON.stringify(held) === there)) resolve(titles);

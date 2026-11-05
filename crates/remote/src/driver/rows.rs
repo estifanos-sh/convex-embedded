@@ -713,8 +713,6 @@ pub(crate) struct RowsLane {
     asked: BTreeSet<Arc<str>>,
     owning: usize,
     standing: Vec<Arc<str>>,
-    /// The reads answered, each numbering the snapshots its disclosures opened.
-    reads: u64,
     pass: Pass,
     owed: bool,
     /// Each held page whose answer the store refused even after a whole re-read, with the
@@ -1061,22 +1059,6 @@ impl RowsLane {
         }
     }
 
-    /// The store subscriptions of the pages left since the last call that still sleep.
-    pub(crate) fn lulled(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.lulled)
-            .into_iter()
-            .filter(|page_id| self.dormant.contains(page_id))
-            .map(|page_id| Self::key(&page_id))
-            .collect()
-    }
-
-    /// Whether the store subscription `key` holds a page a client of the store watches.
-    pub(crate) fn awake(&self, key: &str) -> bool {
-        Self::page_id(key).is_some_and(|page_id| {
-            self.pages.contains_key(page_id) && !self.dormant.contains(page_id)
-        })
-    }
-
     /// The scope's own key for the entry `key`, which every set of entries shares.
     fn entry_key(&self, key: &str) -> Arc<str> {
         self.standings
@@ -1284,10 +1266,6 @@ impl RowsLane {
         session
             .store
             .read(|store| Ok(store.remote().held().prints(&key)?))
-    }
-
-    pub(crate) fn woken(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.woken)
     }
 
     fn unmark(&mut self, page_id: &Arc<str>, held: &HeldPage) {
@@ -1528,7 +1506,7 @@ impl RowsLane {
             }
         }
         self.superseded.extend(orphaned);
-        self.supersede(session, pulls)?;
+        self.supersede(pulls)?;
         if !self.superseded.is_empty() {
             self.owed = true;
         }
@@ -2004,8 +1982,8 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, Swap: an entry whose first page is read ahead of the pass is not
     /// among those opening.
-    fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
-        self.supersede(session, pulls)?;
+    fn settle(&mut self, pulls: &mut PullLane) -> RemoteResult<()> {
+        self.supersede(pulls)?;
         if self.superseded.is_empty() || !self.opening.is_empty() || !self.ahead.is_empty() {
             return Ok(());
         }
@@ -2071,7 +2049,7 @@ impl RowsLane {
                     }
                     self.restore(session, pulls)?;
                     self.repin(pulls);
-                    self.supersede(session, pulls)?;
+                    self.supersede(pulls)?;
                     self.reopening = false;
                     let replica = session.replica()?;
                     if self.retiring.as_deref() != Some(replica.as_str()) && self.retiring.is_some()
@@ -2128,7 +2106,7 @@ impl RowsLane {
                     self.retiring = Some(replica.as_str().to_owned());
                 }
                 if self.pages.is_empty() && pulls.scope.is_empty() {
-                    self.settle(session, pulls)?;
+                    self.settle(pulls)?;
                     return Ok(());
                 }
                 self.opens_all(session)?;
@@ -2159,7 +2137,7 @@ impl RowsLane {
             // Nothing on the deployment reaches a page but its watch, so every page this pass
             // opened or re-ran is watched before the pass settles.
             self.watched(session)?;
-            self.settle(session, pulls)?;
+            self.settle(pulls)?;
             return Ok(());
         }
         self.opens_all(session)
@@ -2336,7 +2314,7 @@ impl RowsLane {
             return Ok(None);
         }
         self.sweep(session, pulls)?;
-        let ((mut watched, results), fault) = self.watch_answers(session);
+        let ((watched, results), fault) = self.watch_answers(session);
         for (page_id, error) in std::mem::take(&mut self.desynced) {
             tick.diagnostic(error.cause());
             self.refuse(session, pulls, &page_id, &error)?;
@@ -3731,7 +3709,7 @@ impl RowsLane {
             });
         }
         self.sweep(session, pulls)?;
-        self.supersede(session, pulls)?;
+        self.supersede(pulls)?;
         while let Some((page_id, scope, page, kept)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {
                 parts.remove(&scope).unwrap_or_default()
@@ -3895,7 +3873,7 @@ impl RowsLane {
 
     /// Stages the forgetting of each superseded page's record, behind the writes already staged
     /// and so ahead of every write of the pages that replace it.
-    fn supersede(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+    fn supersede(&mut self, pulls: &mut PullLane) -> RemoteResult<()> {
         if self.superseding.is_empty() {
             return Ok(());
         }

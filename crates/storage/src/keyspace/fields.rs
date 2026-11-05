@@ -7,7 +7,6 @@
 //!
 //! and per identity, the replica, `[FieldReplica]`.
 
-use sequence::fold::Frontier;
 use sequence::Writer;
 
 use super::documents::{id_field, read_id};

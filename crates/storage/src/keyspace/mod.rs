@@ -50,55 +50,10 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
     }
 }
 
-/// The bytes of the field pages the store's operations decoded so far, and under the bench's
-/// feature their counts, of order trees and of the rest: a relaxed count, never a lock.
-#[derive(Default)]
-pub(crate) struct Pages {
-    #[cfg(feature = "bench")]
-    order: std::sync::atomic::AtomicU64,
-    #[cfg(feature = "bench")]
-    view: std::sync::atomic::AtomicU64,
-    bytes: std::sync::atomic::AtomicU64,
-}
-
-impl Pages {
-    pub(crate) fn read(&self, tree: sequence::v2::Tree, bytes: usize) {
-        #[cfg(feature = "bench")]
-        {
-            let held = match tree {
-                sequence::v2::Tree::Order => &self.order,
-                _ => &self.view,
-            };
-            held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        #[cfg(not(feature = "bench"))]
-        let _ = tree;
-        self.bytes.fetch_add(
-            u64::try_from(bytes).unwrap_or(u64::MAX),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-    }
-
-    /// The bytes of every page read so far.
-    pub(crate) fn bytes(&self) -> u64 {
-        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    /// The order pages and the other pages read so far.
-    #[cfg(feature = "bench")]
-    pub(crate) fn counts(&self) -> (u64, u64) {
-        (
-            self.order.load(std::sync::atomic::Ordering::Relaxed),
-            self.view.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-}
-
 /// The store's keyspaces within one engine transaction, in its active generation.
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
     names: &'t Guarded<names::Names>,
-    pub(crate) pages: &'t Pages,
     pub(crate) generation: i64,
     /// Whether it may stage writes, a name's ordinal among them: a snapshot read may not.
     writable: bool,
@@ -112,7 +67,6 @@ impl<'t> Keys<'t> {
     pub(crate) fn new(
         txn: &'t mut lsm::Transaction,
         names: &'t Guarded<names::Names>,
-        pages: &'t Pages,
         generation: i64,
         writable: bool,
         spare: Vec<Vec<u8>>,
@@ -120,7 +74,6 @@ impl<'t> Keys<'t> {
         Self {
             txn,
             names,
-            pages,
             generation,
             writable,
             spare: RefCell::new(spare),
@@ -164,14 +117,12 @@ impl<'t> Keys<'t> {
     pub(crate) fn reading(
         txn: &'t mut lsm::Transaction,
         names: &'t Guarded<names::Names>,
-        pages: &'t Pages,
         generation: i64,
         spare: Vec<Vec<u8>>,
     ) -> Self {
         Self {
             txn,
             names,
-            pages,
             generation,
             writable: false,
             spare: RefCell::new(spare),

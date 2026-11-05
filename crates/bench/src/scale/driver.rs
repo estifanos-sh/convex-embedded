@@ -74,8 +74,8 @@ use remote::{
     RemoteSubscription,
 };
 use storage::{
-    EmbeddedStore, Epoch, RemoteHeldPage, RemotePageReceipt, RemotePageWrite, RunEffects,
-    RunFinish, RunPush, RunRoom, RunStart, RunWrite, StoreSchema, Value,
+    EmbeddedStore, Epoch, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StoreSchema,
+    Value,
 };
 use value::Object;
 
@@ -296,25 +296,6 @@ pub(super) fn queue(
     Ok(())
 }
 
-/// A store with, with `push`, a mutation whose queued push the driver sends.
-fn crowded(
-    dir: &Path,
-    name: &str,
-    _n: usize,
-    push: bool,
-) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
-    let (store, entropy) = store(dir, name)?;
-    (|| {
-        prepare(&store, &schema())?;
-        if push {
-            queue(&store, "pushed", None)?;
-        }
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    Ok((store, entropy))
-}
-
 /// A driver whose socket is connected.
 pub(super) fn linked(
     store: Arc<EmbeddedStore>,
@@ -393,46 +374,6 @@ pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRo
     }
 }
 
-/// The bytes allocated taking one inbound frame of `n` bytes from the buffer it arrived in to the
-/// driver's answer: the host's decode of the frame and the driver's turn over it.
-fn framed(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, entropy) = crowded(dir, &format!("frame-{n}"), 0, false)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let mut text = "{\"type\":\"Ping\"}".to_owned();
-    text.extend(std::iter::repeat_n(' ', n));
-    let mut writer = value::Writer::new();
-    writer.str(&text);
-    let buffer = writer.finish();
-    let (usage, ()) = HEAP.measure(|| {
-        let mut reader = value::Reader::new(&buffer);
-        if let Ok(text) = reader.text() {
-            driver.input(value::Time::ZERO, Input::Frame { socket, text });
-        }
-    });
-    Ok(usage.allocated)
-}
-
-/// Each snapshot open the driver put on the wire: its request id and the fields it names.
-fn opened(effects: &[Effect]) -> Vec<(u64, usize)> {
-    effects
-        .iter()
-        .filter_map(|effect| {
-            let Effect::Send { frame, .. } = effect else {
-                return None;
-            };
-            let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
-            let request = &frame["args"][0]["request"];
-            if frame["type"] != "Mutation" || request["kind"] != "open" {
-                return None;
-            }
-            Some((
-                frame["requestId"].as_u64()?,
-                request["fields"].as_array()?.len(),
-            ))
-        })
-        .collect()
-}
-
 /// The id of the mutation the driver last put on the wire and the pins it carries.
 fn requested(effects: &[Effect]) -> Option<(u64, usize)> {
     effects.iter().rev().find_map(|effect| {
@@ -446,146 +387,6 @@ fn requested(effects: &[Effect]) -> Option<(u64, usize)> {
         let pins = frame["args"][0]["request"]["pins"].as_array()?.len();
         Some((frame["requestId"].as_u64()?, pins))
     })
-}
-
-fn response(request: u64, answers: &str, pins: usize) -> String {
-    let pinned = vec!["null"; pins].join(",");
-    format!(
-        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"pinned":[{pinned}]}}}}"#
-    )
-}
-
-const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
-
-/// The allocations of the turn that settles one push while `n` fields are held for records no
-/// push carries: the fields it resolved are none of them.
-fn settled(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, entropy) = crowded(dir, &format!("drain-{n}"), n, true)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let (request, pins) =
-        requested(&driver.effects()).ok_or("the driver sent no push for its mutation")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Frame {
-            socket,
-            text: &response(request, "", pins),
-        },
-    );
-    let (request, pins) = requested(&driver.effects()).ok_or("the driver did not send it again")?;
-    if pins != 0 {
-        return Err(format!("the second push carried {pins} pins"));
-    }
-    let (usage, ()) = HEAP.measure(|| {
-        driver.input(
-            value::Time::ZERO,
-            Input::Frame {
-                socket,
-                text: &response(request, NONE, 0),
-            },
-        );
-    });
-    let accepted = driver
-        .effects()
-        .iter()
-        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1));
-    if !accepted {
-        return Err("the push did not settle".to_owned());
-    }
-    Ok(usage.blocks)
-}
-
-/// The bytes allocated by the turn that settles one push whose answer is a rejection carrying
-/// `data` bytes of `ConvexError` data.
-fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
-    let (store, entropy) = crowded(dir, &format!("reject-{data}"), 1, true)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let (request, pins) =
-        requested(&driver.effects()).ok_or("the driver sent no push for its mutation")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Frame {
-            socket,
-            text: &response(request, "", pins),
-        },
-    );
-    let (request, _) = requested(&driver.effects()).ok_or("the driver did not send it again")?;
-    let text = response(request, &refusal(data), 0);
-    let (usage, ()) = HEAP.measure(|| {
-        driver.input(
-            value::Time::ZERO,
-            Input::Frame {
-                socket,
-                text: &text,
-            },
-        );
-    });
-    let failed = driver
-        .effects()
-        .iter()
-        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_failed == 1));
-    if !failed {
-        return Err("the push was not rejected".to_owned());
-    }
-    Ok(usage.allocated)
-}
-
-fn refusal(data: usize) -> String {
-    format!(
-        r#"{{"outcome":"rejected","readyThrough":0,"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"no","data":"{}"}}}}"#,
-        "x".repeat(data)
-    )
-}
-
-/// The allocations per carried record of the turn that connects while `n` pushed mutations are
-/// queued, every later one naming the row the first inserts: the call carries all
-/// (docs/spec/storage/ids.md, Behind).
-fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, mut entropy) = store(dir, &format!("dispatch-{n}"))?;
-    (|| {
-        prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        queue(&store, "q0", None)?;
-        let unsettled = crate::fixture::minted("notes", 0);
-        for at in 1..n {
-            queue(&store, &format!("q{at}"), Some(&unsettled))?;
-        }
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    let mut driver = open(
-        store,
-        value::Entropy::new(entropy.read()),
-        Operations::default(),
-    )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Identity,
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    let (usage, ()) = HEAP.measure(|| {
-        driver.input(
-            value::Time::ZERO,
-            Input::Connected {
-                socket,
-                result: Ok(()),
-            },
-        );
-    });
-    let records = driver
-        .effects()
-        .iter()
-        .find_map(|effect| {
-            let Effect::Send { frame, .. } = effect else {
-                return None;
-            };
-            let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
-            Some(frame["args"][0]["request"]["records"].as_array()?.len())
-        })
-        .ok_or("the connecting turn sent no push")?;
-    Ok(usage.blocks / u64::try_from(records.max(1)).unwrap_or(u64::MAX))
 }
 
 /// The engine operations of the turn that sends a push whose arguments name `k` rows a page
@@ -680,7 +481,6 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
     let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
     (|| {
         prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         for at in 0..n {
             let mut call = Object::new();
             call.insert("blob", Value::String("a".repeat(args)));
@@ -759,105 +559,6 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
         usage.allocated, usage.blocks
     );
     Ok(usage.allocated)
-}
-
-/// The entries stepped onto and the allocations of a pull answered with what remains pending,
-/// while `n` pushed mutations are queued, each with the record its commit authors, every later one
-/// naming the row the first inserts.
-fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
-    let (store, mut entropy) = store(dir, &format!("pending-{n}"))?;
-    (|| {
-        prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        let unsettled = crate::fixture::minted("notes", 0);
-        for at in 0..n {
-            let mutation = format!("q{at}");
-            queue(&store, &mutation, (at > 0).then_some(unsettled.as_str()))?;
-        }
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    let mut driver = open(
-        Arc::clone(&store),
-        value::Entropy::new(entropy.read()),
-        Operations::default(),
-    )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Identity,
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Connected {
-            socket,
-            result: Ok(()),
-        },
-    );
-    driver.effects();
-    let pull = |call| Input::Call {
-        call,
-        command: Command::Pull {
-            local_progress: false,
-        },
-    };
-    driver.input(value::Time::ZERO, pull(2));
-    driver.effects();
-    let before = store.maintenance().steps();
-    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, pull(3)));
-    let steps = store.maintenance().steps() - before;
-    let mutations = driver.effects().iter().find_map(|effect| match effect {
-        Effect::Answer {
-            call: 3,
-            answer: Ok(remote::Answered::Tick(tick)),
-        } => tick.pending.as_ref().map(|pending| pending.mutations),
-        _ => None,
-    });
-    if mutations != Some(n) {
-        return Err(format!("the pull answered {mutations:?} pending, not {n}"));
-    }
-    Ok((steps, usage.blocks))
-}
-
-/// The allocations of the turn that settles one push whose answer carries `n` rows this device
-/// holds no row of.
-fn answered(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, entropy) = crowded(dir, &format!("settle-{n}"), 0, true)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let (request, pins) =
-        requested(&driver.effects()).ok_or("the driver sent no push for its mutation")?;
-    let rows = (0..n)
-        .map(|at| {
-            format!(
-                r#"{{"op":"put","table":"notes","rowId":"k{at}","fields":{{"body":"x"}},"plainHash":"h{at}"}}"#
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let answer = format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
-    );
-    let text = response(request, &answer, pins);
-    let (usage, ()) = HEAP.measure(|| {
-        driver.input(
-            value::Time::ZERO,
-            Input::Frame {
-                socket,
-                text: &text,
-            },
-        );
-    });
-    let accepted = driver
-        .effects()
-        .iter()
-        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1));
-    if !accepted {
-        return Err("the push did not settle".to_owned());
-    }
-    Ok(usage.blocks)
 }
 
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
@@ -2027,7 +1728,6 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
     (|| {
         prepare(&store, &schema())?;
         store.identity().write("unauthenticated", None)?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
         queue(&store, "pushed", None)
     })()
     .map_err(|error| error.to_string())?;
@@ -2438,12 +2138,9 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// The gates of followed fields: a frame, a settled push and a pin rise, each beside what the
-/// replica holds otherwise.
-fn followed(dir: &Path, n: usize) -> Result<bool, String> {
-    let mut held = true;
-    held &= watched(dir)?;
-    Ok(held)
+/// The gates of followed fields: a frame's cost beside what the replica holds otherwise.
+fn followed(dir: &Path) -> Result<bool, String> {
+    watched(dir)
 }
 
 /// The allocations of a transition that holds a result of `n` rows, and of taking that result up
@@ -2684,7 +2381,7 @@ fn held(dir: &Path) -> Result<bool, String> {
         "one read an entry",
         small == 1_001 && large == 10_001,
     );
-    held &= followed(dir, n)?;
+    held &= followed(dir)?;
     let ((received, taken), (received_m, taken_m)) = (answer(1_000)?, answer(10_000)?);
     held &= report(
         "answers: a transition",

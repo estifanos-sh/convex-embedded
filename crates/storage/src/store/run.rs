@@ -47,14 +47,6 @@ struct Touched {
     write: Option<Staged>,
 }
 
-/// A collaborative field a write of a stored row set, with the value its last write left.
-struct Patch {
-    table: String,
-    id: String,
-    field: String,
-    value: Value,
-}
-
 /// The row one write names, and what bounds it.
 struct Target<'a> {
     table: &'a str,
@@ -174,8 +166,6 @@ enum Undo {
     Row(usize, Touched),
     Added,
     Mapping { key: Option<String> },
-    Patch(usize, Value),
-    Patched(String),
 }
 
 /// A mutation's staged state, held by the store from `run.start` to `run.finish`.
@@ -190,10 +180,6 @@ pub(crate) struct Run {
     at: FxHashMap<String, usize>,
     mappings: Vec<IdMapping>,
     mapped: FxHashSet<String>,
-    patches: Vec<Patch>,
-    patched: FxHashMap<String, usize>,
-    reads: Vec<(String, String)>,
-    read: FxHashSet<String>,
     /// Each table's hosted id length, read once a run.
     hosted: FxHashMap<String, usize>,
     undo: Option<Vec<Undo>>,
@@ -315,10 +301,6 @@ impl Run {
             at: FxHashMap::default(),
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
-            patches: Vec::new(),
-            patched: FxHashMap::default(),
-            reads: Vec::new(),
-            read: FxHashSet::default(),
             hosted: FxHashMap::default(),
             undo: None,
             orders: Vec::new(),
@@ -422,33 +404,6 @@ impl Run {
         }
     }
 
-    /// The value the run's patches leave in `field` of a stored row.
-    fn patched(&self, table: &str, id: &str, field: &str) -> Option<&Value> {
-        let at = *self.patched.get(&format!("{}\0{field}", key(table, id)))?;
-        self.patches.get(at).map(|patch| &patch.value)
-    }
-
-    fn patch(&mut self, table: &str, id: &str, field: &str, value: Value) {
-        let key = format!("{}\0{field}", key(table, id));
-        if let Some(&index) = self.patched.get(&key) {
-            let previous = std::mem::replace(&mut self.patches[index].value, value);
-            if let Some(undo) = &mut self.undo {
-                undo.push(Undo::Patch(index, previous));
-            }
-            return;
-        }
-        self.patched.insert(key.clone(), self.patches.len());
-        self.patches.push(Patch {
-            table: table.to_owned(),
-            id: id.to_owned(),
-            field: field.to_owned(),
-            value,
-        });
-        if let Some(undo) = &mut self.undo {
-            undo.push(Undo::Patched(key));
-        }
-    }
-
     /// The next `_creationTime` as Convex hands them out (convex-backend
     /// `common/src/document.rs`, `CreationTime::increment`): the clock at the first insert, then
     /// the next double up for each later one.
@@ -499,11 +454,6 @@ impl Run {
                     if let Some(key) = key {
                         self.mapped.remove(&key);
                     }
-                }
-                Undo::Patch(index, value) => self.patches[index].value = value,
-                Undo::Patched(key) => {
-                    self.patches.pop();
-                    self.patched.remove(&key);
                 }
             }
         }
@@ -672,17 +622,6 @@ impl Txn<'_> {
         let length = self.hosted_length(&def.name)?;
         run.hosted.insert(def.name.clone(), length);
         Ok(length)
-    }
-
-    /// Records the stored row `id` of `table`, which a query of the run read with its
-    /// collaborative fields, among the rows its push names; a row the run wrote is named so.
-    pub(super) fn run_track(&self, table: &str, id: &str) -> Result<(), StorageError> {
-        let mut run = self.store().run.lock();
-        let run = run.as_mut().ok_or_else(no_run)?;
-        if run.touched(table, id).is_none() && run.read.insert(key(table, id)) {
-            run.reads.push((table.to_owned(), id.to_owned()));
-        }
-        Ok(())
     }
 
     /// The row `id` of `table` as the run's handler reads it, and its size as Convex counts the
@@ -1153,7 +1092,7 @@ impl Txn<'_> {
     }
 
     /// The batch the run's rows commit as, with what its push and its answer name of them; the
-    /// run's rows and patches move into it.
+    /// run's rows move into it.
     fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
         let mut built = Built::default();
         let pushed = run.push.is_some();

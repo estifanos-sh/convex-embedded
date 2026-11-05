@@ -1,9 +1,8 @@
 //! The harness's one table: rows of one text field, as the scale gates store them.
 
-use storage::{IndexDef, MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement};
+use storage::{MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement};
 
 pub(crate) const TABLE: &str = "notes";
-pub(crate) const ROW: &str = "notes|row";
 pub(crate) const FIELD: &str = "body";
 
 pub(crate) fn schema() -> StoreSchema {

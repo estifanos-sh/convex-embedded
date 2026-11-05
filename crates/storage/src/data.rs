@@ -204,29 +204,6 @@ impl Data {
             .map_err(refused)
     }
 
-    /// [`Self::row`], with each of `set` in place of the stored row's own value of that field:
-    /// a read's rendered collaborative fields, spliced in as the row is copied, never building it.
-    pub(crate) fn row_with(
-        &self,
-        rows: &mut dyn Sink,
-        id: &str,
-        creation_time: f64,
-        bytes: &[u8],
-        set: &[(String, Value)],
-    ) -> Result<usize, StorageError> {
-        let mut encoded: Vec<(&str, Vec<u8>)> = set
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.encode()))
-            .collect();
-        encoded.sort_unstable_by(|left, right| left.0.cmp(right.0));
-        let encoded: Vec<(&str, &[u8])> = encoded
-            .iter()
-            .map(|(name, value)| (*name, value.as_slice()))
-            .collect();
-        rows.push(self.shape.names(), id, creation_time, bytes, &encoded)
-            .map_err(refused)
-    }
-
     /// The document a row stored as `bytes` holds, with each of `set` in place of its own value
     /// of that field, as the value encoding writes the object, `_id` and `_creationTime` among
     /// its fields; and its size as [`Self::row_with`] answers it.

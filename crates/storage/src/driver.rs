@@ -6,7 +6,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::bootstrap::{carried_key, Synced, OUTBOX_KEY};
 use crate::keyspace::names::Names;
-use crate::keyspace::{engine, Keys, Pages};
+use crate::keyspace::{engine, Keys};
 use crate::outbox::{Frame, Outbox, Restored, Restoring, RESERVE};
 use crate::types::OriginKind;
 
@@ -91,7 +91,6 @@ pub(crate) struct Driver {
     names: Guarded<Names>,
     /// The buffers the store's keyspaces build keys in, kept from one operation to the next.
     spare: Guarded<Vec<Vec<u8>>>,
-    pages: Pages,
     generation: AtomicI64,
     ended: AtomicBool,
     corrupt: AtomicBool,
@@ -330,7 +329,6 @@ impl Driver {
             }),
             names: Guarded::new(Names::default()),
             spare: Guarded::new(Vec::new()),
-            pages: Pages::default(),
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             corrupt: AtomicBool::new(false),
@@ -360,12 +358,6 @@ impl Driver {
     #[cfg(feature = "bench")]
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
-    }
-
-    /// The field pages decoded so far: of order trees, and of the rest.
-    #[cfg(feature = "bench")]
-    pub(crate) fn pages(&self) -> (u64, u64) {
-        self.pages.counts()
     }
 
     /// The commits the engine attempted since it opened.
@@ -953,7 +945,6 @@ impl Driver {
         let mut keys = Keys::new(
             staged,
             &self.names,
-            &self.pages,
             self.generation(),
             self.writable(),
             spare,
@@ -1003,21 +994,14 @@ impl Driver {
         let writable = self.writable();
         let spare = std::mem::take(&mut *self.spare.lock());
         if let Some(txn) = &mut open.txn {
-            let mut keys = Keys::new(txn, &self.names, &self.pages, generation, writable, spare);
+            let mut keys = Keys::new(txn, &self.names, generation, writable, spare);
             let done = work(&mut keys);
             keys.names_flush();
             *self.spare.lock() = keys.spare();
             return done.map_err(|error| self.found(error));
         }
         let mut alone = self.engine.transaction();
-        let mut keys = Keys::new(
-            &mut alone,
-            &self.names,
-            &self.pages,
-            generation,
-            writable,
-            spare,
-        );
+        let mut keys = Keys::new(&mut alone, &self.names, generation, writable, spare);
         let done = work(&mut keys);
         keys.names_flush();
         *self.spare.lock() = keys.spare();
@@ -1065,7 +1049,7 @@ impl Driver {
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let spare = std::mem::take(&mut *self.spare.lock());
-        let mut keys = Keys::reading(snapshot, &self.names, &self.pages, self.generation(), spare);
+        let mut keys = Keys::reading(snapshot, &self.names, self.generation(), spare);
         let out = work(&mut keys);
         *self.spare.lock() = keys.spare();
         let out = out.map_err(|error| self.found(error))?;

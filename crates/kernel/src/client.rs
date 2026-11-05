@@ -645,7 +645,7 @@ impl Client {
                     return self.unaddressable(outbox, watches);
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
-                    return self.mutated(asked, answer, outbox, watches);
+                    return self.mutated(asked, answer, outbox);
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some((path, _)), Ok(Answered::Action(end))) => {
@@ -714,7 +714,6 @@ impl Client {
         asked: Asked,
         answer: Result<Answered, RemoteError>,
         outbox: &mut Outbox,
-        watches: &mut Watches,
     ) {
         let call = asked.call();
         match answer {

@@ -42,13 +42,6 @@ impl Maintenance<'_> {
         self.store.driver.steps()
     }
 
-    /// The field pages the store decoded so far: of order trees, and of the rest. Counted for
-    /// the store's gates, which hold a read off the order tree and an open to its top.
-    #[cfg(feature = "bench")]
-    pub fn pages(&self) -> (u64, u64) {
-        self.store.driver.pages()
-    }
-
     /// A transaction that notes a creation time and a commit sequence, a second begin refused
     /// beside it, and the transaction's commit: whether the begin was refused, and the creation
     /// time and commit sequence the commit left in the store's marks.

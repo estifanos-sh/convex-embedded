@@ -47,20 +47,6 @@ impl Keys<'_> {
             .ordinal(page))
     }
 
-    /// The subscription that holds its rows under `page`.
-    pub(super) fn membership_subscription(
-        &self,
-        identity: &str,
-        page: u64,
-    ) -> Result<Option<String>, StorageError> {
-        let key = self.subscription_ordinal_key(identity, page)?;
-        let mut subscription = None;
-        self.read_with(key, &mut |bytes| {
-            subscription = Some(Values::new(bytes).text());
-        })?;
-        subscription.transpose()
-    }
-
     /// The ordinal `subscription` holds its rows under, if it holds any.
     pub(crate) fn membership_page(
         &self,
