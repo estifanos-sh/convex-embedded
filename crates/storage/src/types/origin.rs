@@ -109,18 +109,19 @@ impl Origin {
         })
     }
 
-    fn projection_record(head: &RowHead, row: impl FnOnce(Record) -> Record) -> Vec<u8> {
-        let record = Record::default()
-            .text(&head.table)
-            .text(&head.local_document_id)
-            .text(&head.current_rev_id)
-            .packed(&head.server_document_id)
-            .flag(head.held)
-            .opt_packed(head.server_base.as_deref());
-        row(record)
+    fn projection_record(head: &RowHead, row: impl Fn(Record) -> Record) -> Vec<u8> {
+        let write = |record: Record| {
+            row(record
+                .text(&head.table)
+                .text(&head.local_document_id)
+                .text(&head.current_rev_id)
+                .packed(&head.server_document_id)
+                .flag(head.held)
+                .opt_packed(head.server_base.as_deref()))
             .int(head.logical_clock)
             .int(head.updated_time)
-            .into_bytes()
+        };
+        write(Record::with_capacity(write(Record::measure()).size())).into_bytes()
     }
 
     /// The payload a record of `kind` holds.

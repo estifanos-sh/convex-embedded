@@ -374,10 +374,16 @@ impl Driver {
         self.engine.version().map_err(|error| self.failed(error))
     }
 
-    /// Bytes the engine holds in memory: its memtables and its block cache.
+    /// Bytes the engine holds in memory: its memtables, its block cache and its segments' tables.
     #[cfg(feature = "bench")]
-    pub(crate) fn held(&self) -> Result<u64, StorageError> {
+    pub(crate) fn held(&self) -> Result<[u64; 3], StorageError> {
         self.engine.resident().map_err(|error| self.failed(error))
+    }
+
+    /// The bytes of the live log and of the frozen one while it folds.
+    #[cfg(feature = "bench")]
+    pub(crate) fn logs(&self) -> Result<[u64; 2], StorageError> {
+        self.engine.logs().map_err(|error| self.failed(error))
     }
 
     /// The key buffers kept between operations, and the bytes they hold.

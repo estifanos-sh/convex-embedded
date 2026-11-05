@@ -541,8 +541,8 @@ impl Engine {
 
     /// Bytes the engine holds in memory beside its files: its memtables' chunks and the blocks it
     /// caches, each within its budget (`Options`), and its open segments' tables, which grow with
-    /// the keys stored.
-    pub fn resident(&self) -> Result<u64, Error> {
+    /// the keys stored, in that order.
+    pub fn resident(&self) -> Result<[u64; 3], Error> {
         let state = self.state()?;
         let frozen = state
             .frozen
@@ -554,8 +554,24 @@ impl Engine {
             .chain(&state.retired)
             .map(|segment| segment.table())
             .sum();
-        let bytes = state.live.memtable.bytes() + frozen + self.cache.bytes() + tables;
-        Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
+        let bytes = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+        Ok([
+            bytes(state.live.memtable.bytes() + frozen),
+            bytes(self.cache.bytes()),
+            bytes(tables),
+        ])
+    }
+
+    /// The bytes of the live log and of the frozen one while it folds.
+    #[cfg(feature = "bench")]
+    pub fn logs(&self) -> Result<[u64; 2], Error> {
+        let state = self.state()?;
+        let frozen = state
+            .frozen
+            .as_ref()
+            .and_then(|frozen| frozen.log.as_ref())
+            .map_or(0, Log::size);
+        Ok([state.log.size(), frozen])
     }
 
     /// Entries every scan so far stepped onto, deletions included: a scan's cost, which grows

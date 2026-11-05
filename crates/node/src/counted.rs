@@ -6,7 +6,7 @@ use heap::Heap;
 use napi_derive::napi;
 
 #[global_allocator]
-static HEAP: Heap = Heap::new();
+pub(crate) static HEAP: Heap = Heap::new();
 
 /// Every thread's counters: allocated bytes, blocks, live bytes and peak bytes.
 #[napi(js_name = "heapRead")]

@@ -1025,12 +1025,13 @@ impl Watches {
                 && (!online || self.hosts.scope.landed(&kept.entry.key))
         });
         let moved = view.edits.refresh(&store, lens.partition)?;
-        if let Some(reading) = view
-            .retained
-            .as_mut()
-            .and_then(|kept| kept.reading.as_mut())
+        if let Some(Kept {
+            entry,
+            reading: Some(reading),
+            ..
+        }) = view.retained.as_mut()
         {
-            reading.touch(&store, &moved)?;
+            reading.touch(entry, &store, &moved)?;
         }
         if !view.edits.read(&store, &reads.set.docs, held)? {
             return Ok(false);

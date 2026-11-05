@@ -32,44 +32,103 @@ pub(super) struct Standing {
 
 /// What reading one retained result back keeps while the store holds it at one digest: whether
 /// its rows cover its skeleton, and the local row each of its rows maps to, read once and again
-/// only for a row a write of this device reached since.
+/// only for a row a write of this device reached since. Rows are named by their place among the
+/// result's, never by a copy of their ids.
 pub(super) struct Reading {
     covered: bool,
-    /// Each row's mapping, by hosted table and id.
-    locals: BTreeMap<(String, String), Option<Local>>,
-    /// The hosted row each mapped local id is, by which a write since reaches it: its keys are
-    /// the local ids the rows map to.
-    hosted: BTreeMap<String, (String, String)>,
+    /// Each row's mapping, by its place; a row the result names again keeps its first place's.
+    locals: Vec<Option<Local>>,
+    /// The first place of each row, in order of hosted table and id.
+    places: Vec<u32>,
+    /// The places of the mapped rows, in order of the local id each maps to, by which a write
+    /// since reaches its row.
+    hosted: Vec<u32>,
     /// The mapped local ids the device deleted, and the rows no mapping names.
     deleted: BTreeSet<String>,
     unmapped: usize,
 }
 
+fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
+    entry
+        .rows
+        .get(place as usize)
+        .map_or(("", ""), |row| (row.table.as_str(), row.row_id.as_str()))
+}
+
 impl Reading {
     pub(super) fn new(entry: &ResultEntry, store: &EmbeddedStore) -> Result<Self, StorageError> {
+        let count = u32::try_from(entry.rows.len())
+            .map_err(|_| invariant("a retained result holds more rows than a place names"))?;
+        let mut places: Vec<u32> = (0..count).collect();
+        places.sort_by(|left, right| {
+            named(entry, *left)
+                .cmp(&named(entry, *right))
+                .then(left.cmp(right))
+        });
+        places.dedup_by(|later, first| named(entry, *later) == named(entry, *first));
         let mut reading = Self {
             covered: false,
-            locals: BTreeMap::new(),
-            hosted: BTreeMap::new(),
+            locals: vec![None; entry.rows.len()],
+            places,
+            hosted: Vec::new(),
             deleted: BTreeSet::new(),
             unmapped: 0,
         };
-        for row in &entry.rows {
-            let key = (row.table.clone(), row.row_id.clone());
-            if reading.locals.contains_key(&key) {
-                continue;
-            }
-            let local = mapped(store, &row.table, &row.row_id)?;
-            reading.file(&key, local.as_ref(), true);
-            reading.locals.insert(key, local);
+        for at in 0..reading.places.len() {
+            let place = reading.places[at];
+            let (table, id) = named(entry, place);
+            let local = mapped(store, table, id)?;
+            reading.file(local.as_ref(), true);
+            reading.locals[place as usize] = local;
         }
+        reading.index();
         let paths: BTreeSet<&str> = entry.rows.iter().map(|row| row.path.as_str()).collect();
         reading.covered = !uncovered(&entry.skeleton, &mut String::new(), &paths);
         Ok(reading)
     }
 
-    /// Counts `local` as the mapping of the row `key`, or stops counting it (`held` false).
-    fn file(&mut self, key: &(String, String), local: Option<&Local>, held: bool) {
+    fn id(&self, place: u32) -> Option<&str> {
+        self.locals
+            .get(place as usize)?
+            .as_ref()
+            .map(|local| local.id.as_str())
+    }
+
+    fn index(&mut self) {
+        let mut hosted: Vec<u32> = self
+            .places
+            .iter()
+            .copied()
+            .filter(|place| self.id(*place).is_some())
+            .collect();
+        hosted.sort_by(|left, right| self.id(*left).cmp(&self.id(*right)));
+        self.hosted = hosted;
+    }
+
+    fn mapping(&self, id: &str) -> &[u32] {
+        let from = self
+            .hosted
+            .partition_point(|place| self.id(*place) < Some(id));
+        let to = self
+            .hosted
+            .partition_point(|place| self.id(*place) <= Some(id));
+        self.hosted.get(from..to).unwrap_or_default()
+    }
+
+    fn holds(&self, id: &str) -> bool {
+        !self.mapping(id).is_empty()
+    }
+
+    fn local(&self, entry: &ResultEntry, table: &str, id: &str) -> Option<&Option<Local>> {
+        let at = self
+            .places
+            .binary_search_by(|place| named(entry, *place).cmp(&(table, id)))
+            .ok()?;
+        self.locals.get(*self.places.get(at)? as usize)
+    }
+
+    /// Counts `local` as the mapping of a row, or stops counting it (`held` false).
+    fn file(&mut self, local: Option<&Local>, held: bool) {
         let Some(local) = local else {
             self.unmapped = if held {
                 self.unmapped + 1
@@ -78,31 +137,36 @@ impl Reading {
             };
             return;
         };
-        if held {
-            self.hosted.insert(local.id.clone(), key.clone());
-            if local.deleted {
-                self.deleted.insert(local.id.clone());
-            }
-        } else {
-            self.hosted.remove(&local.id);
+        if !held {
             self.deleted.remove(&local.id);
+        } else if local.deleted {
+            self.deleted.insert(local.id.clone());
         }
     }
 
     /// Reads again the mapping of each row among `moved`, the rows the device wrote since.
     pub(super) fn touch(
         &mut self,
+        entry: &ResultEntry,
         store: &EmbeddedStore,
         moved: &[RowKey],
     ) -> Result<(), StorageError> {
+        let mut reached = Vec::new();
         for row in moved {
-            let Some(key) = self.hosted.get(&row.document_id).cloned() else {
-                continue;
-            };
-            let local = mapped(store, &key.0, &key.1)?;
-            let held = self.locals.insert(key.clone(), local.clone()).flatten();
-            self.file(&key, held.as_ref(), false);
-            self.file(&key, local.as_ref(), true);
+            reached.extend_from_slice(self.mapping(&row.document_id));
+        }
+        for place in &reached {
+            let (table, id) = named(entry, *place);
+            let local = mapped(store, table, id)?;
+            let held = self
+                .locals
+                .get_mut(*place as usize)
+                .and_then(|held| std::mem::replace(held, local.clone()));
+            self.file(held.as_ref(), false);
+            self.file(local.as_ref(), true);
+        }
+        if !reached.is_empty() {
+            self.index();
         }
         Ok(())
     }
@@ -122,7 +186,7 @@ impl Reading {
         let agrees = if self.covered {
             self.unmapped == 0
                 && self.every_kept(store, edits)?
-                && edits.every_returned(|id| !self.hosted.contains_key(id))
+                && edits.every_returned(|id| !self.holds(id))
         } else {
             !self.deleted.is_empty() || returned
         };
@@ -136,7 +200,7 @@ impl Reading {
 
     /// Whether every row of the result the run did not return is a local edit.
     fn every_kept(&self, store: &EmbeddedStore, edits: &mut Edits) -> Result<bool, StorageError> {
-        for id in self.hosted.keys() {
+        for id in self.hosted.iter().filter_map(|place| self.id(*place)) {
             if !edits.output(id) && !edits.edited(store, id, false)? {
                 return Ok(false);
             }
@@ -318,13 +382,11 @@ impl<'a> Retained<'a> {
     }
 
     fn local(&mut self, table: &str, convex_id: &str) -> Result<Option<Local>, StorageError> {
+        if let Some(held) = self.reading.local(self.entry, table, convex_id) {
+            return Ok(held.clone());
+        }
         let key = (table.to_owned(), convex_id.to_owned());
-        if let Some(held) = self
-            .reading
-            .locals
-            .get(&key)
-            .or_else(|| self.locals.get(&key))
-        {
+        if let Some(held) = self.locals.get(&key) {
             return Ok(held.clone());
         }
         let local = mapped(self.store, table, convex_id)?;

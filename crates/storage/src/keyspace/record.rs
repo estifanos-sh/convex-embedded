@@ -54,6 +54,16 @@ impl Record {
         Self(value::Writer::with_capacity(bytes))
     }
 
+    /// A record that holds nothing and counts the bytes its columns take.
+    #[must_use]
+    pub(crate) fn measure() -> Self {
+        Self(value::Writer::measure())
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        self.0.size()
+    }
+
     #[must_use]
     pub(crate) fn int(mut self, value: i64) -> Self {
         self.0.i64(value);

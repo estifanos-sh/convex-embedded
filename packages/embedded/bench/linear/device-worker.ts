@@ -9,6 +9,7 @@ import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread"
 import { NodeTransfer } from "../../src/node/transfer";
 import { NativeStore } from "../../src/storage/native";
 import { Artifact, type Dialed } from "../../src/storage/artifact";
+import type { CoreAddon } from "../../src/storage/loop";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
@@ -124,6 +125,8 @@ class DeviceHost implements ThreadHost {
   private readonly unlanding = new Unlanding();
   private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
+  /** The addon's store under {@link store}, which a `heap` build measures by part. */
+  private addon: CoreAddon | undefined;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
   private tapped: boolean;
@@ -186,8 +189,15 @@ class DeviceHost implements ThreadHost {
   }
 
   async open(path: string): Promise<NativeStore> {
+    const { Store } = this.artifact.module;
     const store = await NativeStore.open(
-      this.artifact.module.Store,
+      {
+        open: async (...args) => {
+          const addon = await Store.open(...args);
+          this.addon = addon;
+          return addon;
+        },
+      },
       path,
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -276,6 +286,15 @@ class DeviceHost implements ThreadHost {
           heap: this.heap(),
           crossings: { ...this.crossings.totals },
         });
+      case "parts": {
+        const parts: unknown = Reflect.get(Object(this.addon), "heapParts");
+        return this.reply(
+          asked.id,
+          typeof parts === "function"
+            ? JSON.parse(String(Reflect.apply(parts, this.addon, [])))
+            : {},
+        );
+      }
       case "reads":
         return this.reply(asked.id, { ...(await this.opened.doc.counts()) });
       case "builtins":

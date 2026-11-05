@@ -282,17 +282,22 @@ fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
 
 /// The encoding of `fields` as an object, each top-level field `skip` names left out.
 fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
-    let mut out = value::Writer::with_capacity(64);
     let kept: Vec<(&Arc<str>, &Value)> = fields
         .entries()
         .filter(|(name, _)| skip.binary_search(name).is_err())
         .collect();
-    out.byte(value::Tag::OBJECT);
-    out.count(kept.len());
-    for (name, value) in kept {
-        out.str(name);
-        value.write(&mut out);
-    }
+    let write = |out: &mut value::Writer<'_>| {
+        out.byte(value::Tag::OBJECT);
+        out.count(kept.len());
+        for (name, value) in &kept {
+            out.str(name);
+            value.write(out);
+        }
+    };
+    let mut measured = value::Writer::measure();
+    write(&mut measured);
+    let mut out = value::Writer::with_capacity(measured.size());
+    write(&mut out);
     out.finish()
 }
 
@@ -1334,9 +1339,17 @@ impl Txn<'_> {
         });
         let imaged = row.root && pushed;
         if imaged || edited.is_some() {
-            let plain = without(&write.data, &runtime.merged);
+            let mut plain = match without(&write.data, &runtime.merged) {
+                Cow::Owned(kept) => kept,
+                Cow::Borrowed(_) if !row.fresh => std::mem::take(&mut write.data),
+                Cow::Borrowed(fields) => fields.clone(),
+            };
             if let Some(edited) = edited {
-                let mut after = Object::clone(&plain);
+                let mut after = if imaged {
+                    plain.clone()
+                } else {
+                    std::mem::take(&mut plain)
+                };
                 after.insert("_id", Value::String(row.id.clone()));
                 after.insert("_creationTime", Value::Float64(write.creation_time));
                 built.changed.push(RunChange {
@@ -1353,7 +1366,7 @@ impl Txn<'_> {
                 built.images.push(crate::push::Image::Value {
                     table: row.table.clone(),
                     row_id: row.id.clone(),
-                    value: Value::Object(plain.into_owned()),
+                    value: Value::Object(plain),
                     collaborative: Vec::new(),
                     creation_time: write.creation_time,
                 });

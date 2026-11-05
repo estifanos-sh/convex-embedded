@@ -112,6 +112,44 @@ impl Store {
     }
 }
 
+#[cfg(feature = "heap")]
+#[napi]
+impl Store {
+    /// The live bytes each part of the core frees, once its pending turns ran, as JSON; closes it.
+    #[napi(js_name = "heapParts")]
+    pub fn heap_parts(&mut self) -> napi::Result<String> {
+        let live = || crate::counted::HEAP.process().live;
+        let mut core = self.core.take().ok_or_else(closed)?;
+        let mut turns = 0_u64;
+        while binding::Reply::decode(&core.exchange(self.now, &[]), &mut |input| {
+            let busy = input.bool()?;
+            input.take(input.rest().len())?;
+            Ok(busy)
+        })
+        .map_err(|failure| napi::Error::from_reason(failure.bridge()))?
+        {
+            turns += 1;
+        }
+        let mut parts = vec![format!("\"live\":{},\"turns\":{turns}", live())];
+        for (name, part) in kernel::PARTS {
+            let kept = live();
+            core.shed(part);
+            parts.push(format!("\"{name}\":{}", kept - live()));
+        }
+        let [memtables, cache, tables, log, frozen] = core.store_parts();
+        let kept = live();
+        core.close(self.now).map_err(failed)?;
+        drop(core);
+        let rest = (kept - live())
+            .cast_unsigned()
+            .saturating_sub(memtables + cache + tables);
+        parts.push(format!(
+            "\"store memtables\":{memtables},\"store cache\":{cache},\"store tables\":{tables},\"store rest\":{rest},\"log\":{log},\"frozen log\":{frozen}"
+        ));
+        Ok(format!("{{{}}}", parts.join(",")))
+    }
+}
+
 impl Drop for Store {
     fn drop(&mut self) {
         if let Some(mut core) = self.core.take() {

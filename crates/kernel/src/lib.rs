@@ -118,6 +118,28 @@ pub enum Part {
     Rest,
 }
 
+/// Every [`Part`] by name, in the order [`Core::shed`] frees them for a measurement.
+#[cfg(feature = "bench")]
+pub const PARTS: [(&str, Part); 17] = [
+    ("answers", Part::Answers),
+    ("fan", Part::Fan),
+    ("retained", Part::Retained),
+    ("edits", Part::Edits),
+    ("reads", Part::Reads),
+    ("readers", Part::Readers),
+    ("described", Part::Described),
+    ("scope", Part::Scope),
+    ("hosts", Part::Hosts),
+    ("watched", Part::Watched),
+    ("handlers", Part::Handlers),
+    ("remote rows", Part::Remote(remote::driver::Part::Rows)),
+    ("remote feeds", Part::Remote(remote::driver::Part::Feeds)),
+    ("remote sync", Part::Remote(remote::driver::Part::Client)),
+    ("remote scope", Part::Remote(remote::driver::Part::Scope)),
+    ("client", Part::Client),
+    ("kernel rest", Part::Rest),
+];
+
 pub struct Core {
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,
@@ -714,6 +736,14 @@ impl Core {
     #[must_use]
     pub fn store_held(&self) -> u64 {
         self.store.maintenance().held().unwrap_or(0)
+    }
+
+    /// The store engine's memtables, block cache and segments' tables, then its live and frozen
+    /// logs, in bytes.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_parts(&self) -> [u64; 5] {
+        self.store.maintenance().held_parts().unwrap_or_default()
     }
 
     #[cfg(feature = "bench")]

@@ -113,8 +113,5 @@ fn json_read(text: &str) -> BridgeResult<Vec<u8>> {
 /// The Convex JSON of the value `bytes` encodes: how a native SDK hands an answer to the
 /// application's decoder, as Convex's own clients do.
 fn json_write(bytes: &[u8]) -> BridgeResult<String> {
-    let value = value::Value::decode(bytes).map_err(Failure::from)?;
-    let mut out = String::new();
-    storage::json::write(&value, &mut out);
-    Ok(out)
+    Ok(storage::json::encoded(bytes).map_err(Failure::from)?)
 }

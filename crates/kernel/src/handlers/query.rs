@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use storage::query::FieldPath;
 use storage::{Bound, Budget, ColValue, Order, PageLimits, Plan, SearchSpec, TableDef};
 use value::{Limits, Object, Tag, Value, Writer};
 
@@ -50,6 +51,45 @@ fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
         .iter()
         .map(|field| ColValue::of(at(document, field)))
         .collect()
+}
+
+/// [`key_of`] read off the document `row` encodes, decoding only the fields the key names.
+fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, value::Refusal> {
+    if row.first() != Some(&Tag::OBJECT) {
+        return Err(value::Reader::new(row).refusal_at(0, "a document"));
+    }
+    let document = value::Entries::new(row)?;
+    let mut key = Vec::with_capacity(fields.len());
+    for field in fields {
+        let value = match FieldPath::decode(field) {
+            Ok(path) => encoded_at(document.clone(), path.segments())?
+                .map(Value::decode)
+                .transpose()?,
+            Err(_) => None,
+        };
+        key.push(ColValue::of(value.as_ref()));
+    }
+    Ok(key)
+}
+
+fn encoded_at<'a>(
+    mut fields: value::Entries<'a>,
+    path: &[String],
+) -> Result<Option<&'a [u8]>, value::Refusal> {
+    let Some((last, within)) = path.split_last() else {
+        return Ok(None);
+    };
+    for segment in within {
+        match fields.find(|(name, _)| name == segment) {
+            Some((_, value)) if value.first() == Some(&Tag::OBJECT) => {
+                fields = value::Entries::new(value)?;
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(fields
+        .find(|(name, _)| name == last)
+        .map(|(_, value)| value))
 }
 
 fn compare_keys(a: &[ColValue], b: &[ColValue], order: Order) -> Ordering {
@@ -984,15 +1024,9 @@ impl Session<'_, '_> {
                     .tracker
                     .unnamed(std::mem::take(&mut read.unnamed));
                 let last_key = match (read.cut, read.rows.iter().last()) {
-                    (false, Some(row)) => match Value::decode(row.bytes) {
-                        Ok(Value::Object(document)) => Some(key_of(&document, &fields)),
-                        Ok(_) => {
-                            return Err(page_fault(
-                                &value::Reader::new(row.bytes).refusal_at(0, "a document"),
-                            ))
-                        }
-                        Err(refusal) => return Err(page_fault(&refusal)),
-                    },
+                    (false, Some(row)) => {
+                        Some(key_in(row.bytes, &fields).map_err(|refusal| page_fault(&refusal))?)
+                    }
                     _ => None,
                 };
                 (

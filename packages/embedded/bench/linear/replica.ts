@@ -298,6 +298,11 @@ export class Replica implements ReplicaPort {
     return this.opened.meter();
   }
 
+  /** What {@link Threaded.parts} reads: the core is closed after. */
+  parts(): Promise<unknown> {
+    return this.opened.parts();
+  }
+
   frames(): Promise<unknown> {
     return this.opened.frames();
   }

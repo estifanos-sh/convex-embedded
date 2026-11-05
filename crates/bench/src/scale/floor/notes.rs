@@ -558,38 +558,6 @@ impl Held {
     }
 }
 
-const PARTS: [(&str, kernel::Part); 17] = [
-    ("answers", kernel::Part::Answers),
-    ("fan", kernel::Part::Fan),
-    ("retained", kernel::Part::Retained),
-    ("edits", kernel::Part::Edits),
-    ("reads", kernel::Part::Reads),
-    ("readers", kernel::Part::Readers),
-    ("described", kernel::Part::Described),
-    ("scope", kernel::Part::Scope),
-    ("hosts", kernel::Part::Hosts),
-    ("watched", kernel::Part::Watched),
-    ("handlers", kernel::Part::Handlers),
-    (
-        "remote rows",
-        kernel::Part::Remote(remote::driver::Part::Rows),
-    ),
-    (
-        "remote feeds",
-        kernel::Part::Remote(remote::driver::Part::Feeds),
-    ),
-    (
-        "remote sync",
-        kernel::Part::Remote(remote::driver::Part::Client),
-    ),
-    (
-        "remote scope",
-        kernel::Part::Remote(remote::driver::Part::Scope),
-    ),
-    ("client", kernel::Part::Client),
-    ("kernel rest", kernel::Part::Rest),
-];
-
 pub(super) fn held(
     run: &Run,
     root: &str,
@@ -627,7 +595,7 @@ pub(super) fn held(
     }
     let live = HEAP.thread().live - before;
     let engine = driver.store_held() - engine;
-    let mut parts: Vec<(&'static str, i64)> = PARTS
+    let mut parts: Vec<(&'static str, i64)> = kernel::PARTS
         .iter()
         .map(|(name, part)| (*name, driver.shed(*part)))
         .collect();

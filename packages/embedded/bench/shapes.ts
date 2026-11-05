@@ -988,6 +988,58 @@ export class ShapesCheck {
     }
   }
 
+  /** A device's resident Rust bytes by part: open, rows held, every page left. */
+  private async resident(): Promise<void> {
+    const sizes = this.sized(10);
+    const run = await this.rows("embedded", (sizes.at(-1) ?? 0) * PAGE + 6 * PAGE);
+    const measured = async (op: string, size: number, pages: number, leave: boolean) => {
+      this.stage = `resident ${op} ${size}`;
+      const lane = this.embedded();
+      await lane.open();
+      await lane.settled();
+      const held: Held[] = [];
+      let cursor: string | null = null;
+      while (held.length < pages) {
+        const page = this.held(lane, API.embedded.paged, {
+          run,
+          paginationOpts: { numItems: PAGE, cursor },
+        });
+        held.push(page);
+        await page.until((answer) => rowsOf(answer).length === PAGE);
+        const next = record(page.value)?.continueCursor;
+        cursor = typeof next === "string" ? next : null;
+      }
+      if (leave) for (const page of held) page.stop();
+      await lane.settled();
+      const state = await this.state(lane);
+      const parts = record(await lane.device.parts()) ?? {};
+      const by: Record<string, number> = {};
+      for (const [name, bytes] of Object.entries(parts)) by[name] = Number(bytes);
+      this.results.push({
+        shape: "resident",
+        op,
+        lane: "embedded",
+        size,
+        unit: "store",
+        count: 1,
+        mean: by,
+        ms: { p50: 0, max: 0, mean: 0 },
+        by: {},
+        state,
+      });
+      this.flush();
+      console.log(`resident ${op} ${size}: ${JSON.stringify(by)}`);
+      await lane.close().catch((error: unknown) => {
+        if (record(error)?.name !== "ConvexEmbeddedClosedError") throw error;
+      });
+    };
+    await measured("open, nothing held", 0, 0, false);
+    for (const size of sizes) {
+      await measured("rows held", size * PAGE, size, false);
+      await measured("every page left", size * PAGE, size, true);
+    }
+  }
+
   private async queries(): Promise<void> {
     for (const size of this.sized(10)) {
       for (const lane of await this.lanes()) {
@@ -1676,6 +1728,7 @@ export class ShapesCheck {
     const shapes: Record<string, () => Promise<void>> = {
       table: () => this.table(),
       depth: () => this.depth(),
+      resident: () => this.resident(),
       answer: () => this.answer(),
       queries: () => this.queries(),
       pending: () => this.pending(),

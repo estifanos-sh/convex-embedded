@@ -534,7 +534,11 @@ table prints at the end; a shape that throws is a failure of that shape, and the
 shapes are `table` (rows in a table: first and later page, a change held and not held, an own write,
 reopen), `answer` (one answer's rows), `depth` (pages held: load page k, a change, an own write, the
 delivered list, reconnect, reopen), `queries` (queries held: one change, reconnect, leave), `pending`
-(writes offline, by decile, reopen, drain and what a watcher sees), `session` (one store's operations
+(writes offline, by decile, reopen, drain and what a watcher sees), `resident` (what holds a
+device's resident Rust bytes, by part, opened with nothing held, holding n pages of rows and after
+every page left: each part of the core freed in turn, the store engine's memtables, cache and
+segment tables beside the logs the memtables hold, then the rest its close frees; a `heap` build's
+`heapParts`, which closes the core), `session` (one store's operations
 by decile with what stays resident), `store` (device-only: open, read, write and folds at live rows,
 overwrites of one row and tombstones), `fields` (row bytes and fields per row up to Convex's limits),
 `watchers`, `clients` (many on one deployment, each with one change) and, with `--host browser`,

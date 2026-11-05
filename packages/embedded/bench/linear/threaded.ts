@@ -54,6 +54,7 @@ export type Asked =
   | { readonly op: "allocations"; readonly id: number }
   | { readonly op: "calls"; readonly id: number }
   | { readonly op: "meter"; readonly id: number }
+  | { readonly op: "parts"; readonly id: number }
   | { readonly op: "frames"; readonly id: number }
   | { readonly op: "reads"; readonly id: number }
   | { readonly op: "builtins"; readonly id: number }
@@ -185,6 +186,11 @@ export class Threaded {
 
   frames(): Promise<unknown> {
     return this.ask((id) => ({ id, op: "frames" }));
+  }
+
+  /** Each core part's live bytes, from a `heap` addon, which closes the core. */
+  parts(): Promise<unknown> {
+    return this.ask((id) => ({ id, op: "parts" }));
   }
 
   /** What the store thread's core has counted of its reads, as running totals. */
