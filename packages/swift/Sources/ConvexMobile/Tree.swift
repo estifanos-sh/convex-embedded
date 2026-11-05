@@ -34,15 +34,17 @@ final class Node {
   }
 
   static func read(_ encoded: [UInt8]) throws -> Node {
-    try read(json: Core.json(encoded))
+    try Core.json(encoded, read(utf8:))
   }
 
   static func read(json: String) throws -> Node {
     var json = json
-    return try json.withUTF8 { bytes in
-      var reader = Reader(bytes)
-      return try reader.document()
-    }
+    return try json.withUTF8(read(utf8:))
+  }
+
+  private static func read(utf8: UnsafeBufferPointer<UInt8>) throws -> Node {
+    var reader = Reader(utf8)
+    return try reader.document()
   }
 
   /// Its Convex JSON as `storage::json::write` spells it.
@@ -261,16 +263,33 @@ final class Node {
   }
 
   func decode<T: Decodable>(_ type: T.Type) throws -> T {
-    try TreeDecoder(node: self, codingPath: []).decode(type)
+    try TreeDecoder(node: self, path: .keys(Link.root)).decode(type)
   }
 }
 
 /// docs/spec/queries/watches.yaml, Shared
 private protocol Spliced {
+  static func made(_ items: [Node], _ decoder: TreeDecoder) throws -> Any
   static func spliced(_ made: Any, _ prior: [Node], _ items: [Node], _ decoder: TreeDecoder) throws -> Any?
 }
 
 extension Array: Spliced where Element: Decodable {
+  fileprivate static func made(_ items: [Node], _ decoder: TreeDecoder) throws -> Any {
+    try elements(items, items.indices, decoder.path.link, decoder) { _ in nil }
+  }
+
+  /// A loop, not `map`: unspecialized, `map`'s throwing closure boxes each item it returns.
+  private static func elements(
+    _ items: [Node], _ range: Range<Int>, _ link: Link, _ decoder: TreeDecoder, _ held: (Node) -> Element?
+  ) throws -> [Element] {
+    var made: [Element] = []
+    made.reserveCapacity(range.count)
+    for at in range {
+      made.append(try held(items[at]) ?? decoder.item(items[at], link, at).element(Element.self))
+    }
+    return made
+  }
+
   fileprivate static func spliced(_ made: Any, _ prior: [Node], _ items: [Node], _ decoder: TreeDecoder) throws
     -> Any?
   {
@@ -280,7 +299,11 @@ extension Array: Spliced where Element: Decodable {
     while head < shorter && prior[head] === items[head] { head += 1 }
     var tail = 0
     while tail < shorter - head && prior[prior.count - 1 - tail] === items[items.count - 1 - tail] { tail += 1 }
-    let middle = try (head..<items.count - tail).map { try decoder.item(items, $0, Element.self) }
+    var moved = [ObjectIdentifier: Element](minimumCapacity: prior.count - tail - head)
+    for at in head..<prior.count - tail { moved[ObjectIdentifier(prior[at])] = list[at] }
+    let middle = try elements(items, head..<items.count - tail, decoder.path.link, decoder) {
+      moved[ObjectIdentifier($0)]
+    }
     return list.spliced(head, prior.count - tail, middle)
   }
 }
@@ -537,51 +560,97 @@ private final class Decoded<T> {
   }
 }
 
+/// A coding path as parent links, its keys built only when asked for, as `JSONDecoder` keeps its own.
+private final class Link {
+  static let root = Link(nil, nil)
+
+  let parent: Path?
+  let key: CodingKey?
+
+  init(_ parent: Path?, _ key: CodingKey?) {
+    self.parent = parent
+    self.key = key
+  }
+}
+
+/// Two words: a `TreeDecoder` fits an existential's inline buffer, so passing it as a `Decoder` boxes nothing.
+private enum Path {
+  case keys(Link)
+  case item(Link, Int)
+
+  var link: Link {
+    switch self {
+    case .keys(let link): link
+    case .item(let link, let at): Link(.keys(link), Index(at))
+    }
+  }
+
+  func appending(_ key: CodingKey) -> Path { .keys(Link(self, key)) }
+
+  var codingPath: [CodingKey] {
+    var keys: [CodingKey] = []
+    var next: Path? = self
+    while let path = next {
+      switch path {
+      case .keys(let link):
+        if let key = link.key { keys.append(key) }
+        next = link.parent
+      case .item(let link, let at):
+        keys.append(Index(at))
+        next = .keys(link)
+      }
+    }
+    return keys.reversed()
+  }
+}
+
 /// Reads as `JSONDecoder` with its default strategies.
 private struct TreeDecoder: Decoder {
   let node: Node
-  let codingPath: [CodingKey]
+  let path: Path
+  var codingPath: [CodingKey] { path.codingPath }
   var userInfo: [CodingUserInfoKey: Any] { [:] }
 
   func container<Key: CodingKey>(keyedBy type: Key.Type) throws -> KeyedDecodingContainer<Key> {
-    guard case .object(let fields) = node.kind else { throw mismatch([String: Any].self) }
+    guard case .object(let fields) = node.kind else { throw leaf.mismatch([String: Any].self) }
     return KeyedDecodingContainer(Keyed<Key>(fields: fields, decoder: self))
   }
 
   func unkeyedContainer() throws -> UnkeyedDecodingContainer {
-    guard case .array(let items) = node.kind else { throw mismatch([Any].self) }
+    guard case .array(let items) = node.kind else { throw leaf.mismatch([Any].self) }
     return Unkeyed(items: items, decoder: self)
   }
 
   func singleValueContainer() throws -> SingleValueDecodingContainer { Single(decoder: self) }
 
+  var leaf: Leaf { Leaf(node: node, path: path, key: nil) }
+
   func child(_ node: Node, _ key: CodingKey) -> TreeDecoder {
-    TreeDecoder(node: node, codingPath: codingPath + [key])
+    TreeDecoder(node: node, path: path.appending(key))
   }
 
-  func item<T: Decodable>(_ items: [Node], _ at: Int, _ type: T.Type) throws -> T {
-    try child(items[at], Index(at)).decode(type)
-  }
-
-  func mismatch(_ type: Any.Type) -> DecodingError {
-    .typeMismatch(type, .init(codingPath: codingPath, debugDescription: "Expected \(type), found \(node.kind)."))
-  }
-
-  var isNull: Bool {
-    if case .null = node.kind { return true }
-    return false
+  func item(_ node: Node, _ link: Link, _ at: Int) -> TreeDecoder {
+    TreeDecoder(node: node, path: .item(link, at))
   }
 
   func decode<T: Decodable>(_ type: T.Type) throws -> T {
+    try decode(type, kept: true)
+  }
+
+  func element<T: Decodable>(_ type: T.Type) throws -> T {
+    try decode(type, kept: false)
+  }
+
+  private func decode<T: Decodable>(_ type: T.Type, kept: Bool) throws -> T {
     if T.self == Data.self {
       guard case .string(let text) = node.kind, let data = Data(base64Encoded: text), let value = data as? T else {
-        throw mismatch(Data.self)
+        throw leaf.mismatch(Data.self)
       }
       return value
     }
     if T.self == URL.self {
       guard case .string(let text) = node.kind, let url = URL(string: text), let value = url as? T else {
-        throw mismatch(URL.self)
+        throw leaf.mismatch(URL.self)
       }
       return value
     }
@@ -592,19 +661,26 @@ private struct TreeDecoder: Decoder {
         case .number: Decimal(string: node.json(capacity: 24))
         default: nil
         }
-      guard let decimal, let value = decimal as? T else { throw mismatch(Decimal.self) }
+      guard let decimal, let value = decimal as? T else { throw leaf.mismatch(Decimal.self) }
       return value
     }
     switch node.kind {
+    case .object where !kept:
+      return try (node.decoded as? Decoded<T>)?.value ?? T(from: self)
     case .array, .object:
       if let held = node.decoded as? Decoded<T> { return held.value }
       let prior = (node.decoded as? Replaced)?.node
       node.decoded = nil
-      let made = try spliced(prior, type) ?? T(from: self)
+      let made = try spliced(prior, type) ?? listed(type) ?? T(from: self)
       node.decoded = Decoded(made)
       return made
     default: return try T(from: self)
     }
+  }
+
+  private func listed<T: Decodable>(_ type: T.Type) throws -> T? {
+    guard case .array(let items) = node.kind, let list = T.self as? Spliced.Type else { return nil }
+    return try list.made(items, self) as? T
   }
 
   private func spliced<T: Decodable>(_ prior: Node?, _ type: T.Type) throws -> T? {
@@ -612,6 +688,26 @@ private struct TreeDecoder: Decoder {
       let held = prior.decoded as? Decoded<T>, let list = T.self as? Spliced.Type
     else { return nil }
     return try list.spliced(held.value, before, items, self) as? T
+  }
+}
+
+private struct Leaf {
+  let node: Node
+  let path: Path
+  let key: CodingKey?
+
+  var codingPath: [CodingKey] {
+    guard let key else { return path.codingPath }
+    return path.codingPath + [key]
+  }
+
+  var isNull: Bool {
+    if case .null = node.kind { return true }
+    return false
+  }
+
+  func mismatch(_ type: Any.Type) -> DecodingError {
+    .typeMismatch(type, .init(codingPath: codingPath, debugDescription: "Expected \(type), found \(node.kind)."))
   }
 
   func string() throws -> String {
@@ -636,8 +732,8 @@ private struct TreeDecoder: Decoder {
     let wide = try double()
     let value = Float(wide)
     guard value.isFinite || !wide.isFinite, value != 0 || wide == 0 else {
-      throw DecodingError.dataCorruptedError(
-        in: Single(decoder: self), debugDescription: "Parsed JSON number <\(wide)> does not fit in Float.")
+      throw DecodingError.dataCorrupted(
+        .init(codingPath: codingPath, debugDescription: "Parsed JSON number <\(wide)> does not fit in Float."))
     }
     return value
   }
@@ -658,8 +754,8 @@ private struct TreeDecoder: Decoder {
         } else {
           node.json(capacity: 24)
         }
-      throw DecodingError.dataCorruptedError(
-        in: Single(decoder: self), debugDescription: "Parsed JSON number <\(spelled)> does not fit in \(T.self).")
+      throw DecodingError.dataCorrupted(
+        .init(codingPath: codingPath, debugDescription: "Parsed JSON number <\(spelled)> does not fit in \(T.self)."))
     }
     return value
   }
@@ -694,30 +790,34 @@ private struct Keyed<Key: CodingKey>: KeyedDecodingContainerProtocol {
 
   func contains(_ key: Key) -> Bool { Node.field(fields, key.stringValue) != nil }
 
-  private func at(_ key: Key) throws -> TreeDecoder {
+  private func node(_ key: Key) throws -> Node {
     guard let node = Node.field(fields, key.stringValue) else {
       throw DecodingError.keyNotFound(
         key,
         .init(codingPath: codingPath, debugDescription: "No value associated with key \(key) (\"\(key.stringValue)\")."))
     }
-    return decoder.child(node, key)
+    return node
   }
 
-  func decodeNil(forKey key: Key) throws -> Bool { try at(key).isNull }
-  func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try at(key).bool() }
-  func decode(_ type: String.Type, forKey key: Key) throws -> String { try at(key).string() }
-  func decode(_ type: Double.Type, forKey key: Key) throws -> Double { try at(key).double() }
-  func decode(_ type: Float.Type, forKey key: Key) throws -> Float { try at(key).float() }
-  func decode(_ type: Int.Type, forKey key: Key) throws -> Int { try at(key).integer(type) }
-  func decode(_ type: Int8.Type, forKey key: Key) throws -> Int8 { try at(key).integer(type) }
-  func decode(_ type: Int16.Type, forKey key: Key) throws -> Int16 { try at(key).integer(type) }
-  func decode(_ type: Int32.Type, forKey key: Key) throws -> Int32 { try at(key).integer(type) }
-  func decode(_ type: Int64.Type, forKey key: Key) throws -> Int64 { try at(key).integer(type) }
-  func decode(_ type: UInt.Type, forKey key: Key) throws -> UInt { try at(key).integer(type) }
-  func decode(_ type: UInt8.Type, forKey key: Key) throws -> UInt8 { try at(key).integer(type) }
-  func decode(_ type: UInt16.Type, forKey key: Key) throws -> UInt16 { try at(key).integer(type) }
-  func decode(_ type: UInt32.Type, forKey key: Key) throws -> UInt32 { try at(key).integer(type) }
-  func decode(_ type: UInt64.Type, forKey key: Key) throws -> UInt64 { try at(key).integer(type) }
+  private func at(_ key: Key) throws -> TreeDecoder { decoder.child(try node(key), key) }
+
+  private func leaf(_ key: Key) throws -> Leaf { Leaf(node: try node(key), path: decoder.path, key: key) }
+
+  func decodeNil(forKey key: Key) throws -> Bool { try leaf(key).isNull }
+  func decode(_ type: Bool.Type, forKey key: Key) throws -> Bool { try leaf(key).bool() }
+  func decode(_ type: String.Type, forKey key: Key) throws -> String { try leaf(key).string() }
+  func decode(_ type: Double.Type, forKey key: Key) throws -> Double { try leaf(key).double() }
+  func decode(_ type: Float.Type, forKey key: Key) throws -> Float { try leaf(key).float() }
+  func decode(_ type: Int.Type, forKey key: Key) throws -> Int { try leaf(key).integer(type) }
+  func decode(_ type: Int8.Type, forKey key: Key) throws -> Int8 { try leaf(key).integer(type) }
+  func decode(_ type: Int16.Type, forKey key: Key) throws -> Int16 { try leaf(key).integer(type) }
+  func decode(_ type: Int32.Type, forKey key: Key) throws -> Int32 { try leaf(key).integer(type) }
+  func decode(_ type: Int64.Type, forKey key: Key) throws -> Int64 { try leaf(key).integer(type) }
+  func decode(_ type: UInt.Type, forKey key: Key) throws -> UInt { try leaf(key).integer(type) }
+  func decode(_ type: UInt8.Type, forKey key: Key) throws -> UInt8 { try leaf(key).integer(type) }
+  func decode(_ type: UInt16.Type, forKey key: Key) throws -> UInt16 { try leaf(key).integer(type) }
+  func decode(_ type: UInt32.Type, forKey key: Key) throws -> UInt32 { try leaf(key).integer(type) }
+  func decode(_ type: UInt64.Type, forKey key: Key) throws -> UInt64 { try leaf(key).integer(type) }
   func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T { try at(key).decode(type) }
 
   func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type, forKey key: Key) throws
@@ -742,6 +842,7 @@ private struct Keyed<Key: CodingKey>: KeyedDecodingContainerProtocol {
 private struct Unkeyed: UnkeyedDecodingContainer {
   let items: [Node]
   let decoder: TreeDecoder
+  private let link: Link
   var codingPath: [CodingKey] { decoder.codingPath }
   var count: Int? { items.count }
   var isAtEnd: Bool { currentIndex >= items.count }
@@ -750,15 +851,25 @@ private struct Unkeyed: UnkeyedDecodingContainer {
   init(items: [Node], decoder: TreeDecoder) {
     self.items = items
     self.decoder = decoder
+    link = decoder.path.link
+  }
+
+  private func end(_ type: Any.Type) throws {
+    guard isAtEnd else { return }
+    throw DecodingError.valueNotFound(
+      type, .init(codingPath: codingPath + [Index(currentIndex)], debugDescription: "Unkeyed container is at end."))
   }
 
   private mutating func next(_ type: Any.Type) throws -> TreeDecoder {
-    guard !isAtEnd else {
-      throw DecodingError.valueNotFound(
-        type, .init(codingPath: codingPath + [Index(currentIndex)], debugDescription: "Unkeyed container is at end."))
-    }
+    try end(type)
     defer { currentIndex += 1 }
-    return decoder.child(items[currentIndex], Index(currentIndex))
+    return decoder.item(items[currentIndex], link, currentIndex)
+  }
+
+  private mutating func leaf(_ type: Any.Type) throws -> Leaf {
+    try end(type)
+    defer { currentIndex += 1 }
+    return Leaf(node: items[currentIndex], path: .item(link, currentIndex), key: nil)
   }
 
   mutating func decodeNil() throws -> Bool {
@@ -767,20 +878,20 @@ private struct Unkeyed: UnkeyedDecodingContainer {
     return true
   }
 
-  mutating func decode(_ type: Bool.Type) throws -> Bool { try next(type).bool() }
-  mutating func decode(_ type: String.Type) throws -> String { try next(type).string() }
-  mutating func decode(_ type: Double.Type) throws -> Double { try next(type).double() }
-  mutating func decode(_ type: Float.Type) throws -> Float { try next(type).float() }
-  mutating func decode(_ type: Int.Type) throws -> Int { try next(type).integer(type) }
-  mutating func decode(_ type: Int8.Type) throws -> Int8 { try next(type).integer(type) }
-  mutating func decode(_ type: Int16.Type) throws -> Int16 { try next(type).integer(type) }
-  mutating func decode(_ type: Int32.Type) throws -> Int32 { try next(type).integer(type) }
-  mutating func decode(_ type: Int64.Type) throws -> Int64 { try next(type).integer(type) }
-  mutating func decode(_ type: UInt.Type) throws -> UInt { try next(type).integer(type) }
-  mutating func decode(_ type: UInt8.Type) throws -> UInt8 { try next(type).integer(type) }
-  mutating func decode(_ type: UInt16.Type) throws -> UInt16 { try next(type).integer(type) }
-  mutating func decode(_ type: UInt32.Type) throws -> UInt32 { try next(type).integer(type) }
-  mutating func decode(_ type: UInt64.Type) throws -> UInt64 { try next(type).integer(type) }
+  mutating func decode(_ type: Bool.Type) throws -> Bool { try leaf(type).bool() }
+  mutating func decode(_ type: String.Type) throws -> String { try leaf(type).string() }
+  mutating func decode(_ type: Double.Type) throws -> Double { try leaf(type).double() }
+  mutating func decode(_ type: Float.Type) throws -> Float { try leaf(type).float() }
+  mutating func decode(_ type: Int.Type) throws -> Int { try leaf(type).integer(type) }
+  mutating func decode(_ type: Int8.Type) throws -> Int8 { try leaf(type).integer(type) }
+  mutating func decode(_ type: Int16.Type) throws -> Int16 { try leaf(type).integer(type) }
+  mutating func decode(_ type: Int32.Type) throws -> Int32 { try leaf(type).integer(type) }
+  mutating func decode(_ type: Int64.Type) throws -> Int64 { try leaf(type).integer(type) }
+  mutating func decode(_ type: UInt.Type) throws -> UInt { try leaf(type).integer(type) }
+  mutating func decode(_ type: UInt8.Type) throws -> UInt8 { try leaf(type).integer(type) }
+  mutating func decode(_ type: UInt16.Type) throws -> UInt16 { try leaf(type).integer(type) }
+  mutating func decode(_ type: UInt32.Type) throws -> UInt32 { try leaf(type).integer(type) }
+  mutating func decode(_ type: UInt64.Type) throws -> UInt64 { try leaf(type).integer(type) }
   mutating func decode<T: Decodable>(_ type: T.Type) throws -> T { try next(type).decode(type) }
 
   mutating func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type) throws
@@ -800,20 +911,20 @@ private struct Single: SingleValueDecodingContainer {
   let decoder: TreeDecoder
   var codingPath: [CodingKey] { decoder.codingPath }
 
-  func decodeNil() -> Bool { decoder.isNull }
-  func decode(_ type: Bool.Type) throws -> Bool { try decoder.bool() }
-  func decode(_ type: String.Type) throws -> String { try decoder.string() }
-  func decode(_ type: Double.Type) throws -> Double { try decoder.double() }
-  func decode(_ type: Float.Type) throws -> Float { try decoder.float() }
-  func decode(_ type: Int.Type) throws -> Int { try decoder.integer(type) }
-  func decode(_ type: Int8.Type) throws -> Int8 { try decoder.integer(type) }
-  func decode(_ type: Int16.Type) throws -> Int16 { try decoder.integer(type) }
-  func decode(_ type: Int32.Type) throws -> Int32 { try decoder.integer(type) }
-  func decode(_ type: Int64.Type) throws -> Int64 { try decoder.integer(type) }
-  func decode(_ type: UInt.Type) throws -> UInt { try decoder.integer(type) }
-  func decode(_ type: UInt8.Type) throws -> UInt8 { try decoder.integer(type) }
-  func decode(_ type: UInt16.Type) throws -> UInt16 { try decoder.integer(type) }
-  func decode(_ type: UInt32.Type) throws -> UInt32 { try decoder.integer(type) }
-  func decode(_ type: UInt64.Type) throws -> UInt64 { try decoder.integer(type) }
+  func decodeNil() -> Bool { decoder.leaf.isNull }
+  func decode(_ type: Bool.Type) throws -> Bool { try decoder.leaf.bool() }
+  func decode(_ type: String.Type) throws -> String { try decoder.leaf.string() }
+  func decode(_ type: Double.Type) throws -> Double { try decoder.leaf.double() }
+  func decode(_ type: Float.Type) throws -> Float { try decoder.leaf.float() }
+  func decode(_ type: Int.Type) throws -> Int { try decoder.leaf.integer(type) }
+  func decode(_ type: Int8.Type) throws -> Int8 { try decoder.leaf.integer(type) }
+  func decode(_ type: Int16.Type) throws -> Int16 { try decoder.leaf.integer(type) }
+  func decode(_ type: Int32.Type) throws -> Int32 { try decoder.leaf.integer(type) }
+  func decode(_ type: Int64.Type) throws -> Int64 { try decoder.leaf.integer(type) }
+  func decode(_ type: UInt.Type) throws -> UInt { try decoder.leaf.integer(type) }
+  func decode(_ type: UInt8.Type) throws -> UInt8 { try decoder.leaf.integer(type) }
+  func decode(_ type: UInt16.Type) throws -> UInt16 { try decoder.leaf.integer(type) }
+  func decode(_ type: UInt32.Type) throws -> UInt32 { try decoder.leaf.integer(type) }
+  func decode(_ type: UInt64.Type) throws -> UInt64 { try decoder.leaf.integer(type) }
   func decode<T: Decodable>(_ type: T.Type) throws -> T { try decoder.decode(type) }
 }

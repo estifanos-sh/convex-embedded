@@ -299,11 +299,14 @@ private final class Watcher: Watching {
       waiting = false
       switch answer {
       case .returned(let value)?:
+        if let typed = subscriber as? TypedSubscriber {
+          let node = try Node.read(value)
+          self.held = node
+          return typed.decoded(node: node)
+        }
         let json = try MobileConvexClient.json(value)
-        let node = try Node.read(json: json)
-        self.held = node
+        self.held = try Node.read(json: json)
         spelled = json.utf8.count
-        if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
         return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
         guard failure.data == nil, let typed = subscriber as? TypedSubscriber else {

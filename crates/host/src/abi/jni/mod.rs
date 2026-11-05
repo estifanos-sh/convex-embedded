@@ -99,20 +99,20 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonRead<'local>(
     })
 }
 
-/// The Convex JSON text of the value `bytes` encodes.
+/// The UTF-8 of the Convex JSON text of the value `bytes` encodes.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonWrite<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     bytes: JByteArray<'local>,
-) -> jstring {
+) -> jobject {
     bridge(&mut env, "JSON write", &mut |env| {
         let bytes = env.convert_byte_array(&bytes).map_err(|error| {
             BridgeError::Protocol(format!("bytes are invalid: {error}")).marker()
         })?;
         let text = json_write(&bytes).map_err(|error| error.marker())?;
-        env.new_string(text)
-            .map(JString::into_raw)
+        env.byte_array_from_slice(text.as_bytes())
+            .map(JByteArray::into_raw)
             .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
     })
 }

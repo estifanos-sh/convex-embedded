@@ -184,10 +184,16 @@ final class Core: Wire.Transport, Sendable {
 
   /// The Convex JSON of the value `encoded` encodes.
   static func json(_ encoded: [UInt8]) throws -> String {
+    try json(encoded) { String(decoding: $0, as: UTF8.self) }
+  }
+
+  /// `read` of the UTF-8 of the Convex JSON of the value `encoded` encodes, where the library wrote it.
+  static func json<T>(_ encoded: [UInt8], _ read: (UnsafeBufferPointer<UInt8>) throws -> T) throws -> T {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     let buffer = encoded.withUnsafeBufferPointer { cem_json_write($0.baseAddress, UInt($0.count), &error) }
     if error.len > 0 { throw failure(error) }
-    return String(decoding: owned(buffer), as: UTF8.self)
+    defer { cem_buffer_free(buffer) }
+    return try read(UnsafeBufferPointer(start: buffer.ptr, count: Int(buffer.len)))
   }
 }
 

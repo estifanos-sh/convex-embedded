@@ -272,9 +272,9 @@ class MobileConvexClient(
             return try {
                 when {
                     answer is CoreAnswer.Returned -> {
-                        val json = json(answer.value)
+                        val json = Native.jsonWrite(answer.value)
                         memo = Memo()
-                        landed(tree(json), json)
+                        landed(tree(json), if (subscriber is TypedSubscriber) null else String(json, Charsets.UTF_8))
                     }
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
                     answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
@@ -331,7 +331,7 @@ class MobileConvexClient(
         }
 
         /** The Convex JSON of the value `bytes` encodes, written by the core. */
-        fun json(bytes: ByteArray): String = Native.jsonWrite(bytes)
+        fun json(bytes: ByteArray): String = String(Native.jsonWrite(bytes), Charsets.UTF_8)
 
         fun json(value: Value): String = json(Writer().also { it.value(value) }.finish())
 

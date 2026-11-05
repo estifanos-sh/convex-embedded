@@ -17,12 +17,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.jsonPrimitive
 
-internal fun tree(bytes: ByteArray): JsonElement = tree(Native.jsonWrite(bytes))
-
-internal fun tree(json: String): JsonElement = Parse(json).root()
+internal fun tree(utf8: ByteArray): JsonElement = Parse(utf8).root()
 
 /** Reads JSON as kotlinx does; objects at a depth share names, and a field spelled as the last object's there shares its node. */
-private class Parse(private val text: String) {
+private class Parse(private val text: ByteArray) {
     private var at = 0
     private var held = Array<JsonElement>(16) { JsonNull }
     private var keys = Array(16) { "" }
@@ -46,7 +44,7 @@ private class Parse(private val text: String) {
             }
             while (true) {
                 if (depth == 0) {
-                    if (skip() < text.length) throw unparsed()
+                    if (skip() < text.size) throw unparsed()
                     return value
                 }
                 push(value)
@@ -63,9 +61,11 @@ private class Parse(private val text: String) {
         }
     }
 
+    private fun char(index: Int): Char = (text[index].toInt() and 0xff).toChar()
+
     private fun skip(): Int {
-        while (at < text.length) {
-            val char = text[at]
+        while (at < text.size) {
+            val char = char(at)
             if (char != ' ' && char != '\n' && char != '\r' && char != '\t') break
             at++
         }
@@ -73,8 +73,8 @@ private class Parse(private val text: String) {
     }
 
     private fun next(): Char {
-        if (skip() == text.length) throw unparsed()
-        return text[at++]
+        if (skip() == text.size) throw unparsed()
+        return char(at++)
     }
 
     private fun open(keyed: Boolean, end: Char): Boolean {
@@ -90,7 +90,7 @@ private class Parse(private val text: String) {
         starts[depth] = top
         objects[depth] = keyed
         depth++
-        if (skip() < text.length && text[at] == end) {
+        if (skip() < text.size && char(at) == end) {
             at++
             return true
         }
@@ -151,21 +151,27 @@ private class Parse(private val text: String) {
         val from = at
         if (same != null) {
             val end = from + same.length
-            if (end < text.length && text[end] == '"' && spells(same, from) && slash(from) > end && same.indexOf('"') < 0) {
+            if (end < text.size && char(end) == '"' && spells(same, from) && slash(from) > end && same.indexOf('"') < 0) {
                 at = end + 1
                 return same
             }
         }
-        val end = text.indexOf('"', from)
-        if (end < 0) throw unparsed()
+        val end = find('"', from)
+        if (end == text.size) throw unparsed()
         if (slash(from) < end) return escapes(from)
         at = end + 1
-        return text.substring(from, end)
+        return String(text, from, end - from, Charsets.UTF_8)
+    }
+
+    private fun find(char: Char, from: Int): Int {
+        var index = from
+        while (index < text.size && char(index) != char) index++
+        return index
     }
 
     /** The first backslash at or after `from`, its search resumed where the last ended. */
     private fun slash(from: Int): Int {
-        if (slash < from) slash = text.indexOf('\\', from).let { if (it < 0) text.length else it }
+        if (slash < from) slash = find('\\', from)
         return slash
     }
 
@@ -173,18 +179,18 @@ private class Parse(private val text: String) {
         escaped.setLength(0)
         var start = from
         while (true) {
-            if (at == text.length) throw unparsed()
-            when (text[at]) {
+            if (at == text.size) throw unparsed()
+            when (char(at)) {
                 '"' -> {
-                    escaped.append(text, start, at++)
+                    escaped.append(String(text, start, at++ - start, Charsets.UTF_8))
                     return escaped.toString()
                 }
                 '\\' -> {
-                    escaped.append(text, start, at)
-                    if (at + 1 == text.length) throw unparsed()
-                    val char = text[at + 1]
+                    escaped.append(String(text, start, at - start, Charsets.UTF_8))
+                    if (at + 1 == text.size) throw unparsed()
+                    val char = char(at + 1)
                     if (char == 'u') {
-                        if (at + 6 >= text.length) throw unparsed()
+                        if (at + 6 >= text.size) throw unparsed()
                         escaped.append(((hex(at + 2) shl 12) + (hex(at + 3) shl 8) + (hex(at + 4) shl 4) + hex(at + 5)).toChar())
                         at += 6
                     } else {
@@ -208,7 +214,7 @@ private class Parse(private val text: String) {
         }
     }
 
-    private fun hex(index: Int): Int = when (val char = text[index]) {
+    private fun hex(index: Int): Int = when (val char = char(index)) {
         in '0'..'9' -> char - '0'
         in 'a'..'f' -> char - 'a' + 10
         in 'A'..'F' -> char - 'A' + 10
@@ -218,7 +224,7 @@ private class Parse(private val text: String) {
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private fun literal(from: Int): JsonPrimitive {
         at = from
-        while (at < text.length && bare(text[at])) at++
+        while (at < text.size && bare(char(at))) at++
         val length = at - from
         if (length == 0) throw unparsed()
         if (spelled("null", from, length)) return JsonNull
@@ -226,17 +232,20 @@ private class Parse(private val text: String) {
         if (spelled("false", from, length)) return FALSE
         val last = sibling()?.takeIf { !it.isString }
         if (last != null && spelled(last.content, from, length)) return last
-        return JsonUnquotedLiteral(text.substring(from, at))
+        return JsonUnquotedLiteral(String(text, from, length, Charsets.UTF_8))
     }
 
     private fun spelled(word: String, from: Int, length: Int): Boolean = word.length == length && spells(word, from)
 
+    /** Whether the bytes at `from` spell `word`, each char a byte, as only an ASCII word can. */
     private fun spells(word: String, from: Int): Boolean {
         val last = word.length - 1
-        if (last >= 0 && text[from + last] != word[last]) return false
-        for (index in 0 until last) if (text[from + index] != word[index]) return false
+        if (last >= 0 && !spells(word[last], from + last)) return false
+        for (index in 0 until last) if (!spells(word[index], from + index)) return false
         return true
     }
+
+    private fun spells(char: Char, index: Int): Boolean = char < '\u0080' && char(index) == char
 
     /** What kotlinx's lexer reads as one unquoted literal. */
     private fun bare(char: Char): Boolean =
@@ -390,7 +399,7 @@ private const val HEX = "0123456789abcdef"
 
 /** Copies only the containers on each edit's path (docs/spec/queries/watches.yaml, Shared), telling [memo] what they replace. */
 internal fun JsonElement.landing(edits: List<WatchEdit>, encoded: ByteArray, memo: Memo): JsonElement {
-    val puts = tree(encoded) as? JsonArray ?: throw unlanded()
+    val puts = tree(Native.jsonWrite(encoded)) as? JsonArray ?: throw unlanded()
     var next = 0
     fun take(count: Int): List<JsonElement> {
         if (next + count > puts.size) throw unlanded()
