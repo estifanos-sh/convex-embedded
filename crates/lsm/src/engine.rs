@@ -562,7 +562,6 @@ impl Engine {
         ])
     }
 
-    /// The bytes of the live log and of the frozen one while it folds.
     #[cfg(feature = "bench")]
     pub fn logs(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;

@@ -38,10 +38,8 @@ pub(super) struct Reading {
     covered: bool,
     /// Each row's mapping, by its place; a row the result names again keeps its first place's.
     locals: Vec<Option<Local>>,
-    /// The first place of each row, in order of hosted table and id.
     places: Vec<u32>,
-    /// The places of the mapped rows, in order of the local id each maps to, by which a write
-    /// since reaches its row.
+    /// Sorted by local id, for the binary search a write since reaches its row by.
     hosted: Vec<u32>,
     /// The mapped local ids the device deleted, and the rows no mapping names.
     deleted: BTreeSet<String>,

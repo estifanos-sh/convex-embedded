@@ -31,7 +31,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 /// own. A chunk never grows, so each full chunk leaves less than one record unused.
 const CHUNK: usize = 8 * 1024;
 /// Chunks a directory holds, and directories a memtable may make: 65,536 chunks, past what
-/// twice a backlog holds.
+/// three backlogs hold.
 const SPAN: usize = 256;
 /// Levels of the skip list. A node reaches each level above its first with probability one in
 /// four, so the top level is about `log4` of the keys and 16 index any memtable addressable.

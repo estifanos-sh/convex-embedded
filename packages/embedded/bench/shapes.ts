@@ -988,7 +988,6 @@ export class ShapesCheck {
     }
   }
 
-  /** A device's resident Rust bytes by part: open, rows held, every page left. */
   private async resident(): Promise<void> {
     const sizes = this.sized(10);
     const run = await this.rows("embedded", (sizes.at(-1) ?? 0) * PAGE + 6 * PAGE);

@@ -188,7 +188,6 @@ export class Threaded {
     return this.ask((id) => ({ id, op: "frames" }));
   }
 
-  /** Each core part's live bytes, from a `heap` addon, which closes the core. */
   parts(): Promise<unknown> {
     return this.ask((id) => ({ id, op: "parts" }));
   }

@@ -125,7 +125,6 @@ class DeviceHost implements ThreadHost {
   private readonly unlanding = new Unlanding();
   private readonly tamper = new Tamper();
   private store: NativeStore | undefined;
-  /** The addon's store under {@link store}, which a `heap` build measures by part. */
   private addon: CoreAddon | undefined;
   private readonly asked = new Map<number, () => void>();
   private next = 1;

@@ -261,9 +261,7 @@ pub(crate) fn write_object(fields: &Object, out: &mut String) {
 }
 
 /// The Convex JSON of the value `bytes` encode, as [`write()`] writes what [`Value::decode`] reads
-/// of them, walked off the encoding once to size the text, each double at its longest, and once to
-/// write it, so the text never grows. A run of records (`Tag::RECORDS`), which only a
-/// collaborative field's write carries, is refused.
+/// of them; a run of records (`Tag::RECORDS`) is refused.
 pub fn encoded(bytes: &[u8]) -> Result<String, Refusal> {
     let mut input = Reader::new(bytes);
     let size = sized(&mut input, 0)?;
@@ -279,8 +277,6 @@ const COMMIT_TS: &str = r#"{"$commitTs":null}"#;
 /// seventeen digits that round-trip any double.
 const FLOAT_ROOM: usize = 25;
 
-/// The length of the JSON of the value at `input`, nested `depth` down, each double at its
-/// longest, refusing what [`Value::decode`] refuses.
 fn sized(input: &mut Reader<'_>, depth: usize) -> Result<usize, Refusal> {
     let at = input.at();
     Ok(match input.byte()? {

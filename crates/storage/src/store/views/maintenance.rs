@@ -76,8 +76,6 @@ impl Maintenance<'_> {
         Ok(self.store.driver.held()?.iter().sum())
     }
 
-    /// [`Self::held`] by part: the memtables, the block cache and the segments' tables; then the
-    /// bytes of the live log and of the frozen one, which the memtables hold the entries of.
     #[cfg(feature = "bench")]
     pub fn held_parts(&self) -> Result<[u64; 5], StorageError> {
         let [memtables, cache, tables] = self.store.driver.held()?;

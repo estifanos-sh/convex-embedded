@@ -118,7 +118,6 @@ pub enum Part {
     Rest,
 }
 
-/// Every [`Part`] by name, in the order [`Core::shed`] frees them for a measurement.
 #[cfg(feature = "bench")]
 pub const PARTS: [(&str, Part); 17] = [
     ("answers", Part::Answers),
@@ -738,8 +737,6 @@ impl Core {
         self.store.maintenance().held().unwrap_or(0)
     }
 
-    /// The store engine's memtables, block cache and segments' tables, then its live and frozen
-    /// logs, in bytes.
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn store_parts(&self) -> [u64; 5] {

@@ -53,7 +53,6 @@ fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
         .collect()
 }
 
-/// [`key_of`] read off the document `row` encodes, decoding only the fields the key names.
 fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, value::Refusal> {
     if row.first() != Some(&Tag::OBJECT) {
         return Err(value::Reader::new(row).refusal_at(0, "a document"));

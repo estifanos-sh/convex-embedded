@@ -90,7 +90,7 @@ The version's mutex is held only to clone or swap its `Arc`, the replaced one dr
 ## Memtable
 
 The memtable has one writer and readers on any thread (LevelDB's contract) and holds its values, at
-most about twice the backlog, so no read touches the log.
+most about three backlogs of log (the live one and the frozen one while it folds), so no read touches the log.
 
 ## Retired
 
