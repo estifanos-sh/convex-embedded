@@ -398,6 +398,11 @@ impl Watches {
                     .get(&watch)
                     .is_some_and(|entry| entry.view.cover == Cover::Answering);
                 if !local || refused.contains(key) {
+                    if self.hosts.refusals.contains_key(key) {
+                        if let Some(entry) = self.watched.get_mut(&watch) {
+                            entry.view.last = Last::None;
+                        }
+                    }
                     again.insert(watch);
                 }
             }

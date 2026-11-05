@@ -37,10 +37,13 @@ type Asked = { open?: Json; watch?: Json };
  *    the other two answer every row and no error ({@link Alone}): three reads.
  * 3. `idle`: the device writes `operations` rows of its own, each settled: no read or connection
  *    goes out and the refused query answers nothing, for no event reopens it.
- * 4. `fixed`: the deployment shrinks the refused query's rows, which runs it again and reports only
+ * 4. `reconnected`: the network drops and returns while the query stays refused: the new session
+ *    reports its refusal once more, on the query's standing watch with no read of its own,
+ *    as Convex reports a failing query again in a new session ({@link Withheld}).
+ * 5. `fixed`: the deployment shrinks the refused query's rows, which runs it again and reports only
  *    a reason other than the last ({@link Owed}), and the network drops and returns: the
  *    reconnect, the refused query's event, reads it once, and it answers every row.
- * 5. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
+ * 6. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
  *    caller's row; its open and its watch, taken off its wire, are sent again under another caller
  *    and signed out, as an open, a re-run, the watch and a `rows` read
  *    naming no row: none answers the row's id or the watch's fingerprints, while the same
@@ -139,6 +142,8 @@ export class WithheldCheck {
       phase: string;
     }[] = [];
     const aloneRows = new Map<string, number>();
+    let reported = Promise.resolve();
+    let reportedSettled = (): void => {};
     let aloneSettled = (): void => {};
     const aloneDone = new Promise<void>((resolve) => (aloneSettled = resolve));
     const aloneCheck = () => {
@@ -161,10 +166,12 @@ export class WithheldCheck {
             message: error instanceof Error ? error.message : String(error),
             phase,
           });
+          if (phase === "reconnected") reportedSettled();
           aloneCheck();
         },
       ),
     );
+    reported = new Promise<void>((resolve) => (reportedSettled = resolve));
     await aloneDone;
     await device.idle();
     const atAlone = taken();
@@ -179,6 +186,14 @@ export class WithheldCheck {
     const whileIdle = taken();
     const errorsWhileIdle = aloneErrors.length;
     const answeredWhileIdle = aloneRows.get(over);
+
+    phase = "reconnected";
+    device.network.cut();
+    device.network.raise();
+    await reported;
+    await device.idle();
+    const afterReconnect = taken();
+    const errorsAfterReconnect = aloneErrors.filter((error) => error.phase === phase).length;
 
     phase = "fixed";
     for (let n = 0; n < 17; n += 1) await hosted.mutation(set, { run: over, n, body: "x" });
@@ -205,7 +220,9 @@ export class WithheldCheck {
           error.run === over &&
           error.code === "EMBEDDED_INADMISSIBLE" &&
           error.refusal === "limitExceeded" &&
-          (at === 0 ? error.phase === "alone" : error.message !== aloneErrors[at - 1]?.message),
+          (at === 0
+            ? error.phase === "alone"
+            : (error.phase === "reconnected") === (error.message === aloneErrors[at - 1]?.message)),
       ) &&
       aloneErrors.length > 0 &&
       aloneErrors.filter((error) => error.phase === "alone").length === 1 &&
@@ -221,6 +238,11 @@ export class WithheldCheck {
         ? []
         : [
             `the refused query reported ${errorsWhileIdle} refusals and answered ${answeredWhileIdle} rows while idle`,
+          ]),
+      ...(errorsAfterReconnect === 1 && afterReconnect.reads === 0
+        ? []
+        : [
+            `the reconnect reported ${errorsAfterReconnect} refusals after ${JSON.stringify(afterReconnect)}, not the refusal once more on the standing watch alone`,
           ]),
       ...(whileIdle.reads + whileIdle.connects === 0
         ? []

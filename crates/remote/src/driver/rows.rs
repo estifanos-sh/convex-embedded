@@ -624,7 +624,7 @@ enum Mark {
     /// opened again only on a reconnect or a rebase.
     Withheld,
     /// Withheld, and asked for again by a reconnect: its refusal stands until a page is held, and
-    /// a read refused again withholds it with no second report.
+    /// a read refused again is reported once more, as a new session's first.
     Reasked,
 }
 
@@ -1603,11 +1603,7 @@ impl RowsLane {
     /// refusal reported once, and nothing asked for it again until the session connects again or
     /// the deployment rebases, never on a clock.
     fn withhold(&mut self, scope: Arc<str>, why: Refused) {
-        let reasked = self
-            .standings
-            .get(&scope)
-            .is_some_and(|standing| standing.back == Some(Mark::Reasked));
-        if self.mark(&scope, Mark::Withheld, true) && !reasked {
+        if self.mark(&scope, Mark::Withheld, true) {
             self.refusals.insert(scope, Some(why));
         }
     }
@@ -1822,6 +1818,7 @@ impl RowsLane {
     /// The session connected again, which runs every query again as Convex's client does: each
     /// page the store refused is read whole once more.
     pub(crate) fn reconnected(&mut self, scope: &Scope) {
+        self.said.clear();
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.backlog.push_back(page_id);
         }
