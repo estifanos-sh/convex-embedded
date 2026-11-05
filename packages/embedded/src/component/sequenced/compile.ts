@@ -62,6 +62,12 @@ export class Compile {
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
   }
 
+  static rich(this: void, head: Value | undefined, written: Value | undefined) {
+    const text = Compile.#string(Values.get(head ?? {}, "text"));
+    const marks = Compile.#marks(Values.get(head ?? {}, "marks"));
+    return Diff.richChanges({ text, marks }, written ?? { marks: [], text: "" });
+  }
+
   #push(path: Path, form: Form): void {
     this.ops.push({ path, form });
   }
@@ -72,21 +78,15 @@ export class Compile {
     head: Value | undefined,
     written: Value | undefined,
   ): Promise<void> {
-    if (written !== undefined && head !== undefined && Values.equal(head, written)) return;
+    if (Values.equal(head ?? null, written ?? null)) return;
     switch (kind.kind) {
       case "text":
         return await this.#text(
           path,
           Diff.textChanges(Compile.#string(head), Compile.#string(written)),
         );
-      case "rich": {
-        const text = Compile.#string(Values.get(head ?? {}, "text"));
-        const marks = Compile.#marks(Values.get(head ?? {}, "marks"));
-        return await this.#text(
-          path,
-          Diff.richChanges({ text, marks }, written ?? { marks: [], text: "" }),
-        );
-      }
+      case "rich":
+        return await this.#text(path, Compile.rich(head, written));
       case "count": {
         const diff = Number(written ?? 0) - Number(head ?? 0);
         if (diff !== 0) this.#push(path, { kind: "count", diff });
@@ -115,9 +115,16 @@ export class Compile {
         for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
           const nested = Schema.field(kind, key);
           const step: Step = { key };
-          if (nested !== undefined)
+          if (nested !== undefined) {
+            const count = this.ops.length;
             await this.#walk(nested, [...path, step], before[key], after[key]);
-          else if (after[key] === undefined) {
+            if (after[key] === undefined) {
+              if (before[key] !== undefined) this.#push(path, { kind: "unset", key });
+            } else if (this.ops.length === count && before[key] === undefined) {
+              const empty = Schema.empty(nested);
+              if (empty !== undefined) this.#push(path, { kind: "assign", key, value: empty });
+            }
+          } else if (after[key] === undefined) {
             if (before[key] !== undefined) this.#push(path, { kind: "unset", key });
           } else if (before[key] === undefined || !Values.equal(before[key], after[key]))
             this.#push(path, { kind: "assign", key, value: after[key] });
@@ -145,7 +152,7 @@ export class Compile {
     const units: Unit[] = this.tail.flatMap(({ row }) =>
       row.ops.flatMap((op, index) => (Routes.slot(op.path) === slot ? [{ op, row, index }] : [])),
     );
-    const placing = await Placing.whole(this.field.tree(slot), units);
+    const placing = await Placing.whole(this.field.ids(), this.field.tree(slot), units);
     const fragment = placing.fragment;
     if (fragment === undefined) return;
     for (const change of changes) {

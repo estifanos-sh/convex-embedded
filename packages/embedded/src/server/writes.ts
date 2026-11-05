@@ -11,7 +11,7 @@ import type { Kind } from "../sequence/schema";
 import type { PushedField } from "./batch";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type { Once, Written as WrittenLaw } from "../../../../docs/spec/fields/log.yaml";
+import type { Faithful, Once, Written as WrittenLaw } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 export interface Written {
@@ -27,7 +27,12 @@ export interface Written {
 
 /** {@link WrittenLaw} */
 export type Verdict =
-  | (Written & { readonly verdict: "merge" | "head"; readonly at?: number })
+  | (Written & {
+      readonly verdict: "merge" | "head";
+      readonly at?: number;
+      readonly cap?: string;
+      readonly upTo?: bigint;
+    })
   | {
       readonly verdict: "refused";
       readonly table: string;
@@ -36,6 +41,8 @@ export type Verdict =
       readonly ref: string;
       readonly kind: Kind | undefined;
       readonly at: number;
+      readonly cap?: string;
+      readonly upTo?: bigint;
     };
 
 /** {@link Once} */
@@ -79,7 +86,7 @@ export class Writes {
     return held === undefined ? undefined : await this.capture.lineages.lineage(table, field, held);
   }
 
-  /** {@link WrittenLaw} */
+  /** {@link WrittenLaw}, {@link Faithful} */
   async verdicts(
     pushed: readonly PushedField[],
     names: (table: string, rowId: string) => string,
@@ -94,14 +101,29 @@ export class Writes {
     for (const written of await this.list()) {
       const held = carried.get(written.ref);
       carried.delete(written.ref);
-      if (held !== undefined && hashValue(Domain.PLAIN, written.written) === held.digest)
-        out.push({ ...written, verdict: "merge", at: held.at });
+      const bound = {
+        ...(held?.cap === undefined ? {} : { cap: held.cap }),
+        ...(held?.upTo === undefined ? {} : { upTo: held.upTo }),
+      };
+      if (
+        held !== undefined &&
+        hashValue(Domain.PLAIN, written.written) === held.digest &&
+        (await this.capture.faithful(held, written.rowId, written.inserted, written.value))
+      )
+        out.push({ ...written, ...bound, verdict: "merge", at: held.at });
       else
-        out.push({ ...written, verdict: "head", ...(held === undefined ? {} : { at: held.at }) });
+        out.push({
+          ...written,
+          ...bound,
+          verdict: "head",
+          ...(held === undefined ? {} : { at: held.at }),
+        });
     }
-    for (const [ref, { table, rowId, field, at }] of carried)
+    for (const [ref, { table, rowId, field, at, cap, upTo }] of carried)
       out.push({
         verdict: "refused",
+        ...(cap === undefined ? {} : { cap }),
+        ...(upTo === undefined ? {} : { upTo }),
         table,
         rowId: names(table, rowId),
         field,

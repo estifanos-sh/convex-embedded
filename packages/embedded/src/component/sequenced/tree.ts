@@ -3,7 +3,7 @@ import { type Infer, v } from "convex/values";
 import { hostedError } from "../../lib/error";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Keys } from "./keys";
-import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
+import type { Dead, Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 const FAN = 64;
 
@@ -12,6 +12,7 @@ export const entryValidator = v.object({
   id: v.string(),
   n: v.number(),
   vis: v.number(),
+  live: v.optional(v.number()),
 });
 export type Entry = Infer<typeof entryValidator>;
 
@@ -41,13 +42,24 @@ export interface Hit {
   readonly n: number;
   readonly vis: number;
   readonly offset: number;
+  readonly stub?: boolean;
   body?: string;
   replace?: readonly Entry[];
 }
 
+const EMPTY = '{"w":[],"r":[]}';
+
 const NODE_FIRST = (): never => {
   throw hostedError("EMBEDDED_INVARIANT", "a page tree's node is gone");
 };
+
+const living = ({ n, live }: Entry): number => live ?? n;
+
+const overlaps = (
+  want: readonly (readonly [string, string])[],
+  lo: string,
+  hi: string | undefined,
+) => want.some(([a, b]) => lo <= b && (hi === undefined || a < hi));
 
 /** {@link Paged} */
 export class Tree {
@@ -79,7 +91,11 @@ export class Tree {
     return (this.container?.entries ?? []).reduce((sum, { vis }) => sum + vis, 0);
   }
 
-  async descend(want: readonly (readonly [string, string])[]): Promise<Hit[]> {
+  /** {@link Dead} */
+  async descend(
+    want: readonly (readonly [string, string])[],
+    solid: readonly (readonly [string, string])[] = want,
+  ): Promise<Hit[]> {
     if (this.#top.entries.length === 0) {
       const empty: Hit = {
         k: Keys.FIRST,
@@ -106,7 +122,21 @@ export class Tree {
           const hi = node.entries[at + 1]?.k ?? node.hi;
           const before = offset;
           offset += entry.vis;
-          if (!want.some(([a, b]) => lo <= b && (hi === undefined || a < hi))) return;
+          if (!overlaps(want, lo, hi)) return;
+          if (living(entry) === 0 && !overlaps(solid, lo, hi)) {
+            hits.push({
+              k: entry.k,
+              lo,
+              hi,
+              id: entry.id,
+              n: entry.n,
+              vis: 0,
+              offset: before,
+              stub: true,
+              body: EMPTY,
+            });
+            return;
+          }
           if (node.level === 1) {
             const hit: Hit = {
               k: entry.k,
@@ -146,6 +176,52 @@ export class Tree {
     return this.#hits;
   }
 
+  /** {@link Dead} */
+  async buried(after: string, limit: number): Promise<Hit[]> {
+    const hits: Hit[] = [];
+    const walk = async (node: Visit): Promise<void> => {
+      let offset = node.offset;
+      for (const [at, entry] of node.entries.entries()) {
+        if (hits.length >= limit) return;
+        const lo = at === 0 ? node.lo : entry.k;
+        const hi = node.entries[at + 1]?.k ?? node.hi;
+        const before = offset;
+        offset += entry.vis;
+        if (living(entry) === entry.vis || (hi !== undefined && hi <= after)) continue;
+        if (node.level === 1) {
+          if (entry.k <= after) continue;
+          const hit: Hit = {
+            k: entry.k,
+            lo,
+            hi,
+            id: entry.id,
+            n: entry.n,
+            vis: entry.vis,
+            offset: before,
+          };
+          node.pages.set(at, hit);
+          hits.push(hit);
+          continue;
+        }
+        const doc = await this.#node(entry.id);
+        const kid: Visit = {
+          id: doc._id,
+          entries: doc.entries,
+          lo,
+          hi,
+          offset: before,
+          level: node.level - 1,
+          kids: new Map(),
+          pages: new Map(),
+        };
+        node.kids.set(at, kid);
+        await walk(kid);
+      }
+    };
+    await walk(this.#top);
+    return hits;
+  }
+
   async #node(id: string): Promise<Doc<"fieldNodes">> {
     const held = this.db.normalizeId("fieldNodes", id);
     const doc = held === null ? null : await this.db.get("fieldNodes", held);
@@ -174,7 +250,7 @@ export class Tree {
       hits.map(async (hit) => {
         if (hit.body !== undefined) return;
         if (hit.id === undefined) {
-          hit.body = '{"w":[],"r":[]}';
+          hit.body = EMPTY;
           return;
         }
         const id = this.db.normalizeId("fieldPages", hit.id);
@@ -191,10 +267,10 @@ export class Tree {
       entries = await this.#split(db, entries, depth, entries[0]?.k ?? Keys.FIRST);
       depth++;
     }
-    return { slot, depth, entries };
+    return { slot, depth, entries: [...entries] };
   }
 
-  async #rebuild(db: MutationCtx["db"], node: Visit, garbage: string[]): Promise<Entry[]> {
+  async #rebuild(db: MutationCtx["db"], node: Visit, garbage: string[]): Promise<readonly Entry[]> {
     const replaced = new Map<number, readonly Entry[]>();
     for (const [at, kid] of node.kids) {
       const entries = await this.#rebuild(db, kid, garbage);
@@ -202,7 +278,7 @@ export class Tree {
     }
     for (const [at, hit] of node.pages)
       if (hit.replace !== undefined) replaced.set(at, hit.replace);
-    if (replaced.size === 0) return [...node.entries];
+    if (replaced.size === 0) return node.entries;
     const seeded = node.entries.length === 0 ? (replaced.get(0) ?? []) : [];
     const entries = [
       ...seeded,
@@ -232,6 +308,7 @@ export class Tree {
         id,
         n: chunk.reduce((sum, { n }) => sum + n, 0),
         vis: chunk.reduce((sum, { vis }) => sum + vis, 0),
+        live: chunk.reduce((sum, entry) => sum + living(entry), 0),
       });
     }
     return out;

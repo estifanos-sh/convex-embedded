@@ -51,9 +51,16 @@ export default defineSchema({
     state: v.bytes(),
     clocks: v.bytes(),
     counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
+    floor: v.optional(v.bytes()),
+    remainder: v.optional(v.number()),
+    purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
     containers: v.array(containerValidator),
   }).index("by_field", ["field"]),
-  fieldRendered: defineTable({ field: v.string(), above: v.bytes() }).index("by_field", ["field"]),
+  fieldRendered: defineTable({
+    field: v.string(),
+    above: v.bytes(),
+    digest: v.optional(v.string()),
+  }).index("by_field", ["field"]),
   fieldControl: defineTable({
     field: v.string(),
     term: v.number(),

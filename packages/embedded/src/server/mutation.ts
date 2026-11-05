@@ -19,7 +19,9 @@ import type {
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { currentRuntime } from "../contract/wire";
+import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
+import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
 import { fieldValue } from "../schema/field";
@@ -47,7 +49,7 @@ import { Run } from "./run";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { type Verdict, Writes } from "./writes";
-import type { Deferred, Rendered, Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Deferred, Rendered, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
@@ -161,23 +163,25 @@ export class Mutation {
       const writes = await author.list();
       await run.close();
       const bump = run.capture.fenced();
-      if (writes.length > 0 || bump.length > 0)
+      const logged = writes.filter(({ inserted }) => !inserted);
+      if (logged.length > 0 || bump.length > 0)
         await ctx.runMutation(component.fields.hosted, {
           writes: await Promise.all(
-            writes.map(async (write) => {
+            logged.map(async (write) => {
               const head = await author.head(write);
               return {
                 field: write.ref,
                 kind: write.kind,
                 ...(head === undefined ? {} : { head }),
                 written: write.written,
+                digest: hashValue(Domain.PLAIN, write.value ?? null),
               };
             }),
           ),
           bump,
         });
-      for (const { table, rowId, field, ref, value, inserted } of writes) {
-        if (!inserted) await run.capture.store(table, rowId, field, value);
+      for (const { table, rowId, field, ref, value } of logged) {
+        await run.capture.store(table, rowId, field, value);
         await Settle.wake(ctx, table, rowId, field, ref);
       }
       return { result, capture: run.capture };
@@ -267,7 +271,7 @@ export class Mutation {
       : written.length > 0
         ? "merge"
         : "none";
-    const { rendered, ...answered } = await ctx.runMutation(component.fields.push, {
+    const { rendered, unlogged, ...answered } = await ctx.runMutation(component.fields.push, {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
@@ -305,9 +309,16 @@ export class Mutation {
       fence: rendering ? [] : [...named],
       bump: capture.fenced(),
     });
-    if (rendering) await this.#store(capture, verdicts, rendered);
-    const woken = new Set(replay.woken);
-    const fresh = verdicts.filter(({ ref }) => !woken.has(ref));
+    if (rendering) {
+      const shown = await this.#store(capture, verdicts, rendered);
+      if (shown.length > 0) await ctx.runMutation(component.fields.shown, { writes: shown });
+    }
+    const woken = new Set([...replay.woken, ...unlogged]);
+    const fresh = [
+      ...new Map(
+        [...verdicts, ...(run.source?.adopted ?? [])].map((held) => [held.ref, held]),
+      ).values(),
+    ].filter(({ ref }) => !woken.has(ref));
     for (const { table, rowId, field, ref } of fresh)
       await Settle.wake(ctx, table, rowId, field, ref);
     return {
@@ -343,8 +354,8 @@ export class Mutation {
     const out = new Set<string>();
     const source = run.source;
     if (source === undefined) return out;
-    for (const { table, rowId, field, ref } of verdicts) {
-      if (!source.names(table, rowId)) continue;
+    for (const { table, rowId, field, ref, verdict } of verdicts) {
+      if (verdict === "refused" || !source.names(table, rowId)) continue;
       const row = await run.capture.base(table, rowId);
       if (row !== null && (await source.based(table, rowId, field, row)).started) out.add(ref);
     }
@@ -353,7 +364,13 @@ export class Mutation {
 
   static #field(this: void, verdict: Verdict, started: boolean, head: Value | undefined) {
     const { ref, kind } = verdict;
-    const base = { field: ref, kind, started };
+    const base = {
+      field: ref,
+      kind,
+      started,
+      ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
+      ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
+    };
     switch (verdict.verdict) {
       case "refused":
         return { ...base, at: verdict.at, refused: true as const };
@@ -367,30 +384,31 @@ export class Mutation {
     }
   }
 
-  /** {@link Rendered} */
+  /** {@link Rendered}, {@link Adopted} */
   async #store(
     capture: Capture,
     verdicts: readonly Verdict[],
     rendered: readonly { field: string; cuts: Cut[] }[],
-  ): Promise<void> {
+  ): Promise<{ field: string; digest: string }[]> {
     const cuts = new Map(rendered.map(({ field, cuts: held }) => [field, held]));
+    const shown: { field: string; digest: string }[] = [];
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
       if (verdict.verdict === "head") {
         await capture.store(table, rowId, field, verdict.value);
+        shown.push({ field: ref, digest: hashValue(Domain.PLAIN, verdict.value ?? null) });
         continue;
       }
       const row = await capture.base(table, rowId);
       if (row === null) continue;
       const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts.get(ref) ?? []);
-      await capture.store(
-        table,
-        rowId,
-        field,
-        moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved),
-      );
+      const value =
+        moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
+      await capture.store(table, rowId, field, value);
+      shown.push({ field: ref, digest: hashValue(Domain.PLAIN, value ?? null) });
     }
+    return shown;
   }
 
   static #own(

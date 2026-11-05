@@ -8,16 +8,7 @@ import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 
-/**
- * Why a sequenced read refused the capability it was handed: none, one this deployment did not
- * mint for this identity, field and seq, or one minted at a seq the field's log no longer keeps,
- * which only a fresh disclosure (a page that reads the field) replaces.
- */
-export const CAPABILITY_CODES = [
-  "capabilityMissing",
-  "capabilityForeign",
-  "capabilityStale",
-] as const;
+export const CAPABILITY_CODES = ["capabilityMissing", "capabilityForeign"] as const;
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
 
 /** A capability refusal as its `ConvexError` carries it. */
@@ -30,12 +21,7 @@ export type CapabilityRefusal = {
 /** Bytes a capability or a handle keeps of its seal. */
 const SEAL = 16;
 
-/**
- * The deployment's capabilities and handles ({@link Capability}): `cap(I, F, s)` names what a
- * page or feed answer disclosed of field `F` to identity `I` at seq `s`, and `handle(R, c)` a
- * replica's settled record. Each is the deployment's keyed seal, so none can be forged and none
- * names anything another identity, field or replica could spend.
- */
+/** {@link Capability} */
 export class Capabilities {
   #caps: Hasher | undefined;
 
@@ -52,13 +38,13 @@ export class Capabilities {
     return this.secret;
   }
 
-  cap(identity: string | undefined, field: string, seq: number): string {
+  cap(identity: string | undefined, field: string, upTo: bigint): string {
     return Hex.encode(
       (this.#caps ??= Hasher.keyed(Keyed.CAPABILITY, this.#secret))
         .copy()
         .text(identity ?? "")
         .text(field)
-        .fixed(Bytes.u64(seq))
+        .fixed(Bytes.u64(upTo))
         .finish()
         .subarray(0, SEAL),
     );
@@ -74,62 +60,40 @@ export class Capabilities {
     );
   }
 
-  /**
-   * Why `cap` is not this deployment's for `identity`, `field` and `seq` at or past `floor`, below
-   * which the log is gone and the disclosure with it; nothing when it is.
-   */
   refusal(
     identity: string | undefined,
     field: string,
-    seq: number,
+    upTo: bigint | undefined,
     cap: string | undefined,
-    floor = 0,
   ): CapabilityCode | undefined {
-    if (cap === undefined) return "capabilityMissing";
-    // A deployment that never minted its secret minted no capability: another's seal is foreign.
+    if (cap === undefined || upTo === undefined) return "capabilityMissing";
     if (this.secret === undefined) return "capabilityForeign";
-    const expected = this.cap(identity, field, seq);
+    const expected = this.cap(identity, field, upTo);
     // Compared in constant time: how far a forged capability matches says nothing.
     let difference = expected.length ^ cap.length;
     for (let at = 0; at < expected.length; at += 1)
       difference |= expected.charCodeAt(at) ^ cap.charCodeAt(at);
-    if (difference !== 0) return "capabilityForeign";
-    if (seq < floor) return "capabilityStale";
-    return undefined;
+    return difference === 0 ? undefined : "capabilityForeign";
   }
 
-  /** Refuses `cap` with its typed refusal unless it is this deployment's (`refusal`). */
   check(
     identity: string | undefined,
     field: string,
-    seq: number,
+    upTo: bigint | undefined,
     cap: string | undefined,
-    floor = 0,
   ): void {
-    const refusal = this.refusal(identity, field, seq, cap, floor);
-    if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal, seq, floor));
+    const refusal = this.refusal(identity, field, upTo, cap);
+    if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal));
   }
 
-  static #refused(
-    this: void,
-    refusal: CapabilityCode,
-    seq: number,
-    floor: number,
-  ): CapabilityRefusal {
-    switch (refusal) {
-      case "capabilityMissing":
-        return Capabilities.#data(refusal, "no capability was handed");
-      case "capabilityForeign":
-        return Capabilities.#data(refusal, "the capability is not this field's for its caller");
-      case "capabilityStale":
-        return Capabilities.#data(
-          refusal,
-          `the capability's seq ${seq} is below the field's log floor ${floor}; disclose it again`,
-        );
-    }
-  }
-
-  static #data(this: void, refusal: CapabilityCode, message: string): CapabilityRefusal {
-    return { code: "EMBEDDED_INVALID_ARGUMENT", refusal, message };
+  static #refused(this: void, refusal: CapabilityCode): CapabilityRefusal {
+    return {
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      refusal,
+      message:
+        refusal === "capabilityMissing"
+          ? "no capability was handed"
+          : "the capability is not this field's for its caller at its bound",
+    };
   }
 }

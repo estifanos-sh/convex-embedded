@@ -20,6 +20,8 @@ import { canonicalJson, hashValue } from "../../src/lib/hash";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
+import { FieldAuth } from "./fieldauth";
+import { FieldFinish } from "./fieldfinish";
 import type {
   Bounded,
   Cursor,
@@ -43,6 +45,7 @@ const row = makeFunctionReference<"query">("fieldlog:row");
 const kindsRow = makeFunctionReference<"query">("fieldlog:kind");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const busy = makeFunctionReference<"query">("fieldlog:busy");
+const control = makeFunctionReference<"query">("fieldlog:control");
 const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const probe = makeFunctionReference<"mutation">("fieldlog:probe");
@@ -60,7 +63,12 @@ interface Answer {
   readonly readyThrough: number;
   readonly stamp?: number;
   readonly error?: { readonly code?: string; readonly refusal?: string };
-  readonly fields?: readonly { readonly field: string; readonly row?: ArrayBuffer }[];
+  readonly fields?: readonly {
+    readonly field: string;
+    readonly row?: ArrayBuffer;
+    readonly carried?: readonly ArrayBuffer[];
+    readonly spent?: readonly { readonly writer: ArrayBuffer; readonly counter: number }[];
+  }[];
 }
 
 interface Page {
@@ -86,25 +94,35 @@ const name = (event: Record<string, unknown>): string => {
   return typeof componentPath === "string" && componentPath !== "" ? `${componentPath}/${id}` : id;
 };
 
+const grant = makeFunctionReference<"mutation">("fieldlog:grant");
+
 const number = (value: unknown): number => (typeof value === "number" ? value : 0);
 
-class Author {
+export class Author {
   readonly replicaId = randomBytes(16).toString("hex");
   readonly writer = Writer.replica(this.replicaId);
   readonly fold: Fold;
+  readonly flipped = new Set<string>();
   counter = 0;
   clock = 1;
+  run = "";
   acked = -1;
   #cursor: unknown = null;
   #mutationTime = 1_000_000;
 
   constructor(
-    private readonly gate: FieldLog,
+    private readonly gate: Pick<FieldLog, "hosted" | "url" | "epoch">,
     readonly id: string,
-    readonly cap: string | undefined,
+    public cap: string | undefined,
     readonly table = TABLE,
     readonly field = FIELD,
     kind: Kind = { kind: "text" },
+    private readonly partition = EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+    public upTo?: bigint,
+    private readonly opener?: () => Promise<{
+      cap?: string | undefined;
+      upTo?: bigint | undefined;
+    }>,
   ) {
     this.fold = new Fold(kind);
   }
@@ -113,7 +131,19 @@ class Author {
     return Lineage.ref(this.table, this.id, this.field);
   }
 
+  async grant(): Promise<void> {
+    const { cap, upTo } = await (this.opener?.() ??
+      (this.gate.hosted.mutation(grant, { field: this.ref }) as Promise<{
+        cap?: string;
+        upTo?: bigint;
+      }>));
+    this.cap = cap;
+    this.upTo = upTo;
+  }
+
   async catchUp(): Promise<void> {
+    await this.grant();
+    if (this.cap === undefined) return;
     for (;;) {
       const answer = await this.gate.hosted.query(pull, {
         request: {
@@ -124,18 +154,33 @@ class Author {
               field: this.ref,
               cursor: this.#cursor,
               ...(this.cap === undefined ? {} : { cap: this.cap }),
+              ...(this.upTo === undefined ? {} : { upTo: this.upTo }),
             },
           ],
         },
       });
       const tail = (
-        answer as { tails: { rows: { row: ArrayBuffer }[]; cursor: unknown; more: boolean }[] }
+        answer as {
+          tails: { rows: { row: ArrayBuffer; refused?: true }[]; cursor: unknown; more: boolean }[];
+        }
       ).tails[0];
       if (tail === undefined) return;
-      for (const held of tail.rows) {
-        const decoded = Row.decode(new Uint8Array(held.row));
-        if (!this.fold.holds(decoded.writer, decoded.counter)) this.fold.apply(decoded);
+      const decoded = tail.rows.map((held) => ({
+        row: Row.decode(new Uint8Array(held.row)),
+        refused: held.refused === true,
+      }));
+      for (const { row, refused } of [...decoded].reverse()) {
+        if (!refused) continue;
+        this.flipped.add(`${row.writer.hex}:${row.counter}`);
+        if (this.fold.pending(row.writer, row.counter)) this.fold.remove(row.writer, row.counter);
+        else if (this.fold.holds(row.writer, row.counter))
+          throw new Error("the log refused a row the device holds settled");
       }
+      for (const { row, refused } of decoded)
+        if (refused) this.fold.spend(row.writer, row.counter);
+        else if (this.fold.pending(row.writer, row.counter))
+          this.fold.settle(row.writer, row.counter, row.stamp);
+        else if (!this.fold.holds(row.writer, row.counter)) this.fold.apply(row);
       this.#cursor = tail.cursor;
       if (!tail.more) return;
     }
@@ -217,34 +262,71 @@ class Author {
     );
   }
 
-  async send(records: readonly Record<string, unknown>[]): Promise<Answer[]> {
-    const { answers } = (await this.gate.hosted.mutation(push, {
+  batch(records: readonly Record<string, unknown>[], acked = this.acked) {
+    return {
       request: {
         kind: "batch",
         deployment: this.gate.url,
         epoch: this.gate.epoch,
-        partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        partition: this.partition,
         replicaId: this.replicaId,
         replicaRoot: this.replicaId,
         runtime: RUNTIME,
-        acked: this.acked,
+        acked,
         records,
       },
-    })) as { answers: Answer[] };
-    for (const [at, answer] of answers.entries()) {
-      const counter = Number(records[at]?.counter ?? 0) + 1;
-      this.acked = Math.max(this.acked, answer.readyThrough);
-      if (answer.outcome === "merge" && answer.stamp !== undefined)
-        this.fold.settle(this.writer, counter, answer.stamp);
+    };
+  }
+
+  /** A writer's rows and bare counters go in counter order, each once ready. */
+  #carried({ carried = [], spent = [] }: NonNullable<Answer["fields"]>[number]): void {
+    const held = [
+      ...carried.map((bytes) => {
+        const row = Row.decode(new Uint8Array(bytes));
+        return { writer: row.writer, counter: row.counter, row };
+      }),
+      ...spent.map(({ writer, counter }) => ({
+        writer: new Writer(new Uint8Array(writer)),
+        counter,
+        row: undefined,
+      })),
+    ].sort((a, b) => a.counter - b.counter);
+    while (held.length > 0) {
+      const at = held.findIndex(
+        ({ row, writer, counter }) =>
+          !held.some((other) => other.writer.hex === writer.hex && other.counter < counter) &&
+          (row === undefined || this.fold.ready(row)),
+      );
+      const [next] = at === -1 ? [] : held.splice(at, 1);
+      if (next === undefined) return;
+      if (next.row === undefined) this.fold.spend(next.writer, next.counter);
+      else if (!this.fold.holds(next.writer, next.counter)) this.fold.hold(next.row);
     }
+  }
+
+  async send(records: readonly Record<string, unknown>[]): Promise<Answer[]> {
+    const answers: Answer[] = [];
+    while (answers.length < records.length) {
+      const { answers: part } = (await this.gate.hosted.mutation(
+        push,
+        this.batch(records.slice(answers.length)),
+      )) as { answers: Answer[] };
+      if (part.length === 0) break;
+      answers.push(...part);
+      for (const answer of part) this.acked = Math.max(this.acked, answer.readyThrough);
+    }
+    for (const answer of answers) this.acked = Math.max(this.acked, answer.readyThrough);
     for (const [at, answer] of [...answers.entries()].reverse()) {
       if (answer.outcome === "merge") continue;
-      const counter = Number(records[at]?.counter ?? 0) + 1;
-      this.fold.remove(this.writer, counter);
-      const standing = answer.fields?.find(({ field }) => field === this.ref)?.row;
-      if (standing === undefined) continue;
-      const row = Row.decode(new Uint8Array(standing));
-      if (this.fold.ready(row)) this.fold.apply(row);
+      this.fold.remove(this.writer, Number(records[at]?.counter ?? 0) + 1);
+    }
+    for (const answer of answers) {
+      const named = answer.fields?.find(({ field }) => field === this.ref);
+      if (named === undefined) continue;
+      this.#carried(named);
+      if (answer.outcome === "merge" || named.row === undefined) continue;
+      const row = Row.decode(new Uint8Array(named.row));
+      if (this.fold.ready(row)) this.fold.hold(row);
     }
     return answers;
   }
@@ -285,7 +367,11 @@ export class FieldLog {
       ["item 9: a Head and a refused row", () => gate.heads()],
       ["every kind, two writers", () => gate.kinds()],
       ["H4: a push's cost at a tail of 500", () => gate.tail()],
+      ["authorization: another identity, a forged or stale capability", () => FieldAuth.run(gate)],
+      ...FieldFinish.sections(gate),
     ] as const) {
+      if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
+        continue;
       FieldLog.print(`\n== ${label}`);
       try {
         await section();
@@ -440,12 +526,50 @@ export class FieldLog {
     });
   }
 
+  /** A held page's span run again after `work`: what its one changed row costs the device. */
+  async rerun(
+    run: string,
+    work: () => Promise<void>,
+  ): Promise<{ spent: Map<string, Spent>; bytes: number }> {
+    const { groups } = (await this.hosted.query(pull, {
+      request: {
+        kind: "open",
+        runtime: RUNTIME,
+        opens: [
+          {
+            functionName: "notes:titled",
+            args: { run, paginationOpts: { numItems: 1, cursor: null } },
+          },
+        ],
+      },
+    })) as { groups: { pages?: ({ dirty: boolean } & Record<string, unknown>)[] }[] };
+    const held = groups[0]?.pages?.[0];
+    if (held === undefined) throw new Error("no page opened");
+    const { dirty: _dirty, ...span } = held;
+    const request = { kind: "rows", runtime: RUNTIME, ...span };
+    const first = (await this.hosted.query(pull, {
+      request: { ...request, known: new ArrayBuffer(0) },
+    })) as { fingerprints: ArrayBuffer };
+    await work();
+    let bytes = 0;
+    const spent = await this.spent(async () => {
+      const answer: unknown = await this.hosted.query(pull, {
+        request: { ...request, known: first.fingerprints },
+      });
+      bytes = JSON.stringify(answer, (_key, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      ).length;
+    });
+    return { spent, bytes };
+  }
+
   async note(): Promise<Author> {
     const run = this.#run("note");
     const [id] = await this.#notes(1, run);
     if (id === undefined) throw new Error("no note seeded");
     const { caps } = await this.#open(run, 1);
     const author = new Author(this, id, caps.get(id));
+    author.run = run;
     await author.catchUp();
     return author;
   }
@@ -599,11 +723,15 @@ export class FieldLog {
   }
 
   async orders(): Promise<void> {
+    let taken = 0;
     for (let shape = 0; shape < 16; shape += 1) {
       const together = shape >= 8;
       const kinds = [shape & 1, shape & 2, shape & 4].map((bit) => bit !== 0);
       const author = await this.note();
       const job: unknown = await this.hosted.mutation(hold, { field: author.ref });
+      const { term } = ((await this.hosted.query(control, { field: author.ref })) as {
+        term: number;
+      } | null) ?? { term: 0 };
       let rendered: string | undefined;
       const records: Record<string, unknown>[] = [];
       for (const [at, writes] of kinds.entries()) {
@@ -624,8 +752,12 @@ export class FieldLog {
         );
       }
       const held = (await this.hosted.query(row, { id: author.id })) as { plain?: string } | null;
+      const now = ((await this.hosted.query(control, { field: author.ref })) as {
+        term: number;
+      } | null) ?? { term: 0 };
+      if (now.term !== term) taken += 1;
       this.check(
-        held?.plain === (rendered ?? ""),
+        now.term !== term || held?.plain === (rendered ?? ""),
         `H2 ${shape} held: the row holds "${held?.plain}", the last row-writing record wrote "${rendered}"`,
       );
       await this.hosted.mutation(release, {
@@ -637,7 +769,9 @@ export class FieldLog {
       });
       await this.#same(author, `H2 ${shape} released`);
     }
-    FieldLog.print("  8 orders of 3 records, each one call and three calls: row against state");
+    FieldLog.print(
+      `  8 orders of 3 records, each one call and three calls: row against state; a wake's stale view took over ${taken} of the 16 holds`,
+    );
   }
 
   async cuts(): Promise<void> {
@@ -935,14 +1069,7 @@ export class FieldLog {
       await second.catchUp();
       const held = (await this.hosted.query(kindsRow, { id })) as Record<string, Value> | null;
       const rendered = canonicalJson(held?.[field]);
-      const state = (author: Author): string => {
-        const value = author.fold.value(undefined);
-        if (field !== "nested" || typeof value !== "object" || value === null)
-          return canonicalJson(value);
-        const { ids, ...rest } = value as Record<string, Value>;
-        this.check(canonicalJson(ids) === "[]", `nested.ids holds ${canonicalJson(ids)}`);
-        return canonicalJson(rest);
-      };
+      const state = (author: Author): string => canonicalJson(author.fold.value(undefined));
       this.check(
         rendered === state(first) && rendered === state(second),
         `${field}: the row holds ${rendered}, the first state ${state(first)}, the second ${state(second)}`,

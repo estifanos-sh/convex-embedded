@@ -133,8 +133,12 @@ State:
 Refused:
   rule: >-
     A row its device carried that the run did not write stands empty under its dot with the refused
-    flag: the writer's next row's prefix holds, and a feed answers the flag so the device retracts it.
-  from: [principles.NoLoss, Cursor]
+    flag, closed as any row (fields/merge.yaml, Frontier), only on a started field and under a valid
+    capability: the writer's next row's prefix holds and a feed answers the flag so the device
+    retracts it. On an unstarted field, or with no valid capability, nothing is logged, for a device
+    holding no capability would otherwise start or write a field it was never shown, and the
+    record's answer names the field with no row.
+  from: [principles.NoLoss, Cursor, fields/disclosure.Capability]
 
 Whole:
   rule: >-
@@ -151,6 +155,39 @@ Written:
     never loses an edit.
   from: [fields/merge.Record, Reads, Refused]
 
+Faithful:
+  rule: >-
+    A device's row merges only when its ops render what the run wrote: the digest of the value
+    matches and the row's value at the row's own frontier, with the row applied, is the value the
+    run wrote, so a modified client cannot commit ops that say other than its digest; any other
+    write is a Head.
+  from: [Written, Reads]
+
+Stated:
+  rule: >-
+    A pushed row's frontier names only rows logged: a counter above what is shown of another writer
+    whose row the log does not hold refuses the record, read again off the stale snapshot first, for
+    a forged frontier otherwise hides rows from the fold and shows a handler a value no device saw.
+    A row naming its own dot or a later one is refused too.
+  from: [fields/merge.Row, Reads, principles.Typed]
+
+Adopted:
+  rule: >-
+    The field's digest records the value last rendered into the row, and a row whose value differs
+    was written outside the replicated functions: the next read at a push or a settle compiles a row
+    under the deployment's writer taking what the fold renders to what the row holds, so the fold
+    follows the row as it does a hosted write, and a device's next feed carries it. A plain mutation
+    can bypass the fence, never the fold; the event is the next push or settle on that field, for
+    Convex gives no trigger on a plain write.
+  from: [Hosted, Whole, Rendered]
+
+Unplaced:
+  rule: >-
+    A row naming an id neither its frontier's rows nor the row itself minted is refused where it is
+    read: at the push `EMBEDDED_INVALID_ARGUMENT` writing nothing, at a fold through Settled, never
+    placed silently.
+  from: [Stated, Forced]
+
 Once:
   rule: >-
     A mutation writes a field's last value once: each patch, replace or insert of it replaces what the
@@ -160,8 +197,10 @@ Once:
 Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the
-    deployment's writer at head compiled from what the row rendered, counter one past `R`'s; its fence
-    moves as any plain write's does.
+    deployment's writer at head compiled from what the row rendered, counter one past `R`'s; its
+    fence moves as any plain write's does. An insert starts no field and writes no component
+    document, and a patch of a field not started stores the row alone: Seeded starts it from the row
+    when a holder first opens it.
   from: [Whole, Cursor, Fence]
 
 Dot:
@@ -179,12 +218,13 @@ Stamped:
 Bounded:
   rule: >-
     A push admits only what a fold fits: a record at most `recordCommands` commands, a row at most a
-    document, a value at most 1 MiB, and an op spanning more than one scalar (a range delete or mark)
-    only while the field's pages hold at most 2 MiB of scalars, since only the pages bound what it
-    reads; past any of them the record is refused `limitExceeded` writing nothing. An insert or a
-    one-scalar op touches its own pages at any state. A slice stops at 2 MiB or 2,048 commands. The
-    row's own document size is checked at the push; concurrent growth past it fails the fold, which
-    is Wedged.
+    document, a value at most 1 MiB, and an op spanning more than one scalar (a range delete or
+    mark) only while the field's pages hold at most 2 MiB of scalars not Dead, since only the pages
+    bound what it reads; past any of them the record is refused `limitExceeded` writing nothing.
+    Dead scalars count toward nothing, so lifetime history reaches no limit while the floor moves.
+    An insert or a one-scalar op touches its own pages at any state. A slice stops at 2 MiB or 2,048
+    commands. The row's own document size is checked at the push; concurrent growth past it fails
+    the fold, which Settled refuses.
   from: [principles.OnePath, runtime/limits/fields.Fits]
 
 Answered:
@@ -196,17 +236,24 @@ Answered:
 
 Feed:
   rule: >-
-    A device feeds a field by `(ts, seq)` from `null`, the rows the row renders at or past its cursor,
-    so its frontier never passes the row's save for its own rows, and every anchor it reads is held; the
-    cursor stops before the first row the row does not yet render, so a later read may name the rows
-    after it again. Its capability is minted once for the identity and field, and a page's row carries it.
+    A device feeds a field by `(ts, seq)` from `null` under a capability bound to `upTo`, the rows
+    at or below that bound the row renders at or past its cursor, so its frontier never passes the
+    row's save for its own rows, and every anchor it reads is held; the cursor stops before the
+    first row the row does not yet render, so a later read may name the rows after it again, and
+    `shown` comes only once a row is read. A later bound comes from the page a row's change reruns,
+    or from Seeded.
   from: [Cursor, Rendered, fields/disclosure.Capability]
 
 Seeded:
   rule: >-
-    Opening a field no write started seeds it from the row: a row under the deployment's writer that
-    takes the empty value to what the row holds, so a value written before the field existed folds.
-  from: [Hosted, Started]
+    Opening a field names the capability a page gave and, as proof, the digest of the value the
+    device holds: a capability that verifies and a digest the row still renders answer a capability
+    bound to the open's snapshot, later than a cached page's, and a field no write started is seeded
+    from the row by a row under the deployment's writer, taking the empty value to what the row
+    holds, stamped with that snapshot so the bound answered covers it. Any other open starts
+    nothing. With no secret yet, it mints the secret and answers no capability, so the device opens
+    again from the page's rerun.
+  from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:
   rule: >-
@@ -235,17 +282,62 @@ Exit:
 
 Settled:
   rule: >-
-    A settle folds every row a push admitted (Bounded), writing state and rendering the row in one
-    transaction, a row deleted since taking nothing; no row is refused here, since every refusal of data
-    is the push's.
-  from: [Control, Bounded, Rendered, principles.NoLoss]
+    A settle folds what a push admitted, writing state and rendering the row in one transaction. A
+    row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit or a row
+    the fold cannot place, the row's slice narrows, halving from 1,024 rows to one, each attempt its
+    own settle; a fold of one row that still fails flips that row to an empty refused row and the
+    next settle goes on from there, doubling back. The flip is sound because a flipped row is not
+    yet shown, so no feed's cursor has passed it: the feed answers the flag, and a device, holding
+    every row, its own and any an answer carried, until the log answers it (fields/merge.yaml, Pending),
+    drops the row and keeps its own write as a `rejected` revision; one that holds no such row spends
+    the counter. A later row naming it is spent over or flips in its turn. So concurrent growth past a document ends at the row that crossed it, typed, and never wedges.
+  from: [Control, Bounded, Rendered, Refused, Unshown, principles.NoLoss]
+
+Unshown:
+  rule: >-
+    A row flips only while it is not shown and a feed delivers only rows it shows, so no device ever
+    holds settled a row the log later refuses. What is shown only grows: a push and a fold raise it
+    and nothing lowers it. A flip runs in the transaction of the settle whose fold failed, at that
+    fold's snapshot, so it names the row that fold could not hold, and a concurrent fold, a takeover
+    or a retried settle that moves the cursor or raises what is shown conflicts with it and runs
+    again from there. A failing row already shown does not flip: its field is Wedged.
+  from: [Feed, Rendered, Control, principles.NoLoss]
+
+Collected:
+  rule: >-
+    Deleting a row with collaborative fields, through a replicated function, starts a component pass
+    that deletes each field's log, pages, nodes, ids, keys, lists, rendered, root and control
+    documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
+    concurrent wake finds it. A row deleted by a plain mutation has no event of its own: a device's
+    refused write to it, or the next settle of one of its fields, finds the row gone and starts the
+    pass, and until one of those comes its documents stay.
+  from: [Settled, principles.Cost]
+
+Dead:
+  rule: >-
+    A deleted scalar whose deleter the floor covers is dead: every view a read or write can state
+    covers the floor, so none shows it. A page keeps a dead run's id, length and anchor, so origins
+    naming it hold and contiguous ones collapse, and drops its text, deleters and marks. A tree
+    entry counts what is not dead, `live`. A read of a field, whole or by range, reads no page or node
+    whose scalars are all dead unless an insert's interval or a named end is in it, so what a read
+    costs follows what is live and never the field's lifetime. Dead pages are written by any
+    fold that rewrites them and by a bury step inside the settle, one slice of 64 pages, past a
+    cursor on the root, started when the scalars deleted but not dead are twice what the last pass
+    left plus a page, so a floor a silent writer pins costs a linear total. A row whose frontier
+    does not cover the floor is not read at its frontier: its write is a Head. The floor stands on
+    the root, meeting the frontier of each device writer's latest logged row with the state; the
+    deployment's writer reads head and pins nothing. A writer that never returns pins the floor, and
+    what it pins counts toward Bounded: nothing ends its pin but a reset, for no event says a device
+    is gone and elapsed time decides nothing.
+  from: [fields/merge.Floor, Bounded, principles.Cost]
 
 Wedged:
   rule: >-
-    A fold's failure is a bug or a concurrent growth Bounded could not see, and Convex gives it no event:
-    the settle's shell runs the fold in a nested mutation under limits that hold back the failure's own
-    reads, since a failed call's reads stay counted, and catches, recording `EMBEDDED_INVARIANT` on
-    the control document so the wedge is visible, with no retry and no spin; the next wake tries again.
+    A fold's failure no row can end is a bug: the settle's shell runs the fold in a nested mutation
+    under limits that hold back the failure's own reads, since a failed call's reads stay counted,
+    and catches, recording `EMBEDDED_INVARIANT` on the control document so the wedge is visible,
+    with no retry and no spin; the next push's wake tries again, and a deploy of the fix followed by
+    that wake ends it.
   from: [Control, Settled, principles.Typed]
   source:
     - name: Convex limits

@@ -129,6 +129,7 @@ const trackedRowValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
+  lazy: v.optional(v.array(v.string())),
 });
 
 const transportResultValidator = v.union(
@@ -182,7 +183,8 @@ const pageChangeValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   files: v.optional(v.array(v.string())),
-  caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string() }))),
+  caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
+  lazy: v.optional(v.array(v.string())),
 });
 
 /**
@@ -278,7 +280,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       return {
         embeddedResult: "eligible",
         result: ran.value,
-        rows: capture.read(),
+        rows: capture.read(ran.value),
         reads: capture.reads?.list() ?? [],
         ...(capture.start === undefined ? {} : { start: capture.start }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),

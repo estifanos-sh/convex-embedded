@@ -61,6 +61,7 @@ export const joinFieldValidator = v.object({
   field: v.string(),
   ref: v.string(),
   after: v.bytes(),
+  row: v.optional(v.bytes()),
   own: v.array(v.bytes()),
   ranged: v.boolean(),
 });

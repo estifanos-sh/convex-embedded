@@ -15,12 +15,6 @@ Mark:
     version's text.
   from: []
 
-Exported:
-  rule: >-
-    `convex/embedded.ts` exports from `defineEmbedded` `embedded:version`, which writes one, and
-    `embedded:retire`, which deletes.
-  from: [Table]
-
 Author:
   rule: >-
     A placement moving the text (a batch, a hosted write's, a push's starting the field) writes a

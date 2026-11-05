@@ -1,4 +1,4 @@
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Id } from "../../sequence/id";
 import type { Highest } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -49,13 +49,15 @@ export class Ids {
     [lo, hi]: readonly [number, number],
     k: string,
   ): Promise<void> {
-    const rows = await db
+    const rows: Doc<"fieldIds">[] = [];
+    for await (const row of db
       .query("fieldIds")
       .withIndex("by_lo", (q) => q.eq("field", field).eq("writer", writer).lte("lo", hi))
-      .order("desc")
-      .take(hi - lo + 2);
-    for (const row of rows) {
+      .order("desc")) {
       if (row.hi < lo) break;
+      rows.push(row);
+    }
+    for (const row of rows) {
       const [a, b] = [Math.max(row.lo, lo), Math.min(row.hi, hi)];
       if (row.lo === a && row.hi === b) {
         await db.patch("fieldIds", row._id, { k });

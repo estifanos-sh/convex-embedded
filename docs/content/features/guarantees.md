@@ -109,13 +109,12 @@ refused bytes are never offered again.
 ## Writes outside the replicated functions
 
 A plain or internal mutation, a scheduled function, the dashboard and `convex import` write a
-replicated table's plain fields as plain Convex, and every device receives the row. A collaborative
-field lives in the component, so its column in the hosted schema admits no value: any of them
-setting it is refused by Convex's schema check and writes nothing, and a deploy is refused while a
-row still holds a value there. Write a collaborative field with a replicated function, run with
-`npx convex run` when an operator writes it. A row deleted without one keeps its fields until the
-deployment refuses a device's write to it; that refusal detaches them, and they are collected as a
-replicated delete's are, while the device keeps its write as a `rejected` revision.
+replicated table's row as plain Convex, and every device receives it. A collaborative field's value
+is in the row too, so they may set it: the next push or settle on that field finds the row holds a
+value the field did not render and folds it in as a write at head, so devices' edits merge with it
+from there. A row deleted without a replicated function keeps its field documents until the next
+settle of one of its fields finds it gone; a device's write to it is refused and kept as a
+`rejected` revision.
 
 ## Collaborative writes: model A
 

@@ -1,5 +1,5 @@
 import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
-import type { GenericId } from "convex/values";
+import type { GenericId, Value as ConvexValue } from "convex/values";
 import type {
   GenericDataModel,
   GenericDatabaseReader,
@@ -19,6 +19,7 @@ import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
 import { Numbers } from "./numbers";
 import { Lineages } from "./lineage";
+import { Lineage } from "../component/sequenced/lineage";
 import { Reads } from "./reads";
 import type { Bases } from "./bases";
 import type { Installation } from "./installation";
@@ -28,7 +29,8 @@ import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Rendered, Faithful } from "../../../../docs/spec/fields/log.yaml";
+import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
@@ -46,6 +48,8 @@ export class Capture implements HostedWriter {
   private readonly tables: readonly string[];
   /** What a mutation wrote through this capture. */
   readonly ledger = new Ledger();
+  /** {@link Collected} */
+  readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   private readonly captured = new Map<string, QueryRow>();
   /** The rows nested queries read, each disclosed by its own handler. */
   private readonly nested = new Map<string, QueryRow>();
@@ -55,6 +59,8 @@ export class Capture implements HostedWriter {
   readonly #handed = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
+  readonly #touched = new Map<string, Set<string>>();
+  #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
   readonly lineages: Lineages;
   /** What a captured query's reads depend on, for the pages that hold it. */
@@ -236,6 +242,13 @@ export class Capture implements HostedWriter {
     this.ledger.track(table, id, true);
     await this.writer().delete(table, id);
     this.#wrote(table, id, null);
+    const fields = this.installation.kinds.get(table);
+    if (fields !== undefined)
+      this.dropped.push({
+        table,
+        rowId: id,
+        fields: [...fields.keys()].map((field) => Lineage.ref(table, id, field)),
+      });
   }
 
   /** {@link Rendered} */
@@ -292,6 +305,18 @@ export class Capture implements HostedWriter {
   async known(table: string, id: string): Promise<GenericDocument | null> {
     const found = this.real.normalizeId(table, id);
     return found === null ? null : this.row(table, found);
+  }
+
+  /** {@link Faithful} */
+  async faithful(
+    pushed: { readonly table: string; readonly rowId: string; readonly field: string },
+    rowId: string,
+    inserted: boolean,
+    expected: ConvexValue | undefined,
+  ): Promise<boolean> {
+    if (this.source === undefined) return true;
+    const row = inserted ? null : await this.base(pushed.table, rowId);
+    return await this.source.faithful(pushed, rowId, row, expected);
   }
 
   async base(table: string, id: string): Promise<GenericDocument | null> {
@@ -353,7 +378,7 @@ export class Capture implements HostedWriter {
         mergeFields: declared === undefined ? [] : [...declared.keys()],
       });
       // A handler may change what it reads in place: what it was handed is its own.
-      out.push(Value.clone(row));
+      out.push(this.#tracked(key, declared, Value.clone(row)));
     }
     return out;
   }
@@ -364,14 +389,91 @@ export class Capture implements HostedWriter {
       const key = memberKey(row.table, row.rowId);
       if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
       this.nested.set(key, row);
+      for (const field of row.mergeFields) this.#note(key, root(field));
     }
   }
 
-  read(): QueryRow[] {
+  /** {@link Accessors} */
+  #tracked(
+    key: string,
+    declared: ReadonlyMap<string, unknown> | undefined,
+    row: GenericDocument,
+  ): GenericDocument {
+    if (declared === undefined || this.#sealed) return row;
+    for (const top of new Set([...declared.keys()].map(root))) {
+      if (!Object.hasOwn(row, top)) continue;
+      let held = row[top];
+      Object.defineProperty(row, top, {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          this.#note(key, top);
+          return held;
+        },
+        set: (value: GenericDocument[string]) => {
+          held = value;
+        },
+      });
+    }
+    return row;
+  }
+
+  #note(key: string, top: string): void {
+    if (this.#sealed) return;
+    const held = this.#touched.get(key);
+    if (held === undefined) this.#touched.set(key, new Set([top]));
+    else held.add(top);
+  }
+
+  /** {@link Accessors}, {@link Capability} */
+  read(result?: unknown): QueryRow[] {
+    this.#sealed = true;
+    if (result !== undefined) this.#returned(result);
     return this.#members.flatMap((key) => {
-      const row = this.captured.get(key) ?? this.nested.get(key);
-      return row === undefined ? [] : [row];
+      const nested = this.nested.get(key);
+      const row = this.captured.get(key);
+      if (row === undefined) return nested === undefined ? [] : [nested];
+      if (result === undefined) return [row];
+      const touched = this.#touched.get(key);
+      const lazy = row.mergeFields.filter(
+        (field) =>
+          touched?.has(root(field)) !== true && fieldValue(row.fields, field) !== undefined,
+      );
+      if (lazy.length === 0) return [row];
+      const fields: GenericDocument = { ...row.fields };
+      for (const top of new Set(lazy.map(root))) delete fields[top];
+      return [
+        {
+          ...row,
+          fields,
+          mergeFields: row.mergeFields.filter((field) => !lazy.includes(field)),
+          lazy,
+        },
+      ];
     });
+  }
+
+  /** {@link Returned} */
+  #returned(value: unknown): void {
+    const members = new Map([...this.captured].map(([key, { rowId }]) => [rowId, key]));
+    const stack = [value];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      if (Array.isArray(next)) {
+        stack.push(...(next as unknown[]));
+        continue;
+      }
+      if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
+      const descriptors = Object.getOwnPropertyDescriptors(next);
+      const id = descriptors._id?.value;
+      const member = typeof id === "string" ? members.get(id) : undefined;
+      for (const [name, descriptor] of Object.entries(descriptors))
+        if (descriptor.get === undefined) stack.push(descriptor.value);
+        else if (member !== undefined) {
+          const touched = this.#touched.get(member);
+          if (touched === undefined) this.#touched.set(member, new Set([name]));
+          else touched.add(name);
+        }
+    }
   }
 
   clearMaterialized(): void {
@@ -502,7 +604,7 @@ const DELETE_FIELD = Symbol("delete field");
  * Refuses a row past Convex's document size with Convex's own text, typed, as the device refuses
  * it.
  */
-function bounded(row: Record<string, unknown>, id: number): void {
+export function bounded(row: Record<string, unknown>, id: number): void {
   const stored = Object.fromEntries(
     Object.entries(row).filter(([, value]) => value !== undefined && value !== DELETE_FIELD),
   );

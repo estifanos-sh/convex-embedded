@@ -1,23 +1,29 @@
 import { ConvexError, type Value } from "convex/values";
 
+import { Domain } from "../../lib/domain";
+import { hashValue } from "../../lib/hash";
 import { LIMITS } from "../../lib/limits";
 import { Ops, Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Kind } from "../../sequence/schema";
 import type { MutationCtx } from "../server";
-import type { Committed } from "./answers";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
 import type { Cut } from "./cut";
 import { Field } from "./field";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
+import { Render } from "./render";
 import type {
   Bounded,
   Cursor,
+  Adopted,
   Fence,
   Hosted,
+  Refused,
+  Seeded,
   Stamped,
+  Stated,
 } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Cursor} */
@@ -44,7 +50,7 @@ export class Writing {
     private readonly now: number,
   ) {}
 
-  /** {@link Bounded}, {@link Stamped} */
+  /** {@link Bounded}, {@link Stamped}, {@link Stated} */
   static admit(
     this: void,
     bytes: ArrayBuffer,
@@ -57,6 +63,8 @@ export class Writing {
     const row = Row.decode(Bytes.of(bytes));
     if (row.writer.hex !== writer.hex || row.counter !== counter)
       throw refused("a pushed row names another writer or counter than its record");
+    if (row.frontier.entries.some(([named, at]) => named.hex === writer.hex && at >= counter))
+      throw refused("a pushed row's frontier names its own dot or a later one");
     if (row.ops.length > LIMITS.recordCommands)
       throw limited(`a record holds more than ${LIMITS.recordCommands} commands`);
     for (const op of row.ops) {
@@ -84,11 +92,13 @@ export class Writing {
     await Log.append(this.db, named.field, row, seq);
   }
 
-  async refuse(named: Named, row: Row, seq: number): Promise<Committed> {
-    await this.#started(named);
+  /** {@link Refused} */
+  async refuse(named: Named, row: Row, seq: number, disclosed: boolean): Promise<boolean> {
+    const { root } = await Field.open(this.db, named.field, named.kind);
+    if (root === null || !disclosed) return false;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
     await Log.append(this.db, named.field, empty, seq, true);
-    return { field: named.field };
+    return true;
   }
 
   async render(named: Named, row: Row, seq: number): Promise<Cut[]> {
@@ -102,7 +112,38 @@ export class Writing {
     return cuts;
   }
 
-  /** {@link Hosted} */
+  /** {@link Adopted}, {@link Seeded} */
+  async adopt(named: Named, value: Value | undefined, digest: string, ts?: bigint): Promise<void> {
+    await this.#started(named);
+    const field = await Field.open(this.db, named.field, named.kind);
+    if (field.digest === digest) return;
+    const writer = Writer.deployment();
+    const counter = field.shown.get(writer.hex) + 1;
+    const row = await Compile.row(
+      field,
+      await Render.value(field),
+      value,
+      [writer, counter],
+      this.now,
+    );
+    if (row.ops.length > 0) {
+      await Log.append(this.db, named.field, row, HOSTED_SEQ + counter, false, ts);
+      await field.raise(this.db, [row]);
+    }
+    await this.shown(named.field, digest);
+  }
+
+  /** {@link Adopted} */
+  async shown(ref: string, digest: string): Promise<void> {
+    const rendered = await this.db
+      .query("fieldRendered")
+      .withIndex("by_field", (q) => q.eq("field", ref))
+      .unique();
+    if (rendered !== null && rendered.digest !== digest)
+      await this.db.patch("fieldRendered", rendered._id, { digest });
+  }
+
+  /** {@link Hosted}, {@link Seeded} */
   async head(
     named: Named,
     head: Value | undefined,
@@ -110,6 +151,8 @@ export class Writing {
     dot: readonly [Writer, number],
     seq: number,
   ): Promise<Row> {
+    if (head !== undefined && (await Field.open(this.db, named.field, named.kind)).root === null)
+      await this.adopt(named, head, hashValue(Domain.PLAIN, head));
     await this.#started(named);
     const field = await Field.open(this.db, named.field, named.kind);
     const row = await Compile.row(field, head, written, dot, this.now);
@@ -119,12 +162,18 @@ export class Writing {
   }
 
   /** {@link Hosted} */
-  async hosted(named: Named, head: Value | undefined, written: Value | undefined): Promise<void> {
-    await this.#started(named);
+  async hosted(
+    named: Named,
+    head: Value | undefined,
+    written: Value | undefined,
+    digest: string,
+  ): Promise<void> {
     const field = await Field.open(this.db, named.field, named.kind);
+    if (field.root === null) return;
     const writer = Writer.deployment();
     const counter = field.shown.get(writer.hex) + 1;
     const row = await Compile.row(field, head, written, [writer, counter], this.now);
+    await this.shown(named.field, digest);
     if (row.ops.length === 0) return;
     await Log.append(this.db, named.field, row, HOSTED_SEQ + counter);
     await field.raise(this.db, [row]);

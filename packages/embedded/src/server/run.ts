@@ -20,6 +20,7 @@ import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
+import type { Collected } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -98,6 +99,8 @@ export class Run {
             this.#fields,
             replay?.written ?? [],
             hosting,
+            async (table: string, field: string, value: Value) =>
+              await this.capture.lineages.lineage(table, field, value),
             joining !== undefined,
           )
         : undefined;
@@ -168,8 +171,15 @@ export class Run {
    * all its caller takes up of it.
    */
   async answer(): Promise<Counters> {
+    await this.#collect();
     await this.#flush();
     return this.counters;
+  }
+
+  /** {@link Collected} */
+  async #collect(): Promise<void> {
+    for (const dropped of this.capture.dropped.splice(0))
+      await this.ctx.runMutation(this.installation.component.fields.collect, dropped);
   }
 
   /**
@@ -195,6 +205,7 @@ export class Run {
 
   /** Ends the run's join, which no nested call may join once the run's handler has returned. */
   async close(): Promise<void> {
+    await this.#collect();
     if (!this.#owns || this.#join === undefined) return;
     await this.ctx.runMutation(this.installation.component.protocol.leave, { id: this.#join });
     this.#join = undefined;

@@ -7,7 +7,7 @@ import type { Cut } from "./cut";
 import { Cuts } from "./cut";
 import type { Known } from "./fragment";
 import { Routes, type Route } from "./route";
-import type { Keyed } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Keyed } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Write {
   readonly slot: string;
@@ -32,6 +32,8 @@ const CELL = "";
 
 /** {@link Keyed} */
 export class Registers {
+  static readonly CELL = CELL;
+
   static write(this: void, route: Route, op: Op, row: Row, index: number): Write | undefined {
     const base = {
       slot: Routes.slot(route.path),
@@ -89,6 +91,39 @@ export class Registers {
       return best === undefined || order(best, stored) < 0 ? stored : best;
     }
     return best;
+  }
+
+  /** {@link Adopted} */
+  static async all(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    route: Route,
+    writes: readonly Write[],
+    known: Known,
+  ): Promise<Map<string, Write>> {
+    const slot = Routes.slot(route.path);
+    const out = new Map<string, Write>();
+    const put = (write: Write): void => {
+      const held = out.get(write.key);
+      if (held === undefined || order(held, write) < 0) out.set(write.key, write);
+    };
+    for (const write of writes) if (known(write.writer, write.counter)) put(write);
+    for await (const doc of db
+      .query("fieldKeys")
+      .withIndex("by_key", (q) => q.eq("field", field).eq("slot", slot)))
+      if (known(doc.writer, doc.counter))
+        put({
+          slot,
+          route,
+          key: doc.key,
+          stamp: doc.stamp,
+          writer: doc.writer,
+          counter: doc.counter,
+          index: doc.index,
+          value: doc.value as Value | undefined,
+        });
+    return out;
   }
 
   static async cuts(

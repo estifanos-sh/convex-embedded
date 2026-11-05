@@ -12,6 +12,7 @@ import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import { Secret } from "./secret";
+import type { Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
   Admission,
@@ -32,6 +33,9 @@ export interface Claimed {
   readonly minted: number;
   readonly rows: readonly ArrayBuffer[];
 }
+
+/** {@link Retired} */
+const RETIRED = 2;
 
 /** {@link Admission}, {@link WriterLaw} */
 export class Replicas {
@@ -213,9 +217,10 @@ export class Replicas {
       await Ancestry.file(this.db, root, this.writer);
     } else await this.db.patch(this.row._id, held);
     if (retires)
-      for await (const done of this.db
+      for (const done of await this.db
         .query("receipts")
-        .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).lte("counter", acked)))
+        .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).lte("counter", acked))
+        .take(RETIRED))
         await this.db.delete(done._id);
     await this.db.insert("receipts", { writer: hex, ...kept });
     return Replicas.#receipted(kept, counter, this.handle(counter));

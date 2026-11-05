@@ -192,7 +192,7 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
       sources.set(
         settle,
         `${HEADER}
-import { Settle } from "@estifanos-sh/convex-embedded/internal/settle";
+import { Settle } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import { components } from "${mount.specifier(settle)}";
 import schema from "${Generated.#specifier(settle, this.project.schemaPath)}";

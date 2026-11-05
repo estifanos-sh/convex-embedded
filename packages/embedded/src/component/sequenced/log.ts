@@ -1,8 +1,17 @@
+import { Hex } from "../../lib/digest";
 import { Row } from "../../sequence/fold/row";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import type { View } from "./view";
-import type { Cursor, Feed, Idle, Slice } from "../../../../../docs/spec/fields/log.yaml";
+import { View } from "./view";
+import type {
+  Cursor,
+  Feed,
+  Idle,
+  Settled,
+  Slice,
+  Stated,
+} from "../../../../../docs/spec/fields/log.yaml";
+import type { Carried, Frontier } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** {@link Slice} */
 const SLICE_BYTES = 2_097_152;
@@ -45,11 +54,12 @@ export class Log {
     row: Row,
     seq: number,
     refused = false,
+    ts?: bigint,
   ): Promise<void> {
     const bytes = row.encode();
     await db.insert("fieldLog", {
       field,
-      ts: db.vars.commitTs,
+      ts: ts ?? db.vars.commitTs,
       seq,
       writer: row.writer.hex,
       counter: row.counter,
@@ -65,6 +75,7 @@ export class Log {
     field: string,
     past: Past,
     snapshot: bigint,
+    limit = Number.POSITIVE_INFINITY,
   ): Promise<Logged[]> {
     const out: Logged[] = [];
     let bytes = 0;
@@ -73,7 +84,8 @@ export class Log {
       const logged = Log.decode(doc);
       bytes += doc.row.byteLength;
       ops += logged.row.ops.length;
-      if (out.length > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS)) return false;
+      if (out.length > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || out.length >= limit))
+        return false;
       out.push(logged);
       return true;
     };
@@ -86,6 +98,25 @@ export class Log {
       .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot)))
       if (!take(doc)) return out;
     return out;
+  }
+
+  /** {@link Settled} */
+  static async next(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+  ): Promise<Doc<"fieldLog"> | null> {
+    return (
+      (await db
+        .query("fieldLog")
+        .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq))
+        .first()) ??
+      (await db
+        .query("fieldLog")
+        .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts))
+        .first())
+    );
   }
 
   /** {@link Slice} */
@@ -127,27 +158,31 @@ export class Log {
     return same !== null || later !== null;
   }
 
-  /** {@link Feed} */
+  /** {@link Feed}, {@link Unshown} */
   static async feed(
     this: void,
     db: QueryCtx["db"],
     field: string,
     cursor: Past | null,
-    shown: View,
+    upTo: bigint,
+    open: () => Promise<View>,
   ): Promise<{
     rows: { row: ArrayBuffer; refused?: true }[];
     past: Past | null;
     more: boolean;
     values: unknown[];
+    shown: View | undefined;
   }> {
     const rows: { row: ArrayBuffer; refused?: true }[] = [];
     const values: unknown[] = [];
     let past = cursor;
     let holding = true;
     let bytes = 0;
-    const read = (doc: Doc<"fieldLog">): boolean => {
+    let shown: View | undefined;
+    const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
       bytes += doc.row.byteLength;
       if (rows.length > 0 && bytes > SLICE_BYTES) return false;
+      shown ??= await open();
       if (!shown.knows(doc.writer, doc.counter)) {
         holding = false;
         return true;
@@ -160,24 +195,117 @@ export class Log {
       return true;
     };
     const after = cursor ?? { ts: 0n, seq: 0 };
+    if (after.ts <= upTo)
+      for await (const doc of db
+        .query("fieldLog")
+        .withIndex("by_cursor", (q) =>
+          q.eq("field", field).eq("ts", after.ts).gt("seq", after.seq),
+        ))
+        if (!(await read(doc))) return { rows, past, more: true, values, shown };
     for await (const doc of db
       .query("fieldLog")
-      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", after.ts).gt("seq", after.seq)))
-      if (!read(doc)) return { rows, past, more: true, values };
-    for await (const doc of db
-      .query("fieldLog")
-      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.ts)))
-      if (!read(doc)) return { rows, past, more: true, values };
-    return { rows, past, more: false, values };
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.ts).lte("ts", upTo)))
+      if (!(await read(doc))) return { rows, past, more: true, values, shown };
+    return { rows, past, more: false, values, shown };
   }
 
-  static async dots(
+  /** {@link Stated} */
+  static async has(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    writer: string,
+    counter: number,
+  ): Promise<boolean> {
+    const held = await db
+      .query("fieldLog")
+      .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).eq("counter", counter))
+      .first();
+    return held !== null;
+  }
+
+  /** {@link Frontier} */
+  static async prior(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    row: Row,
+    own: readonly Row[] = [],
+  ): Promise<Row | undefined> {
+    const counter = View.of(row.frontier).get(row.writer.hex);
+    if (counter === 0) return undefined;
+    const batched = own.find(
+      (held) => held.writer.hex === row.writer.hex && held.counter === counter,
+    );
+    if (batched !== undefined) return batched;
+    const doc = await db
+      .query("fieldLog")
+      .withIndex("by_dot", (q) =>
+        q.eq("field", field).eq("writer", row.writer.hex).eq("counter", counter),
+      )
+      .first();
+    return doc === null ? undefined : Row.decode(Bytes.of(doc.row));
+  }
+
+  /** {@link Frontier} */
+  static closed(this: void, row: Row, prior: Row | undefined): Row {
+    if (prior === undefined) return row;
+    const stated = View.of(row.frontier);
+    const joined = stated.union(View.of(prior.frontier));
+    return joined.same(stated)
+      ? row
+      : new Row(row.writer, row.counter, row.stamp, joined.frontier, row.ops);
+  }
+
+  /** {@link Carried} */
+  static async carried(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    row: Row,
+    settled: View,
+    upTo: bigint,
+  ): Promise<{ carried: ArrayBuffer[]; spent: { writer: ArrayBuffer; counter: number }[] }> {
+    const seen = settled.copy;
+    const named = View.of(row.frontier);
+    const rows: Doc<"fieldLog">[] = [];
+    const spent: { writer: ArrayBuffer; counter: number }[] = [];
+    let bytes = 0;
+    for (;;) {
+      const ranges = named.past(seen).filter(([writer]) => writer !== row.writer.hex);
+      if (ranges.length === 0) break;
+      for (const [writer, , high] of ranges) seen.raise(writer, high);
+      for (const doc of await Log.#docs(db, field, ranges)) {
+        if (typeof doc.ts !== "bigint" || doc.ts > upTo) continue;
+        bytes += doc.row.byteLength;
+        if (bytes > SLICE_BYTES) break;
+        rows.push(doc);
+        for (const [writer, counter] of View.of(Row.decode(Bytes.of(doc.row)).frontier).held)
+          named.raise(writer, counter);
+      }
+      if (bytes > SLICE_BYTES) break;
+    }
+    const carried: ArrayBuffer[] = [];
+    for (const doc of rows.sort((a, b) => Log.order(Log.past(a), Log.past(b))))
+      if (doc.refused === true) {
+        const writer = Hex.decode(doc.writer);
+        if (writer !== undefined)
+          spent.push({ writer: Bytes.buffer(writer), counter: doc.counter });
+      } else carried.push(doc.row);
+    return { carried, spent };
+  }
+
+  static past(this: void, doc: Doc<"fieldLog">): Past {
+    return { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
+  }
+
+  static async #docs(
     this: void,
     db: QueryCtx["db"],
     field: string,
     ranges: readonly (readonly [string, number, number])[],
-  ): Promise<Logged[]> {
-    const rows = await Promise.all(
+  ): Promise<Doc<"fieldLog">[]> {
+    const docs = await Promise.all(
       ranges.map(([writer, low, high]) =>
         db
           .query("fieldLog")
@@ -187,10 +315,16 @@ export class Log {
           .collect(),
       ),
     );
-    return rows
-      .flat()
-      .map(Log.decode)
-      .sort((a, b) => Log.order(a, b));
+    return docs.flat();
+  }
+
+  static async dots(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    ranges: readonly (readonly [string, number, number])[],
+  ): Promise<Logged[]> {
+    return (await Log.#docs(db, field, ranges)).map(Log.decode).sort((a, b) => Log.order(a, b));
   }
 
   static order(this: void, a: Past, b: Past): number {

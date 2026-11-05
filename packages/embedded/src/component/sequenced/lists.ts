@@ -1,5 +1,6 @@
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
+import { EmbeddedError } from "../../lib/error";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Fold } from "../../sequence/fold/field";
@@ -9,10 +10,11 @@ import { Bytes } from "./bytes";
 import type { Logged } from "./log";
 import { Routes } from "./route";
 import type { Whole } from "../../../../../docs/spec/fields/log.yaml";
+import type { Unheld } from "../../../../../docs/spec/fields/merge.yaml";
 
 const below = (op: Op, depth: number): Op => ({ ...op, path: op.path.slice(depth) });
 
-/** {@link Whole} */
+/** {@link Whole}, {@link Unheld} */
 export class Lists {
   static async fold(
     this: void,
@@ -34,7 +36,13 @@ export class Lists {
       put(Row.decode(Bytes.of(doc.row)));
     for (const { row } of rows) {
       const ops = row.ops.flatMap((op) => (Lists.#under(op, path) ? [below(op, path.length)] : []));
-      if (ops.length > 0) put(new Row(row.writer, row.counter, row.stamp, row.frontier, ops));
+      if (ops.length > 0)
+        try {
+          put(new Row(row.writer, row.counter, row.stamp, row.frontier, ops));
+        } catch (error) {
+          if (!(error instanceof EmbeddedError)) throw error;
+          throw new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message: error.message });
+        }
     }
     return fold;
   }

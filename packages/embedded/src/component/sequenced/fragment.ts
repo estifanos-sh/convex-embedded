@@ -40,6 +40,7 @@ export interface Run {
   marks: Mark[];
   page: number;
   placed: boolean;
+  dead: boolean;
 }
 
 export type Stretch = readonly [from: number, to: number, key: string, value: Value];
@@ -94,6 +95,7 @@ interface Stored {
     text: string,
     deleters?: readonly (readonly [number, number])[],
     marks?: readonly (readonly [string, number, number, number, number, JSONValue | null])[],
+    dead?: 1,
   ])[];
 }
 
@@ -111,7 +113,20 @@ export class Fragment {
         if (bytes === undefined) throw broken("a page names a writer that is not hex");
         return new Writer(bytes);
       });
-      for (const [w, clock, len, aw, ac, left, dw, counter, text, deleters, marks] of stored.r) {
+      for (const [
+        w,
+        clock,
+        len,
+        aw,
+        ac,
+        left,
+        dw,
+        counter,
+        text,
+        deleters,
+        marks,
+        dead,
+      ] of stored.r) {
         const owner = writers[w];
         if (owner === undefined) throw broken("a page names a writer it does not list");
         const anchorOwner = aw < 0 ? undefined : writers[aw];
@@ -137,6 +152,7 @@ export class Fragment {
           })),
           page,
           placed: false,
+          dead: dead === 1,
         });
       }
     }
@@ -260,6 +276,7 @@ export class Fragment {
       marks: [],
       page: previous === undefined ? (this.runs[at]?.page ?? -1) : previous.page,
       placed: true,
+      dead: false,
     });
   }
 
@@ -279,7 +296,7 @@ export class Fragment {
 
   delete(first: Id, last: Id, dot: Dot, knows: Known): void {
     for (const run of this.#range(first, last)) {
-      if (!knows(run.writer, run.counter)) continue;
+      if (run.dead || !knows(run.writer, run.counter)) continue;
       if (
         run.deleters.some(({ writer, counter }) => writer === dot.writer && counter === dot.counter)
       )
@@ -298,6 +315,7 @@ export class Fragment {
 
   static shown(this: void, run: Run, known: Known): boolean {
     return (
+      !run.dead &&
       known(run.writer, run.counter) &&
       !run.deleters.some(({ writer, counter }) => known(writer, counter))
     );
@@ -373,7 +391,8 @@ export class Fragment {
     this: void,
     runs: readonly Run[],
     keep: Known,
-  ): { body: string; n: number; vis: number } {
+    floor: Known,
+  ): { body: string; n: number; vis: number; live: number } {
     const writers = new Map<string, number>();
     const name = (hex: string): number => {
       const held = writers.get(hex);
@@ -381,32 +400,65 @@ export class Fragment {
       writers.set(hex, writers.size);
       return writers.size - 1;
     };
-    let [n, vis] = [0, 0];
+    let [n, vis, live] = [0, 0, 0];
     const stored: Stored["r"][number][] = [];
     for (const run of runs) {
       if (!keep(run.writer, run.counter)) continue;
       const deleters = run.deleters.filter(({ writer, counter }) => keep(writer, counter));
       const marks = run.marks.filter(({ writer, counter }) => keep(writer, counter));
+      const dead = run.dead || deleters.some(({ writer, counter }) => floor(writer, counter));
       n += run.len;
-      if (deleters.length === 0) vis += run.len;
+      if (!dead) live += run.len;
+      if (!dead && deleters.length === 0) vis += run.len;
       const last = stored.at(-1);
       const w = name(run.first.writer.hex);
       const dw = name(run.writer);
       const a = run.anchor === undefined ? -1 : name(run.anchor.writer.hex);
       const plain = deleters.length === 0 && marks.length === 0;
-      if (
+      const follows =
         last !== undefined &&
-        plain &&
-        last[9] === undefined &&
-        last[10] === undefined &&
         last[0] === w &&
         last[6] === dw &&
         last[7] === run.counter &&
         last[1] + last[2] === run.first.clock &&
         run.side === "right" &&
         a === w &&
-        run.anchor?.clock === run.first.clock - 1
-      ) {
+        run.anchor?.clock === run.first.clock - 1;
+      if (dead) {
+        if (follows && last[11] === 1) {
+          stored[stored.length - 1] = [
+            last[0],
+            last[1],
+            last[2] + run.len,
+            last[3],
+            last[4],
+            last[5],
+            last[6],
+            last[7],
+            "",
+            [],
+            [],
+            1,
+          ];
+          continue;
+        }
+        stored.push([
+          w,
+          run.first.clock,
+          run.len,
+          a,
+          run.anchor?.clock ?? 0,
+          run.side === "left" ? 1 : 0,
+          dw,
+          run.counter,
+          "",
+          [],
+          [],
+          1,
+        ]);
+        continue;
+      }
+      if (follows && plain && last[9] === undefined && last[10] === undefined) {
         stored[stored.length - 1] = [
           last[0],
           last[1],
@@ -431,13 +483,13 @@ export class Fragment {
         run.counter,
         run.text,
       ] as const;
-      const dead = deleters.map(({ writer, counter }) => [name(writer), counter] as const);
+      const named = deleters.map(({ writer, counter }) => [name(writer), counter] as const);
       if (plain) stored.push(held);
-      else if (marks.length === 0) stored.push([...held, dead]);
+      else if (marks.length === 0) stored.push([...held, named]);
       else
         stored.push([
           ...held,
-          dead,
+          named,
           marks.map(
             ({ key, stamp, writer, counter, index, value }) =>
               [
@@ -451,6 +503,6 @@ export class Fragment {
           ),
         ]);
     }
-    return { body: JSON.stringify({ w: [...writers.keys()], r: stored }), n, vis };
+    return { body: JSON.stringify({ w: [...writers.keys()], r: stored }), n, vis, live };
   }
 }

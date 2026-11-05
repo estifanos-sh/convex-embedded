@@ -1,16 +1,13 @@
 import { ConvexError, v, type GenericId, type Infer } from "convex/values";
 import { EMBEDDED_ERROR_CODES, hostedError } from "../lib/error";
 import {
-  mutationGeneric,
   type DocumentByName,
   type GenericQueryCtx,
   type GenericDataModel,
-  type RegisteredMutation,
   type SystemDataModel,
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { ReplicaId } from "../component/replicas";
 import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
@@ -85,12 +82,6 @@ export const rerunValidator = v.object({
   known: v.bytes(),
 });
 
-const pageRequestValidator = v.object({
-  kind: v.literal("remove"),
-  replicaId: v.string(),
-  runtime: runtimeRequestValidator,
-});
-
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
 /**
@@ -162,7 +153,6 @@ export const rowsAnsweredValidator = v.union(
 
 type RowsRequest = Infer<typeof rowsRequestValidator>;
 type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
-type PageRequest = Infer<typeof pageRequestValidator>;
 type OpenRequest = Infer<typeof openValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
 type PageResult = Infer<typeof pageResultValidator>;
@@ -270,23 +260,7 @@ export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
 
-  readonly mutation: RegisteredMutation<"public", { request: PageRequest }, Promise<null>>;
-
-  constructor(private readonly installation: Installation) {
-    this.mutation = mutationGeneric({
-      args: { request: pageRequestValidator },
-      returns: v.null(),
-      handler: async (_ctx, { request }) => {
-        currentRuntime(request.runtime);
-        if (ReplicaId.decode(request.replicaId) === undefined)
-          throw hostedError(
-            "EMBEDDED_INVALID_ARGUMENT",
-            "Replica ID must be a nonzero lowercase 32-hex value.",
-          );
-        return null;
-      },
-    });
-  }
+  constructor(private readonly installation: Installation) {}
 
   /**
    * `pages` as one answer carries them: each refusal's data spends the budget the pages' rows do
@@ -864,6 +838,7 @@ export class Page {
     const fields = sent.flatMap(({ row }) =>
       row.mergeFields.map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
+    const upTo = ctx.meta.getSnapshotTs();
     const identity = await Identities.of(ctx);
     const caps =
       fields.length === 0
@@ -871,6 +846,7 @@ export class Page {
         : await ctx.runQuery(this.installation.component.fields.caps, {
             ...(identity === undefined ? {} : { identity }),
             fields,
+            upTo,
           });
     let at = 0;
     return {
@@ -878,7 +854,7 @@ export class Page {
         const { _id: _named, ...body } = record(row.fields) ?? {};
         const held = row.mergeFields.flatMap((field) => {
           const cap = caps[at++];
-          return cap === undefined ? [] : [{ field, cap }];
+          return cap === undefined ? [] : [{ field, cap, upTo }];
         });
         return {
           table: row.table,
@@ -886,6 +862,7 @@ export class Page {
           fields: body,
           ...(files.length === 0 ? {} : { files }),
           ...(held.length === 0 ? {} : { caps: held }),
+          ...(row.lazy === undefined ? {} : { lazy: row.lazy }),
         };
       }),
       files: await this.files(ctx, sent, named.stored),

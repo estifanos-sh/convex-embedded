@@ -2,17 +2,26 @@ import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "conv
 import { type Value } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 
-import { inadmissible } from "../lib/error";
+import { Domain } from "../lib/domain";
+import { hostedError, inadmissible } from "../lib/error";
+import { hashValue } from "../lib/hash";
 import { Cuts } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
+import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
 import { Settle } from "./settle";
-import type { Reads, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Faithful,
+  Reads,
+  Snapshot,
+  Stated,
+} from "../../../../docs/spec/fields/log.yaml";
 
-type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery">;
+type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery" | "runMutation">;
 
 export interface RecordField {
   readonly table: string;
@@ -20,6 +29,7 @@ export interface RecordField {
   readonly field: string;
   readonly ref: string;
   readonly after: ArrayBuffer;
+  readonly row?: ArrayBuffer | undefined;
   readonly own: readonly ArrayBuffer[];
   readonly ranged: boolean;
 }
@@ -27,7 +37,11 @@ export interface RecordField {
 export interface Based {
   readonly started: boolean;
   readonly value: Value | undefined;
+  readonly through: Value | undefined;
+  readonly below?: boolean;
 }
+
+const NOTHING = hashValue(Domain.PLAIN, null);
 
 const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
 
@@ -40,6 +54,7 @@ export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
   readonly #based = new Map<string, Promise<Based>>();
   readonly #written: ReadonlySet<string>;
+  readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   #entered: boolean;
 
   constructor(
@@ -48,6 +63,7 @@ export class Bases {
     fields: readonly RecordField[],
     written: readonly { table: string; rowId: string }[],
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
+    private readonly lineage: (table: string, field: string, value: Value) => Promise<Value>,
     entered: boolean,
   ) {
     this.#entered = entered;
@@ -72,6 +88,7 @@ export class Bases {
         field,
         ref,
         after: View.of(decoded.frontier).bytes,
+        row,
         own: own.filter((held) => held.field === ref).map((held) => held.row),
         ranged: decoded.ops.some(({ form }) =>
           form.kind === "delete" || form.kind === "mark"
@@ -80,6 +97,11 @@ export class Bases {
         ),
       };
     });
+  }
+
+  /** {@link Adopted} */
+  get adopted(): readonly { table: string; rowId: string; field: string; ref: string }[] {
+    return this.#adopted;
   }
 
   get fields(): readonly RecordField[] {
@@ -131,27 +153,76 @@ export class Bases {
     const named = this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
     const value = fieldValue(row, field) as Value | undefined;
     const based =
-      named === undefined ? Promise.resolve({ started: false, value }) : this.#view(named, value);
+      named === undefined
+        ? Promise.resolve({ started: false, value, through: value })
+        : this.#view(named, value);
     this.#based.set(ref, based);
     return await based;
   }
 
-  async #view(
-    { table, rowId, field, ref, after, own, ranged }: RecordField,
-    value: Value | undefined,
-  ): Promise<Based> {
+  /** {@link Faithful} */
+  async faithful(
+    pushed: { readonly table: string; readonly rowId: string; readonly field: string },
+    rowId: string,
+    row: GenericDocument | null,
+    expected: Value | undefined,
+  ): Promise<boolean> {
+    const { table, field } = pushed;
     const kind = this.installation.kinds.get(table)?.get(field);
-    const { started, cuts, full } = await this.ctx.runQuery(
-      this.installation.component.fields.view,
-      { field: ref, kind, after, own: [...own] },
-      this.#stale(table, rowId) ? { useStaleSnapshot: true } : {},
+    const named = this.#fields.get(key(table, pushed.rowId))?.find((held) => held.field === field);
+    if (kind === undefined || named === undefined) return false;
+    const { through, below } =
+      row === null
+        ? await this.#view({ ...named, rowId, ref: Lineage.ref(table, rowId, field) }, undefined)
+        : await this.based(table, rowId, field, row);
+    return below !== true && Same.value(kind, through, expected);
+  }
+
+  /** {@link Stated}, {@link Adopted} */
+  async #view(named: RecordField, value: Value | undefined): Promise<Based> {
+    const { table, rowId, field, ref, after, row, own, ranged } = named;
+    const kind = this.installation.kinds.get(table)?.get(field);
+    const args = {
+      field: ref,
+      kind,
+      after,
+      own: [...own],
+      ...(row === undefined ? {} : { row }),
+    };
+    const { component } = this.installation;
+    const stale = this.#stale(table, rowId);
+    let view = await this.ctx.runQuery(
+      component.fields.view,
+      args,
+      stale ? { useStaleSnapshot: true } : {},
     );
-    if (full && ranged)
+    if ((view.unstated || view.lagged) && stale)
+      view = await this.ctx.runQuery(component.fields.view, args);
+    if (view.unstated)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
+    const digest = hashValue(Domain.PLAIN, value ?? null);
+    if (digest !== (view.digest ?? NOTHING) && value !== undefined) {
+      await this.ctx.runMutation(component.fields.adopt, {
+        field: ref,
+        kind,
+        value: await this.lineage(table, field, value),
+        digest,
+      });
+      this.#adopted.push({ table, rowId, field, ref });
+      view = await this.ctx.runQuery(component.fields.view, args);
+    }
+    if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
-    const moved = Cuts.apply(value, cuts);
+    if (view.below) {
+      const held = value === undefined ? undefined : await this.hosting(table, field, value);
+      return { started: true, value: held, through: held, below: true };
+    }
+    const moved = Cuts.apply(value, view.cuts);
+    const through = view.through === undefined ? moved : Cuts.apply(value, view.through);
     return {
-      started,
+      started: view.started || value !== undefined,
       value: moved === undefined ? undefined : await this.hosting(table, field, moved),
+      through: through === undefined ? undefined : await this.hosting(table, field, through),
     };
   }
 }

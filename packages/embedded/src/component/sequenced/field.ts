@@ -1,8 +1,12 @@
-import type { Op, Row } from "../../sequence/fold/row";
+import { ConvexError } from "convex/values";
+
+import { Writer } from "../../sequence/id";
+import { type Op, Row } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { EmbeddedInvariantError } from "../../lib/error";
+import { Bytes } from "./bytes";
 import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
 import { Registers, type Write } from "./keyed";
@@ -13,20 +17,30 @@ import { Routes, type Route } from "./route";
 import { type Container, Tree } from "./tree";
 import { View } from "./view";
 import type {
+  Adopted,
   Containers,
+  Dead,
   Exact,
   Forced,
   Rendered as RenderedLaw,
   Bounded,
   Root as RootLaw,
   Started,
+  Stated,
   State,
+  Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
+import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Floor as FloorLaw } from "../../../../../docs/spec/fields/merge.yaml";
 
 const ORIGIN: Past = { ts: 0n, seq: 0 };
 
 /** {@link Bounded} */
 export const STATE_SCALARS = 2_097_152;
+
+/** {@link Dead} */
+const BURY_SCALARS = 16_384;
+const BURY_PAGES = 64;
 
 interface Routed {
   readonly route: Route;
@@ -36,6 +50,8 @@ interface Routed {
 
 /** {@link RootLaw}, {@link Containers} */
 export class Field {
+  readonly #read = new Map<string, Logged[]>();
+
   private constructor(
     readonly db: QueryCtx["db"],
     readonly ref: string,
@@ -87,6 +103,11 @@ export class Field {
     return rendered === null ? state : state.union(View.decode(rendered.above));
   }
 
+  /** {@link Adopted} */
+  get digest(): string | undefined {
+    return this.rendered?.digest;
+  }
+
   get past(): Past {
     return this.root?.upTo ?? ORIGIN;
   }
@@ -94,9 +115,103 @@ export class Field {
   /** {@link State} */
   get scalars(): number {
     return (this.root?.containers ?? []).reduce(
-      (sum, { entries }) => sum + entries.reduce((held, { n }) => held + n, 0),
+      (sum, { entries }) => sum + entries.reduce((held, { n, live }) => held + (live ?? n), 0),
       0,
     );
+  }
+
+  /** {@link Dead} */
+  get floor(): View {
+    return this.root?.floor === undefined ? new View() : View.decode(this.root.floor);
+  }
+
+  /** {@link Dead} */
+  get #deleted(): number {
+    return (this.root?.containers ?? []).reduce(
+      (sum, { entries }) =>
+        sum + entries.reduce((held, { n, live, vis }) => held + (live ?? n) - vis, 0),
+      0,
+    );
+  }
+
+  /** {@link Dead} */
+  get burying(): boolean {
+    const { root } = this;
+    return (
+      root !== null &&
+      (root.purging !== undefined || this.#deleted >= 2 * (root.remainder ?? 0) + BURY_SCALARS)
+    );
+  }
+
+  /** {@link FloorLaw} */
+  async #meet(): Promise<View> {
+    const { state } = this;
+    const deployment = Writer.deployment().hex;
+    let floor: View | undefined;
+    for (const [writer, counter] of state.held) {
+      if (writer === deployment) continue;
+      const doc = await this.db
+        .query("fieldLog")
+        .withIndex("by_dot", (q) =>
+          q.eq("field", this.ref).eq("writer", writer).lte("counter", counter),
+        )
+        .order("desc")
+        .first();
+      if (doc === null) continue;
+      const authored = View.authored(Row.decode(Bytes.of(doc.row)));
+      floor =
+        floor === undefined
+          ? authored
+          : new View(floor.held.map(([named, at]) => [named, Math.min(at, authored.get(named))]));
+    }
+    return new View(
+      (floor?.held ?? []).map(([named, at]) => [named, Math.min(at, state.get(named))] as const),
+    );
+  }
+
+  /** {@link Dead} */
+  async bury(db: MutationCtx["db"]): Promise<boolean> {
+    const { root } = this;
+    if (root === null) return false;
+    const floor = root.purging === undefined ? this.floor.union(await this.#meet()) : this.floor;
+    const { knows: keep } = this.state;
+    const containers = new Map(root.containers.map((held) => [held.slot, held]));
+    const order = [...containers.keys()].sort();
+    const garbage: string[] = [];
+    let left = BURY_PAGES;
+    let next: { slot: string; after: string } | undefined;
+    for (const slot of order) {
+      if (root.purging !== undefined && slot < root.purging.slot) continue;
+      const tree = this.#tree(slot);
+      const after = root.purging?.slot === slot ? root.purging.after : "";
+      const hits = await tree.buried(after, left);
+      await Placing.bury(db, this.ref, tree, hits, keep, floor.knows, garbage);
+      left -= hits.length;
+      containers.set(slot, await tree.rewrite(db, garbage, slot));
+      const last = hits.at(-1);
+      if (left <= 0 && last !== undefined) {
+        next = { slot, after: last.k };
+        break;
+      }
+    }
+    await Promise.all(garbage.flatMap((id) => Field.#gone(db, id)));
+    const held = [...containers.values()];
+    const { purging: _purging, ...rest } = root;
+    await db.replace("fieldRoots", root._id, {
+      ...rest,
+      containers: held,
+      floor: floor.bytes,
+      ...(next === undefined ? {} : { purging: next }),
+      remainder:
+        next === undefined
+          ? held.reduce(
+              (sum, { entries }) =>
+                sum + entries.reduce((part, { n, live, vis }) => part + (live ?? n) - vis, 0),
+              0,
+            )
+          : (root.remainder ?? 0),
+    });
+    return next !== undefined;
   }
 
   #ids(): Ids {
@@ -148,6 +263,7 @@ export class Field {
         case "text": {
           const path = Cuts.steps(route.path);
           const placing = await Placing.open(ids, this.#tree(Routes.slot(route.path)), units, ops);
+          Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
           break;
         }
@@ -185,8 +301,73 @@ export class Field {
             }
       }
     }
-    out.push(...(await Registers.cuts(this.db, this.ref, differing, writes, after.knows)));
+    out.push(
+      ...(await Registers.cuts(
+        this.db,
+        this.ref,
+        await this.#plain(differing, rows),
+        writes,
+        after.knows,
+      )),
+    );
     return out;
+  }
+
+  /** {@link Unwritten} */
+  async #plain(differing: readonly Write[], rows: readonly Logged[]): Promise<Write[]> {
+    const out: Write[] = [];
+    for (const write of differing) {
+      const { route, key } = write;
+      if (route.kind !== "map" || Routes.declared(this.kind, route.path, key) === undefined)
+        out.push(write);
+      else if (!(await this.reached([...route.path, { key }], rows))) out.push(write);
+    }
+    return out;
+  }
+
+  /** {@link Unwritten} */
+  async reached(path: Path, rows: readonly Logged[]): Promise<boolean> {
+    const slot = Routes.slot(path);
+    const prefix = slot.slice(0, -1);
+    const under = (held: string): boolean => held === slot || held.startsWith(`${prefix},`);
+    if (rows.some(({ row }) => row.ops.some((op) => under(Routes.slot(op.path))))) return true;
+    if (this.root?.containers.some((held) => under(held.slot)) === true) return true;
+    if (this.root?.counts.some((held) => under(held.slot)) === true) return true;
+    const end = `${prefix}\uffff`;
+    const [keyed, listed] = await Promise.all([
+      this.db
+        .query("fieldKeys")
+        .withIndex("by_key", (q) => q.eq("field", this.ref).gte("slot", prefix).lt("slot", end))
+        .first(),
+      this.db
+        .query("fieldLists")
+        .withIndex("by_cursor", (q) => q.eq("field", this.ref).gte("slot", prefix).lt("slot", end))
+        .first(),
+    ]);
+    return keyed !== null || listed !== null;
+  }
+
+  /** {@link Unplaced} */
+  static #placed(this: void, { skipped }: Placing): void {
+    if (skipped > 0)
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: "a row names an id its frontier does not hold",
+      });
+  }
+
+  /** {@link Stated} */
+  async unstated(after: View, writer: string): Promise<boolean> {
+    const { shown } = this;
+    for (const [named, counter] of after.held)
+      if (named !== writer && counter > shown.get(named))
+        if (!(await Log.has(this.db, this.ref, named, counter))) return true;
+    return false;
+  }
+
+  /** {@link Adopted} */
+  sum(path: Path, units: readonly Unit[], after: View): number {
+    return Number(this.#sum(path, units, [], after));
   }
 
   /** {@link Exact} */
@@ -212,8 +393,9 @@ export class Field {
   async view(after: View, own: readonly Row[], before = this.shown): Promise<Cut[]> {
     const { state } = this;
     const held = new Set(own.map(({ writer, counter }) => `${writer.hex}:${counter}`));
+    if (before.same(after)) return [];
     const named = before.union(after);
-    const tail = await Log.dots(this.db, this.ref, named.past(state));
+    const tail = await this.#dots(named.past(state));
     const rows = [
       ...tail.filter(({ row }) => !held.has(`${row.writer.hex}:${row.counter}`)),
       ...own.flatMap((row) =>
@@ -227,9 +409,24 @@ export class Field {
           ? [[writer, low, Math.min(high, before.get(writer))] as const]
           : [],
       );
-    if (before.same(after)) return [];
-    const regions = (await Log.dots(this.db, this.ref, excluded)).map(({ row }) => row);
+    const regions = (await this.#dots(excluded)).map(({ row }) => row);
     return await this.cuts(rows, regions, before, after);
+  }
+
+  async #dots(ranges: readonly (readonly [string, number, number])[]): Promise<Logged[]> {
+    const read = ranges.filter((range) => !this.#read.has(range.join()));
+    const fresh = await Log.dots(this.db, this.ref, read);
+    for (const range of read)
+      this.#read.set(
+        range.join(),
+        fresh.filter(
+          ({ row }) =>
+            row.writer.hex === range[0] && row.counter > range[1] && row.counter <= range[2],
+        ),
+      );
+    return ranges
+      .flatMap((range) => this.#read.get(range.join()) ?? [])
+      .sort((a, b) => Log.order(a, b));
   }
 
   /** {@link RootLaw} */
@@ -265,8 +462,12 @@ export class Field {
       switch (route.kind) {
         case "text": {
           const placing = await Placing.open(ids, this.#tree(slot), units);
+          Field.#placed(placing);
           cuts.push(...placing.cuts(path, route.rich, before.knows, after.knows));
-          containers.set(slot, await placing.persist(db, this.ref, slot, keep.knows, garbage));
+          containers.set(
+            slot,
+            await placing.persist(db, this.ref, slot, keep.knows, this.floor.knows, garbage),
+          );
           break;
         }
         case "count": {
@@ -293,7 +494,15 @@ export class Field {
           }
       }
     }
-    cuts.push(...(await Registers.cuts(this.db, this.ref, differing, writes, after.knows)));
+    cuts.push(
+      ...(await Registers.cuts(
+        this.db,
+        this.ref,
+        await this.#plain(differing, rows),
+        writes,
+        after.knows,
+      )),
+    );
     await Registers.store(
       db,
       this.ref,
@@ -337,5 +546,9 @@ export class Field {
 
   tree(slot: string): Tree {
     return this.#tree(slot);
+  }
+
+  ids(): Ids {
+    return this.#ids();
   }
 }

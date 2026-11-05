@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { namedValidator } from "./lineage";
 import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Answered as AnsweredLaw, Feed } from "../../../../../docs/spec/fields/log.yaml";
+import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const settledValidator = v.union(
   v.literal("merge"),
@@ -44,6 +45,14 @@ export type Refused = Infer<typeof errorValidator>;
 export const committedValidator = v.object({ field: v.string(), row: v.optional(v.bytes()) });
 export type Committed = Infer<typeof committedValidator>;
 
+/** {@link AnsweredLaw}, {@link CarriedLaw} */
+export const fieldAnswerValidator = v.object({
+  ...committedValidator.fields,
+  carried: v.optional(v.array(v.bytes())),
+  spent: v.optional(v.array(v.object({ writer: v.bytes(), counter: v.number() }))),
+});
+export type FieldAnswer = Infer<typeof fieldAnswerValidator>;
+
 /** {@link Resend} */
 export const receiptValidator = v.object({
   counter: v.number(),
@@ -72,7 +81,7 @@ export const answerValidator = v.object({
   stamp: v.optional(v.number()),
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),
-  fields: v.optional(v.array(committedValidator)),
+  fields: v.optional(v.array(fieldAnswerValidator)),
 });
 export type Answered = Infer<typeof answerValidator>;
 
@@ -84,7 +93,7 @@ export const cursorValidator = v.object({ ts: v.int64(), seq: v.number() });
 /** {@link Feed} */
 export const feedValidator = v.object({
   rows: v.array(v.object({ row: v.bytes(), refused: v.optional(v.literal(true)) })),
-  shown: v.bytes(),
+  shown: v.optional(v.bytes()),
   cursor: v.union(cursorValidator, v.null()),
   more: v.boolean(),
   named: v.array(namedValidator),

@@ -17,7 +17,7 @@ export class Bytes {
   }
 
   /** `u64be(value)`, as the protocol's grammars frame a seq or a counter. */
-  static u64(this: void, value: number): Uint8Array {
+  static u64(this: void, value: number | bigint): Uint8Array {
     const out = new Uint8Array(8);
     new DataView(out.buffer).setBigUint64(0, BigInt(value));
     return out;

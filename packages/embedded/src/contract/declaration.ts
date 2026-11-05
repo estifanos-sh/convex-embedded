@@ -8,7 +8,6 @@
 export const WIRE_DECLARATION = {
   surface: {
     endpoints: {
-      page: "embedded:page",
       pull: "embedded:pull",
       push: "embedded:push",
     },

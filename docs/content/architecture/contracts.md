@@ -15,13 +15,13 @@ generated from the same declarations, so they cannot drift.
 They are TypeScript modules in `packages/embedded/src/contract/`, evaluated by
 `node tools/generate.ts`:
 
-| Declaration                                | File             | Declares                                                                    |
-| ------------------------------------------ | ---------------- | --------------------------------------------------------------------------- |
-| `WIRE_DECLARATION`                         | `declaration.ts` | the deployment endpoints (`embedded:page`, `pull`, `push`) and their bounds |
-| `BINDING_DECLARATION`                      | `binding.ts`     | the call table a host speaks to the core, and the host performer            |
-| `PUSH_DECLARATION`                         | `push.ts`        | the push record's codec                                                     |
-| `LIMITS_DECLARATION`, `CLOCKS_DECLARATION` | `limits.ts`      | Convex's limits and the protocol's clock constants                          |
-| `DIGEST_DECLARATION`                       | `digest.ts`      | every hash domain                                                           |
+| Declaration                                | File             | Declares                                                            |
+| ------------------------------------------ | ---------------- | ------------------------------------------------------------------- |
+| `WIRE_DECLARATION`                         | `declaration.ts` | the deployment endpoints (`embedded:pull`, `push`) and their bounds |
+| `BINDING_DECLARATION`                      | `binding.ts`     | the call table a host speaks to the core, and the host performer    |
+| `PUSH_DECLARATION`                         | `push.ts`        | the push record's codec                                             |
+| `LIMITS_DECLARATION`, `CLOCKS_DECLARATION` | `limits.ts`      | Convex's limits and the protocol's clock constants                  |
+| `DIGEST_DECLARATION`                       | `digest.ts`      | every hash domain                                                   |
 
 ## What generate.ts writes
 

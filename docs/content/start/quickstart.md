@@ -102,13 +102,11 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { page, push, pull, version, retire, hits } = embedded;
+export const { push, pull } = embedded;
 ```
 
-Devices replicate through `embedded:page`, `embedded:push` and `embedded:pull`, so the module is
-`convex/embedded.ts` and exports `page`, `push` and `pull` under these names. `version`, `retire`
-and `hits` are the internal functions that keep and read a searched collaborative text's versions
-([Search](/features/search)). Its manifest
+Devices replicate through `embedded:push` and `embedded:pull`, so the module is
+`convex/embedded.ts` and exports `push` and `pull` under these names. Its manifest
 names every function a device may run, which a device's write or page names.
 `convex/embedded.generated.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.

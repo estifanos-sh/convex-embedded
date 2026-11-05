@@ -2,12 +2,10 @@ import type { ComponentApi } from "../component/_generated/component";
 import type { EmbeddedSchema, MergeField } from "../schema/define";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
-import { Page } from "./page";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
 import { Surface } from "./surface";
-import { Versions } from "./versions";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
 export type MergeFields = ReadonlyMap<string, ReadonlyMap<string, MergeField>>;
@@ -32,8 +30,7 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
 /**
  * The server builders and transport functions of one embedded application: `replicated` for
  * functions that can execute on a device, `revisions` for the helpers over a table's retained rows,
- * the `pull`, `push` and `page` endpoints a client replicates through, and the `version`, `retire`
- * and `hits` functions an application's module still exports, which nothing calls.
+ * and the `pull` and `push` endpoints a client replicates through.
  *
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
@@ -45,40 +42,15 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
    * `convex/embedded.ts` as `push`.
    */
   readonly push: Push["mutation"];
-  /**
-   * The hosted endpoint a replica once closed its pages through, which holds nothing now; export
-   * it from `convex/embedded.ts` as `page`.
-   */
-  readonly page: Page["mutation"];
-  /**
-   * Nothing calls it: a collaborative text is searched on its row; export it from
-   * `convex/embedded.ts` as `version`.
-   */
-  readonly version: Versions["version"];
-  /**
-   * Nothing calls it: a collaborative text is searched on its row; export it from
-   * `convex/embedded.ts` as `retire`.
-   */
-  readonly retire: Versions["retire"];
-  /**
-   * Nothing calls it: a collaborative text is searched on its row; export it from
-   * `convex/embedded.ts` as `hits`.
-   */
-  readonly hits: Versions["hits"];
   constructor(options: DefineEmbeddedOptions<Schema>) {
     const installation = new Installation(options);
     super(installation, new Deployment());
     this.pull = new Pull(installation).query;
     this.push = new Push(installation).mutation;
-    this.page = new Page(installation).mutation;
-    const versions = new Versions();
-    this.version = versions.version;
-    this.retire = versions.retire;
-    this.hits = versions.hits;
     // The transport endpoints run on the deployment alone and are no application function: the
     // bundler leaves them out of the manifest, and a device's build reads this module as the
     // device entry (`device/define.ts`), which has none.
-    for (const endpoint of [this.pull, this.push, this.page, this.version, this.retire, this.hits])
+    for (const endpoint of [this.pull, this.push])
       Object.assign(endpoint, { __embeddedPlacement: "transport" });
   }
 }
@@ -91,8 +63,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.
- * @returns The pull, push and page endpoints and the
- * version, retire and hits functions, which the module must export under those names.
+ * @returns The pull and push endpoints, which the module must export under those names.
  * @example
  * ```ts
  * const embedded = defineEmbedded({
@@ -101,7 +72,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
  *   schema,
  * });
  *
- * export const { page, push, pull, version, retire, hits } = embedded;
+ * export const { push, pull } = embedded;
  * ```
  */
 export function defineEmbedded<Schema extends EmbeddedSchema>(

@@ -80,6 +80,14 @@ export const release = mutation({
   },
 });
 
+export const kick = mutation({
+  args: { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() },
+  handler: async (ctx, named) => {
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), named);
+    return null;
+  },
+});
+
 export const burn = mutation({
   args: { how: v.string(), run: v.string() },
   handler: async (ctx, { how, run }) => {
@@ -136,4 +144,40 @@ export const probed = query({
     ).map(({ n, body }) => [n, body.length]),
 });
 
+export const outside = mutation({
+  args: { id: v.id("notes"), plain: v.optional(v.string()), run: v.optional(v.string()) },
+  handler: async (ctx, { id, ...fields }) => {
+    await ctx.db.patch(id, fields);
+    return null;
+  },
+});
+
+export const outsideDelete = mutation({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
+export const control = query({
+  args: { field: v.string() },
+  handler: (ctx, { field }) => ctx.runQuery(components.embedded.fields.control, { field }),
+});
+
+export const collected = query({
+  args: { field: v.string() },
+  handler: async (ctx, { field }) =>
+    (await ctx.runQuery(components.embedded.fields.control, { field })) === null,
+});
+
 export const experimental_reuseContext = true;
+
+export const grant = mutation({
+  args: { field: v.string() },
+  handler: async (ctx, { field }) => {
+    const upTo = ctx.meta.getSnapshotTs();
+    const [cap] = await ctx.runQuery(components.embedded.fields.caps, { fields: [field], upTo });
+    return { cap, upTo };
+  },
+});

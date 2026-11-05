@@ -29,6 +29,8 @@ export const pushedFieldValidator = v.object({
   field: v.string(),
   row: v.bytes(),
   digest: v.string(),
+  cap: v.optional(v.string()),
+  upTo: v.optional(v.int64()),
 });
 export type PushedField = Infer<typeof pushedFieldValidator>;
 

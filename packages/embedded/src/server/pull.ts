@@ -43,6 +43,7 @@ const pullRequestValidator = v.union(
         field: v.string(),
         cursor: v.union(cursorValidator, v.null()),
         cap: v.optional(v.string()),
+        upTo: v.optional(v.int64()),
       }),
     ),
   }),

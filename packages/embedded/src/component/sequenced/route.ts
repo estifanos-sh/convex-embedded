@@ -14,6 +14,13 @@ export class Routes {
     return JSON.stringify(path.flatMap((step) => ("key" in step ? [step.key] : [])));
   }
 
+  static declared(this: void, kind: Kind, path: Path, key: string): Kind | undefined {
+    let at: Kind | undefined = kind;
+    for (const step of path)
+      at = at !== undefined && "key" in step ? Schema.field(at, step.key) : undefined;
+    return at === undefined ? undefined : Schema.field(at, key);
+  }
+
   static of(this: void, kind: Kind, op: Op): Route | undefined {
     let at: Kind | undefined = kind;
     for (const [depth, step] of op.path.entries()) {

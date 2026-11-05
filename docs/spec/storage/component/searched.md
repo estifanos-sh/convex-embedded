@@ -16,11 +16,6 @@ version with the search indexes' filter fields, deleting the one it settles) and
 versions), and the internal query `hits` (pages the versions a search ranks, read by a mutation's
 search on a stale view).
 
-## Exported
-
-`convex/embedded.ts` exports them as `embedded:version`, `embedded:retire` and `embedded:hits`, or the
-bundler refuses a schema searching a collaborative text.
-
 ## Started
 
 The push or hosted write starting the field hands its row and field to the head (`heads.search`).

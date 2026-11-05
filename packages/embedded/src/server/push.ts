@@ -36,6 +36,7 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
+import type { Collected } from "../../../../docs/spec/fields/log.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
@@ -74,7 +75,9 @@ const pushRequestValidator = v.union(
         table: v.string(),
         rowId: v.string(),
         field: v.string(),
+        digest: v.optional(v.string()),
         cap: v.optional(v.string()),
+        upTo: v.optional(v.int64()),
       }),
     ),
   }),
@@ -88,6 +91,12 @@ const pushRequestValidator = v.union(
     args: v.any(),
   }),
 );
+
+/** {@link Seeded} */
+const openAnswerValidator = v.object({
+  fields: v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() })),
+});
+type OpenAnswer = Infer<typeof openAnswerValidator>;
 
 const uploadAnswerValidator = v.union(
   v.object({ uploadUrl: v.string() }),
@@ -111,13 +120,19 @@ export class Push {
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
-    Promise<BatchAnswer | UploadAnswer | Forwarded | null>
+    Promise<BatchAnswer | UploadAnswer | Forwarded | OpenAnswer | null>
   >;
 
   constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
-      returns: v.union(batchAnswerValidator, uploadAnswerValidator, forwardedValidator, v.null()),
+      returns: v.union(
+        batchAnswerValidator,
+        uploadAnswerValidator,
+        forwardedValidator,
+        openAnswerValidator,
+        v.null(),
+      ),
       handler: async (ctx, { request }) => {
         switch (request.kind) {
           case "batch":
@@ -181,9 +196,14 @@ export class Push {
       if (!admitted && (refused.outcome === "reclaimed" || refused.outcome === "acked"))
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
+    const through = await ctx.runQuery(this.installation.component.receipts.through, { writer });
     for (const [at, pushed] of request.records.entries()) {
       if (reclaimed !== undefined) {
         answers.push({ outcome: "out-of-order", readyThrough: reclaimed, rows: [] });
+        continue;
+      }
+      if (pushed.counter <= through) {
+        await refuse(pushed, Push.#limited("a record its replica already answered"));
         continue;
       }
       const reserve = at === 0 ? Meter.SETTLE : Push.#LATER;
@@ -252,9 +272,26 @@ export class Push {
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) break;
         await refuse(pushed, await Push.#refusal(ctx, error, limit));
+        await this.#gone(ctx, fields);
       }
     }
     return { answers };
+  }
+
+  /** {@link Collected} */
+  async #gone(ctx: Ctx, fields: readonly { table: string; rowId: string }[]): Promise<void> {
+    const { component, kinds } = this.installation;
+    for (const { table, rowId } of fields) {
+      const id = ctx.db.normalizeId(table, rowId);
+      if (id !== null && (await ctx.db.get(table, id)) !== null) continue;
+      await ctx.runMutation(component.fields.collect, {
+        table,
+        rowId,
+        fields: [...(kinds.get(table)?.keys() ?? [])].map((named) =>
+          Lineage.ref(table, rowId, named),
+        ),
+      });
+    }
   }
 
   /** {@link Partitioned} */
@@ -402,10 +439,9 @@ export class Push {
   }
 
   /** {@link Seeded} */
-  private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<null> {
+  private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<OpenAnswer> {
     currentRuntime(request.runtime);
-    await Settle.seed(ctx, this.installation, request.fields);
-    return null;
+    return { fields: await Settle.seed(ctx, this.installation, request.fields) };
   }
 
   static #replicaIdRefused(this: void) {

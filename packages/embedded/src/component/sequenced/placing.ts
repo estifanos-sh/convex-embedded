@@ -7,9 +7,10 @@ import { Ids } from "./ids";
 import { Keys } from "./keys";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
-import type { Forced, Intervals } from "../../../../../docs/spec/fields/log.yaml";
+import type { Dead, Forced, Intervals } from "../../../../../docs/spec/fields/log.yaml";
 import type { Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
 
+const EMPTY_PAGE = '{"w":[],"r":[]}';
 const RUNS = 128;
 const TEXT = 16_384;
 
@@ -111,7 +112,18 @@ export class Placing {
       return lo === undefined || hi === undefined ? [] : [lo <= hi ? [lo, hi] : [hi, lo]];
     });
     const runs = merged([...located, ...intervals.filter((held) => held !== undefined)]);
-    const hits = runs.length === 0 ? [] : await tree.descend(runs);
+    const solid = units.flatMap(({ op }, at): Interval[] => {
+      const held = intervals[at];
+      if (held === undefined) return [];
+      return op.form.kind === "insert"
+        ? [held]
+        : [
+            [held[0], held[0]],
+            [held[1], held[1]],
+          ];
+    });
+    for (const [lo, hi] of located) solid.push([lo, lo], [hi, hi]);
+    const hits = runs.length === 0 ? [] : await tree.descend(runs, solid);
     await tree.load(hits);
     const groups: Hit[][] = [];
     for (const hit of hits) {
@@ -137,8 +149,13 @@ export class Placing {
   }
 
   /** {@link Written} */
-  static async whole(this: void, tree: Tree, units: readonly Unit[]): Promise<Placing> {
-    const hits = await tree.descend([[Keys.MIN, Keys.MAX]]);
+  static async whole(this: void, ids: Ids, tree: Tree, units: readonly Unit[]): Promise<Placing> {
+    const named = units
+      .flatMap(({ op }) => Placing.#ends(op))
+      .filter((id): id is Id => id !== undefined);
+    const keys = await Promise.all(named.map((id) => ids.key(id)));
+    const solid = keys.flatMap((key): Interval[] => (key === undefined ? [] : [[key, key]]));
+    const hits = await tree.descend([[Keys.MIN, Keys.MAX]], solid);
     await tree.load(hits);
     const fragment = Fragment.load(hits.map(({ body }) => body ?? '{"w":[],"r":[]}'));
     const group: Group = {
@@ -224,6 +241,28 @@ export class Placing {
     }
   }
 
+  /** {@link Dead} */
+  static async bury(
+    this: void,
+    db: MutationCtx["db"],
+    field: string,
+    tree: Tree,
+    hits: readonly Hit[],
+    keep: Known,
+    floor: Known,
+    garbage: string[],
+  ): Promise<void> {
+    await tree.load(hits);
+    for (const hit of hits) {
+      const { runs } = Fragment.load([hit.body ?? EMPTY_PAGE]);
+      const { body, n, vis, live } = Fragment.encode(runs, keep, floor);
+      if (body === hit.body) continue;
+      const id = await db.insert("fieldPages", { field, body });
+      if (hit.id !== undefined) garbage.push(hit.id);
+      hit.replace = [{ k: hit.k, id, n, vis, live }];
+    }
+  }
+
   /** {@link Rendered} */
   cuts(path: readonly string[], rich: boolean, before: Known, after: Known): Cut[] {
     const out: Cut[] = [];
@@ -280,6 +319,7 @@ export class Placing {
     field: string,
     slot: string,
     keep: Known,
+    floor: Known,
     garbage: string[],
   ): Promise<Container> {
     for (const group of this.groups) {
@@ -290,18 +330,19 @@ export class Placing {
         if (keep(run.writer, run.counter)) pages[page]?.push(run);
       }
       for (const [at, hit] of group.hits.entries()) {
+        if (hit.stub === true) continue;
         const runs = pages[at] ?? [];
         const chunks = Placing.#chunks(runs);
         const keys = [hit.k];
         for (let part = 1; part < chunks.length; part++)
           keys.push(Keys.between(keys[part - 1] ?? hit.k, hit.hi));
-        const encoded = chunks.map((chunk) => Fragment.encode(chunk, keep));
+        const encoded = chunks.map((chunk) => Fragment.encode(chunk, keep, floor));
         if (encoded.length === 1 && encoded[0]?.body === hit.body) continue;
         const entries: Entry[] = [];
-        for (const [part, { body, n, vis }] of encoded.entries()) {
+        for (const [part, { body, n, vis, live }] of encoded.entries()) {
           const k = keys[part] ?? hit.k;
           const id = await db.insert("fieldPages", { field, body });
-          entries.push({ k, id, n, vis });
+          entries.push({ k, id, n, vis, live });
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;
@@ -318,7 +359,7 @@ export class Placing {
 
   static #chunks(this: void, runs: readonly Run[]): Run[][] {
     let scalars = 0;
-    for (const run of runs) scalars += run.len;
+    for (const run of runs) if (!run.dead) scalars += run.len;
     if (runs.length <= 2 * RUNS && scalars <= 2 * TEXT) return [[...runs]];
     const chunks: Run[][] = [];
     let chunk: Run[] = [];
@@ -330,7 +371,7 @@ export class Placing {
     };
     for (const whole of runs) {
       let run = whole;
-      while (held + run.len > TEXT && run.len > 1) {
+      while (!run.dead && held + run.len > TEXT && run.len > 1) {
         const take = TEXT - held;
         if (take <= 0) {
           close();
@@ -349,7 +390,7 @@ export class Placing {
         close();
       }
       chunk.push(run);
-      held += run.len;
+      if (!run.dead) held += run.len;
       if (chunk.length >= RUNS || held >= TEXT) close();
     }
     if (chunk.length > 0) close();

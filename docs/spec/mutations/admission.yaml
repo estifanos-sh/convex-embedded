@@ -92,9 +92,17 @@ Resend:
   rule: >-
     A settled counter resent with the same claim is answered from its receipt as it was first
     answered (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
-    error); one resent with another claim is answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), and
-    one at or below the acknowledged counter `acked`, which retired its receipt, `acked`.
+    error), and its handler does not run again; one resent with another claim is answered
+    `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), and one at or below the acknowledged counter `acked`,
+    which retired its receipt, `acked`.
   from: [Claim, principles.NoLoss]
+
+Retired:
+  rule: >-
+    A push retires at most two receipts its acknowledgement passed, so a replica's backlog drains in
+    a bounded transaction each, faster than a push adds one, and a retired counter answers `acked`
+    before and after alike.
+  from: [Resend, principles.Cost]
 
 Empty:
   rule: >-

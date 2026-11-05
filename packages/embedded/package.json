@@ -63,8 +63,6 @@
     "dist/internal/platform.mjs",
     "dist/internal/replicated.d.mts",
     "dist/internal/replicated.mjs",
-    "dist/internal/settle.d.mts",
-    "dist/internal/settle.mjs",
     "dist/internal/transport.d.mts",
     "dist/internal/transport.mjs",
     "dist/local.d.mts",
@@ -224,10 +222,6 @@
     "./internal/replicated": {
       "types": "./dist/internal/replicated.d.mts",
       "import": "./dist/internal/replicated.mjs"
-    },
-    "./internal/settle": {
-      "types": "./dist/internal/settle.d.mts",
-      "import": "./dist/internal/settle.mjs"
     },
     "./internal/transport": {
       "types": "./dist/internal/transport.d.mts",

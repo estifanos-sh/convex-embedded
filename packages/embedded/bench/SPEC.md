@@ -193,8 +193,14 @@ mixing deferred and row-writing records with the settle held by a far owner, all
 Exit), a slice cut at a record of two runs and a delete (Forced), a fold at each limit (Bounded), 256
 commands at both ends and a range delete in the tail (Intervals), documents per record (Highest), two
 writers behind each other (Reads), a Head and a refused row (Written), every kind, a push at a tail
-of 500 (Idle), and the failures a nested mutation's caller can catch (Wedged); each section prints
-what its functions read from the function log, and a row that differs from its state fails the race.
+of 500 (Idle), the failures a nested mutation's caller can catch (Wedged), another identity and a
+forged or stale capability (`bench/walker/fieldauth.ts`; docs/spec/fields/disclosure.yaml, Capability),
+and from `bench/walker/fieldfinish.ts` a frontier joined with its writer's last row, an answer's
+carried rows, empty and omitted declared keys, a deleted row's documents (Collected), concurrent
+growth past a document (Settled), a feed read through a takeover, kicked settles and a narrowing
+settle (Unshown), replaces past 2 MiB of history and a silent writer holding the floor (Dead), and
+each cost at n and 10n; each section prints what its functions read from the function
+log, and a row that differs from its state fails the race.
 `run.ts --race merge` is the merge trace race: Joseph Gentle's
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
@@ -303,10 +309,10 @@ in bytes per row shown beside plain Convex's answer of the same query, with the 
 and the documents they read over the open, and the queries, bytes, runs and documents read of a
 reconnect right after it reported, and the bytes the device
 receives for each edit until it shows it and reads idle, counted by the answer that carried them,
-with the runs of `embedded:pull` and calls of `embedded:page` each edit costs reported; the gate
+with the runs of `embedded:pull` each edit costs reported; the gate
 holds each edit's bytes under plain Convex's answer of the query at both sizes, and the open's
-bytes per row shown within 4x of plain Convex's at both, and the documents the open's `embedded:page`
-and `embedded:push` calls write a row shown, counted from the function log, at 640 rows within 1.5x
+bytes per row shown within 4x of plain Convex's at both, and the documents the open's
+`embedded:push` calls write a row shown, counted from the function log, at 640 rows within 1.5x
 of those at 64 (one first pin a field the open discloses, docs/spec/fields/pins.yaml, Opened);
 docs/spec/sync/pages.yaml, Watch, Cost, Lean and Stateless, docs/spec/fields/feeds.yaml, Carried,
 docs/spec/fields/pins.yaml, Opened,

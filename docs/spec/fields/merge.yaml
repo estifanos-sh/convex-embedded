@@ -81,9 +81,10 @@ Failure:
 Row:
   rule: >-
     A field's log is insert-only rows, each named by its writer's dot (writer, counter) and carrying
-    the stamp its push assigned, the frontier its author read and its resolved ops; a row is never
-    rewritten, and a refused row stays on its device as a revision and is never folded at the head,
-    while the log keeps its dot as a refusal readable by (writer, counter) until the floor passes it.
+    the stamp its push assigned, the frontier its author read and its resolved ops; a row is
+    rewritten only by a settle's flip of a row no reader was shown (fields/log.yaml, Settled), and a
+    refused row stays on its device as a revision and is never folded at the head, while the log
+    keeps its dot as a refusal readable by (writer, counter).
   from: [Resolved, principles.NoLoss]
 
 Frontier:
@@ -131,9 +132,12 @@ Filter:
 
 Pending:
   rule: >-
-    A device holds its own unpushed and unanswered rows at the pending stamp 2^53 - 1, after every
-    pushed row, and settles each at the stamp its push answer assigns; a held row is folded once,
-    and an answer that re-resolves or refuses one replaces only it and what depends on it. Removing
+    A device holds its own unpushed rows at the pending stamp 2^53 - 1, after every pushed row, and
+    holds every row until its feed answers it, its own and any an answer carried: one path, for a
+    deferred row a push answered can still settle refused (fields/log.yaml, Settled). The feed settles
+    a held row at the row's stamp or drops it on the refused flag; a push's answer settles nothing. A
+    held row is folded once, and an answer that re-resolves or refuses one replaces only it and what
+    depends on it. Removing
     a row undoes its ops in reverse, which only a row no later held row stands on can be; a device
     holds only rows whose frontier its own frontier covers.
   from: [Row, Fold]
@@ -169,7 +173,7 @@ Answered:
     A push answer carries each row's stamp and, where the committed ops or frontier differ from those
     its device authored (a Head, ids resolved again at the deployment's fold of the row's frontier, or
     a frontier closed over its writer's last row), the committed ops and frontier or the refusal, so
-    the device folds the committed row before any row on it.
+    the device holds the committed row before any row on it.
   from: [Pending, Head, fields/ids.Mismatch]
 
 Carried:

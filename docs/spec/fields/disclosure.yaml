@@ -50,17 +50,18 @@ Lazy:
 
 Capability:
   rule: >-
-    A page discloses `{seq, cap}` for each field of a row its run reads on that row or returns
-    with it (Returned) (`cap(I, F, s)`, the deployment's keyed seal of identity, field and seq),
-    never because the run read or returned the field on another row: a row the run read and did
-    not return holds only what the handler read of it, its other fields lazy manifests, nothing
-    of them carried or named by the result. The deployment builds a field read on any row for
-    every row of the table the run is handed (its getter cannot wait for a build, and a build per
-    row would end the run once a row each), so that work, not what the page discloses, grows with
-    rows read and not returned. On the device a first read of a key builds it in every row handed
-    with it in one store read, a row whose field the store lacks left to its own read, which
-    alone refuses (Failed); a feed or snapshot answers only that field's capability at or past
-    the log's floor.
+    A page discloses `{field, cap, upTo}` for each field of a row its run reads on that row or
+    returns with it (Returned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, field
+    and the page run's snapshot, never because the run read or returned the field on another row. A
+    feed answers only rows committed at or below `upTo`, so losing access stops what a device can
+    read at the last page it was given: it reads no later row, and no capability is refused for age,
+    a stale one simply reading what it named. A row the run read and did not return holds only what
+    the handler read of it, its other fields lazy manifests, nothing of them carried or named by the
+    result. The deployment builds a field read on any row for every row of the table the run is
+    handed (its getter cannot wait for a build, and a build per row would end the run once a row
+    each), so that work, not what the page discloses, grows with rows read and not returned. On the
+    device a first read of a key builds it in every row handed with it in one store read, a row
+    whose field the store lacks left to its own read, which alone refuses (Failed).
   from: [principles.Authorization, principles.Cost]
   checked: [disclosed]
 

@@ -73,8 +73,14 @@ export const embeddedManifest = {
   fieldlog: {
     burn: { kind: "mutation", placement: "remote", visibility: "public" },
     busy: { kind: "query", placement: "remote", visibility: "public" },
+    collected: { kind: "query", placement: "remote", visibility: "public" },
+    control: { kind: "query", placement: "remote", visibility: "public" },
+    grant: { kind: "mutation", placement: "remote", visibility: "public" },
     hold: { kind: "mutation", placement: "remote", visibility: "public" },
+    kick: { kind: "mutation", placement: "remote", visibility: "public" },
     kind: { kind: "query", placement: "remote", visibility: "public" },
+    outside: { kind: "mutation", placement: "remote", visibility: "public" },
+    outsideDelete: { kind: "mutation", placement: "remote", visibility: "public" },
     owner: { kind: "mutation", placement: "remote", visibility: "public" },
     probe: { kind: "mutation", placement: "remote", visibility: "public" },
     probed: { kind: "query", placement: "remote", visibility: "public" },
@@ -86,6 +92,14 @@ export const embeddedManifest = {
     nest: { kind: "mutation", placement: "replicated", visibility: "public" },
     nestLoose: { kind: "mutation", placement: "replicated", visibility: "public" },
     normalized: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
+  guarded: {
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    give: { kind: "mutation", placement: "replicated", visibility: "public" },
+    hidden: { kind: "query", placement: "replicated", visibility: "public" },
+    read: { kind: "query", placement: "replicated", visibility: "public" },
+    set: { kind: "mutation", placement: "replicated", visibility: "public" },
+    short: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   history: {
     drop: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -333,9 +347,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "845dfdc687cf8f562b0433150f3a33033e92cb9826d1febdb05b6497eba949c8";
+export const moduleGraphHash = "6029464072d191193224397ec4960d05be68639c6ffe07ea0e56e6afb84afbe9";
 
-export const schemaHash = "4ef209e807df470544b1f7585659d73b63d6ca4fb7f509c78a12644e113e1877";
+export const schemaHash = "5b695f70f8888705a4175ffa8ee044d305805f181f4166e7988ccd82d3b0bc12";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

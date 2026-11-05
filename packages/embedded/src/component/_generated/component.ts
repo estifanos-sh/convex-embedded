@@ -41,18 +41,39 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reset: FunctionReference<"mutation", "internal", {}, null, Name>;
     };
     fields: {
+      adopt: FunctionReference<
+        "mutation",
+        "internal",
+        { digest: string; field: string; kind: any; value?: any },
+        null,
+        Name
+      >;
       caps: FunctionReference<
         "query",
         "internal",
-        { fields: Array<string>; identity?: string },
+        { fields: Array<string>; identity?: string; upTo: bigint },
         Array<string>,
+        Name
+      >;
+      collect: FunctionReference<
+        "mutation",
+        "internal",
+        { fields: Array<string>; rowId: string; table: string },
+        null,
         Name
       >;
       control: FunctionReference<
         "query",
         "internal",
         { field: string },
-        null | { job?: string; term: number },
+        null | { failure?: string; job?: string; term: number },
+        Name
+      >;
+      digest: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        string | null,
         Name
       >;
       feed: FunctionReference<
@@ -63,6 +84,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cap?: string;
             cursor: { seq: number; ts: bigint } | null;
             field: string;
+            upTo?: bigint;
           }>;
           identity?: string;
         },
@@ -71,14 +93,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           more: boolean;
           named: Array<{ id: string; lineage: string; table: string }>;
           rows: Array<{ refused?: true; row: ArrayBuffer }>;
-          shown: ArrayBuffer;
+          shown?: ArrayBuffer;
         }>,
+        Name
+      >;
+      flip: FunctionReference<
+        "mutation",
+        "internal",
+        { field: string; kind: any },
+        boolean,
         Name
       >;
       fold: FunctionReference<
         "mutation",
         "internal",
-        { field: string; kind: any },
+        { field: string; kind: any; limit?: number },
         {
           cuts: Array<
             | {
@@ -123,6 +152,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           bump: Array<{ rowId: string; table: string }>;
           writes: Array<{
+            digest: string;
             field: string;
             head?: any;
             kind: any;
@@ -179,11 +209,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           fence: Array<{ rowId: string; table: string }>;
           fields: Array<{
             at?: number;
+            cap?: string;
             compile?: { head?: any; written?: any };
             field: string;
             kind: any;
             refused?: true;
             started: boolean;
+            upTo?: bigint;
           }>;
           identity?: string;
           inserted: Array<{
@@ -214,7 +246,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
-          fields?: Array<{ field: string; row?: ArrayBuffer }>;
+          fields?: Array<{
+            carried?: Array<ArrayBuffer>;
+            field: string;
+            row?: ArrayBuffer;
+            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+          }>;
           handle?: string;
           outcome:
             | "merge"
@@ -257,13 +294,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
           }>;
           stamp?: number;
+          unlogged: Array<string>;
         },
         Name
       >;
       seed: FunctionReference<
         "mutation",
         "internal",
-        { writes: Array<{ field: string; kind: any; value?: any }> },
+        {
+          identity?: string;
+          writes: Array<{
+            cap?: string;
+            digest: string;
+            field: string;
+            kind: any;
+            upTo?: bigint;
+            value?: any;
+          }>;
+        },
+        Array<{ cap: string; field: string; seeded: boolean; upTo: bigint }>,
+        Name
+      >;
+      shown: FunctionReference<
+        "mutation",
+        "internal",
+        { writes: Array<{ digest: string; field: string }> },
         null,
         Name
       >;
@@ -275,8 +330,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           kind: any;
           own: Array<ArrayBuffer>;
+          row?: ArrayBuffer;
         },
         {
+          below: boolean;
           cuts: Array<
             | {
                 after: string;
@@ -302,8 +359,36 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { kind: "value"; path: Array<string>; value?: any }
           >;
+          digest?: string;
           full: boolean;
+          lagged: boolean;
           started: boolean;
+          through?: Array<
+            | {
+                after: string;
+                before: string;
+                kind: "text";
+                marks?: Array<{
+                  from: number;
+                  key: string;
+                  to: number;
+                  value: any;
+                }>;
+                offset: number;
+                path: Array<string>;
+                removed: number;
+                rich: boolean;
+              }
+            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                kind: "member";
+                member: any;
+                path: Array<string>;
+                present: boolean;
+              }
+            | { kind: "value"; path: Array<string>; value?: any }
+          >;
+          unstated: boolean;
         },
         Name
       >;
@@ -524,6 +609,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               own: Array<ArrayBuffer>;
               ranged: boolean;
               ref: string;
+              row?: ArrayBuffer;
               rowId: string;
               table: string;
             }>;
@@ -562,6 +648,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               own: Array<ArrayBuffer>;
               ranged: boolean;
               ref: string;
+              row?: ArrayBuffer;
               rowId: string;
               table: string;
             }>;
@@ -658,7 +745,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
-          fields?: Array<{ field: string; row?: ArrayBuffer }>;
+          fields?: Array<{
+            carried?: Array<ArrayBuffer>;
+            field: string;
+            row?: ArrayBuffer;
+            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+          }>;
           handle?: string;
           outcome:
             | "merge"
@@ -674,6 +766,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           readyThrough: number;
           stamp?: number;
         },
+        Name
+      >;
+      through: FunctionReference<
+        "query",
+        "internal",
+        { writer: ArrayBuffer },
+        number,
         Name
       >;
     };
