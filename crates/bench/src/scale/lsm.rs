@@ -23,8 +23,11 @@
 //! - A scan parses about the entries it returns: over a store of `n` and `10n` rows at rest, a
 //!   scan of limit 1, 16 and 64 from a key parses entries and allocates within twice at `10n`
 //!   what it does at `n`.
-//! - A first page past `n` deleted rows, with no close since, steps onto about what it returns.
-//! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it.
+//! - A first page past `n` deleted rows, with no close since, steps onto about what it returns,
+//!   and a walk past a quarter of the rows deleted lasts as many pages at `n` and `10n`
+//!   (docs/spec/storage/segments.md, Clear).
+//! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
+//!   cut of a clear's fold and merge, of every key and of the keys a scan marked.
 use std::collections::BTreeMap;
 use std::ops::{Bound, ControlFlow};
 use std::process::ExitCode;
@@ -37,7 +40,7 @@ use lsm::{Engine, Error, File, FsIo, Io, MemoryIo, Next, Options, Order, Phase, 
 
 use crate::HEAP;
 
-fn key(at: u32) -> Vec<u8> {
+pub(super) fn key(at: u32) -> Vec<u8> {
     format!("k{at:08}").into_bytes()
 }
 
@@ -84,9 +87,9 @@ fn held(io: &dyn Io, part: &str) -> Result<u64, Error> {
 
 /// A backlog small enough that `n` rows fold many times and merge across levels.
 const BACKLOG: u64 = 64 * 1024;
-const VALUE: usize = 100;
+pub(super) const VALUE: usize = 100;
 /// Rows a commit writes or deletes.
-const BATCH: u32 = 100;
+pub(super) const BATCH: u32 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deletes {
@@ -478,6 +481,45 @@ fn walked(n: u32) -> Result<u64, Error> {
     Ok(engine.steps() - before)
 }
 
+/// Pages read, a host's idle turns behind each, until a walk past a quarter of `n` rows deleted ends.
+fn repaid(n: u32) -> Result<u64, Error> {
+    let engine = Arc::new(Engine::open(Arc::new(MemoryIo::new()), "repaid")?);
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.write(key(at), vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    host(&engine, Wake::Idle)?;
+    for start in (0..n / 4).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n / 4) {
+            txn.delete(key(at));
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    host(&engine, Wake::Idle)?;
+    let mut pages = 0;
+    loop {
+        let before = engine.steps();
+        engine.transaction().visit(
+            Bound::Unbounded,
+            Bound::Unbounded,
+            Order::Asc,
+            64,
+            &mut |_, _| ControlFlow::Continue(()),
+        )?;
+        if engine.steps() - before <= 64 {
+            return Ok(pages);
+        }
+        pages += 1;
+        host(&engine, Wake::Idle)?;
+    }
+}
+
 struct Closed {
     syncs: u64,
     orders: u64,
@@ -736,12 +778,20 @@ fn fates(ops: &[Taped], seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn cut_image(ops: &[Taped], seed: u64) -> Result<MemoryIo, Error> {
+/// The image a cut leaves, and whether it tore a frame written over a recycled log's old frames.
+fn cut_image(ops: &[Taped], seed: u64) -> Result<(MemoryIo, bool), Error> {
     let io = MemoryIo::new();
+    let mut recycled = false;
     for (op, fate) in ops.iter().zip(fates(ops, seed)) {
         match op {
             Taped::Write { file, at, bytes } => {
+                let log = file.contains(".log.");
                 let file = io.open(file)?;
+                if log && fate == 1 {
+                    let mut held = vec![0; bytes.len()];
+                    let read = file.read(*at, &mut held)?;
+                    recycled |= held[..read].iter().any(|byte| *byte != 0);
+                }
                 let landed = match fate {
                     2 => bytes.as_slice(),
                     1 => &bytes[..bytes.len() / 2],
@@ -756,10 +806,50 @@ fn cut_image(ops: &[Taped], seed: u64) -> Result<MemoryIo, Error> {
             _ => {}
         }
     }
-    Ok(io)
+    Ok((io, recycled))
 }
 
 type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scripted {
+    Held,
+    Folding,
+    Clearing,
+    Marked,
+}
+
+const CLEARING: u32 = 24;
+/// A deletion of a row hides a quarter of a step, so the deletions call for a clear.
+const CLEARED: usize = 64 * 1024;
+
+fn apply_clearing(commit: u32, txn: &mut lsm::Transaction, rows: &mut Rows) {
+    let half = CLEARING / 2;
+    if commit < half {
+        let value = vec![(commit % 251) as u8; CLEARED];
+        txn.write(key(commit), value.clone());
+        rows.insert(key(commit), value);
+    } else if commit < CLEARING - 2 {
+        txn.delete(key(commit - half));
+        rows.remove(&key(commit - half));
+    }
+}
+
+/// Forty of a hundred such rows deleted stay under half the store, and a scan past them wastes a step.
+const MARKED: usize = 16 * 1024;
+
+fn apply_marked(commit: u32, txn: &mut lsm::Transaction, rows: &mut Rows) {
+    for at in commit * 10..commit * 10 + 10 {
+        if commit < 10 {
+            let value = vec![(at % 251) as u8; MARKED];
+            txn.write(key(at), value.clone());
+            rows.insert(key(at), value);
+        } else {
+            txn.delete(key(at - 100));
+            rows.remove(&key(at - 100));
+        }
+    }
+}
 
 fn apply(commit: u32, keys: u32, txn: &mut lsm::Transaction, rows: &mut Rows) {
     let at = key(commit % keys);
@@ -790,14 +880,18 @@ struct Script {
     failed: bool,
 }
 
-fn script(commits: u32, folding: bool, fail: usize) -> Result<Script, Error> {
+fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error> {
     let tape = Arc::new(Tape::default());
     let io: Arc<dyn Io> = Arc::new(TapedIo {
         io: MemoryIo::new(),
         tape: Arc::clone(&tape),
     });
     let options = Options {
-        backlog: if folding { 512 } else { BACKLOG },
+        backlog: if scripted == Scripted::Folding {
+            512
+        } else {
+            BACKLOG
+        },
         ..Options::default()
     };
     let engine = Arc::new(Engine::open_with(io, "cut", options)?);
@@ -815,7 +909,11 @@ fn script(commits: u32, folding: bool, fail: usize) -> Result<Script, Error> {
     for commit in 0..commits {
         let mut txn = engine.transaction();
         let mut next = rows.clone();
-        apply(commit, keys, &mut txn, &mut next);
+        match scripted {
+            Scripted::Clearing => apply_clearing(commit, &mut txn, &mut next),
+            Scripted::Marked => apply_marked(commit, &mut txn, &mut next),
+            Scripted::Held | Scripted::Folding => apply(commit, keys, &mut txn, &mut next),
+        }
         if txn.commit(false).is_err() {
             made.failed = true;
             continue;
@@ -826,7 +924,7 @@ fn script(commits: u32, folding: bool, fail: usize) -> Result<Script, Error> {
         if commit == commits / 2 && engine.flush(false).is_ok() {
             made.fences.push((tape.len(), made.states.len() - 1));
         }
-        if folding {
+        if scripted != Scripted::Held {
             let maintenance = engine.maintenance();
             if let Ok(Next::Step { budget }) = maintenance.wake(Wake::Commit) {
                 made.failed |= maintenance.step(budget).is_err();
@@ -834,6 +932,32 @@ fn script(commits: u32, folding: bool, fail: usize) -> Result<Script, Error> {
         }
     }
     let maintenance = engine.maintenance();
+    if matches!(scripted, Scripted::Clearing | Scripted::Marked) {
+        if scripted == Scripted::Marked {
+            made.failed |= engine
+                .transaction()
+                .visit(
+                    Bound::Unbounded,
+                    Bound::Unbounded,
+                    Order::Asc,
+                    1,
+                    &mut |_, _| ControlFlow::Continue(()),
+                )
+                .is_err();
+        }
+        while let Ok(Next::Step { budget }) = maintenance.wake(Wake::Idle) {
+            if maintenance.step(budget).is_err() {
+                made.failed = true;
+                break;
+            }
+        }
+        let counters = engine.counters();
+        made.failed |= if scripted == Scripted::Marked {
+            counters.marked == 0
+        } else {
+            counters.clears == counters.marked
+        };
+    }
     if maintenance.close().is_ok() {
         made.fences.push((tape.len(), made.states.len() - 1));
     } else {
@@ -857,6 +981,7 @@ fn script(commits: u32, folding: bool, fail: usize) -> Result<Script, Error> {
 #[derive(Default)]
 struct CutTally {
     cuts: u64,
+    recycled: u64,
     lost: u64,
     doubled: u64,
     unopened: u64,
@@ -885,7 +1010,9 @@ fn cut_once(made: &Script, ops: &[Taped], seed: u64, tally: &mut CutTally) -> Re
         .take_while(|(fenced, _)| *fenced <= at)
         .last()
         .map_or(0, |&(_, state)| state);
-    let io: Arc<dyn Io> = Arc::new(cut_image(ops, seed)?);
+    let (image, recycled) = cut_image(ops, seed)?;
+    tally.recycled += u64::from(recycled);
+    let io: Arc<dyn Io> = Arc::new(image);
     let Ok(engine) = Engine::open(Arc::clone(&io), "cut").map(Arc::new) else {
         tally.unopened += 1;
         return Ok(());
@@ -913,8 +1040,18 @@ fn cut_once(made: &Script, ops: &[Taped], seed: u64, tally: &mut CutTally) -> Re
 
 fn cuts(commits: u32) -> Result<CutTally, Error> {
     let mut tally = CutTally::default();
-    for folding in [false, true] {
-        let made = script(commits, folding, 0)?;
+    for scripted in [
+        Scripted::Held,
+        Scripted::Folding,
+        Scripted::Clearing,
+        Scripted::Marked,
+    ] {
+        let commits = match scripted {
+            Scripted::Clearing => CLEARING,
+            Scripted::Marked => 14,
+            Scripted::Held | Scripted::Folding => commits,
+        };
+        let made = script(commits, scripted, 0)?;
         if made.failed || made.closed == usize::MAX {
             tally.failed += 1;
         }
@@ -930,7 +1067,7 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
             .count();
         drop(ops);
         for fail in (1..=writes).rev().take(64) {
-            let made = script(commits, folding, fail)?;
+            let made = script(commits, scripted, fail)?;
             let ops = made.tape.ops.lock().unwrap_or_else(PoisonError::into_inner);
             for seed in 0..2 {
                 cut_once(&made, &ops, seed, &mut tally)?;
@@ -938,6 +1075,37 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
         }
     }
     Ok(tally)
+}
+
+/// Prints the cuts tried, and answers whether one tore a frame written over a recycled log's old
+/// frames at `10n` (docs/spec/storage/maintenance.md, Recycle).
+fn recycled(n: u32, small: &CutTally, large: &CutTally) -> bool {
+    println!(
+        "{}",
+        super::gate(
+            "close",
+            "close: cuts and failed writes tried",
+            "cuts",
+            (u64::from(n), 10 * u64::from(n)),
+            (small.cuts, large.cuts),
+            "printed",
+            true
+        )
+    );
+    let recycled = large.recycled > 0;
+    println!(
+        "{}",
+        super::gate(
+            "close",
+            "close: cuts tearing a frame written over a recycled log's",
+            "cuts",
+            (u64::from(n), 10 * u64::from(n)),
+            (small.recycled, large.recycled),
+            "> 0 at 10n",
+            recycled
+        )
+    );
+    recycled
 }
 
 fn closing(n: u32) -> Result<bool, Error> {
@@ -1006,12 +1174,7 @@ fn closing(n: u32) -> Result<bool, Error> {
         large.cut,
     );
     let (small, large) = (cuts(n)?, cuts(10 * n)?);
-    printed(
-        "close: cuts and failed writes tried",
-        "cuts",
-        small.cuts,
-        large.cuts,
-    );
+    pass &= recycled(n, &small, &large);
     for (name, one, ten) in [
         (
             "a script's close that did not end",
@@ -1064,6 +1227,22 @@ pub(crate) fn run() -> ExitCode {
                 "walk",
                 "first page past deletions",
                 "entries",
+                20_000,
+                small,
+                large,
+            );
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("scale: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match (repaid(20_000), repaid(200_000)) {
+        (Ok(small), Ok(large)) => {
+            flat &= super::flat(
+                "walk",
+                "pages a walk lasts past a quarter deleted",
+                "pages",
                 20_000,
                 small,
                 large,

@@ -80,6 +80,10 @@ pub(crate) struct Memtable {
     len: AtomicUsize,
     /// The work a fold of its newest versions stands for, as a segment counts its entries'.
     work: AtomicU64,
+    /// Keys whose newest version is a deletion.
+    deleted: AtomicU64,
+    /// The share of `work` those deletions stand for.
+    deleted_work: AtomicU64,
     cursor: Mutex<Cursor>,
 }
 
@@ -90,6 +94,8 @@ impl Default for Memtable {
             top: AtomicUsize::new(1),
             len: AtomicUsize::new(0),
             work: AtomicU64::new(0),
+            deleted: AtomicU64::new(0),
+            deleted_work: AtomicU64::new(0),
             cursor: Mutex::new(Cursor {
                 chunk: 0,
                 used: 0,
@@ -406,6 +412,18 @@ impl Memtable {
                 self.work
                     .fetch_sub(self.value_len(Spot(older)) as u64, Ordering::Relaxed);
             }
+            let own = key.len() as u64 + 9;
+            match (value.is_some(), older == NIL || self.stamp(Spot(older)).1) {
+                (true, false) => {
+                    self.deleted.fetch_sub(1, Ordering::Relaxed);
+                    self.deleted_work.fetch_sub(own, Ordering::Relaxed);
+                }
+                (false, true) => {
+                    self.deleted.fetch_add(1, Ordering::Relaxed);
+                    self.deleted_work.fetch_add(own, Ordering::Relaxed);
+                }
+                _ => {}
+            }
             let version = self.version(&mut cursor, value, stamp, older);
             if let Some(chain) = self.word(after, NODE_CHAIN) {
                 chain.store(version, Ordering::Release);
@@ -431,6 +449,11 @@ impl Memtable {
         }
         cursor.finger = preds;
         self.len.fetch_add(1, Ordering::Relaxed);
+        if value.is_none() {
+            self.deleted.fetch_add(1, Ordering::Relaxed);
+            self.deleted_work
+                .fetch_add(key.len() as u64 + 9, Ordering::Relaxed);
+        }
         self.work
             .fetch_add(key.len() as u64 + written + 9, Ordering::Relaxed);
     }
@@ -545,6 +568,14 @@ impl Memtable {
     /// [`crate::segment::Segment::work`] counts them.
     pub(crate) fn work(&self) -> u64 {
         self.work.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn deleted(&self) -> u64 {
+        self.deleted.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn deleted_work(&self) -> u64 {
+        self.deleted_work.load(Ordering::Relaxed)
     }
 
     /// Keys it holds a version of, deletions among them.

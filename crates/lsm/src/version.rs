@@ -8,12 +8,12 @@ use std::sync::Arc;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
 use crate::frame::length;
-use crate::frame::{Item, Source};
+use crate::frame::{Cursor, Item, Plain, Source};
 use crate::memtable::{Entries, Memtable};
 use crate::merge::Merge;
 use crate::range::{Layer, Shadow};
 use crate::ranged::Ranged;
-use crate::segment::{Reach, Reader, Run, Segment};
+use crate::segment::{Reach, Reader, Run, Segment, RESTART};
 use crate::Error;
 
 /// One memtable and its range deletions.
@@ -31,6 +31,31 @@ impl Default for Mem {
         }
     }
 }
+
+/// docs/spec/storage/segments.md, Clear: what a scan stepped onto, and walked dead past its due.
+pub(crate) struct Walk {
+    pub(crate) stepped: u64,
+    pub(crate) wasted: u64,
+    /// The first and last dead keys it stepped onto, once it wasted at least what it was due.
+    pub(crate) dead: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Walk {
+    /// The keys `[lower, upper)` its dead lie in.
+    pub(crate) fn span(self) -> Option<Span> {
+        let (first, last) = self.dead?;
+        let (lower, mut upper) = if first <= last {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        upper.push(0);
+        Some((lower.into(), upper.into()))
+    }
+}
+
+/// Keys `[lower, upper)`.
+pub(crate) type Span = (Box<[u8]>, Box<[u8]>);
 
 /// Where a lookup found a key's live value.
 pub(crate) enum Hit {
@@ -175,6 +200,8 @@ impl Copies<'_> {
         self.take = self.take.saturating_mul(2);
     }
 }
+
+impl<'a> Cursor<'a> for Copies<'a> {}
 
 impl<'a> Iterator for Copies<'a> {
     type Item = Result<Item<'a>, Error>;
@@ -339,9 +366,13 @@ impl Version {
         limit: usize,
         admit: Admit,
         visit: &mut Visit<'_>,
-    ) -> Result<u64, Error> {
+    ) -> Result<Walk, Error> {
         if crossed(lower, upper) {
-            return Ok(0);
+            return Ok(Walk {
+                stepped: 0,
+                wasted: 0,
+                dead: None,
+            });
         }
         let descending = order == Order::Desc;
         let mut readers: Vec<Reader> = self
@@ -359,9 +390,12 @@ impl Version {
             sources.push(segment.range(lower, upper, descending, reader, admit));
             ranges.push(segment.ranges());
         }
+        let mut merge = Merge::new(sources, ranges, descending);
         let mut visited = 0;
         let mut stepped = 0;
-        for item in Merge::new(sources, ranges, descending) {
+        let mut dead = 0;
+        let mut span: Option<(Vec<u8>, Vec<u8>)> = None;
+        for item in merge.by_ref() {
             if visited >= limit {
                 break;
             }
@@ -372,9 +406,24 @@ impl Version {
                 if visit(item.key(), value).is_break() || visited >= limit {
                     break;
                 }
+            } else {
+                dead += 1;
+                match &mut span {
+                    Some((_, last)) => {
+                        last.clear();
+                        last.extend_from_slice(item.key());
+                    }
+                    None => span = Some((item.key().to_vec(), item.key().to_vec())),
+                }
             }
         }
-        Ok(stepped)
+        let fair = visited as u64 + RESTART as u64;
+        let wasted = (dead + merge.hidden()).saturating_sub(fair);
+        Ok(Walk {
+            stepped,
+            wasted,
+            dead: span.filter(|_| wasted >= fair),
+        })
     }
 }
 
@@ -401,8 +450,8 @@ fn ordered<'a>(
         .range::<[u8], _>((lower, upper))
         .map(|(key, value)| Ok(Item::Borrowed(key, value.as_deref())));
     if descending {
-        Box::new(range.rev())
+        Box::new(Plain(range.rev()))
     } else {
-        Box::new(range)
+        Box::new(Plain(range))
     }
 }

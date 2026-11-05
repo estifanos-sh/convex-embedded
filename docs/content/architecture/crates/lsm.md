@@ -92,12 +92,20 @@ inserts them into the memtable, a skip list whose readers take no lock. A commit
 when it asks to be or when `flush` or `close` syncs the log; the store asks for durability on the
 commits its laws name.
 
-**Maintenance.** Past `backlog` bytes of log, the memtable is frozen and a fresh log begins.
+**Maintenance.** Past `backlog` bytes of log, the memtable is frozen and the next log begins in
+the file of the last one folded, written over from its start: an old frame left there carries an
+earlier sequence, so a replay stops at it, and no zeros are written ahead until a log outgrows the
+file.
 Maintenance then folds the frozen memtable into a new segment, in steps of at most `STEP` bytes,
 and merges segments by a tier rule: each segment must weigh more than twice all newer segments
 together. Each step is owed by commits, never by time: commits accrue debt, and a commit pays at
 once only as back-pressure, keeping replay within three backlogs. The host runs owed steps
-between turns.
+between turns. Once the deletions the logs hold and the bytes segments hide weigh half the store
+(and a step's work), a clear freezes the log and merges every segment, so a first page behind deleted
+rows walks about what it returns however many were deleted. Once one scan walks a step's work of dead
+entries, a clear merges only the keys it walked them in, beside the merges under way, into a
+segment whose range deletion hides them in the segments behind it, which scans then seek past: its
+cost follows those keys, never the store, and the scans' waste pays it.
 
 **Publishing.** A new segment is ordered (a barrier, `F_BARRIERFSYNC` on Apple) before the
 manifest that names it; the manifest slot is ordered before the files it replaced are deleted.
@@ -163,6 +171,7 @@ synchronous, and files are reused by name rather than created and deleted. A `:m
 - [db_impl_compaction_flush.cc](https://github.com/facebook/rocksdb/blob/main/db/db_impl/db_impl_compaction_flush.cc), RocksDB: the same, for RocksDB's background compactions.
 - [Universal Compaction](https://github.com/facebook/rocksdb/wiki/Universal-Compaction), RocksDB: the tiered strategy the tier rule resembles.
 - [compaction.zig](https://github.com/tigerbeetle/tigerbeetle/blob/main/src/lsm/compaction.zig), TigerBeetle: compaction paced across beats.
+- [version_set.cc](https://github.com/facebook/rocksdb/blob/main/db/version_set.cc), RocksDB: a file's size compensated for its deletions at the average value; [compact_on_deletion_collector.h](https://github.com/facebook/rocksdb/blob/main/utilities/table_properties_collectors/compact_on_deletion_collector.h), RocksDB: compaction a deletion ratio calls for; [version_set.cc](https://github.com/google/leveldb/blob/main/db/version_set.cc), LevelDB: wasted seeks that pay for a compaction (`allowed_seeks`); [compaction_picker_universal.cc](https://github.com/facebook/rocksdb/blob/main/db/compaction/compaction_picker_universal.cc), RocksDB: every sorted run merged once space amplification reaches its bound; [merging_iterator.cc](https://github.com/facebook/rocksdb/blob/main/table/merging_iterator.cc), RocksDB: a child iterator sought past a covering range tombstone; [log_format.h](https://github.com/facebook/rocksdb/blob/main/db/log_format.h), RocksDB: recycled log records that carry their log's number. The clear weighs dead entries, and scans skip what it hides, as these do.
 - [WiscKey](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu), Lu et al., FAST 2016: tried here and reversed.
 - [Skip Lists: A Probabilistic Alternative to Balanced Trees](https://doi.org/10.1145/78973.78977), Pugh, CACM 1990.
 - [Space/Time Trade-offs in Hash Coding with Allowable Errors](https://doi.org/10.1145/362686.362692), Bloom, CACM 1970; [Cache-, Hash- and Space-Efficient Bloom Filters](https://doi.org/10.1007/978-3-540-72845-0_9), Putze, Sanders and Singler, WEA 2007.

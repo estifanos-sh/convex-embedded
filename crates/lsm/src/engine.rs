@@ -11,7 +11,7 @@ use crate::manifest::{Manifest, Slots};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges, Shadow};
 use crate::segment::{self, Builder, Reader, Segment};
-use crate::version::{Hit, Mem, Version};
+use crate::version::{Hit, Mem, Version, Walk};
 use crate::{Error, Io};
 
 /// Bytes of work one maintenance step does at most: one write of the segment its fold or merge
@@ -22,6 +22,9 @@ pub const STEP: usize = segment::WRITE;
 /// backlog, and the room past it in which a commit pays its share of the fold the frozen log
 /// still owes.
 const REPLAYED: u64 = 3;
+
+/// docs/spec/storage/segments.md, Clear: what a deletion accrues while a clear is under way.
+const PACE: u64 = 4;
 
 /// How an engine runs; `Options::default()` is what the store runs with.
 #[derive(Clone, Copy, Debug)]
@@ -131,6 +134,8 @@ pub struct Engine {
     operations: AtomicU64,
     /// Deletions and range deletions folds and merges wrote (`Engine::counters`).
     deletions: AtomicU64,
+    clears: AtomicU64,
+    marked: AtomicU64,
 }
 
 /// What reads cost: see [`Engine::counters`].
@@ -144,6 +149,10 @@ pub struct Counters {
     pub decoded: u64,
     /// Deletions and range deletions folds and merges wrote into segments.
     pub deletions: u64,
+    /// Clears begun (docs/spec/storage/segments.md, Clear).
+    pub clears: u64,
+    /// Those of them of the keys scans marked.
+    pub marked: u64,
 }
 
 /// What steps write between publishes: the frozen log's fold and the merges under way, each
@@ -166,6 +175,8 @@ struct Job {
     members: Vec<Arc<Segment>>,
     /// Whether the run reaches the oldest segment, so its deletions go.
     oldest: bool,
+    /// A clear's keys, the only ones it reads (docs/spec/storage/segments.md, Clear).
+    spans: Option<Ranges>,
     ranges: Ranges,
     /// What each member's scan read ahead, kept from one slice to the next.
     readers: Vec<Reader>,
@@ -225,6 +236,8 @@ pub(crate) struct State {
     /// The stamp of the last operation applied: each operation of a commit takes the next.
     stamp: u64,
     pub(crate) log: Log,
+    /// docs/spec/storage/maintenance.md, Recycle: the last folded log's file and generation.
+    spare: Option<(u64, Log)>,
     slots: Slots,
     pub(crate) manifest: Manifest,
     pub(crate) ended: bool,
@@ -240,6 +253,10 @@ pub(crate) struct State {
     pub(crate) stepping: bool,
     /// Merges under way on disjoint runs, newest run first: `Work::jobs`, as a wake reads them.
     merges: Vec<Run>,
+    clear: Clear,
+    /// docs/spec/storage/segments.md, Clear: the keys scans marked, the most one wasted there.
+    marked: Ranges,
+    wasted: u64,
     /// The id the next segment written takes.
     next: u64,
     /// Commits attempted since open: while it holds, every read answers the same state.
@@ -330,6 +347,7 @@ impl Engine {
             retired: Vec::new(),
             stamp,
             log,
+            spare: None,
             slots,
             manifest,
             ended: false,
@@ -338,6 +356,9 @@ impl Engine {
             phase: Phase::Open,
             stepping: false,
             merges: Vec::new(),
+            clear: Clear::Idle,
+            marked: Ranges::default(),
+            wasted: 0,
             next,
             commits: 0,
         };
@@ -352,6 +373,8 @@ impl Engine {
             ended: AtomicBool::new(false),
             steps: AtomicU64::new(0),
             deletions: AtomicU64::new(0),
+            clears: AtomicU64::new(0),
+            marked: AtomicU64::new(0),
             operations: AtomicU64::new(0),
             io,
         })
@@ -498,6 +521,8 @@ impl Engine {
             misses,
             decoded,
             deletions: self.deletions.load(Ordering::Relaxed),
+            clears: self.clears.load(Ordering::Relaxed),
+            marked: self.marked.load(Ordering::Relaxed),
         }
     }
 
@@ -588,6 +613,7 @@ impl Engine {
         // Counted before the append: a failed one may have moved the log.
         state.commits += 1;
         let before = state.log.size();
+        let deleted = state.live.memtable.deleted();
         if let Err(error) = state.log.append(&batch.ops, durable) {
             if error == Error::Indeterminate {
                 self.end(&mut state);
@@ -609,7 +635,16 @@ impl Engine {
         let owed = Self::owed(&state);
         let accrued = state.debt.min(owed);
         let room = self.options.backlog.saturating_sub(before);
-        state.debt = accrued + Self::share(owed - accrued, appended, room);
+        let fresh = state.live.memtable.deleted().saturating_sub(deleted);
+        let paced = if fresh > 0 && state.clear != Clear::Idle {
+            fresh.saturating_mul(Self::stored(&state).mean().saturating_mul(PACE))
+        } else {
+            0
+        };
+        state.debt = accrued
+            + Self::share(owed - accrued, appended, room)
+                .max(paced)
+                .min(owed - accrued);
         let pay = if state.log.size() <= self.options.backlog || state.failed {
             None
         } else if let Some(frozen) = &state.frozen {
@@ -715,7 +750,7 @@ impl Engine {
     /// Bytes of fold and merge work under way or called for. It reads each merge's own total
     /// and the newest run, so it costs the merges under way and the file bound, never the store.
     pub(crate) fn pending(&self, state: &State) -> u64 {
-        let called = if state.frozen.is_none() && self.called(state) {
+        let called = if state.frozen.is_none() && self.folds(state) {
             state.log.size().max(1)
         } else {
             0
@@ -725,7 +760,103 @@ impl Engine {
         } else {
             0
         };
-        called + Self::owed(state) + reserving
+        called + Self::owed(state) + reserving + u64::from(Self::clearing(state))
+    }
+
+    fn stored(state: &State) -> Stored {
+        let mems = std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem));
+        let mut stored = Stored::default();
+        for mem in mems {
+            let deleted = mem.memtable.deleted();
+            stored.work += mem.memtable.work();
+            stored.values += (mem.memtable.len() as u64).saturating_sub(deleted);
+            stored.valued += mem
+                .memtable
+                .work()
+                .saturating_sub(mem.memtable.deleted_work());
+            stored.deleted += deleted;
+        }
+        for segment in state.segments.iter() {
+            stored.work += segment.work;
+            stored.valued += segment.work;
+            stored.values += segment.values;
+            stored.hidden += segment.hidden;
+        }
+        stored
+    }
+
+    /// docs/spec/storage/segments.md, Clear: whether one is called for, and of every key.
+    fn clears(state: &State) -> Option<bool> {
+        if state.clear != Clear::Idle || state.phase != Phase::Open {
+            return None;
+        }
+        let stored = Self::stored(state);
+        let dead = stored
+            .hidden
+            .saturating_add(stored.deleted.saturating_mul(stored.mean()));
+        if dead >= STEP as u64 && dead.saturating_mul(2) >= stored.work {
+            return Some(true);
+        }
+        (state.wasted.saturating_mul(stored.mean()) >= STEP as u64).then_some(false)
+    }
+
+    /// A clear of marked keys runs beside the merges under way: it reads their runs, which stay
+    /// whole until it publishes in front of them, since it is sliced first. One of every key
+    /// replaces the runs it merges, so it waits for them.
+    fn clear_due(state: &State) -> bool {
+        let beside = match &state.clear {
+            Clear::Called(Target::Spans(..)) => true,
+            Clear::Called(Target::Whole) => state.merges.is_empty(),
+            _ => false,
+        };
+        beside && state.phase == Phase::Open && state.frozen.is_none()
+    }
+
+    fn clear_freezes(state: &State) -> bool {
+        matches!(state.clear, Clear::Folding(_)) && state.frozen.is_none()
+    }
+
+    /// Answers whether the step freezes the live log for a clear.
+    fn clear_begin(&self, state: &mut State) -> bool {
+        if let Some(whole) = Self::clears(state) {
+            let marked = std::mem::take(&mut state.marked);
+            let work = std::mem::take(&mut state.wasted).saturating_mul(Self::stored(state).mean());
+            state.clear = Clear::Folding(if whole {
+                Target::Whole
+            } else {
+                Target::Spans(marked, work)
+            });
+            self.clears.fetch_add(1, Ordering::Relaxed);
+            self.marked.fetch_add(u64::from(!whole), Ordering::Relaxed);
+        }
+        let freezes = Self::clear_freezes(state);
+        if freezes {
+            if let Clear::Folding(target) = std::mem::replace(&mut state.clear, Clear::Idle) {
+                state.clear = Clear::Called(target);
+            }
+        }
+        freezes && !state.live.is_empty()
+    }
+
+    /// Marks the keys a scan walked dead entries in, and while a clear is under way owes it what the
+    /// scan wasted (docs/spec/storage/segments.md, Clear).
+    fn mark(&self, walk: Walk) -> Result<(), Error> {
+        let wasted = walk.wasted;
+        if let Some((lower, upper)) = walk.span() {
+            let mut state = self.state()?;
+            state.marked.insert(lower, upper);
+            state.wasted = state.wasted.max(wasted);
+            if state.clear != Clear::Idle {
+                let owed = Self::owed(&state);
+                let paid = wasted.saturating_mul(Self::stored(&state).mean());
+                state.debt = state.debt.saturating_add(paid).min(owed);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clearing(state: &State) -> bool {
+        Self::clears(state).is_some() || Self::clear_freezes(state) || Self::clear_due(state)
     }
 
     /// Whether the live log holds less than a step of zeros past its last frame: the step that
@@ -757,14 +888,30 @@ impl Engine {
         state.frozen.as_ref().map_or(0, |frozen| frozen.left.max(1))
     }
 
-    /// Bytes of the merges under way left to write, and of the merge the segments call for.
+    /// Bytes of the merges under way left to write, and of the merge the segments or a clear call
+    /// for.
     fn merges(state: &State) -> u64 {
         let merging = state.merges.iter().map(|run| run.left.max(1)).sum::<u64>();
         let free = Self::free(state);
-        let planned = Self::planned(free).map_or(0, |end| {
-            free[..end].iter().map(|segment| segment.work).sum()
-        });
-        merging + planned
+        let due = Self::clear_due(state);
+        let planned = match &state.clear {
+            Clear::Called(Target::Spans(_, work)) if due => *work,
+            _ => Self::called(state).map_or(0, |end| {
+                free[..end].iter().map(|segment| segment.work).sum()
+            }),
+        };
+        let cleared = match &state.clear {
+            Clear::Folding(Target::Whole) | Clear::Called(Target::Whole) if !due => {
+                state.segments.iter().map(|segment| segment.work).sum()
+            }
+            Clear::Folding(Target::Spans(_, work)) | Clear::Called(Target::Spans(_, work))
+                if !due =>
+            {
+                *work
+            }
+            _ => 0,
+        };
+        merging + planned + cleared
     }
 
     /// Whether the file bound holds a fold back: the segments and merge outputs reach it and a
@@ -778,12 +925,12 @@ impl Engine {
     /// The segments and merge outputs a fold may add to: the option's bound, raised to three per
     /// level of the store (its levels, those the folds landing during its largest merge make,
     /// and the merges' outputs), so a fold never waits on a merge that grows with the store; and
-    /// within what the files hold beside the manifest, both logs, a fold's segment and the files
-    /// the owner reserved.
+    /// within what the files hold beside the manifest, both logs and a spare one, a fold's segment
+    /// and the files the owner reserved.
     pub(crate) fn bound(&self, state: &State) -> usize {
         let wanted = self.options.files.max(4 * self.levels(state) + 2);
         self.io.capacity().map_or(wanted, |capacity| {
-            wanted.min(capacity.saturating_sub(4 + self.options.reserved))
+            wanted.min(capacity.saturating_sub(5 + self.options.reserved))
         })
     }
 
@@ -795,7 +942,7 @@ impl Engine {
     }
 
     pub(crate) fn merging(state: &State) -> bool {
-        !state.merges.is_empty() || Self::planned(Self::free(state)).is_some()
+        !state.merges.is_empty() || Self::called(state).is_some()
     }
 
     /// Plans a merge of the newest run when the segments call for one, then writes up to
@@ -838,6 +985,7 @@ impl Engine {
     /// over.
     fn abandon(&self, work: &mut Work, state: &mut State) {
         state.merges.clear();
+        Self::recall(state);
         for job in work.jobs.drain(..) {
             self.io
                 .retire(&Segment::name(&self.name, job.builder.id()))
@@ -847,33 +995,77 @@ impl Engine {
     }
 
     fn plan(&self, work: &mut Work) -> Result<(), Error> {
-        let (members, oldest, id) = {
+        let (members, oldest, id, target) = {
             let mut state = self.state()?;
             if state.phase != Phase::Open && !self.held(&state) {
                 return Ok(());
             }
-            let free = Self::free(&state);
-            let Some(end) = Self::planned(free) else {
+            let called = Self::called(&state);
+            let target = if Self::clear_due(&state) {
+                match std::mem::replace(&mut state.clear, Clear::Idle) {
+                    Clear::Called(target) => Some(target),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let Some(end) = called else {
                 return Ok(());
             };
-            let members = free[..end].to_vec();
-            let oldest = state.merges.is_empty()
-                && state.segments.last().map(|segment| segment.id) == Some(members[end - 1].id);
+            let spanned = matches!(target, Some(Target::Spans(..)));
+            let members = if spanned {
+                state.segments.to_vec()
+            } else {
+                Self::free(&state)[..end].to_vec()
+            };
+            let oldest = spanned
+                || state.merges.is_empty()
+                    && state.segments.last().map(|segment| segment.id) == Some(members[end - 1].id);
             let id = state.next;
             state.next += 1;
-            (members, oldest, id)
+            (members, oldest, id, target)
         };
-        let job = self.job(None, members, oldest, id)?;
+        let spans = match &target {
+            Some(Target::Spans(spans, work)) => Some((spans.clone(), *work)),
+            _ => None,
+        };
+        let job = match self.job(None, members, oldest, id).map(|mut job| {
+            if let Some((spans, work)) = spans {
+                job.spans = Some(spans);
+                job.total = work;
+            }
+            job
+        }) {
+            Ok(job) => job,
+            Err(error) => {
+                if let Some(target) = target {
+                    self.state()?.clear = Clear::Called(target);
+                }
+                return Err(error);
+            }
+        };
+        let mut state = self.state()?;
         // No step but this one moves the segments, so the run planned above still stands.
-        self.state()?.merges.insert(
+        state.merges.insert(
             0,
             Run {
                 first: job.members[0].id,
                 left: job.left(),
             },
         );
+        if let Some(target) = target {
+            state.clear = Clear::Merging(id, target);
+        }
+        drop(state);
         work.jobs.insert(0, job);
         Ok(())
+    }
+
+    /// Calls again for the clear a merge that failed or was dropped was writing.
+    fn recall(state: &mut State) {
+        if let Clear::Merging(_, target) = std::mem::replace(&mut state.clear, Clear::Idle) {
+            state.clear = Clear::Called(target);
+        }
     }
 
     /// The merge of `mem`, when it folds one, and `members` into segment `id`: its deletions go
@@ -917,6 +1109,7 @@ impl Engine {
             mem,
             members,
             oldest,
+            spans: None,
             ranges,
             readers,
             builder,
@@ -933,6 +1126,7 @@ impl Engine {
     fn slice(&self, work: &mut Work, budget: usize) -> Result<(usize, bool), Error> {
         let mut job = work.jobs.remove(0);
         let id = job.builder.id();
+        let spans = job.spans.is_some();
         let finished = match self.slice_job(&mut job, budget) {
             Ok((written, false)) => {
                 let left = job.left();
@@ -948,15 +1142,25 @@ impl Engine {
         };
         let published = finished.and_then(|(written, segment, members)| {
             let mut state = self.state()?;
-            Self::splice(&mut state, &members, segment)?;
+            if spans {
+                Self::insert(&mut state, &members, segment)?;
+            } else {
+                Self::splice(&mut state, &members, segment)?;
+            }
             drop(members);
             state.merges.remove(0);
+            if matches!(state.clear, Clear::Merging(merging, _) if merging == id) {
+                state.clear = Clear::Idle;
+            }
             self.publish(&mut state);
             Ok(written)
         });
         published.map(|written| (written, true)).inspect_err(|_| {
             if let Ok(mut state) = self.state() {
                 state.merges.remove(0);
+                if matches!(state.clear, Clear::Merging(merging, _) if merging == id) {
+                    Self::recall(&mut state);
+                }
             }
             self.io.retire(&Segment::name(&self.name, id)).ok();
             self.cache.delete(id);
@@ -990,72 +1194,86 @@ impl Engine {
         Ok(())
     }
 
+    /// Publishes a clear's segment in front of its run, which stays (segments.md, Clear).
+    fn insert(state: &mut State, members: &[Arc<Segment>], segment: Segment) -> Result<(), Error> {
+        let mut ids = state.manifest.segments.clone();
+        let at = ids
+            .iter()
+            .position(|id| *id == members[0].id)
+            .ok_or_else(|| Error::corrupt("clear", "its run left the manifest"))?;
+        ids.insert(at, segment.id);
+        let next = Manifest {
+            version: state.manifest.version + 1,
+            generation: state.manifest.generation,
+            first: state.manifest.first,
+            frozen: state.manifest.frozen,
+            segments: ids,
+        };
+        state.slots.publish(&next)?;
+        state.manifest = next;
+        let mut segments = state.segments.to_vec();
+        segments.insert(at, Arc::new(segment));
+        state.segments = segments.into();
+        Ok(())
+    }
+
     /// [`Self::slice`]'s writing, outside the state lock: answers the bytes written and whether
     /// the merge's segment is whole. A merge that keeps its deletions weighs each by what it hides
     /// in the segments older than its run, as the version it pins names them, and writes only
     /// those that hide something there (docs/spec/storage/segments.md, Weight).
     fn slice_job(&self, job: &mut Job, budget: usize) -> Result<(usize, bool), Error> {
-        let members: Vec<&Segment> = job.members.iter().map(|segment| &**segment).collect();
+        let run = job.members.clone();
+        let members: Vec<&Segment> = run.iter().map(|segment| &**segment).collect();
         let version = if job.oldest { None } else { Some(self.pin()?) };
         let older = match version.as_deref() {
-            Some(version) => Self::older(version, &job.members)?,
+            Some(version) => Self::older(version, &run)?,
             None => &[][..],
         };
-        let mut held = vec![None; older.len()];
-        let mut written: usize = 0;
+        let spans = job.spans.take();
+        let shadowed = if spans.is_some() { &run[..] } else { older };
+        let mut held = vec![None; shadowed.len()];
+        let mut slice = Slice {
+            budget,
+            written: 0,
+            last: Vec::new(),
+        };
         let finished = job.exhausted || {
             let resume = job.after.take();
-            let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-            let mut sources = Vec::with_capacity(members.len() + 1);
-            let mut shadows: Vec<&dyn Shadow> = Vec::with_capacity(members.len() + 1);
-            if let Some(mem) = &job.mem {
-                sources.push(mem.source(lower, Bound::Unbounded, false, u64::MAX));
-                shadows.push(&mem.ranges);
-            }
-            for (segment, reader) in members.iter().zip(job.readers.iter_mut()) {
-                sources.push(segment.range(lower, Bound::Unbounded, false, reader, Admit::Pass));
-                shadows.push(segment.ranges());
-            }
-            let mut merged = Merge::new(sources, shadows, false);
-            let mut last = Vec::new();
-            let exhausted = loop {
-                let Some(entry) = merged.next() else {
-                    break true;
-                };
-                let entry = entry?;
-                let (key, value) = (entry.key(), entry.value());
-                // An entry past the budget is left for the next slice, which resumes after the
-                // last key written; a slice always writes one, so a large entry still advances.
-                let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
-                if written > 0 && written.saturating_add(cost) > budget {
-                    break false;
+            let exhausted = match &spans {
+                None => {
+                    let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+                    let bounds = (lower, Bound::Unbounded);
+                    self.pass(job, &members, older, bounds, &mut slice)?
                 }
-                let hidden = match value {
-                    Some(_) => None,
-                    None if job.oldest => Some(0),
-                    None => Some(Self::hidden(older, key, self.options.filtered, &mut held)?),
-                };
-                if hidden != Some(0) {
-                    job.builder.push(key, value)?;
-                    self.carry(&mut job.builder, &members)?;
+                Some(spans) => {
+                    let mut exhausted = true;
+                    for (lower, upper) in spans.iter() {
+                        let lower = match resume.as_deref() {
+                            Some(after) if after >= upper => continue,
+                            Some(after) if after >= lower => Bound::Excluded(after),
+                            _ => Bound::Included(lower),
+                        };
+                        let bounds = (lower, Bound::Excluded(upper));
+                        if !self.pass(job, &members, older, bounds, &mut slice)? {
+                            exhausted = false;
+                            break;
+                        }
+                    }
+                    exhausted
                 }
-                if let Some(hidden @ 1..) = hidden {
-                    self.deletions.fetch_add(1, Ordering::Relaxed);
-                    job.builder.hide(hidden);
-                }
-                written += cost;
-                job.read += cost as u64;
-                last.clear();
-                last.extend_from_slice(key);
             };
-            drop(merged);
-            job.after = if written > 0 { Some(last) } else { resume };
+            job.after = if slice.written > 0 {
+                Some(std::mem::take(&mut slice.last))
+            } else {
+                resume
+            };
             job.exhausted = exhausted;
             if exhausted {
                 let mut kept = Ranges::default();
-                for (lower, upper) in job.ranges.iter() {
+                let cleared = spans.as_ref().unwrap_or(&job.ranges);
+                for (lower, upper) in cleared.iter() {
                     let mut hidden = 0;
-                    for (segment, block) in older.iter().zip(held.iter_mut()) {
+                    for (segment, block) in shadowed.iter().zip(held.iter_mut()) {
                         hidden += segment.spanned(lower, upper, block)?;
                     }
                     if hidden > 0 {
@@ -1069,15 +1287,70 @@ impl Engine {
             }
             exhausted
         };
+        job.spans = spans;
+        let written = slice.written;
         if !finished {
             return Ok((written, false));
         }
         let (sealed, whole) = job
             .builder
             .seal(&job.ranges, budget.saturating_sub(written))?;
-        written += sealed;
         self.carry(&mut job.builder, &members)?;
-        Ok((written, whole))
+        Ok((written + sealed, whole))
+    }
+
+    /// Writes the run's entries within `bounds` until the slice's budget is spent, each deletion
+    /// kept only if it hides something in `older`; answers whether the bounds are exhausted.
+    fn pass(
+        &self,
+        job: &mut Job,
+        members: &[&Segment],
+        older: &[Arc<Segment>],
+        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
+        slice: &mut Slice,
+    ) -> Result<bool, Error> {
+        let mut held = vec![None; older.len()];
+        let mut sources = Vec::with_capacity(members.len() + 1);
+        let mut shadows: Vec<&dyn Shadow> = Vec::with_capacity(members.len() + 1);
+        if let Some(mem) = &job.mem {
+            sources.push(mem.source(lower, upper, false, u64::MAX));
+            shadows.push(&mem.ranges);
+        }
+        for (segment, reader) in members.iter().zip(job.readers.iter_mut()) {
+            sources.push(segment.range(lower, upper, false, reader, Admit::Pass));
+            shadows.push(segment.ranges());
+        }
+        let mut merged = Merge::new(sources, shadows, false);
+        loop {
+            let Some(entry) = merged.next() else {
+                return Ok(true);
+            };
+            let entry = entry?;
+            let (key, value) = (entry.key(), entry.value());
+            // An entry past the budget is left for the next slice, which resumes after the
+            // last key written; a slice always writes one, so a large entry still advances.
+            let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
+            if slice.written > 0 && slice.written.saturating_add(cost) > slice.budget {
+                return Ok(false);
+            }
+            let hidden = match value {
+                Some(_) => None,
+                None if job.oldest => Some(0),
+                None => Some(Self::hidden(older, key, self.options.filtered, &mut held)?),
+            };
+            if hidden != Some(0) {
+                job.builder.push(key, value)?;
+                self.carry(&mut job.builder, members)?;
+            }
+            if let Some(hidden @ 1..) = hidden {
+                self.deletions.fetch_add(1, Ordering::Relaxed);
+                job.builder.hide(hidden);
+            }
+            slice.written += cost;
+            job.read += cost as u64;
+            slice.last.clear();
+            slice.last.extend_from_slice(key);
+        }
     }
 
     /// The segments of `version` older than a run whose members are `members`: past its oldest,
@@ -1161,7 +1434,14 @@ impl Engine {
     fn freeze(&self, state: &mut State, segments: Vec<u64>) -> Result<Option<Frozen>, Error> {
         let io = self.io.as_ref();
         state.log.order()?;
-        let generation = state.manifest.generation + 1;
+        let spare = state.spare.take();
+        let generation = spare.as_ref().map_or_else(
+            || {
+                let frozen = state.frozen.as_ref().map_or(0, |frozen| frozen.generation);
+                state.manifest.generation.max(frozen) + 1
+            },
+            |(generation, _)| *generation,
+        );
         let name = Log::name(&self.name, generation);
         let next = Manifest {
             version: state.manifest.version + 1,
@@ -1170,16 +1450,27 @@ impl Engine {
             frozen: Some((state.manifest.generation, state.manifest.first)),
             segments,
         };
-        if let Err(error) = Self::fresh(io, &name).and_then(|()| state.slots.publish(&next)) {
-            // A published manifest would name an empty log a reopen recreates, so the file is
-            // freed unless the publish left the store unknown. The next freeze names this log
-            // again, so its delete is durable: a crash never leaves two files of one name.
-            if error != Error::Indeterminate {
-                io.delete(&name).ok();
+        let published = match &spare {
+            Some(_) => state.slots.publish(&next),
+            None => Self::fresh(io, &name).and_then(|()| state.slots.publish(&next)),
+        };
+        if let Err(error) = published {
+            match spare {
+                Some(spare) => state.spare = Some(spare),
+                // A published manifest would name an empty log a reopen recreates, so the file
+                // is freed unless the publish left the store unknown. The next freeze names this
+                // log again, so its delete is durable: a crash never leaves two files of one name.
+                None if error != Error::Indeterminate => {
+                    io.delete(&name).ok();
+                }
+                None => {}
             }
             return Err(error);
         }
-        let mut log = Log::open(io, &name, next.first, &mut |_| {})?;
+        let mut log = match spare {
+            Some((_, log)) => log.recycle(next.first),
+            None => Log::open(io, &name, next.first, &mut |_| {})?,
+        };
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
         let mem = std::mem::take(&mut state.live);
@@ -1194,7 +1485,7 @@ impl Engine {
 
     /// Whether the live log calls for a fold: it is past its backlog, or the engine is closing
     /// and it holds anything.
-    fn called(&self, state: &State) -> bool {
+    fn folds(&self, state: &State) -> bool {
         match state.phase {
             Phase::Open => state.log.size() > self.options.backlog,
             Phase::Closing { .. } => !state.live.is_empty(),
@@ -1210,7 +1501,8 @@ impl Engine {
     fn fold_step(&self, work: &mut Work, budget: usize) -> Result<(usize, Progress), Error> {
         let planned = {
             let mut state = self.state()?;
-            if state.frozen.is_none() && self.called(&state) {
+            let clearing = self.clear_begin(&mut state);
+            if state.frozen.is_none() && (self.folds(&state) || clearing) {
                 if state.phase == Phase::Open {
                     // A freeze's syncs are a step's worth of work: the fold starts at the next.
                     let segments = state.manifest.segments.clone();
@@ -1263,16 +1555,21 @@ impl Engine {
                     match job.builder.finish(&self.cache) {
                         Ok(segment) => match self.fold_publish(&mut state, segment) {
                             Ok(retired) => {
-                                let retired = retired.filter(|frozen| {
-                                    let own = frozen.log.is_some();
-                                    if !own {
+                                let spare = match retired {
+                                    Some(Frozen {
+                                        log: Some(log),
+                                        generation,
+                                        ..
+                                    }) => state.spare.replace((generation, log)),
+                                    Some(_) => {
                                         state.log.empty();
+                                        state.spare.take()
                                     }
-                                    own
-                                });
+                                    None => None,
+                                };
                                 drop(state);
-                                if let Some(frozen) = retired {
-                                    self.io.retire(&Log::name(&self.name, frozen.generation))?;
+                                if let Some((generation, _)) = spare {
+                                    self.io.retire(&Log::name(&self.name, generation))?;
                                 }
                                 return Ok((done, Progress::Done));
                             }
@@ -1345,7 +1642,7 @@ impl Engine {
         let segments = std::iter::once(segment.id)
             .chain(state.manifest.segments[taken..].iter().copied())
             .collect();
-        let published = if state.phase == Phase::Open && self.called(state) {
+        let published = if state.phase == Phase::Open && self.folds(state) {
             self.freeze(state, segments)
         } else {
             let next = Manifest {
@@ -1417,6 +1714,20 @@ impl Engine {
         end
     }
 
+    fn called(state: &State) -> Option<usize> {
+        let free = Self::free(state);
+        match &state.clear {
+            Clear::Called(Target::Whole) if Self::clear_due(state) => free
+                .iter()
+                .any(|segment| segment.hidden > 0)
+                .then_some(free.len()),
+            Clear::Called(Target::Spans(spans, _)) if Self::clear_due(state) => {
+                (!spans.is_empty() && !state.segments.is_empty()).then_some(state.segments.len())
+            }
+            _ => Self::planned(free),
+        }
+    }
+
     /// Captures the log's end as the close target, makes every commit to it durable, and
     /// folds the log to it and finishes the merges under way in bounded steps; the engine takes
     /// no commit after, and once closed lets go of its segments and cache and answers no read.
@@ -1477,6 +1788,45 @@ impl Engine {
     pub fn options(&self) -> Options {
         self.options
     }
+}
+
+/// docs/spec/storage/segments.md, Clear: its freeze, then its merge, the segment it writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Clear {
+    Idle,
+    Folding(Target),
+    Called(Target),
+    Merging(u64, Target),
+}
+
+/// docs/spec/storage/segments.md, Clear: every key, or the marked ones and the work wasted there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    Whole,
+    Spans(Ranges, u64),
+}
+
+#[derive(Default)]
+struct Stored {
+    work: u64,
+    values: u64,
+    valued: u64,
+    hidden: u64,
+    deleted: u64,
+}
+
+impl Stored {
+    /// docs/spec/storage/segments.md, Clear: what a deletion the logs hold hides.
+    const fn mean(&self) -> u64 {
+        self.valued / if self.values == 0 { 1 } else { self.values }
+    }
+}
+
+/// What a merge's slice may write, has written, and the last key it wrote.
+struct Slice {
+    budget: usize,
+    written: usize,
+    last: Vec<u8>,
 }
 
 /// Where a frozen log's fold stands after a slice.
@@ -1596,7 +1946,7 @@ impl Transaction {
         visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
-        let stepped = self.version()?.visit_over(
+        let walk = self.version()?.visit_over(
             &self.overlay,
             (lower, upper),
             order,
@@ -1604,8 +1954,8 @@ impl Transaction {
             admit,
             visit,
         )?;
-        self.engine.steps.fetch_add(stepped, Ordering::Relaxed);
-        Ok(())
+        self.engine.steps.fetch_add(walk.stepped, Ordering::Relaxed);
+        self.engine.mark(walk)
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {

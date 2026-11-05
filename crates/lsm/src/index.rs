@@ -12,8 +12,9 @@
 //! ends in the file: blocks lie end to end from its start), `[key end u32]` a block (where its
 //! first key's bytes past the prefix end in the heap), the heap, then the segment's range
 //! deletions `[count u32]` and `[lower length u32][lower][upper length u32][upper]` each, its
-//! Bloom filter `[length u32][bits]`, the work its entries stand for `[work u64]`, the bytes its
-//! deletions hide in older segments `[hidden u64]`, and the segment's own id `[id u64]`.
+//! Bloom filter `[length u32][bits]`, the work its entries stand for `[work u64]`, the entries it
+//! holds that are values `[values u64]`, the bytes its deletions hide in older segments `[hidden u64]`, and the
+//! segment's own id `[id u64]`.
 //!
 //! The prefix is the one every first key shares, and a block's word the eight bytes of its first
 //! key past it, big-endian and zero-padded. Words order as their keys do wherever they differ, so
@@ -154,6 +155,7 @@ pub(crate) struct Index {
     filter: Range<usize>,
     pub(crate) ranges: Ranges,
     pub(crate) work: u64,
+    pub(crate) values: u64,
     pub(crate) hidden: u64,
     pub(crate) id: u64,
 }
@@ -255,13 +257,15 @@ impl Index {
         let filter = cursor.take(size / filter::LINE * filter::LINE)?;
         cursor.take(size % filter::LINE)?;
         let work = cursor.take(8)?;
+        let values = cursor.take(8)?;
         let hidden = cursor.take(8)?;
         let id = cursor.take(8)?;
         if cursor.at != bytes.len() {
             return Err(malformed("bytes past its id"));
         }
-        let (work, hidden, id) = (
+        let (work, values, hidden, id) = (
             u64_at(&bytes, work.start),
+            u64_at(&bytes, values.start),
             u64_at(&bytes, hidden.start),
             u64_at(&bytes, id.start),
         );
@@ -277,6 +281,7 @@ impl Index {
             filter,
             ranges,
             work,
+            values,
             hidden,
             id,
         })

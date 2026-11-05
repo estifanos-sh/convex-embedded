@@ -68,7 +68,26 @@ impl Item<'_> {
 }
 
 /// Entries in key order, from one place the engine keeps them.
-pub(crate) type Source<'a> = Box<dyn Iterator<Item = Result<Item<'a>, Error>> + 'a>;
+pub(crate) type Source<'a> = Box<dyn Cursor<'a> + 'a>;
+
+/// A source a merge can move past what a range deletion hides.
+pub(crate) trait Cursor<'a>: Iterator<Item = Result<Item<'a>, Error>> {
+    /// Moves on to its entries at or past `key` ascending, or below it descending, if it can.
+    fn seek(&mut self, _key: &'a [u8]) {}
+}
+
+/// A source that reads on past a seek.
+pub(crate) struct Plain<I>(pub(crate) I);
+
+impl<'a, I: Iterator<Item = Result<Item<'a>, Error>>> Iterator for Plain<I> {
+    type Item = Result<Item<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
+impl<'a, I: Iterator<Item = Result<Item<'a>, Error>>> Cursor<'a> for Plain<I> {}
 
 /// The payload bytes `ops` encode to.
 pub(crate) fn size(ops: &[Op]) -> usize {

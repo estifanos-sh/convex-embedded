@@ -11,6 +11,9 @@
 //!   `chains.rs`, `costs.rs`);
 //! - `ids`: the bytes per record, step, entry and op of a fixed history as its writers grow,
 //!   and the codec's allocations per op (`merge/kinds.rs`);
+//! - `walk [mixed]`: what a page behind deleted rows, a write behind them and a queue's head cost
+//!   at each size, and what plain workloads write, or a queue beside 100 MB nobody deletes
+//!   (`walk.rs`); a table, not a gate;
 //! - `lsm`: the LSM's memtable range deletions, deletions' weight, the deletions a queue and an
 //!   index churn leave, and the entries a scan parses (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a field the
@@ -80,6 +83,7 @@ mod headwait;
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
 mod launch;
+#[cfg(not(target_arch = "wasm32"))]
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
 mod order;
@@ -119,6 +123,8 @@ mod store;
 mod tick;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod typing;
+#[cfg(not(target_arch = "wasm32"))]
+mod walk;
 
 use std::fmt::Display;
 #[cfg(not(target_arch = "wasm32"))]
@@ -311,7 +317,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("g20") => lines(costs::trees()),
         Some("g21") => lines(costs::churn()),
         Some("ids") => lines(crate::merge::kinds::bytes()),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("lsm") => lsm::run(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("walk") => walk::run(args),
         #[cfg(not(target_arch = "wasm32"))]
         Some("outbox") => outbox::run(),
         #[cfg(not(target_arch = "wasm32"))]

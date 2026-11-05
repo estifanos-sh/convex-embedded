@@ -24,7 +24,7 @@ use crate::cache::Cache;
 use crate::checksum::Checksum;
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
-use crate::frame::{length, varint, Item, Source};
+use crate::frame::{length, varint, Cursor, Item, Plain, Source};
 use crate::index::{word, Closed, Index, Keys};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
@@ -49,7 +49,7 @@ const MAGIC: u32 = 0x4c53_4d3a;
 /// A block's length, checksum and size.
 const HEADER: usize = 12;
 /// Entries from one restart to the next: a read of a key walks at most this many.
-const RESTART: usize = 16;
+pub(crate) const RESTART: usize = 16;
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
@@ -59,6 +59,8 @@ pub(crate) struct Segment {
     /// The work its entries stand for: each key, value and nine bytes, as folds and merges count
     /// it, so which runs merge is a function of the entries.
     pub(crate) work: u64,
+    /// The entries it holds that are values, not deletions.
+    pub(crate) values: u64,
     /// The bytes its deletions hide in the segments older than it when it was written: each
     /// deletion's the entry it hides, and each range's the blocks it spans.
     pub(crate) hidden: u64,
@@ -90,6 +92,7 @@ pub(crate) struct Builder {
     /// Keys pushed that the filter holds.
     count: usize,
     work: u64,
+    values: u64,
     hidden: u64,
     /// Entry bytes the blocks in `out` hold, and those written since the file last synced:
     /// writes and syncs are paced by the entries.
@@ -179,6 +182,7 @@ impl Builder {
             filtered,
             count: 0,
             work: 0,
+            values: 0,
             hidden: 0,
             buffered: 0,
             unsynced: 0,
@@ -225,6 +229,7 @@ impl Builder {
             self.count += 1;
         }
         self.work += (key.len() + value.map_or(0, <[u8]>::len) + 9) as u64;
+        self.values += u64::from(value.is_some());
         let before = self.block.len();
         if before == 0 {
             self.first.clear();
@@ -410,6 +415,7 @@ impl Builder {
                 }
                 Stage::Footer => {
                     tail.table.extend_from_slice(&self.work.to_le_bytes());
+                    tail.table.extend_from_slice(&self.values.to_le_bytes());
                     tail.table.extend_from_slice(&self.hidden.to_le_bytes());
                     tail.table.extend_from_slice(&self.id.to_le_bytes());
                     self.write(tail)?;
@@ -465,7 +471,7 @@ impl Builder {
 
     /// Bytes of the table, with `ranges` bytes of range deletions and `filter` of the filter.
     fn table(&self, ranges: usize, filter: usize) -> usize {
-        self.blocks.encoded() + self.last.len() + 4 + ranges + 4 + filter + 16
+        self.blocks.encoded() + self.last.len() + 4 + ranges + 4 + filter + 24
     }
 
     /// Makes the table at the size it will take, and encodes its head: the block count, the
@@ -512,6 +518,7 @@ impl Builder {
         Ok(Segment {
             id: self.id,
             work: table.work,
+            values: table.values,
             hidden: table.hidden,
             file: self.file,
             table,
@@ -966,6 +973,54 @@ impl Entries<'_> {
     }
 }
 
+impl<'a> Cursor<'a> for Entries<'a> {
+    /// Narrows the bounds to `key`, passing the blocks before it by the block index alone.
+    fn seek(&mut self, key: &'a [u8]) {
+        if self.ended {
+            return;
+        }
+        let index = self.blocks.index;
+        let blocks = &mut self.blocks;
+        if blocks.descending {
+            if past(key, self.upper) {
+                return;
+            }
+            self.upper = Bound::Excluded(key);
+            let ceiling = if self.block.is_some() {
+                blocks.low = blocks.low.min(blocks.last);
+                blocks.last
+            } else {
+                blocks.high
+            };
+            match index.bound(key, false).checked_sub(1) {
+                Some(last) if last.min(ceiling) >= blocks.low => blocks.high = last.min(ceiling),
+                _ => self.ended = true,
+            }
+        } else {
+            if short(key, self.lower) {
+                return;
+            }
+            self.lower = Bound::Included(key);
+            let floor = if self.block.is_some() {
+                blocks.last
+            } else {
+                blocks.low
+            };
+            blocks.low = index.containing(key).unwrap_or(0).max(floor);
+            if blocks.low > blocks.high {
+                self.ended = true;
+            }
+        }
+        self.block = None;
+        self.place = Place::Next;
+        self.slot = match &self.current {
+            Some(current) if !self.blocks.descending => current.len(),
+            _ => 0,
+        };
+        self.take = 1;
+    }
+}
+
 impl<'a> Iterator for Entries<'a> {
     type Item = Result<Item<'a>, Error>;
 
@@ -1107,6 +1162,7 @@ impl Segment {
         Ok(Self {
             id,
             work: table.work,
+            values: table.values,
             hidden: table.hidden,
             file,
             table,
@@ -1346,7 +1402,7 @@ impl Segment {
     ) -> Source<'a> {
         let table = &self.table;
         let Some((first, last)) = table.overlapping(lower, upper) else {
-            return Box::new(std::iter::empty());
+            return Box::new(Plain(std::iter::empty()));
         };
         let blocks = Blocks {
             segment: self,
@@ -1356,6 +1412,7 @@ impl Segment {
             descending,
             reader,
             read: 0,
+            last: first,
             admit,
         };
         Box::new(Entries {
@@ -1410,6 +1467,8 @@ struct Blocks<'a> {
     reader: &'a mut Reader,
     /// Blocks yielded so far.
     read: usize,
+    /// The block yielded last.
+    last: usize,
     admit: Admit,
 }
 
@@ -1492,6 +1551,7 @@ impl Iterator for Blocks<'_> {
         };
         let block = self.fetch(number);
         self.read += 1;
+        self.last = number;
         Some(block)
     }
 }

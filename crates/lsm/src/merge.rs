@@ -10,7 +10,8 @@ use crate::Error;
 /// entry costs a logarithm of the sources in comparisons, never a pass over them. Range
 /// deletions are swept alongside: each source's next boundary waits in an ordered set and is
 /// crossed once, so they cost a logarithm of the sources per boundary the walk passes, never a
-/// probe of every earlier source per entry.
+/// probe of every earlier source per entry; a source a range hides is moved past it by its index
+/// (`RocksDB`'s `table/merging_iterator.cc`, which seeks a child past a covering range tombstone).
 pub(crate) struct Merge<'a> {
     sources: Vec<Source<'a>>,
     /// Each source's next entry, once read: `None` before the first read and past the last.
@@ -32,6 +33,8 @@ pub(crate) struct Merge<'a> {
     /// Whether every source's ranges were placed at the walk's first key.
     swept: bool,
     descending: bool,
+    /// Entries range deletions hid from the walk so far.
+    hidden: u64,
 }
 
 impl<'a> Merge<'a> {
@@ -52,7 +55,12 @@ impl<'a> Merge<'a> {
             shaded: BTreeSet::new(),
             swept: false,
             descending,
+            hidden: 0,
         }
+    }
+
+    pub(crate) const fn hidden(&self) -> u64 {
+        self.hidden
     }
 
     /// Whether source `a`'s head comes before source `b`'s: the nearer key in the merge's
@@ -162,6 +170,17 @@ impl<'a> Merge<'a> {
         self.shaded.first().is_some_and(|&first| first < winner)
     }
 
+    /// Moves source `winner` past the newest range hiding `key` from it, which holds every key between.
+    fn skip(&mut self, key: &[u8], winner: usize) {
+        let Some(&first) = self.shaded.first() else {
+            return;
+        };
+        let ranges: &'a dyn Shadow = self.shadows[first];
+        if let (true, Some(edge)) = ranges.edge(key, self.descending) {
+            self.sources[winner].seek(edge);
+        }
+    }
+
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
         if !self.started {
             self.started = true;
@@ -194,6 +213,8 @@ impl<'a> Merge<'a> {
             if !self.covered(item.key(), winner) {
                 return Ok(Some(item));
             }
+            self.hidden += 1;
+            self.skip(item.key(), winner);
         }
     }
 }

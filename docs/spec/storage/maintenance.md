@@ -13,11 +13,12 @@ hands out at most one step at a time.
 A commit does no fold or merge work: it accrues the share of the work owed (the frozen log's fold and
 the merges under way or called for, less accrued debt) its bytes take of the room left before its log
 reaches the backlog, recalculated each commit as TigerBeetle paces compaction
-(`src/lsm/compaction.zig`).
+(`src/lsm/compaction.zig`), or what a deletion owes when that is more (segments.md, Clear).
 
 ## Owed
 
-Debt never passes the work owed, which counts each fold's and merge's entries and its sealed table;
+Debt never passes the work owed, which counts each fold's and merge's entries and its sealed table,
+and a called clear's merge (segments.md, Clear) before it is planned;
 steps pay it.
 
 ## Locks
@@ -58,13 +59,25 @@ the waiting inputs running behind it in the same exchange.
 
 ## Called
 
-Only a log past its backlog, or a close, calls for a fold; an idle wake never creates work.
+Only a log past its backlog, a close or a clear (segments.md, Clear) calls for a fold; an idle wake
+never creates work, the counts of what commits and scans left dead do.
 
 ## Zeros
 
 A live log with less than a step of zeros past its last frame gets a step more from the next step
 (one write under the state lock, no sync, paying no debt, its fold and merge taking what its budget
 leaves), so a commit never grows the file.
+
+## Recycle
+
+A folded log's file is kept, and the next freeze makes it the new log, written over from its start:
+the bytes it holds stand for zeros, so a log is grown only past what its file held before, and a
+store whose logs fold before they outgrow their files writes no zeros at all. A frame records its
+sequence, which every log continues, so an old frame left in a recycled file carries a sequence
+before the new log's first: an open stops at it as at a torn frame and cuts it with the rest (end.md,
+Torn), and a torn frame written over it is never vouched for by one (as RocksDB's recyclable records
+carry their log's number, `db/log_format.h`, `kRecyclableFullType`). The kept file is one more the
+file bound leaves room for; an open deletes it with every file its manifest does not name.
 
 ## Growth
 

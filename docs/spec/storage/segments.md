@@ -27,7 +27,44 @@ weight of.
 So at rest each segment outweighs twice all newer together, hidden bytes are under half the
 oldest's, and segments hold at most twice the live entries' work (key, value and nine bytes each),
 however many were deleted; a deletion in a segment always hides an older entry, and deletions still
-in the logs are folded at the backlog like any commit.
+in the logs stand to Clear.
+
+## Clear
+
+What is dead is cleared two ways, each once what is dead has paid for it.
+
+Every key: what is dead weighs the bytes segments hide and a mean value for each deletion the logs
+hold (as RocksDB compensates a file's size for its deletions at the average value,
+`db/version_set.cc`, `ComputeCompensatedSizes`). Once that reaches half the work stored and a step's
+work (as RocksDB's universal compaction merges every sorted run once the space they take reaches
+twice the live data, `db/compaction/compaction_picker_universal.cc`,
+`max_size_amplification_percent`), a step freezes the live log once no fold is under way and, its
+fold published and no merge under way, merges every segment, so nothing older is left to hide and
+every deletion goes. It writes at most twice the dead bytes that called for it.
+
+The keys scans walked: a scan that steps onto dead entries past twice its due (what it returned and
+a restart's) marks the keys from the first dead entry it stepped onto to the last (as RocksDB marks
+a file whose window of entries holds enough deletions,
+`utilities/table_properties_collectors/compact_on_deletion_collector.h`, and LevelDB's wasted seeks
+call for a compaction, `db/version_set.cc`, `allowed_seeks`). Once one scan wasted a step's work
+there, a step freezes the live log and, its fold published, merges every segment over the marked
+keys alone into a segment set in front of them: what is live there, and a range deletion of those
+keys hiding what the segments behind it hold there. It runs beside the merges under way, sliced
+before them: it reads their runs, which stay whole until it publishes in front of them. The
+segments behind it stay as they are; the tier rule's merges drop what the range hides as they reach
+it (Weight). A walk moves a source a range hides past it by the source's block index (as RocksDB's
+merging iterator seeks a child past a covering range tombstone, `table/merging_iterator.cc`), so no
+later scan steps onto what the clear hid. Such a clear reads what the marked keys hold in each
+segment and writes what is live there: it costs what scans walked dead, never the size of the
+store, and the part of a store no scan walks dead is never rewritten for it. What it adds to the
+writes is a fold of the live log before its backlog, into a log file recycled (maintenance.md,
+Recycle).
+
+While a clear is under way a deletion accrues four times what it hides, and a scan that walks dead
+entries accrues what it wasted, so a clear's freeze, fold and merge are paid by the reads that
+called for it: a clear ends a few reads after it is called, before the deletions after it hide a
+quarter of what it merges. A queue `D` rows deep and read at each pop walks at most about a step of
+dead entries a read, whatever else the store holds.
 
 ## Pool
 

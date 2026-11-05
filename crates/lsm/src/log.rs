@@ -234,6 +234,22 @@ impl Log {
         Ok(())
     }
 
+    /// This log's file as the log whose first frame is `first`, its frames overwritten from the
+    /// start and the file's bytes held as zeros are: an old frame carries a sequence before
+    /// `first`, so an open stops at it as at a torn one (docs/spec/storage/maintenance.md,
+    /// Recycle).
+    pub(crate) fn recycle(self, first: u64) -> Self {
+        Self {
+            file: self.file,
+            end: 0,
+            held: self.held,
+            next: first,
+            synced: Some(0),
+            durable: first,
+            window: self.window,
+        }
+    }
+
     /// The zeros the file holds past the last frame.
     pub(crate) const fn ahead(&self) -> u64 {
         self.held - self.end

@@ -82,7 +82,7 @@ impl<'e> Maintenance<'e> {
         let extent = self.engine.pending(state);
         let pressure = if log > backlog {
             Pressure::Hard
-        } else if state.debt > 0 && extent > 0 {
+        } else if (state.debt > 0 && extent > 0) || Engine::clearing(state) {
             Pressure::Soft
         } else {
             Pressure::None
@@ -101,8 +101,8 @@ impl<'e> Maintenance<'e> {
     /// run answers `None`, so a host that queues each step at its queue's tail runs every job
     /// queued before it first. An idle host has no step queued, so its wake may take one even if
     /// a step handed out earlier was never run. A commit calls for a step under pressure; an idle host takes one only while work is
-    /// under way or called for: idleness finishes work already owed and never creates any, and
-    /// only a log past its backlog, or a close, calls for a fold.
+    /// under way or called for: idleness finishes work already owed and never creates any
+    /// (docs/spec/storage/maintenance.md, Called).
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
         let mut state = self.engine.state()?;
         let load = self.load(&state);
