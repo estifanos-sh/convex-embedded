@@ -114,7 +114,9 @@ Ready:
     the head refused being spent without a row; a writer's rows fold in counter order, and a
     counter at or below one its writer folded or spent is refused `EMBEDDED_INVARIANT`. A row that
     is not ready waits with its caller until the rows it names arrive, so rows read from the log by
-    (writer, counter), each writer's in order and the writers in any order, fold alike. Every path
+    (writer, counter), each writer's in order and the writers in any order, fold alike; a row
+    applied from the log that names a row its reader holds pending waits the same way until that
+    row's answer settles or replaces it, never folding on what its reader authored. Every path
     that hands a reader rows hands each writer's in counter order, a later one before an earlier
     being a divergence no wait repairs; a held dot whose ops differ, and a committed row its reader
     cannot fold, are refused `EMBEDDED_INVARIANT`, never queued behind.
@@ -222,25 +224,36 @@ Seed:
   rule: >-
     A fold loads from a snapshot at a seed floor: a frontier every row above it names, its own
     writer's entry excepted, so what it covers is a strict prefix in stamp order and one sentinel
-    row (the floor's), stamped the prefix's highest, stands for all of it. A frontier that does
-    not name the floor, or a stamp below that, is refused; a row at or below the floor is held. A
+    row (the floor's), stamped the prefix's highest, stands for all of it. A frontier that does not
+    name the floor, or a stamp at or below that, is refused; a row at or below the floor is held. A
     seed floor is lowered from the meet of every frontier still in use by a worklist: a writer's
     frontiers only grow, so of its rows above its floor only the lowest unrefused can lower another,
     and that row is met in, skipping its own entry, and the writers it lowers are read again; a
-    floor only falls, so no row is read twice, and the reads are at most
-    the rows between the last seed floor and that meet, the meets at most what those rows' frontiers
-    hold. It advances only when such a cut exists: under a rolling lag, every row missing another
-    writer's last, none does, and it stays where it is until every writer has been idle for one
-    round trip at once. A row at the floor can name a refused counter above it, and only as a run directly above
-    the floor, for any other row above it names the floor: a builder spends that run. Nothing
-    pending is at the floor. The bytes hold the floor frontier, the counters spent above it, the
-    stamp, every position (tombstones among them, for an author anchors on one) as chains of
-    consecutive ids, its shown stretches, the live text, each live position's winning marks, the
-    winning map registers, a removed key's name only where its map declares the key (that removal
-    decides whether the field renders absent), a set's live members and whether a set or map held
-    others, a count's total, a cell's winner, a list's length, and of its items those reachable
-    through shown positions with their fields. They hold no deleted text, retracted value, removed
-    member or removed undeclared key: every row above the floor names it, so such a removal can only
-    lose to a later write. Two folds at one history encode one set of bytes, and one loaded from
-    them authors and reads as one that replayed its rows.
-  from: [Floor, Purged, Filter, Ready, principles.Authorization, fields/conflicts.Origins]
+    floor only falls, so no row is read twice, and the reads are at most the rows between the last
+    seed floor and that meet, the meets at most what those rows' frontiers hold. It advances only
+    when such a cut exists: under a rolling lag, every row missing another writer's last, none does,
+    and it stays where it is until every writer has been idle for one round trip at once. A row at
+    the floor can name a refused counter above it, and only as a run directly above the floor, for
+    any other row above it names the floor: a builder spends that run, and only that run: a row it
+    cannot fold refuses the snapshot, never spent in its place. Nothing pending is at the floor. The
+    bytes hold the floor frontier, the counters spent above it, the stamp, every position
+    (tombstones among them, for an author anchors on one) as chains of consecutive ids, its shown
+    stretches, the live text, each live position's winning marks, the winning map registers, a
+    removed key's name only where its map declares the key (that removal decides whether the field
+    renders absent), a set's live members and whether a set or map held others, a count's total, a
+    cell's winner, a list's length, and of its items every one that stands in a position with its
+    fields, retracted or hidden under a retracted node among them: a row above the floor can still
+    edit or move one, its edits resolved at its author's closed frontier (fields/conflicts.Retired).
+    They hold no deleted text, removed member or removed undeclared key: every row above the floor
+    names it, so such a removal can only lose to a later write. Two folds at one history encode one
+    set of bytes, and one loaded from them authors and reads as one that replayed its rows.
+  from:
+    [
+      Floor,
+      Purged,
+      Filter,
+      Ready,
+      principles.Authorization,
+      fields/conflicts.Origins,
+      fields/conflicts.Retired,
+    ]

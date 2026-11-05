@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHasher};
 use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::diff::Diff;
@@ -47,6 +47,34 @@ impl Container {
             Self::Cell(register) => register.best(rows, seen, work).is_some(),
         }
     }
+
+    /// docs/spec/fields/kinds.yaml, Unwritten
+    pub(super) fn renders(
+        containers: &BTreeMap<Path, Self>,
+        (rows, seen): (&Rows, &Seen),
+        path: &[Step],
+        kind: Option<&Kind>,
+        work: &mut Work,
+    ) -> bool {
+        if containers
+            .get(path)
+            .is_some_and(|held| held.reached(rows, seen, work))
+        {
+            return true;
+        }
+        let Some(Kind::Map(fields)) = kind else {
+            return false;
+        };
+        fields.iter().any(|(key, nested)| {
+            Self::renders(
+                containers,
+                (rows, seen),
+                &Step::child(path, Step::Key(key.clone())),
+                Some(nested),
+                work,
+            )
+        })
+    }
 }
 
 enum Slot {
@@ -81,7 +109,7 @@ pub struct Fold {
     kind: Kind,
     rows: Rows,
     containers: BTreeMap<Path, Container>,
-    held: FxHashMap<Dot, Held>,
+    held: BTreeMap<Dot, Held>,
     named: BTreeSet<(Id, u32, u64, u32, bool)>,
     reach: FxHashMap<u32, Vec<Path>>,
     lenses: Vec<Lens>,
@@ -107,7 +135,7 @@ impl Fold {
             kind,
             rows: Rows::default(),
             containers: BTreeMap::new(),
-            held: FxHashMap::default(),
+            held: BTreeMap::new(),
             named: BTreeSet::new(),
             reach: FxHashMap::default(),
             lenses: Vec::new(),
@@ -124,27 +152,8 @@ impl Fold {
         let mut out = Bytes::new();
         let mut ids = Writers::default();
         self.rows.encode(&mut out, &mut ids);
-        let mut live: BTreeMap<&[Step], FxHashSet<Id>> = BTreeMap::new();
+        out.count(self.containers.len());
         for (path, container) in &self.containers {
-            if let Container::List(list) = container {
-                live.insert(path, list.live());
-            }
-        }
-        let alive = |path: &Path| {
-            path.iter().enumerate().all(|(at, step)| match step {
-                Step::Item(item) => live
-                    .get(&path[..at])
-                    .is_some_and(|held| held.contains(item)),
-                Step::Key(_) => true,
-            })
-        };
-        let kept: Vec<_> = self
-            .containers
-            .iter()
-            .filter(|(path, _)| alive(path))
-            .collect();
-        out.count(kept.len());
-        for (path, container) in kept {
             Step::write(path, &mut out, &mut ids);
             match container {
                 Container::Text(text) => text.encode(&mut out, &mut ids),
@@ -244,7 +253,7 @@ impl Fold {
                 Err(Error::mismatch("a row held under other ops"))
             };
         }
-        if !self.ready(row) {
+        if !self.ready(row) || (!removable && self.waits(row)) {
             return Err(Error::missing("a row before a row its frontier names"));
         }
         if row.counter <= self.rows.highest(&row.writer) {
@@ -336,6 +345,24 @@ impl Fold {
             .entries()
             .iter()
             .all(|(writer, counter)| *writer == row.writer || self.rows.highest(writer) >= *counter)
+    }
+
+    /// docs/spec/fields/merge.yaml, Ready
+    fn waits(&self, row: &Row) -> bool {
+        let below = |writer: &Writer, counter: u64| {
+            self.rows.known(writer).is_some_and(|slot| {
+                self.held
+                    .range((slot, 0)..=(slot, counter))
+                    .next()
+                    .is_some()
+            })
+        };
+        below(&row.writer, row.counter.saturating_sub(1))
+            || row
+                .frontier
+                .entries()
+                .iter()
+                .any(|(writer, counter)| *writer != row.writer && below(writer, *counter))
     }
 
     /// docs/spec/fields/merge.yaml, Ready
@@ -1854,7 +1881,10 @@ impl Render<'_> {
                         out.insert(name.as_str(), value);
                     }
                 }
-                if field && out.is_empty() && !reached(self.work) {
+                if field
+                    && out.is_empty()
+                    && !Container::renders(containers, (rows, seen), path, Some(kind), self.work)
+                {
                     return Ok(None);
                 }
                 Value::Object(out)

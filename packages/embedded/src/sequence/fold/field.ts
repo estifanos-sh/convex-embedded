@@ -10,6 +10,7 @@ import { Id, type Writer } from "../id";
 import { Key } from "../key";
 import { type Edit, type Path, type Step, child, readPath, writePath } from "../op";
 import { type Kind, Schema } from "../schema";
+import { Sorted } from "../sorted";
 import { Values } from "../values";
 import { Writers } from "../v2/codec";
 import { Mint } from "../v2/mint";
@@ -157,6 +158,7 @@ export class Fold {
   #rows = new Rows();
   readonly #containers = new Map<string, Held>();
   readonly #held = new Map<string, Holding>();
+  readonly #pending = new Map<number, Sorted<number>>();
   readonly #named = new Map<string, Map<string, Naming>>();
   readonly #reach = new Map<number, string[]>();
   readonly #lenses: Lens[] = [];
@@ -168,16 +170,7 @@ export class Fold {
   /** {@link Seed} */
   encode(): Uint8Array {
     if (this.#held.size > 0) mismatch("a snapshot of a pending row");
-    const sorted = this.#sorted();
-    const live = new Map<string, ReadonlySet<string>>();
-    for (const { path, container } of sorted)
-      if (container.kind === "list") live.set(slot(path), container.list.live);
-    const kept = sorted.filter(({ path }) =>
-      path.every(
-        (step, at) =>
-          "key" in step || live.get(slot(path.slice(0, at)))?.has(step.item.key) === true,
-      ),
-    );
+    const kept = this.#sorted();
     return Bytes.encode((out) => {
       const ids = new Writers();
       this.#rows.encode(out, ids);
@@ -255,14 +248,15 @@ export class Fold {
       if (this.#rows.meta(held).sum !== sum(row.ops)) mismatch("a row held under other ops");
       return;
     }
-    if (!this.ready(row)) mismatch("a row before a row its frontier names");
+    if (!this.ready(row) || (!removable && this.#waits(row)))
+      mismatch("a row before a row its frontier names");
     if (row.counter <= this.#rows.highest(row.writer)) mismatch(BEHIND);
     const at = this.#fold(row.writer, row.counter, row.stamp, row.frontier, row.ops, removable);
     if (removable) {
       const slot = this.#rows.meta(at).writer;
       this.#enroll(slot, row.counter, row.ops);
       this.#order += 1;
-      this.#held.set(dot(slot, row.counter), {
+      this.#hold({
         slot,
         counter: row.counter,
         stamp: row.stamp,
@@ -344,6 +338,36 @@ export class Fold {
     );
   }
 
+  #hold(held: Holding): void {
+    this.#held.set(dot(held.slot, held.counter), held);
+    let counters = this.#pending.get(held.slot);
+    if (counters === undefined) {
+      counters = new Sorted<number>((a, b) => (a ?? 0) - (b ?? 0));
+      this.#pending.set(held.slot, counters);
+    }
+    counters.add(held.counter);
+  }
+
+  #unhold(slot: number, counter: number): void {
+    this.#held.delete(dot(slot, counter));
+    this.#pending.get(slot)?.delete(counter);
+  }
+
+  /** {@link Ready} */
+  #waits(row: Row): boolean {
+    const below = (writer: Writer, counter: number): boolean => {
+      const slot = this.#rows.known(writer);
+      const first = slot === undefined ? undefined : this.#pending.get(slot)?.first;
+      return first !== undefined && first <= counter;
+    };
+    return (
+      below(row.writer, row.counter - 1) ||
+      row.frontier.entries.some(
+        ([writer, counter]) => writer.hex !== row.writer.hex && below(writer, counter),
+      )
+    );
+  }
+
   /** {@link Ready} */
   spend(writer: Writer, counter: number): void {
     this.#rows.spend(writer, counter);
@@ -387,7 +411,7 @@ export class Fold {
     meta.sum = sum(ops);
     this.#enroll(meta.writer, counter, ops);
     this.#order += 1;
-    this.#held.set(dot(meta.writer, counter), {
+    this.#hold({
       slot: meta.writer,
       counter,
       stamp: PENDING,
@@ -475,7 +499,7 @@ export class Fold {
     const key = dot(meta.writer, counter);
     const held = this.#held.get(key);
     if (held === undefined) return mismatch("a row settled that is not pending");
-    this.#held.delete(key);
+    this.#unhold(meta.writer, counter);
     this.#disenroll(meta.writer, counter, held.ops);
     for (const [index, op] of held.ops.entries()) {
       const form = op.form;
@@ -533,11 +557,11 @@ export class Fold {
       walked = jobs.after(walked);
     }
     for (const job of [...jobs.ascending].reverse()) this.#take(job);
-    this.#held.delete(key);
+    this.#unhold(slotted, counter);
     this.#disenroll(slotted, counter, first.ops);
     if (row !== undefined) {
       this.#enroll(slotted, counter, row.ops);
-      this.#held.set(key, {
+      this.#hold({
         slot: slotted,
         counter,
         stamp: first.stamp,
@@ -831,13 +855,13 @@ export class Fold {
     const at = this.#rows.find(writer, counter);
     if (at === undefined) {
       if (held !== undefined) {
-        this.#held.delete(key);
+        this.#unhold(slotted, counter);
         this.#disenroll(slotted, counter, held.ops);
       }
       return;
     }
     if (held === undefined) return mismatch("a row removed that was applied for good");
-    this.#held.delete(key);
+    this.#unhold(slotted, counter);
     this.#disenroll(slotted, counter, held.ops);
     for (let undo = held.ops.length - 1; undo >= 0; undo--) {
       const op = held.ops[undo];
@@ -1434,7 +1458,11 @@ export class Fold {
           path.pop();
           if (value !== undefined) out[name] = value;
         }
-        if (field && Object.keys(out).length === 0 && !View.reached(held, rows, seen, this.work))
+        if (
+          field &&
+          Object.keys(out).length === 0 &&
+          !View.renders(this.#containers, slot, [rows, seen], path, kind, this.work)
+        )
           return undefined;
         return out;
       }

@@ -83,6 +83,10 @@ export class Sorted<K> {
     else this.#own(at).splice(slot, 1);
   }
 
+  get first(): K | undefined {
+    return this.#buckets.peek(0)?.keys[0];
+  }
+
   /** Every key, in order. */
   values(): K[] {
     const out: K[] = [];

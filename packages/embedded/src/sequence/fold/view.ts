@@ -147,6 +147,22 @@ export class View implements Base {
     }
   }
 
+  /** {@link Unwritten} */
+  static renders(
+    held: ReadonlyMap<string, Held>,
+    slot: (path: Path) => string,
+    [rows, seen]: readonly [Rows, Seen],
+    path: Path,
+    kind: Kind | undefined,
+    work: Work,
+  ): boolean {
+    if (View.reached(held.get(slot(path))?.container, rows, seen, work)) return true;
+    if (kind?.kind !== "map") return false;
+    for (const [key, nested] of kind.fields)
+      if (View.renders(held, slot, [rows, seen], child(path, { key }), nested, work)) return true;
+    return false;
+  }
+
   unreached(path: Path): boolean {
     const last = path.at(-1);
     if (last === undefined || !("key" in last)) return false;
@@ -169,13 +185,8 @@ export class View implements Base {
     return this.#renders(path, Schema.at(this.kind, path)) ? false : undefined;
   }
 
-  /** {@link Unwritten} */
   #renders(path: Path, kind: Kind | undefined): boolean {
-    if (View.reached(this.#container(path), this.#rows, this.#seen, this.#work)) return true;
-    if (kind?.kind !== "map") return false;
-    for (const [key, nested] of kind.fields)
-      if (this.#renders(child(path, { key }), nested)) return true;
-    return false;
+    return View.renders(this.#held, this.#slot, [this.#rows, this.#seen], path, kind, this.#work);
   }
 
   sameItem(): boolean {

@@ -145,52 +145,75 @@ export class List {
 
   constructor(readonly tree: boolean) {}
 
-  /** {@link Seed} */
-  get live(): ReadonlySet<string> {
-    const live = new Set<string>();
-    const queue: (Id | undefined)[] = [undefined];
-    for (let at = 0; at < queue.length; at++) {
-      const positions = this.#sequences.get(slot(queue[at]))?.positions;
-      for (const run of positions?.stretches ?? []) {
-        if (!run.shown || positions === undefined) continue;
-        for (let node = run.first; node < run.first + run.len; node++) {
-          const key = positions.node(node).id;
-          const item = this.#keys.get(key.key) ?? key;
-          live.add(item.key);
-          if (this.tree) queue.push(item);
-        }
-      }
-    }
-    return live;
+  #standing(parent: Id | undefined, key: Id): Id | undefined {
+    const item = this.#keys.get(key.key) ?? key;
+    return same(this.#current.get(item.key), { parent, key }) ? item : undefined;
   }
 
+  #written(item: Id, key: Id, out: Bytes, ids: Writers): boolean {
+    const own = item.equals(key);
+    out.bool(own);
+    if (!own) ids.id(out, item);
+    const value = this.items.get(item.key)?.[1].value;
+    out.bool(value !== undefined);
+    if (value !== undefined) out.value(value);
+    const parents = this.tree && this.#sequences.has(slot(item));
+    if (this.tree) out.bool(parents);
+    return parents;
+  }
+
+  /** {@link Seed} */
   encode(out: Bytes, ids: Writers): void {
     out.count(this.length);
     out.bool(this.#sequences.has(slot(undefined)));
     const queue: (Id | undefined)[] = [undefined];
     for (let at = 0; at < queue.length; at++) {
-      const positions = this.#sequences.get(slot(queue[at]))?.positions;
+      const parent = queue[at];
+      const positions = this.#sequences.get(slot(parent))?.positions;
       if (positions === undefined) continue;
       positions.encode(out, ids);
-      for (const run of positions.stretches) {
-        if (!run.shown) continue;
+      const retired: [number, Id, Id][] = [];
+      let hidden = 0;
+      for (const run of positions.stretches)
         for (let node = run.first; node < run.first + run.len; node++) {
           const key = positions.node(node).id;
-          const item = this.#keys.get(key.key) ?? key;
-          const own = item.equals(key);
-          out.bool(own);
-          if (!own) ids.id(out, item);
-          const value = this.items.get(item.key)?.[1].value;
-          out.bool(value !== undefined);
-          if (value !== undefined) out.value(value);
-          if (this.tree) {
-            const parents = this.#sequences.has(slot(item));
-            out.bool(parents);
-            if (parents) queue.push(item);
+          if (run.shown) {
+            const item = this.#keys.get(key.key) ?? key;
+            if (this.#written(item, key, out, ids)) queue.push(item);
+          } else {
+            const item = this.#standing(parent, key);
+            if (item !== undefined) retired.push([hidden, item, key]);
+            hidden += 1;
           }
         }
+      out.count(retired.length);
+      let last = 0;
+      for (const [rank, item, key] of retired) {
+        out.u32(rank - last);
+        last = rank;
+        if (this.#written(item, key, out, ids)) queue.push(item);
       }
     }
+  }
+
+  #read(
+    reader: Reader,
+    ids: Writers,
+    [parent, key, index]: readonly [Id | undefined, Id, number],
+    retired: boolean,
+  ): Id | undefined {
+    const item = reader.bool() ? key : ids.readId(reader);
+    const value = reader.bool() ? reader.value() : undefined;
+    const placement = { row: FLOOR, index, key, parent, skipped: !this.tree };
+    this.items.set(item.key, [
+      item,
+      { value, placements: [placement], retracts: retired ? [FLOOR] : [] },
+    ]);
+    this.#keys.set(key.key, item);
+    this.#current.set(item.key, { parent, key });
+    if (!this.tree) return undefined;
+    this.#moves.push({ row: FLOOR, index, item, key, parent, prior: undefined, skipped: false });
+    return reader.bool() ? item : undefined;
   }
 
   static decode(reader: Reader, ids: Writers, tree: boolean): List {
@@ -202,30 +225,22 @@ export class List {
       const parent = queue[at];
       const positions = Positions.decode(reader, ids);
       out.#sequences.set(slot(parent), { parent, positions });
-      for (const run of positions.stretches) {
-        if (!run.shown) continue;
-        for (let node = run.first; node < run.first + run.len; node++) {
-          const key = positions.node(node).id;
-          const item = reader.bool() ? key : ids.readId(reader);
-          const value = reader.bool() ? reader.value() : undefined;
-          const placement = { row: FLOOR, index, key, parent, skipped: !tree };
-          out.items.set(item.key, [item, { value, placements: [placement], retracts: [] }]);
-          out.#keys.set(key.key, item);
-          out.#current.set(item.key, { parent, key });
-          if (tree) {
-            out.#moves.push({
-              row: FLOOR,
-              index,
-              item,
-              key,
-              parent,
-              prior: undefined,
-              skipped: false,
-            });
-            if (reader.bool()) queue.push(item);
-          }
-          index += 1;
-        }
+      const [shown, hidden]: [Id[], Id[]] = [[], []];
+      for (const run of positions.stretches)
+        for (let node = run.first; node < run.first + run.len; node++)
+          (run.shown ? shown : hidden).push(positions.node(node).id);
+      for (const key of shown) {
+        const item = out.#read(reader, ids, [parent, key, index], false);
+        if (item !== undefined) queue.push(item);
+        index += 1;
+      }
+      let rank = 0;
+      for (let left = reader.count(); left > 0; left--) {
+        rank += reader.u32();
+        const key = hidden[rank] ?? reader.refuse("a hidden position");
+        const item = out.#read(reader, ids, [parent, key, index], true);
+        if (item !== undefined) queue.push(item);
+        index += 1;
       }
     }
     out.#dropped = Math.max(total - out.#keys.size, 0);
@@ -549,15 +564,19 @@ export class List {
     );
   }
 
-  #stood(rows: Rows, item: Id, time: Time | undefined): Place | undefined {
+  #stood(rows: Rows, item: Id, time: Time | undefined, work: Work): Place | undefined {
     const placements = this.items.get(item.key)?.[1].placements;
     if (placements === undefined) return undefined;
     const end = time === undefined ? placements.length : seated(placements, rows, time);
+    if (end === placements.length) return this.#current.get(item.key);
     for (let at = end - 1; at >= 0; at--) {
       const placement = placements[at];
-      if (placement !== undefined && !placement.skipped)
+      if (placement !== undefined && !placement.skipped) {
+        work.climbed += end - at - 1;
         return { parent: placement.parent, key: placement.key };
+      }
     }
+    work.climbed += end;
     return undefined;
   }
 
@@ -566,7 +585,7 @@ export class List {
     while (at !== undefined) {
       work.climbed += 1;
       if (at.equals(item)) return true;
-      at = this.#stood(rows, at, time)?.parent;
+      at = this.#stood(rows, at, time, work)?.parent;
     }
     return false;
   }
@@ -594,7 +613,7 @@ export class List {
         )
           best = found;
       }
-      at = this.#stood(rows, at, time)?.parent;
+      at = this.#stood(rows, at, time, work)?.parent;
     }
     if (best === undefined) return undefined;
     const event = this.#logged(rows, best);
@@ -655,7 +674,7 @@ export class List {
     const gone = leaving === undefined ? undefined : this.#moves[leaving];
     if (leaving !== undefined && gone !== undefined && !gone.skipped) {
       this.#flip(leaving, true);
-      const now = this.#stood(rows, gone.item, this.#time(leaving));
+      const now = this.#stood(rows, gone.item, this.#time(leaving), work);
       this.#moved(
         rows,
         gone.item,
@@ -674,7 +693,7 @@ export class List {
           const time: Time = [held.row, held.index, held.key.clock];
           const skipped = this.#closes(rows, held.item, held.parent, time, work);
           if (skipped !== held.skipped) {
-            const prior = this.#stood(rows, held.item, time);
+            const prior = this.#stood(rows, held.item, time, work);
             const placed = { parent: held.parent, key: held.key };
             this.#flip(sweep.event, skipped);
             held.prior = prior;

@@ -143,7 +143,7 @@ export class Rows {
   }
 
   sunk(stamp: number): boolean {
-    return stamp < this.#ground;
+    return stamp <= this.#ground;
   }
 
   meta(row: number): Meta {

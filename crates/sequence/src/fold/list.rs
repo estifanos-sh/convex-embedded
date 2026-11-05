@@ -151,28 +151,26 @@ impl List {
         }
     }
 
-    /// docs/spec/fields/merge.yaml, Seed
-    pub(super) fn live(&self) -> FxHashSet<Id> {
-        let mut live = FxHashSet::default();
-        let mut queue = VecDeque::from([None]);
-        while let Some(parent) = queue.pop_front() {
-            let Some(sequence) = self.sequences.get(&parent) else {
-                continue;
-            };
-            for (node, shown) in sequence.ahead() {
-                if shown {
-                    let key = sequence.nodes[node as usize].id;
-                    let item = self.keys.get(&key).copied().unwrap_or(key);
-                    live.insert(item);
-                    if self.tree {
-                        queue.push_back(Some(item));
-                    }
-                }
-            }
-        }
-        live
+    fn standing(&self, parent: Option<Id>, key: &Id) -> Option<Id> {
+        let item = self.keys.get(key).copied().unwrap_or(*key);
+        (self.current.get(&item) == Some(&(parent, *key))).then_some(item)
     }
 
+    fn written(&self, item: &Id, key: &Id, out: &mut Bytes, ids: &mut Writers) -> bool {
+        out.bool(item == key);
+        if item != key {
+            ids.id(out, item);
+        }
+        let value = self.items.get(item).and_then(|held| held.value.as_ref());
+        out.option(value, &mut |out, value| value.write(out));
+        let parents = self.tree && self.sequences.contains_key(&Some(*item));
+        if self.tree {
+            out.bool(parents);
+        }
+        parents
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
         out.u64(self.len() as u64);
         out.bool(self.sequences.contains_key(&None));
@@ -182,27 +180,77 @@ impl List {
                 continue;
             };
             sequence.encode(out, ids);
+            let mut retired = Vec::new();
+            let mut hidden = 0u32;
             for (node, shown) in sequence.ahead() {
-                if !shown {
-                    continue;
-                }
                 let key = sequence.nodes[node as usize].id;
-                let item = self.keys.get(&key).copied().unwrap_or(key);
-                out.bool(item == key);
-                if item != key {
-                    ids.id(out, &item);
-                }
-                let value = self.items.get(&item).and_then(|held| held.value.as_ref());
-                out.option(value, &mut |out, value| value.write(out));
-                if self.tree {
-                    let parents = self.sequences.contains_key(&Some(item));
-                    out.bool(parents);
-                    if parents {
+                if shown {
+                    let item = self.keys.get(&key).copied().unwrap_or(key);
+                    if self.written(&item, &key, out, ids) {
                         queue.push_back(Some(item));
                     }
+                } else {
+                    if let Some(item) = self.standing(parent, &key) {
+                        retired.push((hidden, item, key));
+                    }
+                    hidden += 1;
+                }
+            }
+            out.count(retired.len());
+            let mut last = 0;
+            for (at, item, key) in retired {
+                out.u32(at - last);
+                last = at;
+                if self.written(&item, &key, out, ids) {
+                    queue.push_back(Some(item));
                 }
             }
         }
+    }
+
+    fn read(
+        &mut self,
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+        (parent, key, index): (Option<Id>, Id, u32),
+        retired: bool,
+    ) -> Result<Option<Id>, Refusal> {
+        let item = if reader.bool()? {
+            key
+        } else {
+            ids.read_id(reader)?
+        };
+        let value = reader.option(&mut |reader| Value::read(reader))?;
+        let placement = Placement {
+            row: FLOOR,
+            index,
+            key,
+            parent,
+            skipped: !self.tree,
+        };
+        self.items.insert(
+            item,
+            Item {
+                value,
+                placements: vec![placement],
+                retracts: if retired { vec![FLOOR] } else { Vec::new() },
+            },
+        );
+        self.keys.insert(key, item);
+        self.current.insert(item, (parent, key));
+        if !self.tree {
+            return Ok(None);
+        }
+        self.moves.push(Move {
+            row: FLOOR,
+            index,
+            item,
+            key,
+            parent,
+            prior: None,
+            skipped: false,
+        });
+        Ok(reader.bool()?.then_some(item))
     }
 
     pub(super) fn decode(
@@ -219,49 +267,31 @@ impl List {
         let mut index = 0;
         while let Some(parent) = queue.pop_front() {
             let sequence = Positions::decode(reader, ids)?;
-            let shown: Vec<Id> = sequence
-                .ahead()
-                .filter(|(_, shown)| *shown)
-                .map(|(node, _)| sequence.nodes[node as usize].id)
-                .collect();
+            let (mut shown, mut hidden) = (Vec::new(), Vec::new());
+            for (node, visible) in sequence.ahead() {
+                let key = sequence.nodes[node as usize].id;
+                if visible {
+                    shown.push(key);
+                } else {
+                    hidden.push(key);
+                }
+            }
             out.sequences.insert(parent, sequence);
             for key in shown {
-                let item = if reader.bool()? {
-                    key
-                } else {
-                    ids.read_id(reader)?
-                };
-                let value = reader.option(&mut |reader| Value::read(reader))?;
-                let placement = Placement {
-                    row: FLOOR,
-                    index,
-                    key,
-                    parent,
-                    skipped: !tree,
-                };
-                out.items.insert(
-                    item,
-                    Item {
-                        value,
-                        placements: vec![placement],
-                        retracts: Vec::new(),
-                    },
-                );
-                out.keys.insert(key, item);
-                out.current.insert(item, (parent, key));
-                if tree {
-                    out.moves.push(Move {
-                        row: FLOOR,
-                        index,
-                        item,
-                        key,
-                        parent,
-                        prior: None,
-                        skipped: false,
-                    });
-                    if reader.bool()? {
-                        queue.push_back(Some(item));
-                    }
+                if let Some(item) = out.read(reader, ids, (parent, key, index), false)? {
+                    queue.push_back(Some(item));
+                }
+                index += 1;
+            }
+            let mut at = 0u32;
+            for _ in 0..reader.count()? {
+                at = at.saturating_add(reader.u32()?);
+                let key = hidden
+                    .get(at as usize)
+                    .copied()
+                    .ok_or_else(|| reader.refusal_at(reader.at(), "a hidden position"))?;
+                if let Some(item) = out.read(reader, ids, (parent, key, index), true)? {
+                    queue.push_back(Some(item));
                 }
                 index += 1;
             }
@@ -712,17 +742,20 @@ impl List {
         })
     }
 
-    fn stood(&self, rows: &Rows, item: &Id, time: Option<Time>) -> Option<Place> {
+    fn stood(&self, rows: &Rows, item: &Id, time: Option<Time>, work: &mut Work) -> Option<Place> {
         let held = self.items.get(item)?;
         let end = time.map_or(held.placements.len(), |time| {
             held.placements
                 .partition_point(|placement| Self::earlier(rows, placement, time))
         });
-        held.placements[..end]
+        if end == held.placements.len() {
+            return self.current.get(item).copied();
+        }
+        let at = held.placements[..end]
             .iter()
-            .rev()
-            .find(|placement| !placement.skipped)
-            .map(|placement| (placement.parent, placement.key))
+            .rposition(|placement| !placement.skipped);
+        work.climbed += (end - at.map_or(0, |at| at + 1)) as u64;
+        at.map(|at| (held.placements[at].parent, held.placements[at].key))
     }
 
     fn closes(
@@ -740,7 +773,7 @@ impl List {
                 return true;
             }
             at = self
-                .stood(rows, &node, Some(time))
+                .stood(rows, &node, Some(time), work)
                 .and_then(|place| place.0);
         }
         false
@@ -778,7 +811,7 @@ impl List {
                 }
             }
             at = self
-                .stood(rows, &node, Some(time))
+                .stood(rows, &node, Some(time), work)
                 .and_then(|place| place.0);
         }
         let event = self.logged(rows, best?);
@@ -852,7 +885,7 @@ impl List {
             let held = self.moves[at].clone();
             if !held.skipped {
                 self.flip(at, true);
-                let now = self.stood(rows, &held.item, self.time(at));
+                let now = self.stood(rows, &held.item, self.time(at), work);
                 self.changed(
                     rows,
                     &held.item,
@@ -871,7 +904,7 @@ impl List {
                 let time = (held.row, held.index, held.key.clock);
                 let skipped = self.closes(rows, &held.item, held.parent.as_ref(), time, work);
                 if skipped != held.skipped {
-                    let prior = self.stood(rows, &held.item, Some(time));
+                    let prior = self.stood(rows, &held.item, Some(time), work);
                     let placed = Some((held.parent, held.key));
                     self.flip(sweep.event, skipped);
                     self.moves[sweep.event].prior = prior;

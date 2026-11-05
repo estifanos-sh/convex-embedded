@@ -138,7 +138,7 @@ impl Rows {
     }
 
     pub(super) const fn sunk(&self, stamp: u64) -> bool {
-        stamp < self.ground
+        stamp <= self.ground
     }
 
     pub(super) fn slot(&mut self, writer: &Writer) -> u32 {

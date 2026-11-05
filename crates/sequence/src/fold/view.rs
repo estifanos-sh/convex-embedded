@@ -100,25 +100,8 @@ impl<'a> View<'a> {
         }
     }
 
-    /// docs/spec/fields/kinds.yaml, Unwritten
     fn renders(&self, path: &[Step], kind: Option<&Kind>, work: &mut Work) -> bool {
-        if self
-            .containers
-            .get(path)
-            .is_some_and(|held| held.reached(self.rows, self.seen, work))
-        {
-            return true;
-        }
-        let Some(Kind::Map(fields)) = kind else {
-            return false;
-        };
-        fields.iter().any(|(key, nested)| {
-            self.renders(
-                &Step::child(path, Step::Key(key.clone())),
-                Some(nested),
-                work,
-            )
-        })
+        Container::renders(self.containers, (self.rows, self.seen), path, kind, work)
     }
 }
 

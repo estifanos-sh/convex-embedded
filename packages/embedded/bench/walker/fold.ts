@@ -34,7 +34,16 @@ const SCHEMA: Kind = {
     ["ids", { kind: "list", item: { kind: "value" } }],
     ["items", { kind: "list", item: { kind: "map", fields: [["n", { kind: "count" }]] } }],
     ["likes", { kind: "count" }],
-    ["meta", { kind: "map", fields: [["n", { kind: "count" }]] }],
+    [
+      "meta",
+      {
+        kind: "map",
+        fields: [
+          ["c", { kind: "cell" }],
+          ["n", { kind: "count" }],
+        ],
+      },
+    ],
     ["nodes", { kind: "tree", item: { kind: "map", fields: [] } }],
     ["state", { kind: "cell" }],
     ["tags", { kind: "set" }],
