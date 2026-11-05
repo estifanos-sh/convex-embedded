@@ -24,19 +24,16 @@ struct NotesScreen: View {
   }
 }
 
-/// The bar and search join from the second frame: built in the first, they held the list ~100 ms.
+/// Search is part of the first layout and the bar's items join from the second frame: swapping the
+/// modifier in rebuilt the list under it, a hitch of ~120 ms.
 private struct Chrome: ViewModifier {
   @Bindable var app: AppModel
   let shown: Bool
 
   func body(content: Content) -> some View {
-    if shown {
-      content
-        .modifier(BottomBar(app: app))
-        .searchable(text: $app.search, prompt: "Search documents")
-    } else {
-      content
-    }
+    content
+      .modifier(BottomBar(app: app, shown: shown))
+      .searchable(text: $app.search, prompt: "Search documents")
   }
 }
 
@@ -216,21 +213,26 @@ private struct DocumentRow: View {
 /// that item, not the navigation stack the bar belongs to.
 private struct BottomBar: ViewModifier {
   let app: AppModel
+  let shown: Bool
 
   func body(content: Content) -> some View {
     if #available(iOS 26.0, *) {
       content.toolbar {
-        DefaultToolbarItem(kind: .search, placement: .bottomBar)
-        ToolbarSpacer(.fixed, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) { ListSync(connection: app.connection) }
-        ToolbarSpacer(.fixed, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) { CreateButton(app: app) }
+        if shown {
+          DefaultToolbarItem(kind: .search, placement: .bottomBar)
+          ToolbarSpacer(.fixed, placement: .bottomBar)
+          ToolbarItem(placement: .bottomBar) { ListSync(connection: app.connection) }
+          ToolbarSpacer(.fixed, placement: .bottomBar)
+          ToolbarItem(placement: .bottomBar) { CreateButton(app: app) }
+        }
       }
     } else {
       content.toolbar {
-        ToolbarItem(placement: .bottomBar) { ListSync(connection: app.connection) }
-        ToolbarItem(placement: .bottomBar) { Spacer() }
-        ToolbarItem(placement: .bottomBar) { CreateButton(app: app) }
+        if shown {
+          ToolbarItem(placement: .bottomBar) { ListSync(connection: app.connection) }
+          ToolbarItem(placement: .bottomBar) { Spacer() }
+          ToolbarItem(placement: .bottomBar) { CreateButton(app: app) }
+        }
       }
     }
   }
