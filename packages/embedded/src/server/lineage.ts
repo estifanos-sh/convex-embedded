@@ -3,9 +3,11 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
+import { TableNumber } from "../lib/table";
 import type { IdReference } from "../schema/id";
 import type { Named } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
+import { Numbers } from "./numbers";
 import { Value } from "../client/value";
 import type { Lineage, Rendered, Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
@@ -31,6 +33,7 @@ export class Lineages {
   readonly #read = new Map<string, string>();
   readonly #found = new Map<string, string | null>();
   readonly #lineaged = new Map<string, string | null>();
+  readonly #numbers = new Map<string, number | undefined>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -46,8 +49,8 @@ export class Lineages {
   /**
    * `args` with each id a replica minted for a replicated table's row, at any position, as the
    * hosted id of the row a replay inserted for it, all looked up at once ({@link Behind}): a
-   * handler is handed ids this deployment names. An id no replay has inserted stays as it came,
-   * naming no row, as Convex answers an id of a row it does not hold.
+   * handler is handed ids this deployment names. An id no replay has inserted goes as an id of
+   * its table naming no row, as Convex answers an id of a row it does not hold.
    */
   async bind(args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const pending = this.#mints(args);
@@ -55,7 +58,7 @@ export class Lineages {
     const found = await this.#look([...pending.values()]);
     const hosted = new Map(this.#minted);
     for (const [id, { table }] of pending) {
-      const named = found.get(`${table}\u0000${id}`);
+      const named = found.get(`${table}\u0000${id}`) ?? (await this.#missing(table, id));
       if (typeof named === "string") hosted.set(id, named);
     }
     if (hosted.size === 0) return args;
@@ -226,6 +229,16 @@ export class Lineages {
   clear(): void {
     for (const [key, found] of this.#found) if (found === null) this.#found.delete(key);
     for (const [key, lineage] of this.#lineaged) if (lineage === null) this.#lineaged.delete(key);
+  }
+
+  /** {@link Behind}: the hosted spelling of minted `id`, a row of `table` the deployment does not hold. */
+  async #missing(table: string, id: string): Promise<string | undefined> {
+    if (!this.#numbers.has(table)) this.#numbers.set(table, await Numbers.of(this.ctx.db, table));
+    const number = this.#numbers.get(table);
+    if (number === undefined) return undefined;
+    const internal = new Uint8Array(16);
+    Minted.pack(id, Minted.split(id), internal, 0);
+    return TableNumber.encode(number, internal);
   }
 
   #mints(held: unknown): Map<string, { table: string; lineage: string }> {

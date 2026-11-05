@@ -7,6 +7,8 @@
 //!   the device has written since, arriving by the answer, the feed, or across a reopen.
 //! - `offline`: `k` records written offline to one field past 8,192, every one settled.
 //! - `killed`: a store closed between the answer and the log's: the wait outlives it.
+//! - `ordered`: an own row answered merged or at head and another writer's row on it, the log's
+//!   copies after the answer, before it, or before it across a reopen.
 //! - `unlanded`: a row's field typed into before its log lands, before and after the landing, on
 //!   the log as the grant reaches it, on a seed a later bound reads past, and on no log that holds
 //!   the value (docs/spec/fields/log.yaml, Unlanded).
@@ -426,6 +428,100 @@ enum Arrives {
     Answer,
     Feed,
     Reopened,
+}
+
+/// docs/spec/fields/merge.yaml, Pending, Ready: an own row answered merged or at head, and another
+/// writer's row on it, render the deployment's value whichever of answer and log arrives first.
+fn ordered(dir: &Path, how: Arrives, head: bool) -> Result<bool, Failed> {
+    let label = match how {
+        Arrives::Answer => "answer",
+        Arrives::Feed => "feed",
+        Arrives::Reopened => "reopened",
+    };
+    let mut device = Device::open(dir, &format!("fold-ordered-{label}-{head}"))?;
+    let sent = device.write(Some("a"))?;
+    let Some(own) = sent.row.clone() else {
+        return Err(invariant("the write carried no row".to_owned()));
+    };
+    let committed = if head {
+        let mut model = Fold::new(Kind::Text);
+        let ops = model
+            .write(
+                None,
+                (&own.writer, own.counter),
+                (&own.writer, 1 << 40),
+                &Value::String("Za".to_owned()),
+            )
+            .map_err(|_| invariant("head".to_owned()))?;
+        Row {
+            writer: own.writer,
+            counter: own.counter,
+            stamp: 1,
+            frontier: Frontier::new(Vec::new()),
+            ops,
+        }
+    } else {
+        stamped(&own, 1)
+    };
+    let mut model = Fold::new(Kind::Text);
+    model
+        .apply(&committed)
+        .map_err(|_| invariant("model own".to_owned()))?;
+    let other = Writer([7; sequence::WRITER]);
+    let frontier = model.frontier();
+    let written = if head { "ZaQ" } else { "aQ" };
+    let ops = model
+        .write(
+            None,
+            (&other, 1),
+            (&other, 1),
+            &Value::String(written.to_owned()),
+        )
+        .map_err(|_| invariant("the other row".to_owned()))?;
+    let theirs = Row {
+        writer: other,
+        counter: 1,
+        stamp: 2,
+        frontier,
+        ops,
+    };
+    let answer = |device: &Device| {
+        if head {
+            device.named(&sent, Some(&committed))
+        } else {
+            device.merged(&sent)
+        }
+    };
+    let log = vec![(&committed, false), (&theirs, false)];
+    let early = match how {
+        Arrives::Answer => {
+            answer(&device)?;
+            None
+        }
+        Arrives::Feed => {
+            device.feed(log.clone())?;
+            let early = device.body()?;
+            answer(&device)?;
+            Some(early)
+        }
+        Arrives::Reopened => {
+            device.feed(log.clone())?;
+            let early = device.body()?;
+            device = device.reopen()?;
+            answer(&device)?;
+            Some(early)
+        }
+    };
+    device.feed(log)?;
+    let settled = device.body()?;
+    let device = device.reopen()?;
+    let reopened = device.body()?;
+    let want = Some(written);
+    let pass = settled.as_deref() == want && reopened.as_deref() == want;
+    println!(
+        "ordered {label} head={head}: before the answer {early:?}, settled {settled:?}, reopened {reopened:?}, want {written:?}: {pass}"
+    );
+    Ok(pass)
 }
 
 /// docs/spec/fields/log.yaml, Written: the head row files below the device's later row, and the
@@ -1168,6 +1264,11 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     );
     held &= killed(dir)?;
     held &= spent(dir)?;
+    for how in [Arrives::Answer, Arrives::Feed, Arrives::Reopened] {
+        for head in [false, true] {
+            held &= ordered(dir, how, head)?;
+        }
+    }
     for (seeded, reopened) in [(false, false), (false, true), (true, false), (true, true)] {
         unlanded(dir, 16, 16, seeded, reopened)?;
     }

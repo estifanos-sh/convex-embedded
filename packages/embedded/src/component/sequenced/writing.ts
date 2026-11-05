@@ -9,7 +9,7 @@ import type { Kind } from "../../sequence/schema";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
-import type { Cut } from "./cut";
+import { type Cut, Cuts } from "./cut";
 import { Field } from "./field";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
@@ -159,7 +159,8 @@ export class Writing {
     await this.#started(named);
     const field = await Field.open(this.db, named.field, named.kind);
     const view = stated === undefined ? field.shown : field.shown.union(stated);
-    const row = await Compile.row(field, head, written, dot, this.now, view);
+    const based = stated === undefined ? head : Cuts.apply(head, await field.view(stated, []));
+    const row = await Compile.row(field, based, written, dot, this.now, view);
     await Log.append(this.db, named.field, row, seq);
     await field.raise(this.db, [row]);
     return row;

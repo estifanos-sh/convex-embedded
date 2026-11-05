@@ -40,6 +40,29 @@ export class TableNumber {
     return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
   }
 
+  /** The hosted id of table `number` spelling `internal`, sixteen bytes. */
+  static encode(number: number, internal: Uint8Array): string {
+    const bytes = [
+      ...Writer.encode((out) => {
+        out.u32(number);
+        for (const byte of internal) out.byte(byte);
+      }),
+    ];
+    bytes.push(...TableNumber.checksum(bytes));
+    let text = "";
+    let held = 0;
+    let bits = 0;
+    for (const byte of bytes) {
+      held = ((held << 8) | byte) & 0xfff;
+      bits += 8;
+      while (bits >= 5) {
+        bits -= 5;
+        text += BASE32.charAt((held >> bits) & 31);
+      }
+    }
+    return bits > 0 ? text + BASE32.charAt((held << (5 - bits)) & 31) : text;
+  }
+
   /** The length of every hosted id of table `number`; the store's `hosted_length` agrees. */
   static length(number: number): number {
     return Math.ceil(((Writer.width(number) + 18) * 8) / 5);

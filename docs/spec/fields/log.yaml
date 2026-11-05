@@ -188,9 +188,9 @@ Unplaced:
     A row naming an id neither its frontier's rows nor the row itself minted is never placed: at
     the push its handler reads the row moved through the rows its frontier names and those already
     shown, not the row as last rendered, for plain Convex's next mutation reads what the last one
-    wrote, and its write is a Head, so a refused run costs the rows built on it their merge and not
-    their text, and a later row built on a Head's ids is unplaced in turn; at a fold, through
-    Settled.
+    wrote, and its write is a Head compiled from the value at that same view, so a refused run costs
+    the rows built on it their merge and not their text, and a later row built on a Head's ids is
+    unplaced in turn; at a fold, through Settled.
   from: [Stated, Forced, fields/merge.Head, principles.Convex]
 
 Once:

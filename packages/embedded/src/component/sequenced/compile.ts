@@ -8,6 +8,7 @@ import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
+import { EmbeddedInadmissibleError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { Text } from "../../sequence/text/delta";
 import type { Field } from "./field";
@@ -52,7 +53,7 @@ export class Compile {
   ): Promise<Row> {
     const frontier = view.frontier;
     const compile = new Compile(field, await field.tail(view), frontier, dot, view);
-    await compile.#walk(field.kind, [], head, written);
+    await compile.#walk(field.kind, [], head, written).catch(Compile.#limited);
     if (compile.ops.length > LIMITS.recordCommands)
       throw new ConvexError({
         code: "EMBEDDED_INADMISSIBLE",
@@ -60,6 +61,15 @@ export class Compile {
         message: `a record holds more than ${LIMITS.recordCommands} commands`,
       });
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
+  }
+
+  static #limited(this: void, error: unknown): never {
+    if (!(error instanceof EmbeddedInadmissibleError)) throw error;
+    throw new ConvexError({
+      code: "EMBEDDED_INADMISSIBLE",
+      refusal: "limitExceeded",
+      message: error.message,
+    });
   }
 
   static rich(this: void, head: Value | undefined, written: Value | undefined) {

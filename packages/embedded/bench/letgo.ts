@@ -10,6 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Followed } from "../../../docs/spec/fields/log.yaml";
+import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
@@ -23,7 +24,8 @@ type Case = "session" | "reopen" | "rotated";
  * (`session`), after closing and reopening its store (`reopen`), or as a copy of itself restored
  * after a twin spent its counter, so its replica rotates and it holds the field before the insert
  * settles under the fresh replica (`rotated`): the insert settles to a hosted id, the note's row
- * lands, and the deployment and the reopened device read one note. It writes
+ * lands, and the deployment and the reopened device, which holds the card by its watch
+ * ({@link Held}), read one note. It writes
  * `PREFIX.backend.SCALE.letgo.json` and exits 1 when red.
  */
 export class LetgoCheck {
@@ -89,7 +91,7 @@ export class LetgoCheck {
         failures.push(
           `${held}: not idle within ${settleMs} ms: ${device.fault ?? JSON.stringify(device.state())}`,
         );
-      const settled = (await device.query(one, { n })) as { note: string | null } | null;
+      const settled = await device.hold<{ note: string | null } | null>(one, { n }, () => true);
       const deployed = (await hosted.query(one, { n })) as { note: string | null } | null;
       notes[held] = deployed?.note;
       if (deployed?.note !== "hello")

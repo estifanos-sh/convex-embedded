@@ -33,6 +33,9 @@ interface Counted {
   sameAsPlain: boolean;
   deviceAgrees: boolean;
   archived: number;
+  rejected: number;
+  heads: number;
+  cascade: number;
   idleMs: number;
 }
 
@@ -41,7 +44,8 @@ interface Counted {
  * throws on the deployment alone, and the rest are allowed. Plain Convex's next mutation does not
  * care that the last one threw, so what ends on the row is what the same calls leave through a
  * plain client: every other keystroke's text once. The rows built on the thrown one lose their
- * merge, reported as the writes archived, and never their text.
+ * merge and never their text: each keystroke typed before the one it builds on settled is Head'ed,
+ * and every archived revision is the thrown keystroke's or one such Head's.
  */
 export class MidrunCheck {
   constructor(private readonly setting: Setting) {}
@@ -88,6 +92,12 @@ export class MidrunCheck {
         });
         await device.mutation(edit, { id, pos: 1, remove: 0, text: "+" });
         await device.idle();
+        const settledFrom = device.settled.length;
+        const retainedFrom = device.retained.length;
+        const edits = () =>
+          device.settled.slice(settledFrom).filter((event) => event.function === "notes:edit");
+        let cascade = 0;
+        let chained = false;
         await hosted.mutation(edit, { id: plainId, pos: 1, remove: 0, text: "+" });
         if (offline) await device.online(false);
         const thrown = Math.floor(size / 3);
@@ -98,6 +108,8 @@ export class MidrunCheck {
             text: LETTERS[at % LETTERS.length] as string,
             ...(at === thrown ? { mode: "fail" as const } : {}),
           };
+          chained = at === thrown || (chained && edits().length < at);
+          if (chained && at > thrown) cascade += 1;
           await device.mutation(edit, { id, ...args });
           await hosted.mutation(edit, { id: plainId, ...args }).catch((error: unknown) => {
             if (at !== thrown) throw error;
@@ -125,7 +137,21 @@ export class MidrunCheck {
             `${name}: the row holds ${count(there)} of plain's ${count(expected)} keystrokes, the device ${count(shown)}: ${there.slice(0, 80)} against ${expected.slice(0, 80)}, the device ${shown.slice(0, 80)}`,
           );
         const archived = ((await device.query(archive, { id })) as string[]).length;
-        if (archived < 1) failures.push(`${name}: the thrown keystroke left no revision`);
+        const rejected = edits().filter((event) => event.outcome === "rejected").length;
+        const retained = device.retained.length - retainedFrom;
+        const heads = retained - rejected;
+        if (rejected !== 1)
+          failures.push(
+            `${name}: ${rejected} keystrokes settled rejected, not the thrown one alone`,
+          );
+        if (heads !== cascade)
+          failures.push(
+            `${name}: ${heads} keystrokes were Head'ed, against the ${cascade} typed on the thrown one before what they built on settled`,
+          );
+        if (archived !== retained)
+          failures.push(
+            `${name}: the device archived ${archived} revisions, against the ${retained} its settlements retained`,
+          );
         cases[name] = {
           keystrokes: size,
           onRow: count(there),
@@ -133,6 +159,9 @@ export class MidrunCheck {
           sameAsPlain: there === expected,
           deviceAgrees: shown === there,
           archived,
+          rejected,
+          heads,
+          cascade,
           idleMs,
         };
         stop();
@@ -151,6 +180,8 @@ export class MidrunCheck {
       io: undefined,
       memory: { process: Footprint.read() },
     };
+    const heads = Object.values(cases).reduce((sum, held) => sum + held.heads, 0);
+    const records = Object.values(cases).reduce((sum, { keystrokes }) => sum + keystrokes, 0);
     const report = {
       browser: "node",
       rows: [row],
@@ -160,12 +191,15 @@ export class MidrunCheck {
         failures,
         root: "not exposed by the product",
         lost: 0,
-        intended: { heads: 0, rejected: Object.keys(cases).length },
-        happened: {
-          heads: 0,
-          rejected: Object.values(cases).reduce((sum, { archived }) => sum + archived, 0),
+        intended: {
+          heads: Object.values(cases).reduce((sum, { cascade }) => sum + cascade, 0),
+          rejected: Object.keys(cases).length,
         },
-        cascade: { count: 0, records: 0, fraction: 0 },
+        happened: {
+          heads,
+          rejected: Object.values(cases).reduce((sum, { rejected }) => sum + rejected, 0),
+        },
+        cascade: { count: heads, records, fraction: heads / records },
         devices: Object.values(cases).map(({ deviceAgrees }, device) => ({
           device,
           idle: true,

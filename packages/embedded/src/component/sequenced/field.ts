@@ -6,6 +6,7 @@ import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { EmbeddedInvariantError } from "../../lib/error";
+import { record } from "../../lib/record";
 import { Bytes } from "./bytes";
 import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
@@ -285,7 +286,9 @@ export class Field {
           });
           break;
         case "list": {
-          const fold = await Lists.fold(this.db, this.ref, route.path, route.at, rows);
+          const fold = await Lists.fold(this.db, this.ref, route.path, route.at, rows).catch(
+            Field.#unheld,
+          );
           out.push({
             kind: "value",
             path: Cuts.steps(route.path),
@@ -425,6 +428,13 @@ export class Field {
   /** {@link Unplaced} */
   static #placed(this: void, { skipped }: Placing): void {
     if (skipped > 0) throw new UnplacedRow();
+  }
+
+  /** {@link Unplaced}: a list op naming an item the rows before it do not hold. */
+  static #unheld(this: void, error: unknown): never {
+    if (error instanceof ConvexError && record(error.data)?.code === "EMBEDDED_INVALID_ARGUMENT")
+      throw new UnplacedRow();
+    throw error;
   }
 
   /** {@link Unplaced}: the view through `own`, or nothing where one of them cannot be placed. */

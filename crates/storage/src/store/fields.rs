@@ -304,8 +304,11 @@ impl Txn<'_> {
             };
             let kind = self.fields_kind(&table, &field)?;
             let place = (table, id, field);
+            // docs/spec/fields/merge.yaml, Frontier
+            let own = meta.known.get(&writer);
             let row = self.fields_fold(&place, &kind, &mut |fold| {
-                let frontier = fold.frontier();
+                let mut frontier = fold.frontier();
+                frontier.raise(writer, own);
                 let ops = fold
                     .write(None, (&writer, dot), (&writer, clock), &value)
                     .map_err(engine)?;
@@ -1452,6 +1455,14 @@ impl Txn<'_> {
         Ok(self.store().fields.lock().folds.contains_key(&key))
     }
 
+    fn fields_value(&self, place: &FieldPlace, kind: &Kind) -> Result<Value, StorageError> {
+        let mut value =
+            self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))?;
+        let runtime = self.store().runtime(&place.0)?;
+        self.localize_ids(&runtime.def, &place.2, &mut value)?;
+        Ok(value)
+    }
+
     /// Moves the document's value of a landed field to what its fold renders, writing nothing
     /// where it already holds that.
     fn fields_render(
@@ -1463,10 +1474,8 @@ impl Txn<'_> {
         let Some(doc) = self.doc_before(table, id)? else {
             return Ok(None);
         };
-        let mut value =
-            self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))?;
+        let value = self.fields_value(place, kind)?;
         let runtime = self.store().runtime(table)?;
-        self.localize_ids(&runtime.def, field, &mut value)?;
         if at_path(&doc, field) == Some(&value) {
             return Ok(None);
         }
@@ -1522,10 +1531,15 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at))?
                 .is_some_and(|meta| meta.landed);
-            let kept = held
-                .as_ref()
-                .and_then(|doc| at_path(doc, &def.field))
-                .cloned();
+            let kept = match held.as_ref() {
+                Some(doc) => at_path(doc, &def.field).cloned(),
+                None if landed => {
+                    let place = (table.to_owned(), id.to_owned(), def.field.clone());
+                    let kind = self.fields_kind(table, &def.field)?;
+                    Some(self.fields_value(&place, &kind)?)
+                }
+                None => None,
+            };
             if landed || stripped {
                 put_path(object, &def.field, kept.clone());
             }
