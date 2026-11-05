@@ -2,14 +2,15 @@
 //!
 //! While a segment is built, [`Closed`] keeps them: the keys end to end in shared pages rather
 //! than in an allocation a block, and the places in fixed-size pages, so it holds its key bytes
-//! and 28 bytes a block, and grows by at most a page in any one step, however large the segment.
+//! and 36 bytes a block, and grows by at most a page in any one step, however large the segment.
 //!
 //! A sealed segment's table holds the index as a read uses it, so an open reads it and checks its
 //! offsets, never decoding a key ([`Index`]):
 //!
 //! `[count u32][prefix length u32][prefix][last length u32][last]` (the segment's largest key)
 //! `[word u64]` a block, `[end u64]` a block (where it
-//! ends in the file: blocks lie end to end from its start), `[key end u32]` a block (where its
+//! ends in the file: blocks lie end to end from its start), `[work u64]` a block (the work the
+//! entries of it and the blocks before it stand for), `[key end u32]` a block (where its
 //! first key's bytes past the prefix end in the heap), the heap, then the segment's range
 //! deletions `[count u32]` and `[lower length u32][lower][upper length u32][upper]` each, its
 //! Bloom filter `[length u32][bits]`, the work its entries stand for `[work u64]`, the entries it
@@ -87,14 +88,21 @@ pub(crate) struct Closed {
 struct Place {
     at: u64,
     size: u32,
+    work: u64,
 }
 
 impl Closed {
-    /// Adds the block at `at` of `size` bytes, whose first key is `first`.
-    pub(crate) fn push(&mut self, first: &[u8], at: u64, size: u32) {
+    /// Adds the block at `at` of `size` bytes, whose first key is `first`, once the entries
+    /// through its last stand for `work`.
+    pub(crate) fn push(&mut self, first: &[u8], at: u64, size: u32, work: u64) {
         self.firsts.push(first);
         self.bytes += first.len();
-        self.places.push(Place { at, size });
+        self.places.push(Place { at, size, work });
+    }
+
+    /// The work the entries of block `number` and those before it stand for.
+    pub(crate) fn work(&self, number: usize) -> u64 {
+        self.places[number].work
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -123,7 +131,7 @@ impl Closed {
     /// The bytes the index's part of a table takes, through its heap, beside its last key.
     pub(crate) fn encoded(&self) -> usize {
         let (count, prefix) = (self.len(), self.prefix().len());
-        12 + prefix + count * 20 + self.bytes - count * prefix
+        12 + prefix + count * 28 + self.bytes - count * prefix
     }
 }
 
@@ -150,6 +158,7 @@ pub(crate) struct Index {
     last: Range<usize>,
     words: usize,
     ends: usize,
+    works: usize,
     keys: usize,
     heap: usize,
     filter: Range<usize>,
@@ -229,6 +238,7 @@ impl Index {
         let last = cursor.take(size)?;
         let words = cursor.take(count.saturating_mul(8))?;
         let ends = cursor.take(count.saturating_mul(8))?;
+        let totals = cursor.take(count.saturating_mul(8))?;
         let keys = cursor.take(count.saturating_mul(4))?;
         let mut before = 0;
         for number in 0..count {
@@ -246,6 +256,14 @@ impl Index {
                 return Err(malformed("blocks out of order"));
             }
             at = end;
+        }
+        let mut ahead = 0;
+        for number in 0..count {
+            let work = u64_at(&bytes, totals.start + number * 8);
+            if work < ahead {
+                return Err(malformed("block work out of order"));
+            }
+            ahead = work;
         }
         let mut ranges = Ranges::default();
         for _ in 0..cursor.u32()? {
@@ -276,6 +294,7 @@ impl Index {
             last,
             words: words.start,
             ends: ends.start,
+            works: totals.start,
             keys: keys.start,
             heap: heap.start,
             filter,
@@ -297,9 +316,11 @@ impl Index {
         number.checked_sub(1).map_or(0, |before| self.end(before))
     }
 
-    /// The bytes every block takes in the file.
-    pub(crate) fn blocks(&self) -> u64 {
-        self.at(self.count)
+    /// The work the entries of the blocks before block `number` stand for.
+    pub(crate) fn before(&self, number: usize) -> u64 {
+        number
+            .checked_sub(1)
+            .map_or(0, |last| u64_at(&self.bytes, self.works + last * 8))
     }
 
     /// The bytes block `number` takes in the file.

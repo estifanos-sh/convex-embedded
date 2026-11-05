@@ -140,12 +140,13 @@ enum Stage {
     Whole,
 }
 
-/// The block index's parts, in the table's order: each block's word, end, first key's end in the
-/// heap, then the heap.
+/// The block index's parts, in the table's order: each block's word, end, work, first key's end in
+/// the heap, then the heap.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Words,
     Ends,
+    Works,
     Keys,
     Heap,
 }
@@ -277,6 +278,7 @@ impl Builder {
             &self.first,
             self.at + self.out.len() as u64,
             length(packed.len() + HEADER),
+            self.work,
         );
         self.lasts.push(&self.last);
         self.out
@@ -451,6 +453,7 @@ impl Builder {
             match part {
                 Part::Words => table.extend_from_slice(&word(suffix).to_le_bytes()),
                 Part::Ends => table.extend_from_slice(&blocks.end(at).to_le_bytes()),
+                Part::Works => table.extend_from_slice(&blocks.work(at).to_le_bytes()),
                 Part::Keys => {
                     tail.heap += suffix.len();
                     table.extend_from_slice(&length(tail.heap).to_le_bytes());
@@ -462,7 +465,8 @@ impl Builder {
         tail.stage = match (at == blocks.len(), part) {
             (false, _) => Stage::Index(part, at),
             (true, Part::Words) => Stage::Index(Part::Ends, 0),
-            (true, Part::Ends) => Stage::Index(Part::Keys, 0),
+            (true, Part::Ends) => Stage::Index(Part::Works, 0),
+            (true, Part::Works) => Stage::Index(Part::Keys, 0),
             (true, Part::Keys) => Stage::Index(Part::Heap, 0),
             (true, Part::Heap) => Stage::Ranges,
         };
@@ -1208,7 +1212,7 @@ impl Segment {
     }
 
     /// The bytes a range deletion of `[lower, upper)` hides here: the blocks wholly within it,
-    /// by the block index, at the work the segment's packed bytes stand for on average, and the
+    /// by the block index, at the work each records, and the
     /// entries within it of the two blocks at its edges, by reading them, so a range costs a
     /// search and two blocks at most. `held` is as [`Self::weigh`]'s.
     pub(crate) fn spanned(
@@ -1220,11 +1224,7 @@ impl Segment {
         let table = &self.table;
         let (first, end) = (table.bound(lower, false), table.bound(upper, false));
         let mut bytes = match end.checked_sub(1) {
-            Some(last) if last > first => {
-                let packed = u128::from(table.at(last) - table.at(first));
-                let work = packed * u128::from(self.work) / u128::from(table.blocks().max(1));
-                u64::try_from(work).unwrap_or(u64::MAX)
-            }
+            Some(last) if last > first => table.before(last) - table.before(first),
             _ => 0,
         };
         let starts = table.bound(lower, true) > first;

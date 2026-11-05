@@ -484,6 +484,45 @@ fn walked(n: u32) -> Result<u64, Error> {
     Ok(engine.steps() - before)
 }
 
+/// What a row's kilobyte holds: one byte, a short pattern, or bytes nothing repeats.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    Constant,
+    Repeated,
+    Drawn,
+}
+
+impl Fill {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Constant, "constant"),
+        (Self::Repeated, "repeated"),
+        (Self::Drawn, "drawn"),
+    ];
+
+    fn value(self, at: u32) -> Vec<u8> {
+        const SIZE: usize = 1024;
+        match self {
+            Self::Constant => vec![(at % 251) as u8; SIZE],
+            Self::Repeated => (0..16u8)
+                .cycle()
+                .take(SIZE)
+                .map(|byte| byte + (at % 7) as u8)
+                .collect(),
+            Self::Drawn => {
+                let mut random = u64::from(at).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                (0..SIZE)
+                    .map(|_| {
+                        random ^= random << 13;
+                        random ^= random >> 7;
+                        random ^= random << 17;
+                        random.to_le_bytes()[0]
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
 /// Pages read, a host's idle turns behind each, until a walk past a quarter of `n` rows deleted ends.
 fn repaid(n: u32) -> Result<u64, Error> {
     let engine = Arc::new(Engine::open(Arc::new(MemoryIo::new()), "repaid")?);
@@ -547,7 +586,7 @@ const FILLER: u32 = 320;
 
 /// Range deletions of zero to four keys over `n` rows, scanned beside a memtable and a transaction,
 /// then merged: answers the scans that misread and the segments left.
-fn sought(n: u32) -> Result<(u64, u64), Error> {
+fn sought(n: u32, fill: Fill) -> Result<(u64, u64, u64), Error> {
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
     let reopen = || Engine::open(Arc::clone(&io), "sought").map(Arc::new);
     let mut random = 0x2545_f491_4f6c_dd1du64;
@@ -570,10 +609,7 @@ fn sought(n: u32) -> Result<(u64, u64), Error> {
     }
     for at in 0..FILLER {
         let mut txn = engine.transaction();
-        let value = (0..CLEARED / 64)
-            .map(|_| draw(256).to_le_bytes()[0])
-            .collect::<Vec<u8>>();
-        txn.write(format!("y{at:08}"), value);
+        txn.write(format!("y{at:08}"), fill.value(at));
         txn.commit(false)?;
     }
     engine.close()?;
@@ -631,32 +667,54 @@ fn sought(n: u32) -> Result<(u64, u64), Error> {
         .iter()
         .filter(|name| name.contains(".segment."))
         .count();
-    Ok((wrong, segments as u64))
+    let before = engine.steps();
+    engine.transaction().visit(
+        Bound::Included(b"y"),
+        Bound::Unbounded,
+        Order::Asc,
+        64,
+        &mut |_, _| ControlFlow::Continue(()),
+    )?;
+    Ok((wrong, segments as u64, engine.steps() - before))
 }
 
 fn seeks(n: u32) -> Result<bool, Error> {
-    let ((small, merged), (large, merged_large)) = (sought(n)?, sought(10 * n)?);
-    println!(
-        "{}",
-        super::gate(
-            "seek",
-            "segments left once merged past range deletions",
-            "segments",
-            (u64::from(n), 10 * u64::from(n)),
-            (merged, merged_large),
-            "= 1",
-            merged == 1 && merged_large == 1,
-        )
-    );
-    let pass = super::none(
-        "seek",
-        "scans past range deletions misread",
-        "scans",
-        u64::from(n),
-        small,
-        large,
-    );
-    Ok(pass && merged == 1 && merged_large == 1)
+    let mut pass = true;
+    for (fill, name) in Fill::ALL {
+        let (small, large) = (sought(n, fill)?, sought(10 * n, fill)?);
+        let sizes = (u64::from(n), 10 * u64::from(n));
+        let merged = small.1 == 1 && large.1 == 1;
+        println!(
+            "{}",
+            super::gate(
+                "seek",
+                &format!("{name} rows: segments left once merged past range deletions"),
+                "segments",
+                sizes,
+                (small.1, large.1),
+                "= 1",
+                merged,
+            )
+        );
+        pass &= merged
+            & super::flat(
+                "seek",
+                &format!("{name} rows: entries a walk past the deleted range steps onto"),
+                "entries",
+                u64::from(n),
+                small.2,
+                large.2,
+            )
+            & super::none(
+                "seek",
+                &format!("{name} rows: scans past range deletions misread"),
+                "scans",
+                u64::from(n),
+                small.0,
+                large.0,
+            );
+    }
+    Ok(pass)
 }
 
 struct Closed {
