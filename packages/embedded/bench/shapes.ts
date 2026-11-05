@@ -73,6 +73,7 @@ interface Lane {
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
     answered: (answer: unknown) => void,
+    failed: (error: unknown) => void,
   ): () => void;
   mutation(reference: FunctionReference<"mutation">, args: Record<string, Value>): Promise<unknown>;
   reconnect(): Promise<void>;
@@ -118,8 +119,9 @@ class EmbeddedLane implements Lane {
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
     answered: (answer: unknown) => void,
+    failed: (error: unknown) => void,
   ): () => void {
-    return this.device.watch(reference, args, answered);
+    return this.device.watch(reference, args, answered, failed);
   }
 
   mutation(
@@ -238,8 +240,9 @@ class PlainLane implements Lane {
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
     answered: (answer: unknown) => void,
+    failed: (error: unknown) => void,
   ): () => void {
-    return this.client.onUpdate(reference, args, answered);
+    return this.client.onUpdate(reference, args, answered, failed);
   }
 
   mutation(
@@ -330,7 +333,11 @@ class Tabs implements Metered {
 
 class Held {
   value: unknown;
-  private waiting: { reached: (value: unknown) => boolean; resolve: () => void }[] = [];
+  private waiting: {
+    reached: (value: unknown) => boolean;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  }[] = [];
   readonly stop: () => void;
 
   constructor(
@@ -339,20 +346,27 @@ class Held {
     args: Record<string, Value>,
     private readonly heard: () => void = () => {},
   ) {
-    this.stop = lane.watch(reference, args, (answer) => {
-      this.value = answer;
-      this.heard();
-      this.waiting = this.waiting.filter((waiter) => {
-        if (!waiter.reached(answer)) return true;
-        waiter.resolve();
-        return false;
-      });
-    });
+    this.stop = lane.watch(
+      reference,
+      args,
+      (answer) => {
+        this.value = answer;
+        this.heard();
+        this.waiting = this.waiting.filter((waiter) => {
+          if (!waiter.reached(answer)) return true;
+          waiter.resolve();
+          return false;
+        });
+      },
+      (error) => {
+        for (const waiter of this.waiting.splice(0)) waiter.reject(error);
+      },
+    );
   }
 
   until(reached: (value: unknown) => boolean): Promise<void> {
     if (this.value !== undefined && reached(this.value)) return Promise.resolve();
-    return new Promise((resolve) => this.waiting.push({ reached, resolve }));
+    return new Promise((resolve, reject) => this.waiting.push({ reached, resolve, reject }));
   }
 }
 
