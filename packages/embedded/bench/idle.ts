@@ -194,9 +194,11 @@ export class IdleCheck {
     const catching = reads.first();
     const caughtStop = reopened.watch(window, caughtArgs, () => {});
     const asked = await settles(catching);
-    // A reply on the port the status crosses: the state of the turn that sent the read is now in.
+    // A reply on the status's port puts the turn that sent the read in; the taps cross a port of
+    // their own, which `frames` flushes.
     await reopened.query(late, { n: -1 });
     const caughtIdle = await settles(reopened.idle());
+    await reopened.frames();
     const caught = { sent: reads.count, answered: reads.answered, shown: false };
     caught.shown = (
       (await reopened.query(window, caughtArgs)) as Array<{ n: number; body: string }>

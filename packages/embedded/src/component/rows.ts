@@ -4,7 +4,6 @@ import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { Writer as Codec } from "../lib/writer";
-import { Writer } from "../sequence/id";
 import { api } from "./_generated/api";
 import { Meter } from "./meter";
 import { renderedRowsValidator } from "./sequenced/answers";
@@ -131,7 +130,7 @@ export const render = query({
     const opener =
       carry === undefined || capabilities === undefined
         ? undefined
-        : { hex: new Writer(Bytes.of(carry.writer)).hex, ids: carry.ids };
+        : { hex: Bytes.hex(Bytes.of(carry.writer)), ids: carry.ids };
     const manifested = new Manifests(ctx.db);
     const shownRow = async ({ table, rowId, fields, lineage: ranged }: (typeof rows)[number]) => {
       const unshown = fields.flatMap(({ field }) => (shows.has(field) ? [] : [field])).sort();

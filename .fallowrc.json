@@ -142,7 +142,7 @@
       },
       {
         "from": "component-public",
-        "allow": ["lib", "contract", "component", "internals"]
+        "allow": ["lib", "contract", "component"]
       },
       {
         "from": "component-transport",

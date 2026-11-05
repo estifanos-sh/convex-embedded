@@ -84,7 +84,9 @@ Scope:
     A page read or `remove` on the wire, a page whose watch has not answered since the page was
     opened or restored (sync/pages.yaml, CatchUp), a page to re-run, and a push until results reach
     its commit each read `queued`. A watch subscribed again once its answer landed
-    (sync/pages.yaml, Watch) owes nothing, as Convex counts no subscription a request in flight.
+    (sync/pages.yaml, Watch) owes nothing, as Convex counts no subscription a request in flight; a
+    page a reset refused before it answered (sync/reset.md, Loading) reads `queued` until its watch
+    answers once the reset ends.
   from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
   checked: [reread, idle]
 

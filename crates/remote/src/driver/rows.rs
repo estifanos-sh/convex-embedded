@@ -746,6 +746,8 @@ pub(crate) struct RowsLane {
     /// changes, so it costs the pages that came and went, never every page held.
     unwatched: BTreeSet<Arc<str>>,
     unheld: BTreeSet<Arc<str>>,
+    /// docs/spec/sync/status.yaml, Scope
+    resetting: BTreeSet<Arc<str>>,
     /// Watched pages whose latest answer may not be taken up yet: those whose result is newer
     /// than `seen`, the newest result stamp the lane has looked through, and those whose answer a
     /// turn has yet to record as taken.
@@ -865,6 +867,7 @@ impl RowsLane {
     }
 
     fn hold(&mut self, page_id: Arc<str>, page: HeldPage) {
+        self.resetting.remove(&page_id);
         if let Some(held) = self.pages.remove(&page_id) {
             self.unmark(&page_id, &held);
             self.unfile(held.result_key());
@@ -978,6 +981,7 @@ impl RowsLane {
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
         self.landed.remove(page_id);
+        self.resetting.remove(page_id);
         if let Some((page_id, at)) = self.answered.remove_entry(page_id) {
             self.answered_order.remove(&(at, page_id));
         }
@@ -1744,6 +1748,7 @@ impl RowsLane {
             + self.ahead.len()
             + self.backlog.len()
             + self.pass.owed()
+            + self.resetting.len()
             + usize::from(self.pushed > Some(session.base.version().ts))
     }
 
@@ -3348,15 +3353,20 @@ impl RowsLane {
     /// docs/spec/sync/reset.md, Loading
     fn resetting(&mut self, page_id: &str, mut held: HeldPage) {
         let key = self.page_key(page_id);
+        let owing =
+            self.resetting.contains(&key) || self.pages.get(&key).is_none_or(|page| !page.answered);
         let held = match self.pages.get(&key) {
-            Some(page) if page.answered => page.clone(),
+            Some(page) if !owing => page.clone(),
             _ => {
                 held.answered = true;
                 held.owed = true;
                 held
             }
         };
-        self.hold(key, held);
+        self.hold(Arc::clone(&key), held);
+        if owing {
+            self.resetting.insert(key);
+        }
     }
 
     /// `page_id`'s watch answered what the store holds (docs/spec/sync/pages.yaml, Applied).
