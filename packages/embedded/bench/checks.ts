@@ -228,8 +228,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   a device run past a page's read limit is refused `limitExceeded` as the deployment's is
  *   (`reads.ts`).
  * - `idle`: replication reads `online` and `idle` only once nothing is queued, in flight or owed:
- *   a fresh signed-out store holding no query gets there, and a watched page's `rows` fetch
- *   holds it back (`idle.ts`).
+ *   a fresh signed-out store holding no query gets there, a watch subscribed again after a change
+ *   holds nothing back, and a reopened page's first answer does (`idle.ts`).
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
  * - `pins`: {@link PinRefused}: a first pin refused for its capability holds nothing and
@@ -283,7 +283,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   land; a push sent again from an earlier epoch is refused and its write lands once
  *   (`epochs.ts`).
  * - `diverged`: a reader reopened on its deployment restored and written past it empties its store
- *   on its kept mark (`diverged.ts`).
+ *   on its kept mark, keeping its device-only row (`diverged.ts`).
  * - `foreign`: a store synced with one deployment opened against another empties and replays its
  *   outbox there, each write landing once, with no reconnect loop, as does one that read a fresh
  *   deployment before its own write stamped it (`foreign.ts`).

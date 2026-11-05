@@ -10,6 +10,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
+import type { Kept } from "../../../docs/spec/storage/outbox.md";
 import type { Marked } from "../../../docs/spec/sync/drift.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
@@ -23,7 +24,7 @@ const AFTER = ["a", "b", "c", "d", "e"];
 
 type Kinds = { run: string; text: string };
 
-/** The `diverged` product check: {@link Marked} (`bench/SPEC.md`). */
+/** The `diverged` product check: {@link Marked}, {@link Kept} (`bench/SPEC.md`). */
 export class DivergedCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -94,6 +95,12 @@ export class DivergedCheck {
     stage = "before";
     for (const suffix of BEFORE) await hosted.mutation(edit, { run, suffix });
     const held = `v${BEFORE.join("")}`;
+    const undone = `${run}:undone`;
+    await hosted.mutation(seed, { run: undone, n: 0, text: "undone" });
+    const heldUndone = await bounded(
+      "a row the restore takes to reach the device",
+      device.hold(rows, { run: undone }, (answer) => text(answer) === "undone").then(() => true),
+    );
     const tookBefore = await bounded(
       "the edits before the restore to reach the device",
       device.until(rows, { run }, (answer) => text(answer) === held).then(() => true),
@@ -138,6 +145,8 @@ export class DivergedCheck {
     const final = text(await device.query(rows, { run }));
     const state = device.state();
     const fault = device.fault;
+    await device.online(false);
+    const left = text(await device.query(rows, { run: undone }));
     await device.destroy();
     rmSync(snapshot, { force: true });
     clearTimeout(guard);
@@ -153,8 +162,13 @@ export class DivergedCheck {
       );
     if (final !== expected)
       failures.push(`reopen: the device reads ${JSON.stringify(final)}, not ${expected}`);
-    if (kept)
-      failures.push("reopen: the store kept its device-only row: it met no epoch on `diverged`");
+    if (heldUndone !== true)
+      failures.push("before: the device never held the row the restore took");
+    if (left !== undefined)
+      failures.push(
+        `reopen: the store still answers ${JSON.stringify(left)} offline: it met no epoch on \`diverged\``,
+      );
+    if (!kept) failures.push("reopen: the emptying lost the store's device-only row");
     if (shown.some((now) => now !== held && now !== expected))
       failures.push(`reopen: the watch showed ${JSON.stringify(shown)}, a text of neither history`);
     if (connects > 2)
@@ -178,6 +192,7 @@ export class DivergedCheck {
       scale,
       texts: { held, restored, deployment, final, shown },
       kept,
+      left,
       connects,
       check: { pass: failures.length === 0, failures },
     };

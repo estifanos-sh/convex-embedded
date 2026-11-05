@@ -9,12 +9,13 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Watch } from "../../../docs/spec/sync/pages.yaml";
-import type { Idle, Own } from "../../../docs/spec/sync/status.yaml";
+import type { CatchUp, Watch } from "../../../docs/spec/sync/pages.yaml";
+import type { Idle, Own, Scope } from "../../../docs/spec/sync/status.yaml";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
 const bump = makeFunctionReference<"mutation">("watch:bump");
 const window = makeFunctionReference<"query">("watch:window");
+const late = makeFunctionReference<"query">("local/lates:one");
 
 const ROWS = 4;
 const LIST = 200;
@@ -22,6 +23,53 @@ const BODY = 64;
 
 type Json = Record<string, unknown>;
 type Session = { session: { hasInflightRequests: boolean } };
+
+class Reads {
+  readonly #unanswered = new Set<number>();
+  #waiters: { readonly done: () => boolean; readonly resolve: () => void }[] = [];
+  count = 0;
+  answered = 0;
+
+  readonly sent = (text: string): void => {
+    const frame = JSON.parse(text) as Json;
+    if (frame.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return;
+    for (const change of frame.modifications as Json[])
+      if (change.type === "Add" && JSON.stringify(change.args).includes('"kind":"rows"')) {
+        this.#unanswered.add(Number(change.queryId));
+        this.count += 1;
+      }
+    this.#wake();
+  };
+
+  readonly received = (text: string): void => {
+    const frame = JSON.parse(text) as Json;
+    if (frame.type !== "Transition" || !Array.isArray(frame.modifications)) return;
+    for (const change of frame.modifications as Json[])
+      if (change.type !== "QueryRemoved" && this.#unanswered.delete(Number(change.queryId)))
+        this.answered += 1;
+    this.#wake();
+  };
+
+  first(): Promise<void> {
+    return this.#until(() => this.count > 0);
+  }
+
+  drained(): Promise<void> {
+    return this.#until(() => this.#unanswered.size === 0);
+  }
+
+  #until(done: () => boolean): Promise<void> {
+    if (done()) return Promise.resolve();
+    return new Promise((resolve) => this.#waiters.push({ done, resolve }));
+  }
+
+  #wake(): void {
+    this.#waiters = this.#waiters.filter(({ done, resolve }) => {
+      if (done()) resolve();
+      return !done();
+    });
+  }
+}
 
 /**
  * The `idle` product check: {@link Idle}, replication `online` is
@@ -31,17 +79,21 @@ type Session = { session: { hasInflightRequests: boolean } };
  * 0. `empty`: a fresh store, signed out and holding no query, must reach `online` and `idle`.
  * 1. `rows`: one device watches a page of `ROWS` rows while the deployment rewrites one row
  *    `scale` / 10 times (at least 5), the device waiting for each change to show. Each change
- *    costs the device an `embedded:pull` `rows` fetch ({@link Watch}), so `idle` after each change
- *    must find the change's fetch sent and answered and no request of the session in flight.
- *
- * 2. `open`: {@link Own}, a fresh device's read-only open of a `LIST`-row list. The protocol's
+ *    lands from the page's standing read's own answer ({@link Watch}), which owes nothing more:
+ *    its subscribing again is off the change's path, so `idle` after each change finds that
+ *    `rows` read sent and no request of the session in flight, and every one ends answered.
+ * 2. `caught`: {@link CatchUp}, {@link Scope}, a store reopened holding a page whose row changed
+ *    while it was closed. Its watch's first answer is owed, so `idle` must find it answered and
+ *    the changed row in the store.
+ * 3. `open`: {@link Own}, a fresh device's read-only open of a `LIST`-row list. The protocol's
  *    own page, snapshot and identity requests are never the app's mutations, so no connection state
  *    the open reports holds a request in flight.
  *
- * Counted: the replication states the empty store reported until it went idle; per change, the
- * fetches sent and answered when `idle` resolved, whether the change's fetch had gone, and whether
- * the session still had a request in flight then. Waits are bounded by `EMBEDDED_CHECKS_SETTLE_MS`
- * as a hang guard.
+ * Counted: the replication states the empty store reported until it went idle; per change, whether
+ * its `rows` read had gone when `idle` resolved and whether the session still had a request in
+ * flight then; the reads sent and answered once the last change's landed; on the reopen, whether
+ * the first read was answered and a call read the changed row when `idle` resolved. Waits are bounded by
+ * `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard.
  */
 export class IdleCheck {
   constructor(private readonly setting: Setting) {}
@@ -81,28 +133,9 @@ export class IdleCheck {
     stage = "rows";
     const hosted = new ConvexHttpClient(url);
     await hosted.mutation(seed, { run, count: ROWS, bytes: BODY });
-    const fetches = new Set<number>();
-    let sent = 0;
-    let answered = 0;
+    const tally = new Reads();
     const device = new Replica(join(stores, `idle-${run}-rows`, "store.db"), url, {
-      taps: {
-        sent: (text) => {
-          const frame = JSON.parse(text) as Json;
-          if (frame.type !== "ModifyQuerySet" || !Array.isArray(frame.modifications)) return;
-          for (const change of frame.modifications as Json[])
-            if (change.type === "Add" && JSON.stringify(change.args).includes('"kind":"rows"')) {
-              fetches.add(Number(change.queryId));
-              sent += 1;
-            }
-        },
-        received: (text) => {
-          const frame = JSON.parse(text) as Json;
-          if (frame.type !== "Transition" || !Array.isArray(frame.modifications)) return;
-          for (const change of frame.modifications as Json[])
-            if (change.type !== "QueryRemoved" && fetches.delete(Number(change.queryId)))
-              answered += 1;
-        },
-      },
+      taps: tally,
     });
     await device.open(true);
     const args = { run, lo: 0, hi: ROWS };
@@ -110,10 +143,10 @@ export class IdleCheck {
     await device.until(window, args, (answer) => (answer as unknown[]).length === ROWS);
     await settles(device.idle());
     const changes = Math.max(5, Math.floor(scale / 10));
-    const early = { unsent: 0, unanswered: 0, inflight: 0, stalled: 0 };
+    const early = { unsent: 0, inflight: 0, stalled: 0 };
     for (let change = 0; change < changes; change += 1) {
       const body = `changed:${change}:`.padEnd(BODY, "y");
-      const before = sent;
+      const before = tally.count;
       await hosted.mutation(bump, { run, n: 0, body });
       await device.until(window, args, (answer) =>
         (answer as Array<{ n: number; body: string }>).some(
@@ -124,26 +157,57 @@ export class IdleCheck {
         early.stalled += 1;
         continue;
       }
-      if (sent === before) early.unsent += 1;
-      if (sent !== answered) early.unanswered += 1;
+      if (tally.count === before) early.unsent += 1;
       if ((device.state() as Session).session.hasInflightRequests) early.inflight += 1;
     }
+    const drained = await settles(tally.drained());
     stop();
+    const { count: sent, answered } = tally;
     await device.destroy();
     if (early.unsent > 0)
       failures.push(
-        `rows: idle resolved ${early.unsent} of ${changes} times before its fetch was sent`,
+        `rows: idle resolved ${early.unsent} of ${changes} times before its read was subscribed again`,
       );
-    if (early.unanswered > 0)
-      failures.push(
-        `rows: idle resolved ${early.unanswered} of ${changes} times with a fetch unanswered`,
-      );
+    if (!drained)
+      failures.push(`rows: ${answered} of ${sent} reads subscribed again were answered`);
     if (early.inflight > 0)
       failures.push(
         `rows: idle resolved ${early.inflight} of ${changes} times with a session request in flight`,
       );
     if (early.stalled > 0)
       failures.push(`rows: idle never came ${early.stalled} of ${changes} times`);
+
+    stage = "caught";
+    const caughtPath = join(stores, `idle-${run}-caught`, "store.db");
+    const caughtArgs = { run: `${run}-caught`, lo: 0, hi: ROWS };
+    await hosted.mutation(seed, { run: caughtArgs.run, count: ROWS, bytes: BODY });
+    const first = new Replica(caughtPath, url);
+    await first.open(true);
+    await first.hold(window, caughtArgs, (answer: unknown[]) => answer.length === ROWS);
+    await settles(first.idle());
+    await first.close();
+    const caughtBody = "caught:".padEnd(BODY, "y");
+    await hosted.mutation(bump, { run: caughtArgs.run, n: 0, body: caughtBody });
+    const reads = new Reads();
+    const reopened = new Replica(caughtPath, url, { taps: reads });
+    await reopened.open(true);
+    const catching = reads.first();
+    const caughtStop = reopened.watch(window, caughtArgs, () => {});
+    const asked = await settles(catching);
+    // A reply on the port the status crosses: the state of the turn that sent the read is now in.
+    await reopened.query(late, { n: -1 });
+    const caughtIdle = await settles(reopened.idle());
+    const caught = { sent: reads.count, answered: reads.answered, shown: false };
+    caught.shown = (
+      (await reopened.query(window, caughtArgs)) as Array<{ n: number; body: string }>
+    ).some((row) => row.n === 0 && row.body === caughtBody);
+    caughtStop();
+    await reopened.destroy();
+    if (!asked) failures.push("caught: the reopened store's watch sent no rows read");
+    if (!caughtIdle) failures.push("caught: idle never came on the reopened store");
+    if (caught.answered === 0)
+      failures.push("caught: idle resolved with the reopened page's first read unanswered");
+    if (!caught.shown) failures.push("caught: idle resolved with the changed row not in the store");
 
     stage = "open";
     await hosted.mutation(seed, { run: `${run}-open`, count: LIST, bytes: BODY });
@@ -190,6 +254,7 @@ export class IdleCheck {
       scale,
       empty: { idle: emptyIdle, seen },
       fetches: { changes, sent, answered, ...early },
+      caught,
       open: { rows: LIST, states: seen, inflight, oldest },
       check: { pass: failures.length === 0, failures },
     };

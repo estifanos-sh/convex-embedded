@@ -3345,6 +3345,20 @@ impl RowsLane {
         Ok(())
     }
 
+    /// docs/spec/sync/reset.md, Loading
+    fn resetting(&mut self, page_id: &str, mut held: HeldPage) {
+        let key = self.page_key(page_id);
+        let held = match self.pages.get(&key) {
+            Some(page) if page.answered => page.clone(),
+            _ => {
+                held.answered = true;
+                held.owed = true;
+                held
+            }
+        };
+        self.hold(key, held);
+    }
+
     /// `page_id`'s watch answered what the store holds (docs/spec/sync/pages.yaml, Applied).
     fn stands(&mut self, page_id: &Arc<str>, read_at: Option<Timestamp>) {
         self.applied(page_id);
@@ -3468,9 +3482,8 @@ impl RowsLane {
                     if let Some(seam) = seam {
                         held.seam = Some(seam);
                     }
-                    // docs/spec/sync/reset.md, Loading
                     if code.as_deref() == Some("EMBEDDED_PROTOCOL_MISMATCH") {
-                        self.hold(self.page_key(&page_id), held);
+                        self.resetting(&page_id, held);
                         continue;
                     }
                     if held.primary() {

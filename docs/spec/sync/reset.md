@@ -258,6 +258,9 @@ writing nothing; a refused query reads the stamp, so its next run is the reset's
 
 A held query so refused, the refusal expecting the device's own contract, is no answer: it stays
 subscribed, its subscribers keep what they held or load, and its next answer is the reset's end.
+A page so refused is read no further: its open stands as its watch, or a watch stands in for its
+re-run, which the stamp's move answers, so a reset costs a device opened during it one read of the
+page, never one a round trip.
 
 ## Held
 

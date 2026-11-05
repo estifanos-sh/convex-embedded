@@ -175,10 +175,15 @@ class Sent {
   }
 }
 
-/** The pages each `embedded:pull` open or re-run a device's session sent answered, in answer order. */
+/**
+ * The `embedded:pull` opens and re-runs a device's session sent, how many of their answers a reset
+ * refused, and the pages of each that it did not, in answer order.
+ */
 class Reads {
   readonly pages: number[] = [];
-  readonly #asked = new Set<unknown>();
+  asked = 0;
+  refused = 0;
+  readonly #reads = new Set<unknown>();
 
   readonly sent = (frame: string): void => {
     const parsed = record(JSON.parse(frame));
@@ -188,7 +193,9 @@ class Reads {
       if (added?.type !== "Add" || added.udfPath !== "embedded:pull") continue;
       const [first] = Array.isArray(added.args) ? added.args : [];
       const kind = record(record(first)?.request)?.kind;
-      if (kind === "open" || kind === "rerun") this.#asked.add(added.queryId);
+      if (kind !== "open" && kind !== "rerun") continue;
+      this.#reads.add(added.queryId);
+      this.asked += 1;
     }
   };
 
@@ -197,9 +204,11 @@ class Reads {
     if (parsed?.type !== "Transition" || !Array.isArray(parsed.modifications)) return;
     for (const change of parsed.modifications) {
       const updated = record(change);
-      if (updated?.type !== "QueryUpdated" || !this.#asked.delete(updated.queryId)) continue;
+      if (updated?.type !== "QueryUpdated" || !this.#reads.has(updated.queryId)) continue;
       const pages = record(updated.value)?.pages;
-      if (Array.isArray(pages)) this.pages.push(pages.length);
+      if (!Array.isArray(pages)) continue;
+      if (pages.some((page) => record(page)?.refused !== undefined)) this.refused += 1;
+      else this.pages.push(pages.length);
     }
   };
 }
@@ -222,9 +231,9 @@ class Reads {
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
  *    an order Convex may send them in: the device reads its identity once more for them, and
  *    none is left held. A device opened while the reset runs pages through a list three pages
- *    long: its page, refused meanwhile, loads with no error ({@link Loading}) and answers on its
- *    one identity read's answer that the reset ended, the re-run holding that one page
- *    ({@link Owed}). Another opens a searched page of 12 runs, one a call: its re-runs after the
+ *    long: its page, refused meanwhile, loads with no error and is read no further ({@link Loading}),
+ *    and the deployment's run of its standing read at the reset's end answers it, in at most one
+ *    re-run holding that one page ({@link Owed}). Another opens a searched page of 12 runs, one a call: its re-runs after the
  *    reset each leave a pending tail it watches ({@link Watch}), and it loads with no error and
  *    answers every row.
  * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
@@ -390,10 +399,9 @@ export class ResetCheck {
     await current;
     const midwayCurrent = performance.now();
     const tailHeldCurrent = tailReads.pages.length;
-    const midwayHeldBefore = midwayReads.pages.length;
     phase = "midway answer";
     diagnose = () =>
-      `: the device opened mid-reset sent ${midwaySent.identities} identity reads and reads of ${JSON.stringify(midwayReads.pages)} pages, and is ${JSON.stringify(opener.state())}`;
+      `: the device opened mid-reset sent ${midwaySent.identities} identity reads and ${midwayReads.asked} page reads, and is ${JSON.stringify(opener.state())}`;
     const midwayAnswer = await opener.until<Listed>(
       texts,
       page,
@@ -418,7 +426,9 @@ export class ResetCheck {
       ms: midwayMs,
       identities: midwaySent.identities,
       resets: midwaySent.resets,
-      held: midwayReads.pages.slice(midwayHeldBefore),
+      held: midwayReads.pages,
+      asked: midwayReads.asked,
+      refused: midwayReads.refused,
       errors: midwayErrors.length,
       answered: midwayAnswer.page.length,
       tail: {
@@ -426,6 +436,8 @@ export class ResetCheck {
         errors: tailErrors.length,
         answered: tailAnswer.page.length,
         holds: [tailHeldCurrent, tailReads.pages.length],
+        asked: tailReads.asked,
+        refused: tailReads.refused,
       },
     };
     await opener.destroy();
@@ -840,9 +852,10 @@ export class ResetCheck {
     check(
       midwayed.opened &&
         midwayed.identities === 1 &&
+        midwayed.asked <= 2 &&
         midwayed.held.length > 0 &&
         midwayed.held.every((pages) => pages === 1),
-      `the device opened mid-reset (${midwayed.opened ? "while it ran" : "after it ended"}) answered ${midwayed.ms} ms after the reset ended, having read its identity ${midwayed.identities} times and read pages ${JSON.stringify(midwayed.held)} after it: not one identity read and its one page`,
+      `the device opened mid-reset (${midwayed.opened ? "while it ran" : "after it ended"}) answered ${midwayed.ms} ms after the reset ended, having read its identity ${midwayed.identities} times, sent ${midwayed.asked} page reads, ${midwayed.refused} of them refused, and read pages ${JSON.stringify(midwayed.held.slice(0, 8))}: not one identity read, one open, at most one re-run and its one page`,
     );
     check(
       midwayed.errors === 0 && midwayed.tail.errors === 0,

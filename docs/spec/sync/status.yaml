@@ -81,10 +81,12 @@ Idle:
 
 Scope:
   rule: >-
-    A page read or `remove` on the wire, a `rows` fetch on the wire, a page to re-run, and a push
-    until results reach its commit each read `queued`.
-  from: [Idle, sync/pages.Watch]
-  checked: [reread]
+    A page read or `remove` on the wire, a page whose watch has not answered since the page was
+    opened or restored (sync/pages.yaml, CatchUp), a page to re-run, and a push until results reach
+    its commit each read `queued`. A watch subscribed again once its answer landed
+    (sync/pages.yaml, Watch) owes nothing, as Convex counts no subscription a request in flight.
+  from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
+  checked: [reread, idle]
 
 Spans:
   rule: >-

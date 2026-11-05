@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
+import type { Kept } from "../../../docs/spec/storage/outbox.md";
 import type { Adopted, Epoch, Foreign } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
@@ -37,11 +38,13 @@ type Kinds = { run: string; text: string; count: number };
  *
  * Before that, while B is fresh, a store first replicates B, reading its state before the first
  * stamp, and its own write stamps it ({@link Adopted}); opened against A, whose epoch is another,
- * it empties: the device-only row it wrote while it replicated B is gone.
+ * it empties: read offline, a query it held on B and no one subscribes again answers nothing,
+ * as only the emptying takes its rows, and the device-only row it wrote stands ({@link Kept}).
  *
  * Last, a store whose every identity answer on A named no epoch ({@link Foreign}) holds a row it
  * wrote there, makes {@link OFFLINE} writes offline and opens against B: it empties as for
- * another epoch, each offline write landing on B once.
+ * another epoch, each offline write landing on B once, its held query of A answering nothing
+ * offline and its device-only row standing.
  */
 export class ForeignCheck {
   constructor(
@@ -102,7 +105,7 @@ export class ForeignCheck {
     const heldFresh = await bounded(
       "the row written on fresh B to reach the device's watch",
       first
-        .until(rows, { run: before }, (answer) => texts(answer).includes("on fresh b"))
+        .hold(rows, { run: before }, (answer) => texts(answer).includes("on fresh b"))
         .then(() => true),
     );
     await bounded(
@@ -117,12 +120,16 @@ export class ForeignCheck {
       first.idle().then(() => true),
     );
     const keptFresh = (await first.query(issue, { id: local })) !== null;
+    await first.online(false);
+    const leftFresh = texts(await first.query(rows, { run: before }));
     await first.destroy();
     if (heldFresh !== true) failures.push("before: the device never held its row on fresh B");
-    if (keptFresh)
+    if (leftFresh.length > 0)
       failures.push(
-        `before: the store that read fresh B before its first stamp, opened against A, keeps the device-only row it wrote there`,
+        `before: the store that read fresh B before its first stamp, opened against A, still answers ${JSON.stringify(leftFresh)} offline: it met no epoch`,
       );
+    if (!keptFresh)
+      failures.push("before: the emptying lost the device-only row the store wrote on fresh B");
 
     stage = "open";
     // B holds state of its own before the device meets it: its component is stamped.
@@ -214,6 +221,14 @@ export class ForeignCheck {
     })) as string[];
     await held.mutation(seed, { run: unstamped, n: 0, text: "on unstamped a" });
     held.watch(rows, { run: unstamped }, () => {});
+    const dormant = `${unstamped}:dormant`;
+    await onA.mutation(seed, { run: dormant, n: 0, text: "of a" });
+    const heldDormant = await bounded(
+      "a row of A's own to reach the device",
+      held
+        .hold(rows, { run: dormant }, (answer) => texts(answer).includes("of a"))
+        .then(() => true),
+    );
     const heldUnstamped = await bounded(
       "the row written on A unstamped to reach the device's watch",
       held
@@ -254,6 +269,8 @@ export class ForeignCheck {
     const keptUnstamped = (await held.query(issue, { id: unstampedLocal })) !== null;
     const unstampedState = held.state();
     const unstampedFault = held.fault ?? held.refused;
+    await held.online(false);
+    const leftUnstamped = texts(await held.query(rows, { run: dormant }));
     await held.destroy();
     clearTimeout(guard);
 
@@ -289,10 +306,13 @@ export class ForeignCheck {
       failures.push(
         `unstamped: the device never settled on B (${unstampedFault ?? "no fault"}): ${JSON.stringify(unstampedState)}`,
       );
-    if (keptUnstamped)
+    if (heldDormant !== true) failures.push("unstamped: the device never held A's own row");
+    if (leftUnstamped.length > 0)
       failures.push(
-        "unstamped: the store that read no epoch on A, opened against B, keeps the device-only row it wrote on A",
+        `unstamped: the store that read no epoch on A, opened against B, still answers ${JSON.stringify(leftUnstamped)} offline: it met no epoch`,
       );
+    if (!keptUnstamped)
+      failures.push("unstamped: the emptying lost the device-only row the store wrote on A");
     if (dials > 2)
       failures.push(`unstamped: the device connected ${dials} times on B, not at most 2`);
     if (refusals.size > 0)
@@ -322,6 +342,7 @@ export class ForeignCheck {
       unstamped: {
         tampered: unstampedTampered,
         kept: keptUnstamped,
+        left: leftUnstamped,
         refusals: [...refusals],
         connects: dials,
       },
