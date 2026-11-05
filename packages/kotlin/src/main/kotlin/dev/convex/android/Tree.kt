@@ -5,46 +5,263 @@ import dev.convex.embedded.wire.WatchEdit
 import java.util.IdentityHashMap
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.StructureKind
 import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.jsonPrimitive
 
 internal fun tree(bytes: ByteArray): JsonElement = tree(Native.jsonWrite(bytes))
 
-internal fun tree(json: String): JsonElement = Compact().node(jsonApi.parseToJsonElement(json), 0)
+internal fun tree(json: String): JsonElement = Parse(json).root()
 
-/** Objects at one depth share their names array while their keys repeat, as a page's rows do. */
-private class Compact {
+/** Reads JSON as kotlinx does; objects at a depth share names, and a field spelled as the last object's there shares its node. */
+private class Parse(private val text: String) {
+    private var at = 0
+    private var held = Array<JsonElement>(16) { JsonNull }
+    private var keys = Array(16) { "" }
+    private var top = 0
+    private var starts = IntArray(8)
+    private var objects = BooleanArray(8)
+    private var pending = Array(8) { "" }
+    private var depth = 0
+    private var slash = -1
     private val names = ArrayList<Array<String>>()
+    private val lasts = ArrayList<Array<JsonElement>>()
+    private val escaped = StringBuilder()
 
-    fun node(node: JsonElement, depth: Int): JsonElement = when (node) {
-        is JsonObject -> {
-            val held = node.entries.toTypedArray()
-            JsonObject(Fields(shared(held, depth), Array(held.size) { node(held[it].value, depth + 1) }))
+    fun root(): JsonElement {
+        while (true) {
+            var value = when (next()) {
+                '{' -> if (open(true, '}')) close() else { key(); continue }
+                '[' -> if (open(false, ']')) close() else continue
+                '"' -> string()
+                else -> literal(at - 1)
+            }
+            while (true) {
+                if (depth == 0) {
+                    if (skip() < text.length) throw unparsed()
+                    return value
+                }
+                push(value)
+                val closing = if (objects[depth - 1]) '}' else ']'
+                when (next()) {
+                    ',' -> {
+                        if (objects[depth - 1]) key()
+                        break
+                    }
+                    closing -> value = close()
+                    else -> throw unparsed()
+                }
+            }
         }
-        is JsonArray -> JsonArray(Array(node.size) { node(node[it], depth + 1) }.asList())
-        else -> node
     }
 
-    private fun shared(held: Array<Map.Entry<String, JsonElement>>, depth: Int): Array<String> {
-        while (names.size <= depth) names.add(emptyArray())
-        val last = names[depth]
-        if (last.size == held.size && held.indices.all { last[it] == held[it].key }) return last
-        return Array(held.size) { held[it].key }.also { names[depth] = it }
+    private fun skip(): Int {
+        while (at < text.length) {
+            val char = text[at]
+            if (char != ' ' && char != '\n' && char != '\r' && char != '\t') break
+            at++
+        }
+        return at
+    }
+
+    private fun next(): Char {
+        if (skip() == text.length) throw unparsed()
+        return text[at++]
+    }
+
+    private fun open(keyed: Boolean, end: Char): Boolean {
+        if (depth == starts.size) {
+            starts = starts.copyOf(depth * 2)
+            objects = objects.copyOf(depth * 2)
+            pending = Array(depth * 2) { pending.getOrElse(it) { "" } }
+        }
+        if (names.size == depth) {
+            names.add(emptyArray())
+            lasts.add(emptyArray())
+        }
+        starts[depth] = top
+        objects[depth] = keyed
+        depth++
+        if (skip() < text.length && text[at] == end) {
+            at++
+            return true
+        }
+        return false
+    }
+
+    private fun key() {
+        if (next() != '"') throw unparsed()
+        pending[depth - 1] = text(names[depth - 1].getOrNull(top - starts[depth - 1]))
+        if (next() != ':') throw unparsed()
+    }
+
+    private fun push(value: JsonElement) {
+        if (top == held.size) {
+            held = Array(top * 2) { held.getOrElse(it) { JsonNull } }
+            keys = Array(top * 2) { keys.getOrElse(it) { "" } }
+        }
+        held[top] = value
+        if (objects[depth - 1]) keys[top] = pending[depth - 1]
+        top++
+    }
+
+    private fun close(): JsonElement {
+        val level = depth - 1
+        val start = starts[level]
+        val count = top - start
+        top = start
+        depth = level
+        if (!objects[level]) return JsonArray(Array(count) { held[start + it] }.asList())
+        val last = names[level]
+        var shared = last.size == count
+        for (index in 0 until count) if (shared && keys[start + index] != last[index]) shared = false
+        var nodes = Array(count) { held[start + it] }
+        if (!shared) {
+            var named = Array(count) { keys[start + it] }
+            if ((1 until count).any { order(named[it - 1], named[it]) >= 0 }) {
+                val once = LinkedHashMap<String, JsonElement>()
+                for (index in 0 until count) once[named[index]] = nodes[index]
+                named = once.keys.toTypedArray()
+                nodes = once.values.toTypedArray()
+            }
+            names[level] = named
+        }
+        lasts[level] = nodes
+        return JsonObject(Fields(names[level], nodes))
+    }
+
+    private fun sibling(): JsonPrimitive? {
+        if (depth == 0 || !objects[depth - 1]) return null
+        val level = depth - 1
+        val index = top - starts[level]
+        if (names[level].getOrNull(index) !== pending[level]) return null
+        return lasts[level][index] as? JsonPrimitive
+    }
+
+    private fun string(): JsonPrimitive {
+        val last = sibling()?.takeIf { it.isString }
+        val content = text(last?.content)
+        return if (last != null && content === last.content) last else JsonPrimitive(content)
+    }
+
+    private fun text(same: String?): String {
+        val from = at
+        if (same != null) {
+            val end = from + same.length
+            if (end < text.length && text[end] == '"' && spells(same, from) && slash(from) > end) {
+                at = end + 1
+                return same
+            }
+        }
+        val end = text.indexOf('"', from)
+        if (end < 0) throw unparsed()
+        if (slash(from) < end) return escapes(from)
+        at = end + 1
+        return text.substring(from, end)
+    }
+
+    /** The first backslash at or after `from`, its search resumed where the last ended. */
+    private fun slash(from: Int): Int {
+        if (slash < from) slash = text.indexOf('\\', from).let { if (it < 0) text.length else it }
+        return slash
+    }
+
+    private fun escapes(from: Int): String {
+        escaped.setLength(0)
+        var start = from
+        while (true) {
+            if (at == text.length) throw unparsed()
+            when (text[at]) {
+                '"' -> {
+                    escaped.append(text, start, at++)
+                    return escaped.toString()
+                }
+                '\\' -> {
+                    escaped.append(text, start, at)
+                    if (at + 1 == text.length) throw unparsed()
+                    val char = text[at + 1]
+                    if (char == 'u') {
+                        if (at + 6 >= text.length) throw unparsed()
+                        escaped.append(((hex(at + 2) shl 12) + (hex(at + 3) shl 8) + (hex(at + 4) shl 4) + hex(at + 5)).toChar())
+                        at += 6
+                    } else {
+                        escaped.append(
+                            when (char) {
+                                '"', '\\', '/' -> char
+                                'b' -> '\b'
+                                'f' -> '\u000C'
+                                'n' -> '\n'
+                                'r' -> '\r'
+                                't' -> '\t'
+                                else -> throw unparsed()
+                            },
+                        )
+                        at += 2
+                    }
+                    start = at
+                }
+                else -> at++
+            }
+        }
+    }
+
+    private fun hex(index: Int): Int = when (val char = text[index]) {
+        in '0'..'9' -> char - '0'
+        in 'a'..'f' -> char - 'a' + 10
+        in 'A'..'F' -> char - 'A' + 10
+        else -> throw unparsed()
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private fun literal(from: Int): JsonPrimitive {
+        at = from
+        while (at < text.length && bare(text[at])) at++
+        val length = at - from
+        if (length == 0) throw unparsed()
+        if (spelled("null", from, length)) return JsonNull
+        if (spelled("true", from, length)) return TRUE
+        if (spelled("false", from, length)) return FALSE
+        val last = sibling()?.takeIf { !it.isString }
+        if (last != null && spelled(last.content, from, length)) return last
+        return JsonUnquotedLiteral(text.substring(from, at))
+    }
+
+    private fun spelled(word: String, from: Int, length: Int): Boolean = word.length == length && spells(word, from)
+
+    private fun spells(word: String, from: Int): Boolean {
+        val last = word.length - 1
+        if (last >= 0 && text[from + last] != word[last]) return false
+        for (index in 0 until last) if (text[from + index] != word[index]) return false
+        return true
+    }
+
+    /** What kotlinx's lexer reads as one unquoted literal. */
+    private fun bare(char: Char): Boolean =
+        char.code >= 0x7e || char > ' ' && char != '"' && char != '\\' && char != ',' && char != ':' &&
+            char != '{' && char != '}' && char != '[' && char != ']'
+
+    private companion object {
+        val TRUE = JsonPrimitive(true)
+        val FALSE = JsonPrimitive(false)
     }
 }
 
+private fun unparsed(): ClientException = ClientException.EmbeddedException(
+    "the core's JSON does not parse", "EMBEDDED_INVARIANT", null)
+
 private fun order(a: String, b: String): Int {
     for (i in 0 until minOf(a.length, b.length)) {
-        val (x, y) = a[i] to b[i]
-        if (x == y) continue
-        if (x < '\uD800' || y < '\uD800') return x.compareTo(y)
-        return unit(x) - unit(y)
+        val x = a[i]
+        val y = b[i]
+        if (x != y) return if (x < '\uD800' || y < '\uD800') x - y else unit(x) - unit(y)
     }
     return a.length - b.length
 }
@@ -52,7 +269,8 @@ private fun order(a: String, b: String): Int {
 private fun unit(char: Char): Int = if (char >= '\uE000') char.code - 0x800 else char.code + 0x2000
 
 private fun Array<String>.find(key: String): Int {
-    var (low, high) = 0 to size - 1
+    var low = 0
+    var high = size - 1
     while (low <= high) {
         val middle = (low + high) ushr 1
         val above = order(this[middle], key)
@@ -62,8 +280,10 @@ private fun Array<String>.find(key: String): Int {
 }
 
 /** An object's fields in Convex's order, ascending UTF-8, which `order` searches by. */
-private class Fields(val names: Array<String>, val nodes: Array<JsonElement>) : AbstractMap<String, JsonElement>() {
+private class Fields(val names: Array<String>, val nodes: Array<JsonElement>) : Map<String, JsonElement> {
     override val size: Int get() = names.size
+
+    override fun isEmpty(): Boolean = names.isEmpty()
 
     override val entries: Set<Map.Entry<String, JsonElement>>
         get() = object : AbstractSet<Map.Entry<String, JsonElement>>() {
@@ -79,7 +299,16 @@ private class Fields(val names: Array<String>, val nodes: Array<JsonElement>) : 
 
     override fun containsKey(key: String): Boolean = names.find(key) >= 0
 
+    override fun containsValue(value: JsonElement): Boolean = value in nodes
+
     override fun get(key: String): JsonElement? = names.find(key).let { if (it >= 0) nodes[it] else null }
+
+    override fun equals(other: Any?): Boolean =
+        other is Map<*, *> && other.size == size && names.indices.all { other[names[it]] == nodes[it] }
+
+    override fun hashCode(): Int = names.indices.sumOf { names[it].hashCode() xor nodes[it].hashCode() }
+
+    override fun toString(): String = entries.joinToString(", ", "{", "}")
 
     fun with(key: String, value: JsonElement?): Fields {
         val at = names.find(key)
@@ -233,10 +462,12 @@ private fun JsonElement.edited(
 internal fun unlanded(): ClientException = ClientException.EmbeddedException(
     "the core's watch edits do not land over the value the subscription holds", "EMBEDDED_INVARIANT", null)
 
-internal class Memo {
-    private class Made(val deserializer: DeserializationStrategy<*>, val value: Any?, val element: DeserializationStrategy<*>?)
+private val JsonObject.flat: Boolean
+    get() = fields.nodes.none { it is JsonObject || it is JsonArray }
 
-    private val made = IdentityHashMap<JsonElement, Made>()
+internal class Memo {
+    private val made = IdentityHashMap<DeserializationStrategy<*>, IdentityHashMap<JsonElement, Any>>()
+    private val elements = IdentityHashMap<DeserializationStrategy<*>, DeserializationStrategy<*>>()
     private val was = IdentityHashMap<JsonElement, JsonElement>()
     private val replaced = ArrayList<JsonElement>()
     private val removed = ArrayList<JsonElement>()
@@ -255,7 +486,7 @@ internal class Memo {
         try {
             return value(deserializer, tree)
         } finally {
-            for (node in replaced) made.remove(node)
+            for (node in replaced) for (values in made.values) values.remove(node)
             for (node in removed) forget(node)
             replaced.clear()
             removed.clear()
@@ -266,11 +497,11 @@ internal class Memo {
     private fun forget(node: JsonElement) {
         when (node) {
             is JsonObject -> {
-                made.remove(node)
+                for (values in made.values) values.remove(node)
                 node.fields.nodes.forEach(::forget)
             }
             is JsonArray -> {
-                made.remove(node)
+                for (values in made.values) values.remove(node)
                 node.forEach(::forget)
             }
             else -> {}
@@ -280,27 +511,46 @@ internal class Memo {
     @Suppress("UNCHECKED_CAST")
     fun <T> value(deserializer: DeserializationStrategy<T>, node: JsonElement): T {
         if (node !is JsonObject && node !is JsonArray) return jsonApi.decodeFromJsonElement(deserializer, node)
-        made[node]?.let { if (it.deserializer === deserializer) return it.value as T }
-        val next = spliced(deserializer, node) ?: Reading(deserializer, this).let { Made(deserializer, jsonApi.decodeFromJsonElement(it, node), it.element) }
-        made[node] = next
-        return next.value as T
+        val held = held(deserializer, node)
+        if (held !== Unmade) return held as T
+        val reading = Reading(deserializer, this)
+        return kept(node, deserializer, jsonApi.decodeFromJsonElement(reading, node), reading.element)
     }
 
-    private fun spliced(deserializer: DeserializationStrategy<*>, node: JsonElement): Made? {
+    private fun <T> unkept(deserializer: DeserializationStrategy<T>, node: JsonObject): T =
+        jsonApi.decodeFromJsonElement(if (node.flat) deserializer else Reading(deserializer, this), node)
+
+    fun held(deserializer: DeserializationStrategy<*>, node: JsonElement): Any? {
+        val values = made[deserializer] ?: return Unmade
+        val held = values[node] ?: spliced(deserializer, values, node)?.also { values[node] = it } ?: return Unmade
+        return if (held === Null) null else held
+    }
+
+    fun <T> kept(node: JsonElement, deserializer: DeserializationStrategy<T>, value: T, element: DeserializationStrategy<*>?): T {
+        made.getOrPut(deserializer) { IdentityHashMap() }[node] = value ?: Null
+        if (element != null && node is JsonArray) elements[deserializer] = element
+        return value
+    }
+
+    private fun spliced(deserializer: DeserializationStrategy<*>, values: IdentityHashMap<JsonElement, Any>, node: JsonElement): ArrayList<*>? {
         if (node !is JsonArray) return null
         var prior = was[node]
-        while (prior != null && !made.containsKey(prior)) prior = was[prior]
-        val held = prior?.let { made[it] } ?: return null
-        val before = held.value as? ArrayList<*> ?: return null
-        val element = held.element
-        if (held.deserializer !== deserializer || element == null || before.javaClass != ArrayList::class.java) return null
+        while (prior != null && !values.containsKey(prior)) prior = was[prior]
+        val before = prior?.let { values[it] } as? ArrayList<*> ?: return null
+        val element = elements[deserializer]
+        if (element == null || before.javaClass != ArrayList::class.java) return null
         if (prior !is JsonArray || before.size != prior.size) return null
         val shorter = minOf(prior.size, node.size)
         var head = 0
         while (head < shorter && prior[head] === node[head]) head++
         var tail = 0
         while (tail < shorter - head && prior[prior.size - 1 - tail] === node[node.size - 1 - tail]) tail++
-        val middle = (head until node.size - tail).map { value(element, node[it]) }
+        val moved = IdentityHashMap<JsonElement, Any?>()
+        for (at in head until prior.size - tail) moved[prior[at]] = before[at]
+        val middle = (head until node.size - tail).map { at ->
+            val item = node[at]
+            if (moved.containsKey(item)) moved[item] else if (item is JsonObject) unkept(element, item) else value(element, item)
+        }
         val items = ArrayList<Any?>(before)
         if (prior.size == node.size) {
             middle.forEachIndexed { at, item -> items[head + at] = item }
@@ -308,23 +558,28 @@ internal class Memo {
             items.subList(head, prior.size - tail).clear()
             items.addAll(head, middle)
         }
-        return Made(deserializer, items, element)
+        return items
     }
+
+    private object Null
+
+    object Unmade
 }
 
 /** Only a plugin-generated class or a collection reads through [Structure]: any other may cast its decoder to `JsonDecoder`. */
-private class Reading<T>(private val inner: DeserializationStrategy<T>, private val memo: Memo) : DeserializationStrategy<T> {
+private class Reading<T>(private val inner: DeserializationStrategy<T>, val memo: Memo) : DeserializationStrategy<T> {
     var element: DeserializationStrategy<*>? = null
+
+    /** A list [Memo] splices by position, its object items kept by none of their own (docs/spec/queries/watches.yaml, Shared). */
+    @OptIn(kotlinx.serialization.InternalSerializationApi::class)
+    val listed: Boolean
+        get() = inner is kotlinx.serialization.internal.AbstractCollectionSerializer<*, *, *> &&
+            inner.descriptor.serialName == "kotlin.collections.ArrayList"
 
     override val descriptor: SerialDescriptor get() = inner.descriptor
 
     override fun deserialize(decoder: Decoder): T =
         if (structured(inner)) inner.deserialize(Structure(decoder, this)) else decoder.decodeSerializableValue(inner)
-
-    fun <T> value(deserializer: DeserializationStrategy<T>, node: JsonElement): T {
-        element = deserializer
-        return memo.value(deserializer, node)
-    }
 
     companion object {
         @OptIn(kotlinx.serialization.InternalSerializationApi::class)
@@ -336,24 +591,53 @@ private class Reading<T>(private val inner: DeserializationStrategy<T>, private 
 
 private class Structure(private val decoder: Decoder, private val reading: Reading<*>) : Decoder by decoder {
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder =
-        Elements(decoder.beginStructure(descriptor), reading)
+        Elements(decoder.beginStructure(descriptor), reading, (decoder as? JsonDecoder)?.decodeJsonElement())
 }
 
-private class Elements(private val composite: CompositeDecoder, private val reading: Reading<*>) : CompositeDecoder by composite {
+private class Elements(
+    private val composite: CompositeDecoder,
+    private val reading: Reading<*>,
+    private val container: JsonElement?,
+) : CompositeDecoder by composite {
+    private val listed = container is JsonArray && reading.listed
+
     override fun <T> decodeSerializableElement(
         descriptor: SerialDescriptor,
         index: Int,
         deserializer: DeserializationStrategy<T>,
         previousValue: T?,
-    ): T = reading.value(deserializer, composite.decodeSerializableElement(descriptor, index, JsonElement.serializer()))
+    ): T = element(descriptor, index, deserializer, previousValue, node(descriptor, index))
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun <T : Any> decodeNullableSerializableElement(
         descriptor: SerialDescriptor,
         index: Int,
         deserializer: DeserializationStrategy<T?>,
         previousValue: T?,
     ): T? {
-        val node = composite.decodeSerializableElement(descriptor, index, JsonElement.serializer())
-        return if (node is JsonNull && !deserializer.descriptor.isNullable) null else reading.value(deserializer, node)
+        val node = node(descriptor, index)
+        return if (node is JsonNull && !deserializer.descriptor.isNullable) null else element(descriptor, index, deserializer, previousValue, node)
     }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> element(descriptor: SerialDescriptor, index: Int, deserializer: DeserializationStrategy<T>, previousValue: T?, node: JsonElement): T {
+        reading.element = deserializer
+        if (node !is JsonObject && node !is JsonArray) return composite.decodeSerializableElement(descriptor, index, deserializer, previousValue)
+        val flat = node is JsonObject && node.flat
+        if (listed && node is JsonObject) return composite.decodeSerializableElement(descriptor, index, if (flat) deserializer else Reading(deserializer, reading.memo))
+        val held = reading.memo.held(deserializer, node)
+        if (held !== Memo.Unmade) return held as T
+        if (flat) return reading.memo.kept(node, deserializer, composite.decodeSerializableElement(descriptor, index, deserializer), null)
+        val inner = Reading(deserializer, reading.memo)
+        return reading.memo.kept(node, deserializer, composite.decodeSerializableElement(descriptor, index, inner), inner.element)
+    }
+
+    /** The node kotlinx's `JsonTreeDecoder.elementName` finds at `index`, or the decoder's own answer. */
+    private fun node(descriptor: SerialDescriptor, index: Int): JsonElement = when {
+        container is JsonArray -> container.getOrNull(index)
+        container !is JsonObject -> null
+        descriptor.kind == StructureKind.CLASS -> container[descriptor.getElementName(index)]
+        descriptor.kind == StructureKind.MAP && index % 2 == 1 -> container.fields.nodes.getOrNull(index / 2)
+        else -> null
+    } ?: composite.decodeSerializableElement(descriptor, index, JsonElement.serializer())
 }
