@@ -178,10 +178,12 @@ Answered:
 
 Carried:
   rule: >-
-    An answer whose row's frontier names rows still unsettled at the deployment carries those rows,
-    each with its writer, counter, stamp, frontier and ops, in log order and closed under their
-    frontiers, and of a named row its fold holds out, naming what it refused, the counter alone,
-    which the device spends. The device holds each row at its stamp and settles or drops it when
+    An answer whose row's frontier names rows still unsettled at the deployment and past the frontier
+    its device authored the row on carries those rows, each with its writer, counter, stamp, frontier
+    and ops, in log order and closed under their frontiers, and of a named row its fold holds out,
+    naming what it refused, the counter alone, which the device spends. A row the authored frontier
+    names is one the device holds (Pending), so an answer's reads follow what its device lacks, never
+    the deployment's unsettled backlog. The device holds each row at its stamp and settles or drops it when
     the log answers it, as it does its own, so a row an answer replaces never waits on a row the
     answer named.
   from: [Answered, Ready, Pending]

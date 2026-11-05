@@ -61,6 +61,7 @@ const ROW = makeFunctionReference<"query", { table: string; id: string }, Generi
 export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
   readonly #based = new Map<string, Promise<Based>>();
+  readonly #staled = new Set<string>();
   readonly #written: ReadonlySet<string>;
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   #entered: boolean;
@@ -134,9 +135,11 @@ export class Bases {
     );
   }
 
+  /** Bases read off the transaction are read again in it; those read in it already stand. */
   enter(): void {
     this.#entered = true;
-    this.#based.clear();
+    for (const ref of this.#staled) this.#based.delete(ref);
+    this.#staled.clear();
   }
 
   #stale(table: string, rowId: string): boolean {
@@ -201,6 +204,7 @@ export class Bases {
       named === undefined
         ? Promise.resolve({ started: false, value, through: value })
         : this.#view(named, value);
+    if (this.#stale(table, rowId)) this.#staled.add(ref);
     this.#based.set(ref, based);
     return await based;
   }

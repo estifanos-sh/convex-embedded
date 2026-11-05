@@ -251,7 +251,7 @@ export class Log {
     const batched = own.find(
       (held) => held.writer.hex === row.writer.hex && held.counter === counter,
     );
-    if (batched !== undefined) return Log.closed(batched, await Log.prior(db, field, batched, own));
+    if (batched !== undefined) return batched;
     const doc = await db
       .query("fieldLog")
       .withIndex("by_dot", (q) =>

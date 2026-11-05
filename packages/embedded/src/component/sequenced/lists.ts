@@ -11,24 +11,38 @@ import { Bytes } from "./bytes";
 import type { Logged } from "./log";
 import { Routes } from "./route";
 import { View } from "./view";
-import type { Listed, Unplaced, Whole } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Listed,
+  Settled,
+  Unplaced,
+  Wedged,
+  Whole,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Unheld } from "../../../../../docs/spec/fields/merge.yaml";
 
 const below = (op: Op, depth: number): Op => ({ ...op, path: op.path.slice(depth) });
 const PART = LIMITS.documentBytes / 2;
 
-/** {@link Unplaced}: the engine's refusals of an op naming an id its fold does not hold. */
+/** {@link Unplaced}: the engine's refusals of a row its fold cannot place. */
 const UNHELD = new Set([
   "sequence: an item its list does not hold",
   "sequence: an op whose ids or kind the field does not hold",
+  "sequence: a frontier or stamp below its snapshot's floor",
+  "sequence: a counter at or below its writer's last",
+  "sequence: a row before a row its frontier names",
 ]);
 
-interface Loaded {
-  readonly fold: Fold;
+interface Stored {
   readonly bytes: Uint8Array | undefined;
   readonly parts: readonly Doc<"fieldSeeds">[];
   readonly tail: readonly Doc<"fieldLists">[];
 }
+
+interface Loaded extends Stored {
+  readonly fold: Fold;
+}
+
+export type Read = Map<string, Promise<Stored>>;
 
 /** {@link Whole}, {@link Unheld}, {@link Listed} */
 export class Lists {
@@ -39,17 +53,21 @@ export class Lists {
     path: Path,
     kind: Kind,
     rows: readonly Logged[],
+    read?: Read,
   ): Promise<Fold> {
-    const { fold, tail } = await Lists.#load(db, field, path, kind);
-    for (const doc of tail) Lists.#put(fold, Row.decode(Bytes.of(doc.row)));
+    const { fold, tail } = await Lists.#load(db, field, path, kind, read);
+    Lists.#stood(
+      fold,
+      tail.map((doc) => Row.decode(Bytes.of(doc.row))),
+    );
     Lists.#later(fold, path, rows);
     return fold;
   }
 
   /**
    * {@link Listed}: the fold a settle renders, its slice stored, and the seed moved to the longest
-   * prefix of the rows past it that `floor` covers and every later row names; the floor it raised
-   * to, if it moved.
+   * prefix of the rows past it that `floor` covers and every later row names, when the slice ends
+   * the log; the floor it raised to, if it moved.
    */
   static async settle(
     this: void,
@@ -59,24 +77,18 @@ export class Lists {
     kind: Kind,
     rows: readonly Logged[],
     slice: readonly Logged[],
-    floor: View,
+    floor: View | undefined,
   ): Promise<{ fold: Fold; floor: View | undefined }> {
     const { fold, bytes, parts, tail } = await Lists.#load(db, field, path, kind);
     const seeded = View.of(fold.frontier());
     const stored = tail.map((doc) => Row.decode(Bytes.of(doc.row)));
-    for (const row of stored) Lists.#put(fold, row);
+    Lists.#stood(fold, stored);
     const later = Lists.#later(fold, path, rows);
-    for (const { row, seq } of slice) await Lists.store(db, field, path, row, seq);
-    const committed = tail.findIndex(({ ts }) => typeof ts !== "bigint");
-    const covered = Lists.#covered(
-      seeded,
-      stored,
-      committed < 0 ? stored.length : committed,
-      later,
-      floor,
-    );
+    for (const logged of slice) await Lists.store(db, field, path, logged);
+    if (floor === undefined) return { fold, floor: undefined };
+    const covered = Lists.#covered(seeded, stored, later, floor);
     const last = tail[covered - 1];
-    if (last === undefined || typeof last.ts !== "bigint") return { fold, floor: undefined };
+    if (last === undefined) return { fold, floor: undefined };
     const seed = Lists.#seed(kind, bytes, stored.slice(0, covered));
     if (seed === undefined) return { fold, floor: undefined };
     const encoded = seed.encode();
@@ -100,8 +112,41 @@ export class Lists {
     field: string,
     path: Path,
     kind: Kind,
+    read?: Read,
   ): Promise<Loaded> {
     const slot = Routes.slot(path);
+    const held = read?.get(slot) ?? Lists.#stored(db, field, slot);
+    read?.set(slot, held);
+    const { bytes, parts, tail } = await held;
+    try {
+      return {
+        fold: bytes === undefined ? new Fold(kind) : Fold.decode(kind, bytes),
+        bytes,
+        parts,
+        tail,
+      };
+    } catch (error) {
+      if (error instanceof EmbeddedError) throw hostedFailure(error);
+      throw error;
+    }
+  }
+
+  /** {@link Wedged} */
+  static #stood(this: void, fold: Fold, rows: readonly Row[]): void {
+    try {
+      for (const row of rows) Lists.#put(fold, row);
+    } catch (error) {
+      if (error instanceof EmbeddedError) throw hostedFailure(error);
+      throw error;
+    }
+  }
+
+  static async #stored(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    slot: string,
+  ): Promise<Stored> {
     const parts = await db
       .query("fieldSeeds")
       .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot))
@@ -115,19 +160,8 @@ export class Lists {
         .eq("slot", slot)
         .gte("ts", first?.ts ?? 0n),
     ))
-      if (
-        first === undefined ||
-        typeof doc.ts !== "bigint" ||
-        doc.ts > first.ts ||
-        doc.seq > first.seq
-      )
-        tail.push(doc);
-    return {
-      fold: bytes === undefined ? new Fold(kind) : Fold.decode(kind, bytes),
-      bytes,
-      parts,
-      tail,
-    };
+      if (first === undefined || doc.ts > first.ts || doc.seq > first.seq) tail.push(doc);
+    return { bytes, parts, tail };
   }
 
   /** {@link Listed}: a row the seed cannot fold refuses it, and nothing is spent in its place. */
@@ -191,12 +225,11 @@ export class Lists {
     this: void,
     seeded: View,
     stored: readonly Row[],
-    committed: number,
     later: readonly Row[],
     floor: View,
   ): number {
     let bound = 0;
-    while (bound < committed) {
+    while (bound < stored.length) {
       const row = stored[bound];
       if (row === undefined || !floor.knows(row.writer.hex, row.counter)) break;
       bound += 1;
@@ -254,8 +287,7 @@ export class Lists {
     db: MutationCtx["db"],
     field: string,
     path: Path,
-    row: Row,
-    seq: number,
+    { row, ts, seq }: Logged,
   ): Promise<void> {
     const ops = row.ops.flatMap((op) => (Lists.#under(op, path) ? [below(op, path.length)] : []));
     if (ops.length === 0) return;
@@ -263,13 +295,19 @@ export class Lists {
     await db.insert("fieldLists", {
       field,
       slot: Routes.slot(path),
-      ts: db.vars.commitTs,
+      ts,
       seq,
       row: held.encode().slice().buffer,
     });
   }
 
+  /** {@link Settled} */
   static value(this: void, fold: Fold, frontier: Frontier | undefined): Value {
-    return fold.value(frontier);
+    try {
+      return fold.value(frontier);
+    } catch (error) {
+      if (error instanceof EmbeddedError) throw hostedFailure(error);
+      throw error;
+    }
   }
 }

@@ -9,7 +9,7 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { ConvexError, v, type Value } from "convex/values";
+import { ConvexError, type GenericId, v, type Value } from "convex/values";
 
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
@@ -25,7 +25,7 @@ import { Identities } from "./identities";
 import { Installation } from "./installation";
 import { Lineages } from "./lineage";
 import { Transport } from "./transport";
-import type { Exit, Seeded, Settled, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Exit, Seeded, Settled, Unmoved, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -122,7 +122,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           throw hostedError("EMBEDDED_INVARIANT", `no field ${table}.${field} is declared`);
         const id = ctx.db.normalizeId(table, rowId);
         const row = id === null ? null : await ctx.db.get(table, id);
-        if (row === null) {
+        if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
             table,
             rowId,
@@ -134,8 +134,15 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         }
         const value = fieldValue(row, field) as Value | undefined;
         const seen = hashValue(Domain.PLAIN, value ?? null);
-        const digest = await ctx.runQuery(component.fields.digest, { field: ref });
-        if (digest !== seen && digest !== null)
+        const fold = async () =>
+          await ctx.runMutation(component.fields.fold, {
+            field: ref,
+            kind,
+            seen,
+            ...(limit === undefined ? {} : { limit }),
+          });
+        let folded = await fold();
+        if (folded.moved === true) {
           await ctx.runMutation(component.fields.adopt, {
             field: ref,
             kind,
@@ -144,12 +151,10 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
               : { value: await new Lineages(ctx, installation).lineage(table, field, value) }),
             digest: seen,
           });
-        const { cuts, more, term } = await ctx.runMutation(component.fields.fold, {
-          field: ref,
-          kind,
-          ...(limit === undefined ? {} : { limit }),
-        });
-        await this.#render(ctx, table, rowId, field, ref, cuts);
+          folded = await fold();
+        }
+        const { cuts, more, term, shown } = folded;
+        await this.#render(ctx, table, id, row, field, ref, cuts, shown);
         return { more, term };
       },
     });
@@ -297,31 +302,39 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     return out;
   }
 
-  /** {@link Settled} */
+  /** {@link Settled}: a fold that leaves the row's value as it is writes nothing ({@link Unmoved}). */
   async #render(
     ctx: Ctx,
     table: string,
-    rowId: string,
+    id: GenericId<string>,
+    row: GenericDocument,
     field: string,
     ref: string,
     cuts: readonly Cut[],
+    shown: string | undefined,
   ): Promise<void> {
     if (cuts.length === 0) return;
-    const id = ctx.db.normalizeId(table, rowId);
-    const row = id === null ? null : await ctx.db.get(table, id);
-    if (id === null || row === null) return;
-    const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts);
+    const held = fieldValue(row, field) as Value | undefined;
+    const moved = Cuts.apply(held, cuts);
     const value =
       moved === undefined
         ? undefined
         : await new Lineages(ctx, this.#installation).hosted(table, field, moved);
+    const digest = hashValue(Domain.PLAIN, value ?? null);
+    if (digest === hashValue(Domain.PLAIN, held ?? null)) {
+      if (shown !== digest)
+        await ctx.runMutation(this.#installation.component.fields.shown, {
+          writes: [{ field: ref, digest }],
+        });
+      return;
+    }
     const patched: GenericDocument = { ...row };
     if (value === undefined) delete patched[field];
     else patched[field] = value;
     bounded(patched, id.length);
     await ctx.db.patch(table, id, { [field]: value });
     await ctx.runMutation(this.#installation.component.fields.shown, {
-      writes: [{ field: ref, digest: hashValue(Domain.PLAIN, value ?? null) }],
+      writes: [{ field: ref, digest }],
     });
   }
 }

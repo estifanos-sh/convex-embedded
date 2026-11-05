@@ -140,6 +140,7 @@ export const push = mutation({
     ...answerValidator.fields,
     rendered: v.array(v.object({ field: v.string(), cuts: v.array(cutValidator) })),
     unlogged: v.array(v.string()),
+    own: v.array(v.object({ field: v.string(), row: v.bytes() })),
   }),
   handler: async (ctx, args) => {
     const replicas = await Replicas.open(ctx, args);
@@ -154,7 +155,8 @@ export const push = mutation({
     const carried = new Map<string, Awaited<ReturnType<typeof Log.carried>>>();
     const rendered: { field: string; cuts: Cut[] }[] = [];
     const unlogged: string[] = [];
-    const capabilities = new Capabilities(await Secret.open(ctx.db));
+    const own: { field: string; row: ArrayBuffer }[] = [];
+    const capabilities = new Capabilities(replicas.secret);
     const admitted = (at: number): Row => {
       const bytes = args.rows[at];
       if (bytes === undefined)
@@ -176,6 +178,7 @@ export const push = mutation({
     const tainted = async (
       { field, kind }: { field: string; kind: Kind },
       row: Row,
+      at: number | undefined,
       cap: string | undefined,
       upTo: bigint | undefined,
     ): Promise<void> => {
@@ -183,7 +186,8 @@ export const push = mutation({
       if (upTo === undefined || capabilities.refusal(args.identity, field, upTo, cap) !== undefined)
         return;
       const { state } = await Field.open(ctx.db, field, kind);
-      carried.set(field, await Log.carried(ctx.db, field, row, state, upTo));
+      const held = at === undefined ? state : state.union(View.of(admitted(at).frontier));
+      carried.set(field, await Log.carried(ctx.db, field, row, held, upTo));
     };
     for (const row of args.fence) await writing.fence(row);
     for (const row of args.bump) await writing.bump(row);
@@ -198,7 +202,7 @@ export const push = mutation({
           at === undefined ? undefined : await stated(at, named.field),
         );
         if (args.rendering) rendered.push({ field: named.field, cuts });
-        await tainted(named, row, cap, upTo);
+        await tainted(named, row, at, cap, upTo);
       } else if (at === undefined)
         throw new ConvexError({
           code: "EMBEDDED_INVALID_ARGUMENT",
@@ -212,6 +216,7 @@ export const push = mutation({
         if (!stood) unlogged.push(named.field);
       } else {
         const row = await closed(at, named.field);
+        own.push({ field: named.field, row: Bytes.buffer(row.encode()) });
         if (args.rendering)
           rendered.push({
             field: named.field,
@@ -219,7 +224,7 @@ export const push = mutation({
           });
         else await writing.defer(named, row, args.seq);
         if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
-          await tainted(named, row, cap, upTo);
+          await tainted(named, row, at, cap, upTo);
       }
     }
     const answered = await replicas.settle(args.outcome, args.effects, undefined, committed);
@@ -243,6 +248,7 @@ export const push = mutation({
       stamp: now,
       rendered,
       unlogged,
+      own,
     };
   },
 });
@@ -336,17 +342,6 @@ export const adopt = mutation({
 });
 
 /** {@link Adopted} */
-export const shown = mutation({
-  args: { writes: v.array(v.object({ field: v.string(), digest: v.string() })) },
-  returns: v.null(),
-  handler: async (ctx, { writes }) => {
-    const writing = new Writing(ctx.db, stamp(ctx.meta.getSnapshotTs()));
-    for (const { field, digest } of writes) await writing.shown(field, digest);
-    return null;
-  },
-});
-
-/** {@link Adopted} */
 export const digest = query({
   args: { field: v.string() },
   returns: v.union(v.string(), v.null()),
@@ -356,6 +351,17 @@ export const digest = query({
       .withIndex("by_field", (q) => q.eq("field", field))
       .unique();
     return rendered === null ? null : (rendered.digest ?? NOTHING);
+  },
+});
+
+/** {@link Adopted} */
+export const shown = mutation({
+  args: { writes: v.array(v.object({ field: v.string(), digest: v.string() })) },
+  returns: v.null(),
+  handler: async (ctx, { writes }) => {
+    const writing = new Writing(ctx.db, stamp(ctx.meta.getSnapshotTs()));
+    for (const { field, digest } of writes) await writing.shown(field, digest);
+    return null;
   },
 });
 
@@ -391,38 +397,51 @@ const controlled = (ctx: { db: Parameters<typeof Field.open>[0] }, field: string
     .withIndex("by_field", (q) => q.eq("field", field))
     .unique();
 
-/** {@link Slice}, {@link Idle} */
+/** {@link Slice}, {@link Idle}, {@link Adopted} */
 export const fold = mutation({
-  args: { field: v.string(), kind: v.any(), limit: v.optional(v.number()) },
-  returns: v.object({ cuts: v.array(cutValidator), more: v.boolean(), term: v.number() }),
-  handler: async (ctx, { field, kind, limit }) => {
+  args: { field: v.string(), kind: v.any(), seen: v.string(), limit: v.optional(v.number()) },
+  returns: v.object({
+    cuts: v.array(cutValidator),
+    more: v.boolean(),
+    term: v.number(),
+    shown: v.optional(v.string()),
+    moved: v.optional(v.literal(true)),
+  }),
+  handler: async (ctx, { field, kind, seen, limit }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return { cuts: [], more: false, term: 0 };
     const held = await controlled(ctx, field);
     if (held === null) return { cuts: [], more: false, term: 0 };
     const snapshot = ctx.meta.getSnapshotTs();
     const opened = await Field.open(ctx.db, field, kind);
+    if (opened.rendered === null) return { cuts: [], more: false, term: held.term };
+    const shown = opened.digest ?? NOTHING;
+    if (shown !== seen)
+      return { cuts: [], more: false, term: held.term, shown, moved: true as const };
     const slice = await Log.slice(ctx.db, field, opened.past, snapshot, limit);
     if (slice.length === 0) {
       if (opened.burying && (await opened.bury(ctx.db))) {
         const term = held.term + 1;
         await ctx.db.replace("fieldControl", held._id, { field, term });
-        return { cuts: [], more: true, term };
+        return { cuts: [], more: true, term, shown };
       }
       if (held.job === undefined && held.failure === undefined)
-        return { cuts: [], more: false, term: held.term };
+        return { cuts: [], more: false, term: held.term, shown };
       await ctx.db.replace("fieldControl", held._id, { field, term: held.term });
-      return { cuts: [], more: await Log.pending(ctx.db, field, opened.past), term: held.term };
+      return {
+        cuts: [],
+        more: await Log.pending(ctx.db, field, opened.past),
+        term: held.term,
+        shown,
+      };
     }
-    const cuts = await opened.fold(ctx.db, slice);
     const last = slice[slice.length - 1];
     const past = last === undefined ? opened.past : { ts: last.ts, seq: last.seq };
-    const more =
-      opened.burying ||
-      (await Log.more(ctx.db, field, past, snapshot)) ||
-      (await Log.pending(ctx.db, field, past));
+    const pending =
+      (await Log.more(ctx.db, field, past, snapshot)) || (await Log.pending(ctx.db, field, past));
+    const cuts = await opened.fold(ctx.db, slice, !pending);
     const term = held.term + 1;
     await ctx.db.replace("fieldControl", held._id, { field, term });
-    return { cuts, more, term };
+    return { cuts, more: opened.burying || pending, term, shown };
   },
 });
 

@@ -256,14 +256,15 @@ export class Push {
                     (own.get(field) ?? []).map((row) => ({ field, row })),
                   ),
                   woken: [...refs].filter((field) => woken.has(field)),
-                  named: lineages.pairs([args, pushed.fields.map(({ rowId }) => rowId)]),
+                  named: lineages.known(),
                 },
               },
             },
             { transactionLimits: limits },
           ),
         );
-        const { written: wrote, own: added, woken: moved, ...answer } = replayed;
+        const { written: wrote, own: added, woken: moved, named, ...answer } = replayed;
+        lineages.hand(named);
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
         for (const { field, row } of added) own.set(field, [...(own.get(field) ?? []), row]);
         for (const field of moved) woken.add(field);

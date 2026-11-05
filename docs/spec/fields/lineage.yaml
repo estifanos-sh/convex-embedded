@@ -43,13 +43,14 @@ Uninserted:
 
 Shared:
   rule: >-
-    A push looks each lineage id up once: before a record runs, the call finds at once each minted
-    id its arguments name that no lookup of the call found yet and hands the run the pairs for them;
-    a read-ahead's value crosses to the run as JSON with its ids already hosted, a chain's first
-    read mapped whole and each link only the members its edits place, at their place in the field.
-    So the call reads an id's `mints` page once, not once a record, and the run maps no id of the
-    `B` it reads, only what its write hands the compile. An id no lookup
-    found is looked up again, since a later record may insert it.
+    A push looks each id up once: before a record runs, the call finds at once each minted id its
+    arguments name that no lookup of the call found yet, and hands the run every pair the call
+    knows; each run answers the pairs it learned (the rows it inserted, read or looked up either
+    way), which the call hands each later record. So the call reads an id's `mints` page or
+    `insertions` row once, not once a record, and a record rewriting a list the call's earlier
+    records wrote looks up only the members they did not name. A pair Behind fabricated
+    (storage/ids.md, Behind) goes to the run too, so a handler writing the id it was handed stores
+    the device's bytes; an id no lookup found is looked up again, since a later record may insert it.
   from: [Rendered, principles.Cost]
   checked: [inserts]
 

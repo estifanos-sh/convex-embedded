@@ -25,7 +25,6 @@ import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
 import { fieldValue } from "../schema/field";
-import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
 import { Identities } from "./identities";
 import {
@@ -271,7 +270,7 @@ export class Mutation {
       : written.length > 0
         ? "merge"
         : "none";
-    const { rendered, unlogged, ...answered } = await ctx.runMutation(component.fields.push, {
+    const { rendered, unlogged, own, ...answered } = await ctx.runMutation(component.fields.push, {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
@@ -327,8 +326,9 @@ export class Mutation {
       written: rendering
         ? [...capture.ledger.rows()].map(({ table, id }) => ({ table, rowId: id }))
         : [],
-      own: Mutation.#own(pushed.fields, verdicts, answered.stamp),
+      own,
       woken: fresh.map(({ ref }) => ref),
+      named: capture.lineages.known(),
     };
   }
 
@@ -405,21 +405,5 @@ export class Mutation {
       shown.push({ field: ref, digest: hashValue(Domain.PLAIN, value ?? null) });
     }
     return shown;
-  }
-
-  static #own(
-    this: void,
-    fields: Replay["pushed"]["fields"],
-    verdicts: readonly Verdict[],
-    stamp: number | undefined,
-  ): { field: string; row: ArrayBuffer }[] {
-    return verdicts.flatMap((verdict) => {
-      if (verdict.verdict !== "merge" || verdict.at === undefined) return [];
-      const bytes = fields[verdict.at]?.row;
-      if (bytes === undefined) return [];
-      const row = Row.decode(new Uint8Array(bytes));
-      const held = new Row(row.writer, row.counter, stamp ?? row.stamp, row.frontier, row.ops);
-      return [{ field: verdict.ref, row: held.encode().slice().buffer }];
-    });
   }
 }

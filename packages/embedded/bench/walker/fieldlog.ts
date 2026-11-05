@@ -88,6 +88,7 @@ export interface Spent {
   bytes: number;
   writes: number;
   occ: number;
+  seconds: number;
   conflicted: Set<string>;
 }
 
@@ -454,12 +455,14 @@ export class FieldLog {
         bytes: 0,
         writes: 0,
         occ: 0,
+        seconds: 0,
         conflicted: new Set<string>(),
       };
       held.runs += 1;
       held.documents += number(usage.databaseReadDocuments);
       held.bytes += number(usage.databaseReadBytes);
       held.writes += number(usage.databaseWriteDocuments);
+      held.seconds += number(event.executionTime);
       if (typeof event.occInfo === "object" && event.occInfo !== null) {
         held.occ += 1;
         const table = (event.occInfo as { tableName?: unknown }).tableName;

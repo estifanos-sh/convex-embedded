@@ -52,9 +52,10 @@ Snapshot:
   rule: >-
     A deferred push reads root, rendered and pages on its snapshot, which conflict with no later commit
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
-    in memory: a record the call ran before it hands its rows to the next through the call (`own`), and
-    a row it wrote through `written`, whose reads are the transaction's. Nothing reads its own
-    transaction through a bound at its snapshot, and a nested write hands its rows up. Convex does
+    in memory: a record the call ran before it hands its rows, closed as logged, to the next through
+    the call (`own`), and a row it wrote through `written`, whose reads are the transaction's.
+    Nothing reads its own transaction through a bound at its snapshot, and a nested write hands its
+    rows up. Convex does
     not count a read on the snapshot, so a run's `getTransactionMetrics` adds the row it read there
     as the `get` it stands for.
   from: [Deferred, mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
@@ -288,6 +289,14 @@ Idle:
     that owner live has already exited.
   from: [Control]
 
+Unmoved:
+  rule: >-
+    A settle whose fold leaves its row's rendered value as the row holds it (a list or a field a push
+    already rendered) writes neither the row nor its shown digest, unless the digest was never
+    recorded: the row's readers, a push among them, take no conflict from a fold that changed nothing
+    they read.
+  from: [Settled, Rendered]
+
 Exit:
   rule: >-
     A settle reads the control document and its owner's job off the transaction, with
@@ -356,12 +365,23 @@ Listed:
     the seed to the longest prefix of the rows past it that the floor's meet covers and whose last
     counters every later row names, its own writer's entry excepted, and raises the root's floor
     to them, so a row that does not name them is a Head (Dead). A writer the meet reads by its
-    lowest row while none is folded, so a row logged but not yet folded is named too. The seed's
+    lowest row while none is folded. The seed moves only in a settle whose slice ends the log, read
+    to its end in the transaction, so every logged row past the seed is a later row it names, a
+    deferred row a push logs before that settle commits conflicts with it, and one logged after it
+    below the raised floor settles refused (Settled). A stored row keeps its log position. The seed's
     stamp is below every later row's. No committed row is held out of it: the log takes a row only
     once every row its closed frontier names is logged, so a settle folds each in log order, and a
     row the seed cannot fold refuses the seed, which stays where it was, never spent in its place.
   from:
-    [fields/merge.Seed, fields/merge.Floor, fields/merge.Frontier, Dead, Wedged, principles.Cost]
+    [
+      fields/merge.Seed,
+      fields/merge.Floor,
+      fields/merge.Frontier,
+      Dead,
+      Settled,
+      Wedged,
+      principles.Cost,
+    ]
 
 Wedged:
   rule: >-

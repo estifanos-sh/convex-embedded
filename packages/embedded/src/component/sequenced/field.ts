@@ -11,7 +11,7 @@ import { Bytes } from "./bytes";
 import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
 import { Registers, type Write } from "./keyed";
-import { Lists } from "./lists";
+import { Lists, type Read } from "./lists";
 import { Log, type Logged, type Past } from "./log";
 import { Placing, type Unit } from "./placing";
 import { Routes, type Route } from "./route";
@@ -62,6 +62,7 @@ class UnplacedRow extends ConvexError<{ code: string; message: string }> {
 export class Field {
   #viewing: Ids | undefined;
   readonly #read = new Map<string, Logged[]>();
+  readonly #lists: Read = new Map();
 
   private constructor(
     readonly db: QueryCtx["db"],
@@ -289,9 +290,14 @@ export class Field {
           });
           break;
         case "list": {
-          const fold = await Lists.fold(this.db, this.ref, route.path, route.at, rows).catch(
-            Field.#unheld,
-          );
+          const fold = await Lists.fold(
+            this.db,
+            this.ref,
+            route.path,
+            route.at,
+            rows,
+            this.#lists,
+          ).catch(Field.#unheld);
           out.push({
             kind: "value",
             path: Cuts.steps(route.path),
@@ -524,7 +530,7 @@ export class Field {
   }
 
   /** {@link RootLaw} */
-  async fold(db: MutationCtx["db"], slice: readonly Logged[]): Promise<Cut[]> {
+  async fold(db: MutationCtx["db"], slice: readonly Logged[], whole: boolean): Promise<Cut[]> {
     const { root, rendered } = this;
     if (root === null || rendered === null)
       throw new EmbeddedInvariantError("a fold of a field with no root");
@@ -577,7 +583,7 @@ export class Field {
           break;
         }
         case "list": {
-          meet ??= await this.#meet();
+          meet ??= whole ? await this.#meet() : undefined;
           const settled = await Lists.settle(db, this.ref, route.path, route.at, rows, slice, meet);
           cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
           if (settled.floor !== undefined) floor = floor.union(settled.floor);

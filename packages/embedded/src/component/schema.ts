@@ -103,7 +103,7 @@ export default defineSchema({
   fieldLists: defineTable({
     field: v.string(),
     slot: v.string(),
-    ts: v.commitTs(),
+    ts: v.int64(),
     seq: v.number(),
     row: v.bytes(),
   }).index("by_cursor", ["field", "slot", "ts", "seq"]),

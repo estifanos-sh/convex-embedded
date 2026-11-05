@@ -106,7 +106,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       fold: FunctionReference<
         "mutation",
         "internal",
-        { field: string; kind: any; limit?: number },
+        { field: string; kind: any; limit?: number; seen: string },
         {
           cuts: Array<
             | {
@@ -134,6 +134,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { kind: "value"; path: Array<string>; value?: any }
           >;
           more: boolean;
+          moved?: true;
+          shown?: string;
           term: number;
         },
         Name
@@ -263,6 +265,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "out-of-order"
             | "clock"
             | "unbound";
+          own: Array<{ field: string; row: ArrayBuffer }>;
           readyThrough: number;
           rendered: Array<{
             cuts: Array<

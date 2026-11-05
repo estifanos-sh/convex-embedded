@@ -201,12 +201,27 @@ export class Lineages {
     await this.#look([...this.#mints(values).values()]);
   }
 
-  /** The pairs found for the minted ids `value` holds, which a push hands the run naming them. */
-  pairs(value: unknown): Named[] {
-    return [...this.#mints(value).values()].flatMap(({ table, lineage }) => {
-      const id = this.#found.get(`${table}\u0000${lineage}`);
-      return typeof id === "string" ? [{ table, id, lineage }] : [];
-    });
+  /** {@link Shared} */
+  known(): Named[] {
+    const out = new Map<string, Named>();
+    const add = (key: string, lineage: string | null | undefined): void => {
+      const [table, id] = key.split("\u0000");
+      if (table === undefined || id === undefined || typeof lineage !== "string") return;
+      if (id !== lineage) out.set(key, { table, id, lineage });
+    };
+    for (const held of [this.#inserted, this.#read, this.#lineaged])
+      for (const [key, lineage] of held) add(key, lineage);
+    for (const [key, id] of this.#found) {
+      const [table, lineage] = key.split("\u0000");
+      if (typeof id === "string" && table !== undefined) add(`${table}\u0000${id}`, lineage);
+    }
+    return [...out.values()];
+  }
+
+  /** {@link Behind} */
+  number(table: string): number | undefined {
+    if (!this.#numbers.has(table)) this.#numbers.set(table, Numbers.of(this.ctx.db, table));
+    return this.#numbers.get(table);
   }
 
   /** Takes the pairs an earlier record's lookups found ({@link Shared}). */
@@ -239,8 +254,7 @@ export class Lineages {
 
   /** {@link Behind}: the hosted spelling of minted `id`, a row of `table` the deployment does not hold. */
   #missing(table: string, id: string): string | undefined {
-    if (!this.#numbers.has(table)) this.#numbers.set(table, Numbers.of(this.ctx.db, table));
-    const number = this.#numbers.get(table);
+    const number = this.number(table);
     if (number === undefined) return undefined;
     const internal = new Uint8Array(16);
     Minted.pack(id, Minted.split(id), internal, 0);

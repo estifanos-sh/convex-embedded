@@ -17,7 +17,6 @@ import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
 import { TableNumber } from "../lib/table";
-import { Numbers } from "./numbers";
 import { Lineages } from "./lineage";
 import { Lineage } from "../component/sequenced/lineage";
 import { Reads } from "./reads";
@@ -150,7 +149,7 @@ export class Capture implements HostedWriter {
     const longest = shortest - LIMITS.shortestId + LIMITS.longestId;
     if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
       return LIMITS.shortestId;
-    const number = Numbers.of(this.real, table);
+    const number = this.lineages.number(table);
     return number === undefined ? LIMITS.shortestId : TableNumber.length(number);
   }
 

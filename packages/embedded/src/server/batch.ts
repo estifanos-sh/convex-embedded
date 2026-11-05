@@ -101,6 +101,7 @@ const leftValidator = {
   written: v.array(rowValidator),
   own: v.array(v.object({ field: v.string(), row: v.bytes() })),
   woken: v.array(v.string()),
+  named: v.array(namedValidator),
 };
 
 export const replayedValidator = v.object({ ...recordAnswerValidator.fields, ...leftValidator });
@@ -122,7 +123,7 @@ export const replayValidator = v.object({
   written: leftValidator.written,
   own: leftValidator.own,
   woken: leftValidator.woken,
-  named: v.array(namedValidator),
+  named: leftValidator.named,
 });
 export type Replay = Infer<typeof replayValidator>;
 
