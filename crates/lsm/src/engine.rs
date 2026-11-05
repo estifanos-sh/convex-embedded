@@ -136,6 +136,9 @@ pub struct Engine {
     deletions: AtomicU64,
     clears: AtomicU64,
     marked: AtomicU64,
+    planned: AtomicU64,
+    beside: AtomicU64,
+    published: AtomicU64,
 }
 
 /// What reads cost: see [`Engine::counters`].
@@ -153,6 +156,10 @@ pub struct Counters {
     pub clears: u64,
     /// Those of them of the keys scans marked.
     pub marked: u64,
+    /// Clears whose merge began, those of them beside a merge under way, and those published.
+    pub planned: u64,
+    pub beside: u64,
+    pub published: u64,
 }
 
 /// What steps write between publishes: the frozen log's fold and the merges under way, each
@@ -375,6 +382,9 @@ impl Engine {
             deletions: AtomicU64::new(0),
             clears: AtomicU64::new(0),
             marked: AtomicU64::new(0),
+            planned: AtomicU64::new(0),
+            beside: AtomicU64::new(0),
+            published: AtomicU64::new(0),
             operations: AtomicU64::new(0),
             io,
         })
@@ -523,6 +533,9 @@ impl Engine {
             deletions: self.deletions.load(Ordering::Relaxed),
             clears: self.clears.load(Ordering::Relaxed),
             marked: self.marked.load(Ordering::Relaxed),
+            planned: self.planned.load(Ordering::Relaxed),
+            beside: self.beside.load(Ordering::Relaxed),
+            published: self.published.load(Ordering::Relaxed),
         }
     }
 
@@ -1054,6 +1067,9 @@ impl Engine {
             },
         );
         if let Some(target) = target {
+            self.planned.fetch_add(1, Ordering::Relaxed);
+            self.beside
+                .fetch_add(u64::from(state.merges.len() > 1), Ordering::Relaxed);
             state.clear = Clear::Merging(id, target);
         }
         drop(state);
@@ -1151,6 +1167,7 @@ impl Engine {
             state.merges.remove(0);
             if matches!(state.clear, Clear::Merging(merging, _) if merging == id) {
                 state.clear = Clear::Idle;
+                self.published.fetch_add(1, Ordering::Relaxed);
             }
             self.publish(&mut state);
             Ok(written)

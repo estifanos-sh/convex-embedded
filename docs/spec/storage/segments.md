@@ -53,10 +53,11 @@ keys hiding what the segments behind it hold there. It runs beside the merges un
 before them: it reads their runs, which stay whole until it publishes in front of them. The
 segments behind it stay as they are; the tier rule's merges drop what the range hides as they reach
 it (Weight). A walk moves a source a range hides past it by the source's block index (as RocksDB's
-merging iterator seeks a child past a covering range tombstone, `table/merging_iterator.cc`), so no
-later scan steps onto what the clear hid. Such a clear reads what the marked keys hold in each
-segment and writes what is live there: it costs what scans walked dead, never the size of the
-store, and the part of a store no scan walks dead is never rewritten for it. What it adds to the
+merging iterator seeks a child past a covering range tombstone, `table/merging_iterator.cc`), or
+among the entries it already read when they reach the range's end, so no later scan steps onto
+what the clear hid and none passes what lies past it. Such a clear reads what the marked keys hold
+in each segment and writes what is live there: it costs what scans walked dead, never the size of
+the store, and the part of a store no scan walks dead is never rewritten for it. What it adds to the
 writes is a fold of the live log before its backlog, into a log file recycled (maintenance.md,
 Recycle).
 

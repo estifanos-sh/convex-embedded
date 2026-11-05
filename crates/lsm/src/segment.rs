@@ -953,6 +953,37 @@ impl Entries<'_> {
         Ok(parsed)
     }
 
+    /// Seeks within the slice handed out when it reaches `key`, whose block the index has passed.
+    fn within(&mut self, key: &[u8]) -> bool {
+        let Some(current) = &self.current else {
+            return false;
+        };
+        let descending = self.blocks.descending;
+        let (start, end) = if descending {
+            (0, self.slot)
+        } else {
+            (self.slot, current.len())
+        };
+        let reached = if descending {
+            start < end && current.key(start) < key
+        } else {
+            start < end && current.key(end - 1) >= key
+        };
+        if reached {
+            let (mut low, mut high) = (start, end);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if current.key(middle) < key {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            self.slot = low;
+        }
+        reached
+    }
+
     /// The buffer the next slice fills: the last one's once nothing holds its slots, else the
     /// spare's, else a new one; the last one becomes the spare when still held.
     fn reuse(&mut self) -> Arc<Keyed> {
@@ -976,7 +1007,7 @@ impl Entries<'_> {
 impl<'a> Cursor<'a> for Entries<'a> {
     /// Narrows the bounds to `key`, passing the blocks before it by the block index alone.
     fn seek(&mut self, key: &'a [u8]) {
-        if self.ended {
+        if self.ended || self.within(key) {
             return;
         }
         let index = self.blocks.index;
