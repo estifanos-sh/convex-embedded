@@ -251,14 +251,15 @@ class MobileConvexClient(
 
         /** It told the core it holds no answer, and waits for one whole. */
         private var waiting = false
-        private val memo = Memo()
+        private var memo = Memo()
+        private var spelled = 16
 
         override fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?, unheld: () -> Unit): (() -> Unit)? {
             val held = tree
             tree = null
             if (edits != null) {
                 val node = try {
-                    puts?.let { held?.landing(edits, it) }
+                    puts?.let { held?.landing(edits, it, memo) }
                 } catch (_: Exception) {
                     null
                 }
@@ -272,6 +273,7 @@ class MobileConvexClient(
                 when {
                     answer is CoreAnswer.Returned -> {
                         val json = json(answer.value)
+                        memo = Memo()
                         landed(tree(json), json)
                     }
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
@@ -287,7 +289,7 @@ class MobileConvexClient(
 
         private fun landed(node: JsonElement, json: String?): () -> Unit {
             tree = node
-            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data(json ?: node.toString()))
+            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data((json ?: node.json(spelled)).also { spelled = it.length }))
             return typed.decoded(node, memo)
         }
 

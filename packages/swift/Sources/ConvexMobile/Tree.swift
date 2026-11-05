@@ -18,11 +18,16 @@ final class Node {
 
   let kind: Kind
   /// What the last decode made of it, a `Decoded`, which a later decode reaches again while it
-  /// stays held.
+  /// stays held; or, until a decode reads it, the `Replaced` decoded node an edit made it for.
   fileprivate var decoded: AnyObject?
 
   init(_ kind: Kind) {
     self.kind = kind
+  }
+
+  private init(_ kind: Kind, replacing old: Node) {
+    self.kind = kind
+    decoded = old.decoded is Replaced || old.decoded == nil ? old.decoded : Replaced(old)
   }
 
   static func read(_ encoded: [UInt8]) throws -> Node {
@@ -46,21 +51,127 @@ final class Node {
     }
   }
 
-  var json: String {
-    get throws {
-      let data = try JSONSerialization.data(withJSONObject: foundation, options: [.fragmentsAllowed])
-      return String(decoding: data, as: UTF8.self)
+  /// Its Convex JSON as `storage::json::write` spells it.
+  func json(capacity: Int) -> String {
+    var out: [UInt8] = []
+    out.reserveCapacity(capacity)
+    write(&out)
+    return String(decoding: out, as: UTF8.self)
+  }
+
+  private func write(_ out: inout [UInt8]) {
+    switch kind {
+    case .null: out.append(contentsOf: "null".utf8)
+    case .bool(let value): out.append(contentsOf: (value ? "true" : "false").utf8)
+    case .number(let value): Node.number(value.doubleValue, &out)
+    case .string(let value): Node.quoted(value, &out)
+    case .array(let items):
+      out.append(UInt8(ascii: "["))
+      for (at, item) in items.enumerated() {
+        if at > 0 { out.append(UInt8(ascii: ",")) }
+        item.write(&out)
+      }
+      out.append(UInt8(ascii: "]"))
+    case .object(let fields):
+      out.append(UInt8(ascii: "{"))
+      for (at, field) in fields.enumerated() {
+        if at > 0 { out.append(UInt8(ascii: ",")) }
+        Node.quoted(field.key, &out)
+        out.append(UInt8(ascii: ":"))
+        field.node.write(&out)
+      }
+      out.append(UInt8(ascii: "}"))
     }
   }
 
-  private var foundation: Any {
-    switch kind {
-    case .null: NSNull()
-    case .bool(let value): value
-    case .number(let value): value
-    case .string(let value): value
-    case .array(let items): items.map(\.foundation)
-    case .object(let fields): Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0.node.foundation) })
+  private static func quoted(_ text: String, _ out: inout [UInt8]) {
+    out.append(UInt8(ascii: "\""))
+    text.utf8.withContiguousStorageIfAvailable { quoted($0, &out) } ?? quoted(text.utf8, &out)
+    out.append(UInt8(ascii: "\""))
+  }
+
+  /// A bridged string's bytes read once through its contiguous storage, not per byte.
+  private static func quoted(_ text: some Sequence<UInt8>, _ out: inout [UInt8]) {
+    for byte in text {
+      let escaped: UInt8? =
+        switch byte {
+        case UInt8(ascii: "\""), UInt8(ascii: "\\"): byte
+        case 0x0a: UInt8(ascii: "n")
+        case 0x0d: UInt8(ascii: "r")
+        case 0x09: UInt8(ascii: "t")
+        case 0x08: UInt8(ascii: "b")
+        case 0x0c: UInt8(ascii: "f")
+        case 0..<0x20: UInt8(ascii: "u")
+        default: nil
+        }
+      guard let escaped else {
+        out.append(byte)
+        continue
+      }
+      out.append(UInt8(ascii: "\\"))
+      out.append(escaped)
+      if escaped == UInt8(ascii: "u") {
+        out.append(contentsOf: "00".utf8)
+        out.append(hex[Int(byte >> 4)])
+        out.append(hex[Int(byte & 0x0f)])
+      }
+    }
+  }
+
+  private static let hex = Array("0123456789abcdef".utf8)
+
+  private static func number(_ value: Double, _ out: inout [UInt8]) {
+    if value == 0 { return out.append(UInt8(ascii: "0")) }
+    if value < 0 { out.append(UInt8(ascii: "-")) }
+    let magnitude = value.magnitude
+    if magnitude < 0x1p53 && magnitude.rounded(.towardZero) == magnitude {
+      return out.append(contentsOf: String(Int64(magnitude)).utf8)
+    }
+    let written = magnitude.description.utf8
+    withUnsafeTemporaryAllocation(of: UInt8.self, capacity: written.count) { digits in
+      var (k, whole, leading, exponent, sign) = (0, 0, 0, 0, 1)
+      var (fraction, scaled) = (false, false)
+      for byte in written {
+        switch byte {
+        case UInt8(ascii: "."): fraction = true
+        case UInt8(ascii: "e"): scaled = true
+        case UInt8(ascii: "-"): sign = -1
+        case UInt8(ascii: "+"): break
+        case _ where scaled: exponent = exponent * 10 + Int(byte - UInt8(ascii: "0"))
+        default:
+          if !fraction { whole += 1 }
+          if k == 0 && byte == UInt8(ascii: "0") {
+            leading += 1
+          } else {
+            digits[k] = byte
+            k += 1
+          }
+        }
+      }
+      while k > 0 && digits[k - 1] == UInt8(ascii: "0") { k -= 1 }
+      let n = whole + sign * exponent - leading
+      let zero = UInt8(ascii: "0")
+      let all = UnsafeBufferPointer(rebasing: digits[..<k])
+      if k <= n && n <= 21 {
+        out.append(contentsOf: all)
+        out.append(contentsOf: repeatElement(zero, count: n - k))
+      } else if 0 < n && n <= 21 {
+        out.append(contentsOf: all[..<n])
+        out.append(UInt8(ascii: "."))
+        out.append(contentsOf: all[n...])
+      } else if -6 < n && n <= 0 {
+        out.append(contentsOf: [zero, UInt8(ascii: ".")])
+        out.append(contentsOf: repeatElement(zero, count: -n))
+        out.append(contentsOf: all)
+      } else {
+        out.append(all[0])
+        if k > 1 {
+          out.append(UInt8(ascii: "."))
+          out.append(contentsOf: all[1...])
+        }
+        out.append(contentsOf: (n > 0 ? "e+" : "e-").utf8)
+        out.append(contentsOf: String((n - 1).magnitude).utf8)
+      }
     }
   }
 
@@ -83,9 +194,8 @@ final class Node {
       case .splice(let path, let at, let cut, let count):
         let put = try take(Int(count))
         root = try root.edited(path[...], whole: true) { node in
-          guard case .array(var held) = node?.kind, Int(at) + Int(cut) <= held.count else { throw Unlanded() }
-          held.replaceSubrange(Int(at)..<Int(at) + Int(cut), with: put)
-          return Node(.array(held))
+          guard let node, case .array(let held) = node.kind, Int(at) + Int(cut) <= held.count else { throw Unlanded() }
+          return Node(.array(held.spliced(Int(at), Int(at) + Int(cut), put)), replacing: node)
         }
       case .text(let path, let at, let cut, let put):
         root = try root.edited(path[...], whole: true) { node in
@@ -110,7 +220,7 @@ final class Node {
     let rest = path.dropFirst()
     let last = rest.isEmpty && !whole
     switch kind {
-    case .object(var fields):
+    case .object(let fields):
       let at = Node.index(fields, key)
       let found = at < fields.count && fields[at].key == key
       let changed: Node?
@@ -120,22 +230,18 @@ final class Node {
         guard found else { throw Unlanded() }
         changed = try fields[at].node.edited(rest, whole: whole, change)
       }
-      switch (found, changed) {
-      case (true, let node?): fields[at].node = node
-      case (true, nil): fields.remove(at: at)
-      case (false, let node?): fields.insert((key: key, node: node), at: at)
-      case (false, nil): break
-      }
-      return Node(.object(fields))
-    case .array(var items):
+      let put = changed.map { [(key: key, node: $0)] } ?? []
+      return Node(.object(fields.spliced(at, found ? at + 1 : at, put)), replacing: self)
+    case .array(let items):
       guard let index = Int(key), items.indices.contains(index) else { throw Unlanded() }
+      let changed: Node
       if last {
-        guard let changed = try change(items[index]) else { throw Unlanded() }
-        items[index] = changed
+        guard let node = try change(items[index]) else { throw Unlanded() }
+        changed = node
       } else {
-        items[index] = try items[index].edited(rest, whole: whole, change)
+        changed = try items[index].edited(rest, whole: whole, change)
       }
-      return Node(.array(items))
+      return Node(.array(items.spliced(index, index + 1, CollectionOfOne(changed))), replacing: self)
     default:
       throw Unlanded()
     }
@@ -157,6 +263,46 @@ final class Node {
 
   func decode<T: Decodable>(_ type: T.Type) throws -> T {
     try TreeDecoder(node: self, codingPath: []).decode(type)
+  }
+}
+
+/// docs/spec/queries/watches.yaml, Shared
+private protocol Spliced {
+  static func spliced(_ made: Any, _ prior: [Node], _ items: [Node], _ decoder: TreeDecoder) throws -> Any?
+}
+
+extension Array: Spliced where Element: Decodable {
+  fileprivate static func spliced(_ made: Any, _ prior: [Node], _ items: [Node], _ decoder: TreeDecoder) throws
+    -> Any?
+  {
+    guard let list = made as? [Element], list.count == prior.count else { return nil }
+    let shorter = Swift.min(prior.count, items.count)
+    var head = 0
+    while head < shorter && prior[head] === items[head] { head += 1 }
+    var tail = 0
+    while tail < shorter - head && prior[prior.count - 1 - tail] === items[items.count - 1 - tail] { tail += 1 }
+    let middle = try (head..<items.count - tail).map { try decoder.item(items, $0, Element.self) }
+    return list.spliced(head, prior.count - tail, middle)
+  }
+}
+
+extension Array {
+  /// Writing into a shared buffer copies it to one of twice its capacity.
+  fileprivate func spliced(_ at: Int, _ end: Int, _ put: some Collection<Element>) -> [Element] {
+    var made: [Element] = []
+    made.reserveCapacity(count - (end - at) + put.count)
+    made.append(contentsOf: self[..<at])
+    made.append(contentsOf: put)
+    made.append(contentsOf: self[end...])
+    return made
+  }
+}
+
+private final class Replaced {
+  let node: Node
+
+  init(_ node: Node) {
+    self.node = node
   }
 }
 
@@ -190,6 +336,10 @@ private struct TreeDecoder: Decoder {
     TreeDecoder(node: node, codingPath: codingPath + [key])
   }
 
+  func item<T: Decodable>(_ items: [Node], _ at: Int, _ type: T.Type) throws -> T {
+    try child(items[at], Index(at)).decode(type)
+  }
+
   func mismatch(_ type: Any.Type) -> DecodingError {
     .typeMismatch(type, .init(codingPath: codingPath, debugDescription: "Expected \(type), found \(node.kind)."))
   }
@@ -221,11 +371,20 @@ private struct TreeDecoder: Decoder {
     switch node.kind {
     case .array, .object:
       if let held = node.decoded as? Decoded<T> { return held.value }
-      let made = try T(from: self)
+      let prior = (node.decoded as? Replaced)?.node
+      node.decoded = nil
+      let made = try spliced(prior, type) ?? T(from: self)
       node.decoded = Decoded(made)
       return made
     default: return try T(from: self)
     }
+  }
+
+  private func spliced<T: Decodable>(_ prior: Node?, _ type: T.Type) throws -> T? {
+    guard let prior, case .array(let before) = prior.kind, case .array(let items) = node.kind,
+      let held = prior.decoded as? Decoded<T>, let list = T.self as? Spliced.Type
+    else { return nil }
+    return try list.spliced(held.value, before, items, self) as? T
   }
 
   func string() throws -> String {

@@ -275,6 +275,7 @@ private final class Watcher: Watching {
   private var held: Node?
   /// It told the core it holds no answer, and waits for one whole.
   private var waiting = false
+  private var spelled = 16
 
   init(_ subscriber: QuerySubscriber) {
     self.subscriber = subscriber
@@ -293,7 +294,7 @@ private final class Watcher: Watching {
           waiting = true
           return nil
         }
-        return try deliver(node)
+        return deliver(node)
       }
       waiting = false
       switch answer {
@@ -301,6 +302,7 @@ private final class Watcher: Watching {
         let json = try MobileConvexClient.json(value)
         let node = try Node.read(json: json)
         self.held = node
+        spelled = json.utf8.count
         if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
         return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
@@ -327,10 +329,11 @@ private final class Watcher: Watching {
     }
   }
 
-  private func deliver(_ node: Node) throws -> () -> Void {
+  private func deliver(_ node: Node) -> () -> Void {
     held = node
     if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
-    let json = try node.json
+    let json = node.json(capacity: spelled)
+    spelled = json.utf8.count
     return { [subscriber] in subscriber.onUpdate(value: json) }
   }
 }
