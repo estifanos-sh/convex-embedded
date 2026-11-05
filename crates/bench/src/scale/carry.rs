@@ -8,7 +8,7 @@ use binding::{CallKind, Carried, CoreAnswer, CoreEffect, CoreInput, Fate, Replay
 use storage::EmbeddedStore;
 use value::Value;
 
-use super::device::{now, request, watch_args, Driven};
+use super::device::{now, remote_options, request, watch_args, Driven};
 use super::scheduled::Played;
 use crate::HEAP;
 
@@ -62,13 +62,7 @@ impl Leader {
             inputs.push(CoreInput::Jobs { local: true });
             inputs.push(CoreInput::Start {
                 call: self.driven.next_call(),
-                options: binding::RemoteOptions {
-                    url: "http://127.0.0.1:9".to_owned(),
-                    convex_client_header: None,
-                    schema_hash: String::new(),
-                    module_graph_hash: String::new(),
-                    contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
-                },
+                options: remote_options(&self.root)?,
             });
         }
         self.driven.drive(inputs)?;

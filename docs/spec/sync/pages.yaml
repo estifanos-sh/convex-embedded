@@ -149,8 +149,9 @@ Withheld:
   rule: >-
     An open its read refuses typed (an Embedded code: `limitExceeded`, an argument or definition
     refusal) holds nothing. Its query reports the refusal once, and it is
-    asked again only on a reconnect or a rebase.
-  from: [Stateless, Alone, principles.Events, principles.Typed]
+    asked again only on a reconnect or a rebase; while its open stands, Convex runs it again when
+    what it read changes, and the query reports only a reason other than its last (Owed).
+  from: [Stateless, Alone, Owed, principles.Events, principles.Typed]
   checked: [withheld]
 
 Owed:

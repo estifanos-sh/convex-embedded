@@ -351,9 +351,6 @@ class MobileConvexClient(
             when (answer) {
                 is CoreAnswer.Returned -> json(answer.value)
                 is CoreAnswer.Threw -> throw exception(failed(answer.failure))
-                is CoreAnswer.Rejected ->
-                    throw answer.data?.let { ClientException.ConvexException(json(it)) }
-                        ?: coded("EMBEDDED_REJECTED", answer.error ?: "the mutation ${answer.mutationId} was rejected")
                 is CoreAnswer.Left ->
                     throw coded("EMBEDDED_RUNTIME", "The store moved to another identity partition while this work ran; it was not applied.")
                 else -> throw coded("EMBEDDED_INVARIANT", "the core answered another call")

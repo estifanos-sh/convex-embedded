@@ -12,6 +12,7 @@
     "packages/embedded/src/component/sequencer.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
+    "packages/embedded/src/component/receipts.ts",
     "packages/embedded/src/component/audit.ts",
     "packages/embedded/src/component/steps.ts",
     "demos/notes/convex/*.ts",
@@ -67,7 +68,7 @@
   "ignoreExports": [
     {
       "file": "**/embedded.generated.ts",
-      "exports": ["schema", "modules", "localModules", "moduleGraphHash"]
+      "exports": ["schema", "modules", "localModules", "moduleGraphHash", "schemaHash"]
     }
   ],
   "ignoreDependencies": [
@@ -141,7 +142,7 @@
       },
       {
         "from": "component-public",
-        "allow": ["lib", "contract", "component"]
+        "allow": ["lib", "contract", "component", "internals"]
       },
       {
         "from": "component-transport",

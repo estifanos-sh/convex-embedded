@@ -138,9 +138,6 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     switch answer {
     case .returned(let value): return try json(value)
     case .threw(let failure): throw try thrown(failure)
-    case .rejected(let mutationId, let error, let data):
-      if let data { throw ClientError.ConvexError(data: try json(data.encoded)) }
-      throw coded("EMBEDDED_REJECTED", error ?? "the mutation \(mutationId) was rejected")
     case .left:
       throw coded(
         "EMBEDDED_RUNTIME",

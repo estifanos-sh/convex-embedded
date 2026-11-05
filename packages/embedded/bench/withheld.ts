@@ -10,7 +10,7 @@ import { EmbeddedError } from "../src/lib/error";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Alone, Order, Stateless, Withheld } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Order, Owed, Stateless, Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const enroll = makeFunctionReference<"mutation">("signin:enroll");
@@ -37,8 +37,9 @@ type Asked = { open?: Json; watch?: Json };
  *    the other two answer every row and no error ({@link Alone}): three reads.
  * 3. `idle`: the device writes `operations` rows of its own, each settled: no read or connection
  *    goes out and the refused query answers nothing, for no event reopens it.
- * 4. `fixed`: the deployment shrinks the refused query's rows, and the network drops and returns:
- *    the reconnect, the refused query's event, reads it once, and it answers every row.
+ * 4. `fixed`: the deployment shrinks the refused query's rows, which runs it again and reports only
+ *    a reason other than the last ({@link Owed}), and the network drops and returns: the
+ *    reconnect, the refused query's event, reads it once, and it answers every row.
  * 5. `forged`: a second device signed in as one caller holds `signin:read`, whose page is that
  *    caller's row; its open and its watch, taken off its wire, are sent again under another caller
  *    and signed out, as an open, a re-run, the watch and a `rows` read
@@ -130,8 +131,13 @@ export class WithheldCheck {
     await hosted.mutation(seed, { run: over, count: 8, from: 9, size: 1_000_000 });
     for (const name of small) await hosted.mutation(seed, { run: name, count: 3 });
     taken();
-    const aloneErrors: { run: string; code: string | undefined; refusal: string | undefined }[] =
-      [];
+    const aloneErrors: {
+      run: string;
+      code: string | undefined;
+      refusal: string | undefined;
+      message: string;
+      phase: string;
+    }[] = [];
     const aloneRows = new Map<string, number>();
     let aloneSettled = (): void => {};
     const aloneDone = new Promise<void>((resolve) => (aloneSettled = resolve));
@@ -152,6 +158,8 @@ export class WithheldCheck {
             run: name,
             code: error instanceof EmbeddedError ? error.code : undefined,
             refusal: error instanceof EmbeddedError ? error.refusal : undefined,
+            message: error instanceof Error ? error.message : String(error),
+            phase,
           });
           aloneCheck();
         },
@@ -192,13 +200,20 @@ export class WithheldCheck {
       ...(atHeavy.reads === fats.length + 1
         ? []
         : [`the heavy opens took ${JSON.stringify(atHeavy)}, not one read each`]),
-      ...(aloneErrors.length === 1 &&
-      aloneErrors[0]?.run === over &&
-      aloneErrors[0]?.code === "EMBEDDED_INADMISSIBLE" &&
-      aloneErrors[0]?.refusal === "limitExceeded" &&
+      ...(aloneErrors.every(
+        (error, at) =>
+          error.run === over &&
+          error.code === "EMBEDDED_INADMISSIBLE" &&
+          error.refusal === "limitExceeded" &&
+          (at === 0 ? error.phase === "alone" : error.message !== aloneErrors[at - 1]?.message),
+      ) &&
+      aloneErrors.length > 0 &&
+      aloneErrors.filter((error) => error.phase === "alone").length === 1 &&
       aloneAnswered === undefined
         ? []
-        : [`the batch reported ${JSON.stringify(aloneErrors)}, not the first open's refusal once`]),
+        : [
+            `the batch reported ${JSON.stringify(aloneErrors)}, not the first open's refusal once, then only another reason`,
+          ]),
       ...(atAlone.reads === small.length + 1
         ? []
         : [`the alone opens took ${JSON.stringify(atAlone)}, not one read each`]),
