@@ -22,13 +22,18 @@ type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
  * ids, so a replica's bytes and the deployment's compile of the same write are the same bytes.
  */
 export class Lineages {
-  /** Hosted id to lineage id for the rows this replay inserted, which no insertion row names yet. */
+  /**
+   * Hosted id to lineage id for the rows this replay inserted, which no insertion row names yet,
+   * and for each id it handed for a minted one no replay inserted ({@link Behind}): a write naming
+   * it stores the device's bytes.
+   */
   readonly #inserted = new Map<string, string>();
   /** The reverse of `#inserted`: each minted lineage id to the hosted id of the row it names. */
   readonly #minted = new Map<string, string>();
   /**
-   * Hosted id to lineage id for every row a read of a collaborative value named: a write of that
-   * value back names the same rows, so reordering them looks nothing up again.
+   * Hosted id to lineage id for every row a read of a collaborative value named by a lineage id: a
+   * write of that value back names the same rows, so reordering them looks nothing up again. A
+   * hosted id read as it is says nothing of its lineage.
    */
   readonly #read = new Map<string, string>();
   readonly #found = new Map<string, string | null>();
@@ -58,7 +63,7 @@ export class Lineages {
     const found = await this.#look([...pending.values()]);
     const hosted = new Map(this.#minted);
     for (const [id, { table }] of pending) {
-      const named = found.get(`${table}\u0000${id}`) ?? (await this.#missing(table, id));
+      const named = found.get(`${table}\u0000${id}`) ?? this.#missing(table, id);
       if (typeof named === "string") hosted.set(id, named);
     }
     if (hosted.size === 0) return args;
@@ -184,8 +189,9 @@ export class Lineages {
     return references.map((held) =>
       held.flatMap(({ path, table: owner, id }) => {
         const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? id;
+        if (hosted === id) return [];
         this.#read.set(`${owner}\u0000${hosted}`, id);
-        return hosted === id ? [] : [{ path, id: hosted }];
+        return [{ path, id: hosted }];
       }),
     );
   }
@@ -232,13 +238,15 @@ export class Lineages {
   }
 
   /** {@link Behind}: the hosted spelling of minted `id`, a row of `table` the deployment does not hold. */
-  async #missing(table: string, id: string): Promise<string | undefined> {
-    if (!this.#numbers.has(table)) this.#numbers.set(table, await Numbers.of(this.ctx.db, table));
+  #missing(table: string, id: string): string | undefined {
+    if (!this.#numbers.has(table)) this.#numbers.set(table, Numbers.of(this.ctx.db, table));
     const number = this.#numbers.get(table);
     if (number === undefined) return undefined;
     const internal = new Uint8Array(16);
     Minted.pack(id, Minted.split(id), internal, 0);
-    return TableNumber.encode(number, internal);
+    const hosted = TableNumber.encode(number, internal);
+    this.inserted(table, hosted, id);
+    return hosted;
   }
 
   #mints(held: unknown): Map<string, { table: string; lineage: string }> {

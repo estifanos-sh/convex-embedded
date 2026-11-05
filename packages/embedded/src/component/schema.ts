@@ -107,6 +107,14 @@ export default defineSchema({
     seq: v.number(),
     row: v.bytes(),
   }).index("by_cursor", ["field", "slot", "ts", "seq"]),
+  fieldSeeds: defineTable({
+    field: v.string(),
+    slot: v.string(),
+    part: v.number(),
+    ts: v.int64(),
+    seq: v.number(),
+    bytes: v.bytes(),
+  }).index("by_slot", ["field", "slot", "part"]),
 
   /**
    * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a

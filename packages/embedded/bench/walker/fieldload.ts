@@ -270,8 +270,18 @@ export class FieldLoad {
   async jobs(): Promise<void> {
     const KEYSTROKES = 500;
     const author = await this.gate.note();
-    const read = async () =>
-      (await this.gate.hosted.query(jobs, {})) as { count: number; bytes: number };
+    const read = async () => {
+      const held = { count: 0, bytes: 0 };
+      for (let cursor: string | null = null; ;) {
+        const page = (await this.gate.hosted.query(jobs, {
+          paginationOpts: { numItems: 1024, cursor },
+        })) as { count: number; bytes: number; continueCursor: string; isDone: boolean };
+        held.count += page.count;
+        held.bytes += page.bytes;
+        if (page.isDone) return held;
+        cursor = page.continueCursor;
+      }
+    };
     await this.gate.idle();
     const before = await read();
     const spent = await this.gate.spent(async () => {

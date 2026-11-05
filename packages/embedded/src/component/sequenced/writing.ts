@@ -19,6 +19,7 @@ import type {
   Bounded,
   Cursor,
   Adopted,
+  Dead,
   Fence,
   Hosted,
   Refused,
@@ -145,7 +146,7 @@ export class Writing {
       await this.db.patch("fieldRendered", rendered._id, { digest });
   }
 
-  /** {@link Hosted}, {@link Seeded}, {@link Unplaced} */
+  /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead} */
   async head(
     named: Named,
     head: Value | undefined,
@@ -153,17 +154,20 @@ export class Writing {
     dot: readonly [Writer, number],
     seq: number,
     stated?: View,
-  ): Promise<Row> {
+  ): Promise<{ row: Row; cuts: Cut[] }> {
     if (head !== undefined && (await Field.open(this.db, named.field, named.kind)).root === null)
       await this.adopt(named, head, hashValue(Domain.PLAIN, head));
     await this.#started(named);
     const field = await Field.open(this.db, named.field, named.kind);
-    const view = stated === undefined ? field.shown : field.shown.union(stated);
-    const based = stated === undefined ? head : Cuts.apply(head, await field.view(stated, []));
-    const row = await Compile.row(field, based, written, dot, this.now, view);
+    const read = stated !== undefined && field.floor.past(stated).length === 0 ? stated : undefined;
+    const based = read === undefined ? head : Cuts.apply(head, await field.view(read, []));
+    const row = await Compile.row(field, based, written, dot, this.now, read);
+    const after = field.shown;
+    after.raise(row.writer.hex, row.counter);
+    const cuts = await field.view(after, [row]);
     await Log.append(this.db, named.field, row, seq);
     await field.raise(this.db, [row]);
-    return row;
+    return { row, cuts };
   }
 
   /** {@link Hosted} */

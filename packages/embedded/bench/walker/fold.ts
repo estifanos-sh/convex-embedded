@@ -15,7 +15,7 @@ import { Fold } from "../../src/sequence/fold/field";
 import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
 import type { Id, Writer as WriterId } from "../../src/sequence/id";
 import type { Path } from "../../src/sequence/op";
-import { Seat } from "./seat";
+import { Seat } from "../../src/component/sequenced/seat";
 import { short } from "./sim";
 
 type Event = readonly [string, number, ...unknown[]];

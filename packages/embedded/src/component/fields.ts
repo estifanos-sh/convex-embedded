@@ -154,7 +154,7 @@ export const push = mutation({
     const carried = new Map<string, Awaited<ReturnType<typeof Log.carried>>>();
     const rendered: { field: string; cuts: Cut[] }[] = [];
     const unlogged: string[] = [];
-    const capabilities = new Capabilities(await Secret.find(ctx.db));
+    const capabilities = new Capabilities(await Secret.open(ctx.db));
     const admitted = (at: number): Row => {
       const bytes = args.rows[at];
       if (bytes === undefined)
@@ -188,21 +188,18 @@ export const push = mutation({
     for (const row of args.fence) await writing.fence(row);
     for (const row of args.bump) await writing.bump(row);
     for (const { compile, at, refused, cap, upTo, ...named } of args.fields) {
-      if (compile !== undefined)
-        await tainted(
+      if (compile !== undefined) {
+        const { row, cuts } = await writing.head(
           named,
-          await writing.head(
-            named,
-            compile.head,
-            compile.written,
-            [writer, dot],
-            args.seq,
-            at === undefined ? undefined : await stated(at, named.field),
-          ),
-          cap,
-          upTo,
+          compile.head,
+          compile.written,
+          [writer, dot],
+          args.seq,
+          at === undefined ? undefined : await stated(at, named.field),
         );
-      else if (at === undefined)
+        if (args.rendering) rendered.push({ field: named.field, cuts });
+        await tainted(named, row, cap, upTo);
+      } else if (at === undefined)
         throw new ConvexError({
           code: "EMBEDDED_INVALID_ARGUMENT",
           message: "a record's write names neither a row nor a value",

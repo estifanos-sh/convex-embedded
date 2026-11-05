@@ -159,14 +159,17 @@ export class Field {
     const { state } = this;
     const deployment = Writer.deployment().hex;
     let floor: View | undefined;
-    for (const [writer, counter] of state.held) {
+    for (const [writer] of this.shown.held) {
       if (writer === deployment) continue;
+      const counter = state.get(writer);
       const doc = await this.db
         .query("fieldLog")
         .withIndex("by_dot", (q) =>
-          q.eq("field", this.ref).eq("writer", writer).lte("counter", counter),
+          counter === 0
+            ? q.eq("field", this.ref).eq("writer", writer)
+            : q.eq("field", this.ref).eq("writer", writer).lte("counter", counter),
         )
-        .order("desc")
+        .order(counter === 0 ? "asc" : "desc")
         .first();
       if (doc === null) continue;
       const authored = View.authored(Row.decode(Bytes.of(doc.row)));
@@ -548,6 +551,8 @@ export class Field {
     const counts = new Map(root.counts.map(({ slot, sum }) => [slot, sum]));
     const differing: Write[] = [];
     const garbage: string[] = [];
+    let meet: View | undefined;
+    let floor = this.floor;
     for (const { route, units } of this.#routes(rows, []).values()) {
       const slot = Routes.slot(route.path);
       const path = Cuts.steps(route.path);
@@ -572,9 +577,10 @@ export class Field {
           break;
         }
         case "list": {
-          const fold = await Lists.fold(this.db, this.ref, route.path, route.at, rows);
-          cuts.push({ kind: "value", path, value: Lists.value(fold, after.frontier) });
-          for (const { row, seq } of slice) await Lists.store(db, this.ref, route.path, row, seq);
+          meet ??= await this.#meet();
+          const settled = await Lists.settle(db, this.ref, route.path, route.at, rows, slice, meet);
+          cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
+          if (settled.floor !== undefined) floor = floor.union(settled.floor);
           break;
         }
         default:
@@ -610,6 +616,7 @@ export class Field {
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
       containers: [...containers.values()],
+      ...(floor.same(this.floor) ? {} : { floor: floor.bytes }),
     });
     const above = new View(after.past(keep).map(([writer, , high]) => [writer, high] as const));
     if (View.decode(rendered.above).same(above)) return cuts;

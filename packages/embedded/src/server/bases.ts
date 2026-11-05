@@ -44,6 +44,7 @@ export interface RecordField {
 export interface Based {
   readonly started: boolean;
   readonly value: Value | undefined;
+  /** In lineage ids, hosted only at the verdict: the run's own inserts are named once it ran. */
   readonly through: Value | undefined;
   readonly below?: boolean;
 }
@@ -215,10 +216,11 @@ export class Bases {
     const kind = this.installation.kinds.get(table)?.get(field);
     const named = this.#fields.get(key(table, pushed.rowId))?.find((held) => held.field === field);
     if (kind === undefined || named === undefined) return false;
-    const { through, below } =
+    const { through: lineaged, below } =
       row === null
         ? await this.#view({ ...named, rowId, ref: Lineage.ref(table, rowId, field) }, undefined)
         : await this.based(table, rowId, field, row);
+    const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
     return below !== true && Same.value(kind, through, expected);
   }
 
@@ -260,13 +262,13 @@ export class Bases {
     const moved = Cuts.apply(value, view.cuts);
     if (view.below) {
       const held = moved === undefined ? undefined : await this.hosting(table, field, moved);
-      return { started: true, value: held, through: held, below: true };
+      return { started: true, value: held, through: moved, below: true };
     }
     const through = view.through === undefined ? moved : Cuts.apply(value, view.through);
     return {
       started: view.started || value !== undefined,
       value: moved === undefined ? undefined : await this.hosting(table, field, moved),
-      through: through === undefined ? undefined : await this.hosting(table, field, through),
+      through,
     };
   }
 }

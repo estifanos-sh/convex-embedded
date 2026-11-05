@@ -1,5 +1,6 @@
 import {
   makeFunctionReference,
+  paginationOptsValidator,
   mutationGeneric,
   queryGeneric,
   type DataModelFromSchemaDefinition,
@@ -30,20 +31,19 @@ export const kind = query({
   handler: (ctx, { id }) => ctx.db.get(id),
 });
 
+/** A page of the settles still pending or running, read a page at a time under Convex's read limit. */
 export const busy = query({
-  args: {},
-  handler: async (ctx) => {
-    const running = await Promise.all([
-      ctx.db.system
-        .query("_scheduled_functions")
-        .filter((q) => q.eq(q.field("state.kind"), "pending"))
-        .collect(),
-      ctx.db.system
-        .query("_scheduled_functions")
-        .filter((q) => q.eq(q.field("state.kind"), "inProgress"))
-        .collect(),
-    ]);
-    return running.flat().filter(({ name }) => name.endsWith("_settle.js:run")).length;
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const { page, continueCursor, isDone } = await ctx.db.system
+      .query("_scheduled_functions")
+      .paginate(paginationOpts);
+    const count = page.filter(
+      ({ name, state }) =>
+        name.endsWith("_settle.js:run") &&
+        (state.kind === "pending" || state.kind === "inProgress"),
+    ).length;
+    return { count, continueCursor, isDone };
   },
 });
 
@@ -197,13 +197,18 @@ export const stamp = mutation({
 });
 
 /** The job documents Convex holds, and their bytes. */
+/** A page of every scheduled job's count and bytes, read a page at a time under Convex's read limit. */
 export const jobs = query({
-  args: {},
-  handler: async (ctx) => {
-    const held = await ctx.db.system.query("_scheduled_functions").order("desc").take(8_000);
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const { page, continueCursor, isDone } = await ctx.db.system
+      .query("_scheduled_functions")
+      .paginate(paginationOpts);
     return {
-      count: held.length,
-      bytes: held.reduce((sum, job) => sum + JSON.stringify(job).length, 0),
+      count: page.length,
+      bytes: page.reduce((sum, job) => sum + JSON.stringify(job).length, 0),
+      continueCursor,
+      isDone,
     };
   },
 });

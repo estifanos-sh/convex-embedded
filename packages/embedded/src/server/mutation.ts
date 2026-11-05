@@ -396,11 +396,6 @@ export class Mutation {
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
-      if (verdict.verdict === "head") {
-        await capture.store(table, rowId, field, verdict.value);
-        shown.push({ field: ref, digest: hashValue(Domain.PLAIN, verdict.value ?? null) });
-        continue;
-      }
       const row = await capture.base(table, rowId);
       if (row === null) continue;
       const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts.get(ref) ?? []);

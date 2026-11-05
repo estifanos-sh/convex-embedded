@@ -186,12 +186,14 @@ Adopted:
 Unplaced:
   rule: >-
     A row naming an id neither its frontier's rows nor the row itself minted is never placed: at
-    the push its handler reads the row moved through the rows its frontier names and those already
-    shown, not the row as last rendered, for plain Convex's next mutation reads what the last one
-    wrote, and its write is a Head compiled from the value at that same view, so a refused run costs
-    the rows built on it their merge and not their text, and a later row built on a Head's ids is
-    unplaced in turn; at a fold, through Settled.
-  from: [Stated, Forced, fields/merge.Head, principles.Convex]
+    the push its handler reads the row moved to the rows its frontier names, its own earlier rows'
+    Heads among them, not the row as last rendered, for plain Convex's next mutation reads what the
+    last one wrote, and its write is a Head compiled at that same view, diffed and placed there, so
+    a shown row the frontier does not name stands beside it untouched, a refused run costs the rows
+    built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
+    turn; at a fold, through Settled. A frontier below the floor reads and compiles at what is shown
+    (Dead).
+  from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:
   rule: >-
@@ -229,8 +231,10 @@ Bounded:
     Dead scalars count toward nothing, so lifetime history reaches no limit while the floor moves.
     An insert or a one-scalar op touches its own pages at any state. A slice stops at 2 MiB or 2,048
     commands. The row's own document size is checked at the push; concurrent growth past it fails
-    the fold, which Settled refuses.
-  from: [principles.OnePath, runtime/limits/fields.Fits]
+    the fold, which Settled refuses. A row the deployment compiles, a Head, an adoption or a hosted
+    write, is no record: only its value's bound holds it, as plain Convex's write, and a row past a
+    slice is a slice of its own.
+  from: [principles.OnePath, principles.Convex, runtime/limits/fields.Fits]
 
 Answered:
   rule: >-
@@ -343,6 +347,21 @@ Dead:
     what it pins counts toward Bounded: nothing ends its pin but a reset, for no event says a device
     is gone and elapsed time decides nothing.
   from: [fields/merge.Floor, Bounded, principles.Cost]
+
+Listed:
+  rule: >-
+    A list's fold loads from a seed of its slot, the fold of a prefix of the slot's logged rows,
+    chunked, and folds only the rows past it, so what a list read or write reads follows the list
+    and the rows not every writer has seen, never its history. A settle that folds a list moves
+    the seed to the longest prefix of the rows past it that the floor's meet covers and whose last
+    counters every later row names, its own writer's entry excepted, and raises the root's floor
+    to them, so a row that does not name them is a Head (Dead). A writer the meet reads by its
+    lowest row while none is folded, so a row logged but not yet folded is named too. The seed's
+    stamp is below every later row's. No committed row is held out of it: the log takes a row only
+    once every row its closed frontier names is logged, so a settle folds each in log order, and a
+    row the seed cannot fold refuses the seed, which stays where it was, never spent in its place.
+  from:
+    [fields/merge.Seed, fields/merge.Floor, fields/merge.Frontier, Dead, Wedged, principles.Cost]
 
 Wedged:
   rule: >-

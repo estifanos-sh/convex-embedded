@@ -22,6 +22,7 @@ import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
 import { FieldAuth } from "./fieldauth";
 import { FieldFinish } from "./fieldfinish";
+import { FieldGates } from "./fieldgates";
 import { FieldLoad } from "./fieldload";
 import { FieldReview } from "./fieldreview";
 import type {
@@ -376,6 +377,7 @@ export class FieldLog {
       ["load 19: exhaustions by rep against plain", () => new FieldLoad(gate).exhaustions()],
       ["load 20: job documents per keystroke", () => new FieldLoad(gate).jobs()],
       ...FieldReview.sections(gate),
+      ...FieldGates.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
         continue;
@@ -413,8 +415,21 @@ export class FieldLog {
 
   async idle(): Promise<void> {
     for (;;) {
-      if ((await this.hosted.query(busy, {})) === 0) return;
+      if ((await this.busy()) === 0) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  /** The settles pending or running, counted a page of scheduled jobs at a time. */
+  async busy(): Promise<number> {
+    let count = 0;
+    for (let cursor: string | null = null; ;) {
+      const page = (await this.hosted.query(busy, {
+        paginationOpts: { numItems: 1024, cursor },
+      })) as { count: number; continueCursor: string; isDone: boolean };
+      count += page.count;
+      if (page.isDone) return count;
+      cursor = page.continueCursor;
     }
   }
 

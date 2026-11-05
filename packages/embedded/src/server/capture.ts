@@ -141,23 +141,22 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * The length of the id the deployment will give `row` in `table`: its table number's, read off
-   * the table's first row, the shortest while it has none. Only a row whose size lies between
-   * what the shortest and the longest id make of it depends on which, so only that row reads it;
-   * every other answer is the same.
+   * The length of the id the deployment will give `row` in `table`, its table number's. Only a row
+   * whose size lies between what the shortest and the longest id make of it depends on which, so
+   * only that row asks; every other answer is the same.
    */
-  private async idLength(table: string, row: Record<string, unknown>): Promise<number> {
+  private idLength(table: string, row: Record<string, unknown>): number {
     const shortest = DocumentSize.measure(row, LIMITS.shortestId);
     const longest = shortest - LIMITS.shortestId + LIMITS.longestId;
     if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
       return LIMITS.shortestId;
-    const number = await Numbers.of(this.real, table);
+    const number = Numbers.of(this.real, table);
     return number === undefined ? LIMITS.shortestId : TableNumber.length(number);
   }
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.installation.tableNames, table);
-    bounded(value, await this.idLength(table, value));
+    bounded(value, this.idLength(table, value));
     const id = await this.writer().insert(table, value);
     this.ledger.insert(table, id);
     this.recordInitialMerge(table, id, value);

@@ -13,7 +13,6 @@ import type { Collected, Dead, Unshown } from "../../../../docs/spec/fields/log.
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
 const KICKS = 8;
-const busy = makeFunctionReference<"query">("fieldlog:busy");
 const kick = makeFunctionReference<"mutation">("fieldlog:kick");
 const row = makeFunctionReference<"query">("fieldlog:row");
 const kindRow = makeFunctionReference<"query">("fieldlog:kind");
@@ -363,7 +362,7 @@ export class FieldFinish {
           c.send([c.whole(`${base}c`, "unshown-run")]),
         ]);
         await gate.hosted.mutation(release, { job, ...named });
-        for (let held = 1; held > 0; held = (await gate.hosted.query(busy, {})) as number) {
+        for (let held = 1; held > 0; held = await gate.busy()) {
           if (reads < KICKS) await gate.hosted.mutation(kick, named);
           await reader.catchUp();
           reads += 1;

@@ -1,4 +1,4 @@
-import { ConvexError, type Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
 import { Id, Writer } from "../../sequence/id";
@@ -8,8 +8,7 @@ import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
-import { EmbeddedInadmissibleError } from "../../lib/error";
-import { LIMITS } from "../../lib/limits";
+import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
 import type { Field } from "./field";
 import type { Fragment } from "./fragment";
@@ -53,23 +52,12 @@ export class Compile {
   ): Promise<Row> {
     const frontier = view.frontier;
     const compile = new Compile(field, await field.tail(view), frontier, dot, view);
-    await compile.#walk(field.kind, [], head, written).catch(Compile.#limited);
-    if (compile.ops.length > LIMITS.recordCommands)
-      throw new ConvexError({
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "limitExceeded",
-        message: `a record holds more than ${LIMITS.recordCommands} commands`,
-      });
+    await compile.#walk(field.kind, [], head, written).catch(Compile.#typed);
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
   }
 
-  static #limited(this: void, error: unknown): never {
-    if (!(error instanceof EmbeddedInadmissibleError)) throw error;
-    throw new ConvexError({
-      code: "EMBEDDED_INADMISSIBLE",
-      refusal: "limitExceeded",
-      message: error.message,
-    });
+  static #typed(this: void, error: unknown): never {
+    throw error instanceof EmbeddedError ? hostedFailure(error) : error;
   }
 
   static rich(this: void, head: Value | undefined, written: Value | undefined) {
