@@ -1,4 +1,11 @@
+import { fileURLToPath } from "node:url";
+
 import { defineConfig } from "vite-plus";
+
+// An explicit path outranks the `tsgolint` vite-plus bundles, so type-aware rules and type errors run on tsrs.
+process.env.OXLINT_TSGOLINT_PATH = fileURLToPath(
+  new URL("./node_modules/.bin/tsrs-lint", import.meta.url),
+);
 
 const ignorePatterns = [
   ".agents/**",
@@ -195,11 +202,11 @@ export default defineConfig({
       },
       lint: { command: "vp check" },
       generated: { command: "node tools/generate.ts --check" },
-      // The spec's citations (`tools/spec`): TypeScript 7.1 maps each spec and engineering file to
+      // The spec's citations (`tools/spec`): tsrs, the Rust port of TypeScript 7.1, maps each spec and engineering file to
       // its rules, so a rule a `.ts` import or a `.rs` comment cites and the file does not hold
       // fails here.
       spec: {
-        command: "tools/spec/node_modules/.bin/tsc -p tsconfig.spec.json --runExternalCode",
+        command: "tsrs -p tsconfig.spec.json --runExternalCode",
         cache: {
           input: [
             "tsconfig.spec.json",

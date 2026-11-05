@@ -18,6 +18,7 @@
     "esbuild": "catalog:",
     "fallow": "catalog:",
     "spec-mapper": "workspace:*",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",

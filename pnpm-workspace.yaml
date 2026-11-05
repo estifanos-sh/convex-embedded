@@ -8,6 +8,9 @@ catalogMode: prefer
 
 catalog:
   "@types/node": ^26.6.5
+  # The Rust port of TypeScript 7.1: type check, declarations, the spec's content mapper and, through
+  # `tsrs-lint`, the type-aware rules and type errors of `vp check`.
+  tsrs: 0.22.0-ts7.1.0-beta
   typescript: ~7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@^1.3.0
   vitest: ^5.0.5
@@ -87,12 +90,6 @@ catalog:
   # The spec's YAML files (`tools/spec`): a YAML 1.2 parser that keeps each key's offset.
   yaml: ^2.9.1
 
-catalogs:
-  # The spec check alone (`tools/spec`): content mappers are TypeScript 7.1's, and `vp check`'s
-  # tsgolint is built on 7.0, so the rest of the repository stays on the default catalog's.
-  spec:
-    typescript: 7.1.0-beta
-
 overrides:
   vite: "catalog:"
   vitest: "catalog:"
@@ -125,3 +122,12 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - convex
   - "@convex-dev/bundle-analyzer"
+  # Released 2026-11-05, inside pnpm's one-day minimum; each entry can go once it is older.
+  - "@tsrs/darwin-arm64@0.22.0-ts7.1.0-beta"
+  - "@tsrs/darwin-x64@0.22.0-ts7.1.0-beta"
+  - "@tsrs/linux-arm64-gnu@0.22.0-ts7.1.0-beta"
+  - "@tsrs/linux-arm64-musl@0.22.0-ts7.1.0-beta"
+  - "@tsrs/linux-x64-gnu@0.22.0-ts7.1.0-beta"
+  - "@tsrs/linux-x64-musl@0.22.0-ts7.1.0-beta"
+  - "@tsrs/win32-x64@0.22.0-ts7.1.0-beta"
+  - tsrs@0.22.0-ts7.1.0-beta

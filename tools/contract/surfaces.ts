@@ -1,4 +1,4 @@
-// The compilers' view of every boundary: rustdoc JSON for its crates, the declarations tsc emits
+// The compilers' view of every boundary: rustdoc JSON for its crates, the declarations tsrs emits
 // (comments removed) that each TypeScript side's roots export or name transitively, the bytes the
 // store's record codecs write for its samples, and the digest of the frames the sequence codec
 // writes for its fixed histories. A byte-format change made alike in both engines keeps every
@@ -219,7 +219,7 @@ const declarations = (root: string): Record<string, Record<string, string>> => {
     }
     const out = mkdtempSync(join(tmpdir(), "embedded-contract-"));
     try {
-      execFileSync(bin(root, "tsc"), [...TSC, "--rootDir", ".", "--outDir", out, ...roots], {
+      execFileSync(bin(root, "tsrs"), [...TSC, "--rootDir", ".", "--outDir", out, ...roots], {
         cwd: pkg,
         stdio: "inherit",
       });

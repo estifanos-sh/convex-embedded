@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { transformWithOxc } from "vite-plus";
 import { defineConfig } from "vite-plus/pack";
 
+const tsgo = { path: fileURLToPath(new URL("../../node_modules/.bin/tsrs", import.meta.url)) };
+
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version: string };
@@ -128,7 +130,7 @@ const types = defineConfig({
   clean: false,
   entry,
   format: "esm",
-  dts: { tsconfig: "tsconfig.build.json", emitDtsOnly: true },
+  dts: { tsconfig: "tsconfig.build.json", emitDtsOnly: true, generator: "tsgo", tsgo },
   deps: { neverBundle },
 });
 
@@ -149,7 +151,7 @@ const types = defineConfig({
  */
 const bunAddon = defineConfig({
   clean: false,
-  dts: { tsconfig: "tsconfig.build.json" },
+  dts: { tsconfig: "tsconfig.build.json", generator: "tsgo", tsgo },
   entry: { "bun/native": "src/bun/addon.ts" },
   format: "esm",
   hooks: {
@@ -197,7 +199,7 @@ const rev = defineConfig({
 
 const metro = defineConfig({
   clean: false,
-  dts: { tsconfig: "tsconfig.build.json" },
+  dts: { tsconfig: "tsconfig.build.json", generator: "tsgo", tsgo },
   entry: { metro: "src/metro.ts" },
   format: ["esm", "cjs"],
   target: "node22.12",
@@ -208,7 +210,7 @@ const metro = defineConfig({
 // entries in `main`, and emit matching require targets for schemas imported by those configs.
 const config = defineConfig({
   clean: false,
-  dts: { tsconfig: "tsconfig.build.json" },
+  dts: { tsconfig: "tsconfig.build.json", generator: "tsgo", tsgo },
   entry: {
     schema: "src/schema.ts",
     values: "src/values.ts",

@@ -6,9 +6,6 @@
   "dependencies": {
     "yaml": "catalog:"
   },
-  "devDependencies": {
-    "typescript": "catalog:spec"
-  },
   "typescript": {
     "contentMapper": {
       "exec": [
