@@ -1391,6 +1391,13 @@ impl Watches {
         if !matches!(fields.get("continueCursor"), Some(Value::String(_))) {
             return None;
         }
+        // docs/spec/queries/pagination.yaml, Cursors
+        if let Some(Value::String(split)) = fields.get("splitCursor") {
+            let split = ended_at(split, read).map_or(Value::Null, |position| {
+                Value::String(Cursor::at(&read.scope, position).encode())
+            });
+            fields.insert("splitCursor", split);
+        }
         // A copy whose end row was deleted or moved is still its page
         // (docs/spec/queries/pagination.yaml, Position). An end re-anchored at another page's pin
         // formed the subscription at that pin instead.
