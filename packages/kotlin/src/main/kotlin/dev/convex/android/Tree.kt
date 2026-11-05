@@ -123,15 +123,10 @@ private class Parse(private val text: String) {
         val last = names[level]
         var shared = last.size == count
         for (index in 0 until count) if (shared && keys[start + index] != last[index]) shared = false
-        var nodes = Array(count) { held[start + it] }
+        val nodes = Array(count) { held[start + it] }
         if (!shared) {
-            var named = Array(count) { keys[start + it] }
-            if ((1 until count).any { order(named[it - 1], named[it]) >= 0 }) {
-                val once = LinkedHashMap<String, JsonElement>()
-                for (index in 0 until count) once[named[index]] = nodes[index]
-                named = once.keys.toTypedArray()
-                nodes = once.values.toTypedArray()
-            }
+            val named = Array(count) { keys[start + it] }
+            if ((1 until count).any { order(named[it - 1], named[it]) >= 0 }) throw unparsed()
             names[level] = named
         }
         lasts[level] = nodes
@@ -156,7 +151,7 @@ private class Parse(private val text: String) {
         val from = at
         if (same != null) {
             val end = from + same.length
-            if (end < text.length && text[end] == '"' && spells(same, from) && slash(from) > end) {
+            if (end < text.length && text[end] == '"' && spells(same, from) && slash(from) > end && same.indexOf('"') < 0) {
                 at = end + 1
                 return same
             }
