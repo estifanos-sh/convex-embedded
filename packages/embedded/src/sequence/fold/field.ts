@@ -721,7 +721,7 @@ export class Fold {
     const ready = held.frontier.entries.every(
       ([named, counter]) => named.hex === writer.hex || this.#rows.highest(named) >= counter,
     );
-    if (!ready) return;
+    if (!ready || !this.#returns(held.ops)) return;
     let at: number;
     try {
       at = this.#fold(writer, held.counter, held.stamp, held.frontier, held.ops, true);
@@ -740,6 +740,26 @@ export class Fold {
       this.#take(job);
       jobs.add(job);
     }
+  }
+
+  /** {@link Replaced} */
+  #returns(ops: readonly Op[]): boolean {
+    const minted = new Set<string>();
+    for (const op of ops) Ops.mints(op, (id) => minted.add(id.key));
+    return ops.every((op) => {
+      let own = false;
+      Ops.names(op, (id) => {
+        own ||= minted.has(id.key);
+      });
+      if (own) return true;
+      try {
+        this.#check(op);
+        return true;
+      } catch (error) {
+        if (error instanceof EmbeddedInvariantError) return false;
+        throw error;
+      }
+    });
   }
 
   readonly #holding: Holds = (row, index) => {

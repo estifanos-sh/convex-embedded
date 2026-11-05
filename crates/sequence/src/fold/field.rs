@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::diff::Diff;
@@ -971,7 +971,7 @@ impl Fold {
             .entries()
             .iter()
             .all(|(named, counter)| *named == writer || self.rows.highest(named) >= *counter);
-        if !ready {
+        if !ready || !self.returns(&ops) {
             return Ok(());
         }
         let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true) else {
@@ -991,6 +991,21 @@ impl Fold {
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced
+    fn returns(&self, ops: &[Op]) -> bool {
+        let mut minted = FxHashSet::default();
+        for op in ops {
+            op.mints(&mut |id| {
+                minted.insert(id);
+            });
+        }
+        ops.iter().all(|op| {
+            let mut own = false;
+            op.names(&mut |id, _| own |= minted.contains(&id));
+            own || self.check(op).is_ok()
+        })
     }
 
     fn lift(&mut self, op: &Op, row: u32, stamp: u64, lifted: &mut Vec<Lifted>) {

@@ -3,17 +3,13 @@
  * kind, for the device's record and the deployment's compile alike, so model A compares bytes.
  * A list of plain values is its own identity: the k-th written occurrence of a value is the k-th
  * the base holds (by Convex's index key), then the list law runs over them. A written value that
- * would render past a Convex document's bounds, or a record past `recordCommands` edits, is
- * refused `limitExceeded` (`Fits`). `crates/sequence/src/diff.rs` is the same law, step for step.
+ * would render past a Convex document's bounds is refused `limitExceeded` (`Fits`);
+ * `recordCommands` bounds a device's record, not a diff. `crates/sequence/src/diff.rs` is the same
+ * law, step for step.
  */
 import type { Value } from "convex/values";
 
-import {
-  EmbeddedInadmissibleError,
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-} from "../lib/error";
-import { LIMITS } from "../lib/limits";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { Fits } from "./fits";
 import { Id, type Writer } from "./id";
 import { Key } from "./key";
@@ -669,10 +665,6 @@ export class Diff {
     Fits.check(base.kind, written);
     const diff = new Diff(base, writer, clock);
     diff.#container([], written, false);
-    if (diff.edits.length > LIMITS.recordCommands)
-      throw new EmbeddedInadmissibleError("limitExceeded", {
-        message: `a record holds more than ${LIMITS.recordCommands} commands`,
-      });
     return diff.edits;
   }
 

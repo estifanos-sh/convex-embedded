@@ -17,9 +17,9 @@
 //! - count: the difference, an integer; cell: the value, and a nested cell's key the value drops
 //!   clears it.
 //!
-//! A written value that would render past a Convex document's bounds, or a record past
-//! `recordCommands` edits, is refused `limitExceeded` (`Fits`). `packages/embedded/src/sequence/
-//! diff.ts` is the same law, step for step.
+//! A written value that would render past a Convex document's bounds is refused `limitExceeded`
+//! (`Fits`); `recordCommands` bounds a device's record, not a diff. `packages/embedded/src/
+//! sequence/diff.ts` is the same law, step for step.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::FxHashMap;
 
-use value::{Limits, Object, Value};
+use value::{Object, Value};
 
 use crate::error::Error;
 use crate::fits::Fits;
@@ -575,12 +575,6 @@ impl<'a> Diff<'a> {
             edits: Vec::new(),
         };
         diff.container(&[], written, false)?;
-        if diff.edits.len() > Limits::RECORD_COMMANDS {
-            return Err(Error::limit(format!(
-                "a record holds more than {} commands",
-                Limits::RECORD_COMMANDS
-            )));
-        }
         Ok(diff.edits)
     }
 

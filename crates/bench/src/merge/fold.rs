@@ -3047,6 +3047,21 @@ fn cleared(out: Option<&String>) -> Result<bool, Fail> {
     Ok(agreed)
 }
 
+/// docs/spec/fields/kinds.yaml, Commands
+fn crowded() -> bool {
+    let writer = Writer::replica("fold crowded");
+    let tags = (0..300)
+        .map(|at| Value::String(format!("tag {at}")))
+        .collect();
+    let written = object(&[("tags", Value::Array(tags))]);
+    let mut fold = Fold::new(schema());
+    let edits = fold.write(None, (&writer, 1), (&writer, 1), &written);
+    let compiled = edits.as_ref().map_or(0, Vec::len);
+    let agreed = compiled > 256;
+    println!("{}", json!({ "crowded": compiled, "agreed": agreed }));
+    agreed
+}
+
 /// docs/spec/fields/merge.yaml, Seed
 #[expect(clippy::too_many_lines, reason = "one table of retired rows")]
 fn retirings() -> Result<bool, Fail> {
@@ -3524,6 +3539,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= retirings()?;
     agreed &= cleared(None)?;
     agreed &= cycled()?;
+    agreed &= crowded();
     for writers in writers {
         let writers: usize = writers.parse()?;
         for purged in [false, true] {
