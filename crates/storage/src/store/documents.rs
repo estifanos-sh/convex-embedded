@@ -543,9 +543,10 @@ impl Txn<'_> {
         };
         let writes = std::mem::take(&mut batch.field_writes);
         let fresh = batch.fresh_ids.clone();
+        let absent = self.fields_absent_before(&writes)?;
         let mut result = self.commit(batch, &options)?;
         if let Some(mut push) = options.push.take() {
-            let authored = self.fields_commit(&fresh, writes)?;
+            let authored = self.fields_commit(&fresh, &absent, writes)?;
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
             for row in &authored.fields {
                 named

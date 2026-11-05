@@ -426,11 +426,6 @@ fn decode_answer(value: Value) -> RemoteResult<(Tail, Vec<storage::RemoteIdMappi
             })
         })
         .collect::<RemoteResult<Vec<_>>>()?;
-    let shown = match tail.present("shown") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bytes(shown)) => Some(shown),
-        Some(_) => return Err(tail.invalid("shown", "bytes")),
-    };
     let cursor = match tail.required("cursor")? {
         Value::Null => None,
         cursor => {
@@ -443,13 +438,5 @@ fn decode_answer(value: Value) -> RemoteResult<(Tail, Vec<storage::RemoteIdMappi
     };
     let more = tail.boolean("more")?;
     let pairs = named(tail.array("named")?)?;
-    Ok((
-        Tail {
-            rows,
-            shown,
-            cursor,
-            more,
-        },
-        pairs,
-    ))
+    Ok((Tail { rows, cursor, more }, pairs))
 }

@@ -1,0 +1,627 @@
+//! `fold [dir]`: the device's field log against a deployment played in process
+//! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Pending, Ready, Carried).
+//!
+//! - `flipped`: `n` writes answered merged that the log later refuses: each keeps a revision.
+//! - `refused`: `n` writes the push's answer refuses: each keeps a revision.
+//! - `written`: a record's run writes at head a field the record carried no row of, below a row
+//!   the device has written since, arriving by the answer, the feed, or across a reopen.
+//! - `offline`: `k` records written offline to one field past 8,192, every one settled.
+//! - `killed`: a store closed between the answer and the log's: the wait outlives it.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use sequence::fold::{Fold, Frontier, Row};
+use sequence::{Kind, Writer};
+use storage::{
+    AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
+    MergeFieldDef, MergeFieldKind, RemoteMember, RemotePageWrite, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
+    SettledRows, StorageError, StoreSchema, TableDef, TablePlacement, Tail, TailRow, Value,
+};
+use value::Object;
+
+use super::store::convex_id;
+use crate::fixture::fresh;
+use crate::HEAP;
+
+const NOTES: &str = "notes";
+const BODY: &str = "body";
+const TITLE: &str = "title";
+const REVISIONS: &str = "__e_revisions";
+
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+type Failed = StorageError;
+
+fn invariant(said: String) -> Failed {
+    StorageError::Unsatisfiable(said)
+}
+
+fn schema() -> StoreSchema {
+    let table = |name: &str, merge_fields| {
+        std::sync::Arc::new(TableDef {
+            name: name.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields,
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        })
+    };
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![
+            table(
+                NOTES,
+                vec![MergeFieldDef {
+                    field: BODY.to_owned(),
+                    kind: MergeFieldKind::Text,
+                    optional: true,
+                    projection: None,
+                    shape: None,
+                    member: None,
+                }],
+            ),
+            std::sync::Arc::new(TableDef {
+                name: REVISIONS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: vec![ColumnDef {
+                    name: "revId".to_owned(),
+                    field: Some("revId".to_owned()),
+                }],
+                merge_fields: Vec::new(),
+                document: None,
+                indexes: vec![IndexDef {
+                    name: "by_revid".to_owned(),
+                    fields: vec!["revId".to_owned()],
+                    columns: None,
+                }],
+                search_indexes: Vec::new(),
+            }),
+        ],
+    }
+}
+
+/// One queued record as the deployment read it.
+struct Sent {
+    mutation: String,
+    seq: i64,
+    row: Option<Row>,
+}
+
+struct Device {
+    store: EmbeddedStore,
+    path: String,
+    id: String,
+    cursor: i64,
+    made: usize,
+    previous: Option<(i64, String)>,
+}
+
+impl Device {
+    fn open(dir: &Path, label: &str) -> Result<Self, Failed> {
+        let path = fresh(dir, label);
+        let store = Self::store(&path)?;
+        store.migration().prepare(&schema())?;
+        let id = convex_id(1);
+        let mut row = Object::new();
+        row.insert("_id", Value::String(id.clone()));
+        row.insert("_creationTime", Value::Float64(1.0));
+        row.insert(TITLE, Value::Float64(0.0));
+        store.remote().page().write(RemotePageWrite {
+            subscription: "s".to_owned(),
+            members: Membership::Whole(vec![RemoteMember {
+                table: NOTES.to_owned(),
+                server_document_id: id.clone(),
+            }]),
+            projections: vec![AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: id.clone(),
+                plain_hash: "0".repeat(64),
+                row: Some(Value::Object(row)),
+                logical_clock: Some(1),
+                received_time: 1,
+                lazy: Vec::new(),
+            }],
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+        })?;
+        Ok(Self {
+            store,
+            path,
+            id,
+            cursor: 0,
+            made: 0,
+            previous: None,
+        })
+    }
+
+    fn store(path: &str) -> Result<EmbeddedStore, Failed> {
+        let inputs = crate::fixture::inputs::Inputs::open(path)?;
+        EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)
+    }
+
+    fn reopen(self) -> Result<Self, Failed> {
+        let Self {
+            store,
+            path,
+            id,
+            cursor,
+            made,
+            previous,
+        } = self;
+        drop(store);
+        let store = Self::store(&path)?;
+        store.migration().prepare(&schema())?;
+        Ok(Self {
+            store,
+            path,
+            id,
+            cursor,
+            made,
+            previous,
+        })
+    }
+
+    fn place(&self) -> (String, String, String) {
+        (NOTES.to_owned(), self.id.clone(), BODY.to_owned())
+    }
+
+    /// One queued mutation that writes `body`, or the title beside it.
+    fn write(&mut self, body: Option<&str>) -> Result<Sent, Failed> {
+        self.made += 1;
+        let mutation = format!("m{}", self.made);
+        self.store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: mutation.clone(),
+                function: "notes:put".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+            }),
+        })?;
+        let mut patch = Object::new();
+        match body {
+            Some(body) => patch.insert(BODY, Value::String(body.to_owned())),
+            None => patch.insert(TITLE, Value::Float64(1.0)),
+        };
+        self.store.run().write(
+            &RunWrite::Patch {
+                table: NOTES.to_owned(),
+                id: self.id.clone(),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            },
+            ROOM,
+            &Value::Object(patch).encode(),
+        )?;
+        self.store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        let previous = self
+            .previous
+            .as_ref()
+            .map(|(seq, mutation)| (*seq, mutation.as_str()));
+        let Some(queued) = self.store.remote().envelope().after(previous)? else {
+            return Err(invariant(format!("{mutation} is not queued")));
+        };
+        let push = queued.push;
+        self.previous = Some((push.commit_seq, push.mutation_id.clone()));
+        let row = push
+            .fields
+            .first()
+            .map(|field| Row::decode(&field.row))
+            .transpose()
+            .map_err(|_| invariant(format!("{mutation}'s row does not decode")))?;
+        Ok(Sent {
+            mutation,
+            seq: push.commit_seq,
+            row,
+        })
+    }
+
+    fn answer(&self, sent: &Sent, rows: SettledRows) -> Result<(), Failed> {
+        self.store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: sent.mutation.clone(),
+                expected_commit_seq: sent.seq,
+                now_ms: 1,
+                outcome: RemoteSettlementOutcome::Applied {
+                    ids: Vec::new(),
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: Vec::new(),
+                    revisions: std::sync::Arc::from(Vec::new()),
+                    committed_at: Some(1),
+                },
+                rows: Some(rows),
+                observed: None,
+            })?;
+        Ok(())
+    }
+
+    fn merged(&self, sent: &Sent) -> Result<(), Failed> {
+        self.answer(
+            sent,
+            SettledRows::Stamped {
+                stamp: 1,
+                named: Vec::new(),
+                archives: false,
+            },
+        )
+    }
+
+    fn reference(&self) -> String {
+        storage::reference(NOTES, &self.id, BODY)
+    }
+
+    /// Answers `sent` naming the field: refusing the row, or with the row its run wrote at head.
+    fn named(&self, sent: &Sent, row: Option<&Row>) -> Result<(), Failed> {
+        self.answer(
+            sent,
+            SettledRows::Stamped {
+                stamp: 1,
+                named: vec![FieldAnswer {
+                    field: self.reference(),
+                    row: row.map(Row::encode),
+                    carried: Vec::new(),
+                    spent: Vec::new(),
+                }],
+                archives: row.is_none(),
+            },
+        )
+    }
+
+    fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<(), Failed> {
+        self.cursor += 1;
+        let tail = Tail {
+            rows: rows
+                .into_iter()
+                .map(|(row, refused)| TailRow {
+                    row: row.encode(),
+                    refused,
+                })
+                .collect(),
+            cursor: Some(Cursor {
+                ts: self.cursor,
+                seq: 0,
+            }),
+            more: false,
+        };
+        self.store.fields().feed(&self.place(), &tail, None)?;
+        Ok(())
+    }
+
+    fn body(&self) -> Result<Option<String>, Failed> {
+        let Some(Value::Object(row)) = self.store.doc().image(NOTES, &self.id)? else {
+            return Err(invariant("the note is gone".to_owned()));
+        };
+        Ok(match row.get(BODY) {
+            Some(Value::String(body)) => Some(body.clone()),
+            _ => None,
+        })
+    }
+
+    fn revisions(&self) -> Result<u64, Failed> {
+        Ok(self
+            .store
+            .doc()
+            .count()
+            .read(REVISIONS)?
+            .try_into()
+            .unwrap_or(0))
+    }
+}
+
+fn stamped(row: &Row, stamp: u64) -> Row {
+    Row {
+        writer: row.writer,
+        counter: row.counter,
+        stamp,
+        frontier: row.frontier.clone(),
+        ops: row.ops.clone(),
+    }
+}
+
+fn typed(at: usize) -> String {
+    "x".repeat(at + 1)
+}
+
+/// docs/spec/fields/log.yaml, Flipped: what `n` writes the log refuses after their answers said
+/// merged leave, and what each costs. The writes that vanish, and the allocations a flip takes.
+fn flipped(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
+    let mut device = Device::open(dir, &format!("fold-flipped-{n}"))?;
+    let mut sent = Vec::with_capacity(n);
+    for at in 0..n {
+        sent.push(device.write(Some(&typed(at)))?);
+    }
+    for record in &sent {
+        device.merged(record)?;
+    }
+    let rows: Vec<Row> = sent
+        .iter()
+        .filter_map(|record| record.row.clone())
+        .collect();
+    let (usage, fed) = HEAP.measure(|| {
+        let mut fed = Ok(());
+        for row in &rows {
+            fed = device.feed(vec![(row, true)]);
+            if fed.is_err() {
+                break;
+            }
+        }
+        fed
+    });
+    fed?;
+    let flips = device.store.fields().flipped();
+    let kept = device.revisions()?;
+    let body = device.body()?;
+    if !matches!(body.as_deref(), None | Some("")) {
+        return Err(invariant(format!(
+            "after every row was refused the body holds {} bytes",
+            body.map_or(0, |body| body.len())
+        )));
+    }
+    let device = device.reopen()?;
+    let reopened = device.body()?;
+    if !matches!(reopened.as_deref(), None | Some("")) {
+        return Err(invariant("a reopen brought a refused row back".to_owned()));
+    }
+    println!("flipped {n}: {flips} flips, {kept} revisions");
+    let count = u64::try_from(n).unwrap_or(u64::MAX);
+    Ok((count.saturating_sub(kept), usage.blocks / count.max(1)))
+}
+
+/// A write its answer refuses: what vanishes.
+fn refused(dir: &Path, n: usize) -> Result<u64, Failed> {
+    let mut device = Device::open(dir, &format!("fold-refused-{n}"))?;
+    let mut sent = Vec::with_capacity(n);
+    for at in 0..n {
+        sent.push(device.write(Some(&typed(at)))?);
+    }
+    for record in &sent {
+        device.named(record, None)?;
+    }
+    let body = device.body()?;
+    if !matches!(body.as_deref(), None | Some("")) {
+        return Err(invariant("a refused row still renders".to_owned()));
+    }
+    let kept = device.revisions()?;
+    println!("refused {n}: {kept} revisions");
+    Ok(u64::try_from(n).unwrap_or(u64::MAX).saturating_sub(kept))
+}
+
+/// How the deployment's row for a record that carried none reaches the device.
+#[derive(Clone, Copy)]
+enum Arrives {
+    Answer,
+    Feed,
+    Reopened,
+}
+
+/// docs/spec/fields/log.yaml, Written: the head row files below the device's later row, and the
+/// device renders what the deployment's fold of both renders, before and after the log's answer.
+fn written(dir: &Path, how: Arrives, later: usize) -> Result<bool, Failed> {
+    let label = match how {
+        Arrives::Answer => "answer",
+        Arrives::Feed => "feed",
+        Arrives::Reopened => "reopened",
+    };
+    let mut device = Device::open(dir, &format!("fold-written-{label}-{later}"))?;
+    let first = device.write(Some("a"))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.clone() else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    let base = stamped(&base, 1);
+    device.feed(vec![(&base, false)])?;
+    let writer: Writer = base.writer;
+    let plain = device.write(None)?;
+    let dot = base.counter + 1;
+    let mut text = "a".to_owned();
+    let mut rows = Vec::new();
+    let mut sent = Vec::new();
+    for at in 0..later {
+        text.push(char::from(b'b' + u8::try_from(at % 20).unwrap_or(0)));
+        let record = device.write(Some(&text))?;
+        let Some(row) = record.row.clone() else {
+            return Err(invariant("a later write carried no row".to_owned()));
+        };
+        rows.push(row);
+        sent.push(record);
+    }
+    let mut model = Fold::new(Kind::Text);
+    model
+        .apply(&base)
+        .map_err(|_| invariant("base".to_owned()))?;
+    let ops = model
+        .write(
+            None,
+            (&writer, dot),
+            (&writer, 1 << 40),
+            &Value::String("Za".to_owned()),
+        )
+        .map_err(|_| invariant("head".to_owned()))?;
+    let head = Row {
+        writer,
+        counter: dot,
+        stamp: 2,
+        frontier: Frontier::new(vec![(writer, base.counter)]),
+        ops,
+    };
+    model
+        .apply(&head)
+        .map_err(|_| invariant("model head".to_owned()))?;
+    let mut settled = Vec::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        let row = stamped(row, 3 + u64::try_from(at).unwrap_or(0));
+        model
+            .apply(&row)
+            .map_err(|_| invariant("model row".to_owned()))?;
+        settled.push(row);
+    }
+    let expected = match model.value(None) {
+        Ok(Value::String(value)) => value,
+        _ => return Err(invariant("the model renders no text".to_owned())),
+    };
+    match how {
+        Arrives::Answer => device.named(&plain, Some(&head))?,
+        Arrives::Feed => {
+            device.feed(vec![(&head, false)])?;
+            device.named(&plain, Some(&head))?;
+        }
+        Arrives::Reopened => {
+            device.named(&plain, Some(&head))?;
+            device = device.reopen()?;
+        }
+    }
+    let answered = device.body()?;
+    for record in &sent {
+        device.merged(record)?;
+    }
+    let mut fed: Vec<(&Row, bool)> = vec![(&head, false)];
+    fed.extend(settled.iter().map(|row| (row, false)));
+    device.feed(fed)?;
+    let settledly = device.body()?;
+    let device = device.reopen()?;
+    let reopened = device.body()?;
+    let want = Some(expected.as_str());
+    let pass =
+        answered.as_deref() == want && settledly.as_deref() == want && reopened.as_deref() == want;
+    println!(
+        "written {label} {later}: expected {expected:?}, answered {answered:?}, settled {settledly:?}, reopened {reopened:?}: {pass}"
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/log.yaml, Dot: `k` records written offline, all settled by answer and log.
+fn offline(dir: &Path, k: usize) -> Result<(u64, u64), Failed> {
+    let mut device = Device::open(dir, &format!("fold-offline-{k}"))?;
+    let mut sent = Vec::with_capacity(k);
+    let mut text = String::with_capacity(k);
+    let (written, wrote) = HEAP.measure(|| {
+        for _ in 0..k {
+            text.push('x');
+            match device.write(Some(&text)) {
+                Ok(record) => sent.push(record),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    });
+    wrote?;
+    let (settled, went) = HEAP.measure(|| {
+        for (at, record) in sent.iter().enumerate() {
+            device.merged(record)?;
+            if let Some(row) = &record.row {
+                let row = stamped(row, u64::try_from(at).unwrap_or(0) + 1);
+                device.feed(vec![(&row, false)])?;
+            }
+        }
+        Ok::<_, Failed>(())
+    });
+    went?;
+    let body = device.body()?;
+    if body.as_ref().map(String::len) != Some(k) {
+        return Err(invariant(format!(
+            "{k} records landed {} bytes",
+            body.map_or(0, |body| body.len())
+        )));
+    }
+    let count = u64::try_from(k).unwrap_or(u64::MAX).max(1);
+    Ok((written.blocks / count, settled.blocks / count))
+}
+
+/// The store closes between the answer and the log, and between the write and its answer: the
+/// flip still keeps a revision, and a settled row still lands.
+fn killed(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-killed")?;
+    let first = device.write(Some("a"))?;
+    let second = device.write(Some("ab"))?;
+    device = device.reopen()?;
+    device.merged(&first)?;
+    device.merged(&second)?;
+    device = device.reopen()?;
+    let (Some(one), Some(two)) = (first.row.clone(), second.row.clone()) else {
+        return Err(invariant("a write carried no row".to_owned()));
+    };
+    let held = device.body()?;
+    device.feed(vec![(&stamped(&one, 1), false)])?;
+    device = device.reopen()?;
+    device.feed(vec![(&two, true)])?;
+    let device = device.reopen()?;
+    let (body, kept) = (device.body()?, device.revisions()?);
+    let pass = held.as_deref() == Some("ab") && body.as_deref() == Some("a") && kept == 1;
+    println!("killed: held {held:?}, then {body:?}, {kept} revisions: {pass}");
+    Ok(pass)
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let dir = args
+        .first()
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    match gates(&dir) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            println!("fold: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn gates(dir: &Path) -> Result<bool, Failed> {
+    let mut held = true;
+    let (n, m) = (64, 640);
+    let ((small, per), (large, per_large)) = (flipped(dir, n)?, flipped(dir, m)?);
+    held &= super::none("S5", "flipped: writes vanished", "writes", 64, small, large);
+    held &= super::linear(
+        "S5",
+        "flipped: a flip",
+        "allocations a write",
+        64,
+        per,
+        per_large,
+    );
+    let (small, large) = (refused(dir, n)?, refused(dir, m)?);
+    held &= super::none("S5", "refused: writes vanished", "writes", 64, small, large);
+    for how in [Arrives::Answer, Arrives::Feed, Arrives::Reopened] {
+        for later in [0, 1, 16] {
+            held &= written(dir, how, later)?;
+        }
+    }
+    let (a, a_settled) = offline(dir, 1_000)?;
+    let (b, b_settled) = offline(dir, 10_000)?;
+    held &= super::flat("S1", "offline: a record", "allocations", 1_000, a, b);
+    held &= super::flat(
+        "S1",
+        "offline: a record's settling",
+        "allocations",
+        1_000,
+        a_settled,
+        b_settled,
+    );
+    held &= killed(dir)?;
+    Ok(held)
+}

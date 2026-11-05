@@ -1039,8 +1039,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     };
     keys.field_meta_write(place, &crate::fields::Meta::default())?;
     keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;
-    keys.field_row_write(place, 1, &crate::fields::Logged::Dropped(writer, 1))?;
-    keys.field_own_write(place, 1, 0)?;
+    keys.field_own_write(place, &writer, 1, 0)?;
     keys.field_grant_write(
         place,
         &crate::fields::Grant {
@@ -1050,6 +1049,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     )?;
     keys.field_deferred_write(
         place,
+        &writer,
         1,
         &crate::fields::Deferred {
             mutation_id: "mutation".to_owned(),

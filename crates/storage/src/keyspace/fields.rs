@@ -2,12 +2,13 @@
 //!
 //! - meta: `[FieldMeta]…` → a followed field's meta;
 //! - rows: `[FieldRows]…[ordinal]` → one row, in arrival order;
-//! - own: `[FieldPending]…[counter]` → the ordinal of an own row its push has not answered;
+//! - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
 //! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
 //!
 //! and per identity, the replica, `[FieldReplica]`.
 
 use sequence::fold::Frontier;
+use sequence::Writer;
 
 use super::documents::{id_field, read_id};
 use super::key::Key;
@@ -155,11 +156,13 @@ impl Keys<'_> {
     pub(crate) fn field_own_write(
         &mut self,
         place: Place<'_>,
+        writer: &Writer,
         counter: u64,
         ordinal: u64,
     ) -> Result<(), StorageError> {
         let key = self
             .place(Table::FieldPending, place)?
+            .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.write(key, ordinal.to_be_bytes().to_vec());
         Ok(())
@@ -168,10 +171,12 @@ impl Keys<'_> {
     pub(crate) fn field_own_read(
         &self,
         place: Place<'_>,
+        writer: &Writer,
         counter: u64,
     ) -> Result<Option<u64>, StorageError> {
         let key = self
             .place(Table::FieldPending, place)?
+            .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         Ok(self
             .read(key)?
@@ -182,23 +187,56 @@ impl Keys<'_> {
     pub(crate) fn field_own_delete(
         &mut self,
         place: Place<'_>,
+        writer: &Writer,
         counter: u64,
     ) -> Result<(), StorageError> {
         let key = self
             .place(Table::FieldPending, place)?
+            .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.delete(key);
         Ok(())
     }
 
+    /// The rows of `writer` above `counter` the device holds, ascending: `(counter, ordinal)`.
+    pub(crate) fn field_own_after(
+        &self,
+        place: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+    ) -> Result<Vec<(u64, u64)>, StorageError> {
+        let prefix = self.place(Table::FieldPending, place)?.fixed(&writer.0);
+        let mut after = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut key, value| {
+                let held = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                let ordinal = <[u8; 8]>::try_from(value).ok();
+                if let (Some(held), Some(ordinal)) = (held, ordinal) {
+                    let held = u64::from_be_bytes(held);
+                    if held > counter {
+                        after.push((held, u64::from_be_bytes(ordinal)));
+                    }
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(after)
+    }
+
     pub(crate) fn field_deferred_write(
         &mut self,
         place: Place<'_>,
+        writer: &Writer,
         counter: u64,
         deferred: &Deferred,
     ) -> Result<(), StorageError> {
         let key = self
             .place(Table::FieldDeferred, place)?
+            .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.write(key, deferred.encode());
         Ok(())
@@ -207,10 +245,12 @@ impl Keys<'_> {
     pub(crate) fn field_deferred_read(
         &self,
         place: Place<'_>,
+        writer: &Writer,
         counter: u64,
     ) -> Result<Option<Deferred>, StorageError> {
         let key = self
             .place(Table::FieldDeferred, place)?
+            .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.read(key)?
             .map(|bytes| {
@@ -220,16 +260,17 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Forgets each deferred row at or below `through`: the deployment showed them.
-    pub(crate) fn field_deferred_shown(
+    pub(crate) fn field_deferred_delete(
         &mut self,
         place: Place<'_>,
-        through: u64,
+        writer: &Writer,
+        counter: u64,
     ) -> Result<(), StorageError> {
-        let prefix = self.place(Table::FieldDeferred, place)?;
-        let lower = prefix.as_bytes().to_vec();
-        let end = prefix.fixed(&through.saturating_add(1).to_be_bytes());
-        self.delete_range(lower, end.as_bytes().to_vec());
+        let key = self
+            .place(Table::FieldDeferred, place)?
+            .fixed(&writer.0)
+            .fixed(&counter.to_be_bytes());
+        self.delete(key);
         Ok(())
     }
 
@@ -332,22 +373,4 @@ impl Keys<'_> {
         self.write(key, replica.encode());
         Ok(())
     }
-}
-
-/// `shown` as `View.bytes` packs it: a sorted run of a writer and a 48-bit counter
-/// (`component/sequenced/view.ts`).
-pub(crate) fn decode_shown(bytes: &[u8]) -> Option<Frontier> {
-    const ENTRY: usize = sequence::WRITER + 6;
-    if bytes.len() % ENTRY != 0 {
-        return None;
-    }
-    let mut known = Vec::with_capacity(bytes.len() / ENTRY);
-    for entry in bytes.chunks_exact(ENTRY) {
-        let (writer, counter) = entry.split_at(sequence::WRITER);
-        let writer = sequence::Writer(<[u8; sequence::WRITER]>::try_from(writer).ok()?);
-        let mut wide = [0; 8];
-        wide.get_mut(2..)?.copy_from_slice(counter);
-        known.push((writer, u64::from_be_bytes(wide)));
-    }
-    Some(Frontier::new(known))
 }

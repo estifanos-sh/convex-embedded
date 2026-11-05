@@ -34,7 +34,6 @@ pub(crate) struct Meta {
     pub(crate) next: u64,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) known: Frontier,
-    pub(crate) shown: Frontier,
     pub(crate) landed: bool,
 }
 
@@ -47,7 +46,6 @@ impl Meta {
             out.i64(cursor.seq);
         });
         write_frontier(&mut out, &self.known);
-        write_frontier(&mut out, &self.shown);
         out.bool(self.landed);
         out.finish()
     }
@@ -62,14 +60,12 @@ impl Meta {
             })
         })?;
         let known = read_frontier(&mut reader)?;
-        let shown = read_frontier(&mut reader)?;
         let landed = reader.bool()?;
         reader.finish()?;
         Ok(Self {
             next,
             cursor,
             known,
-            shown,
             landed,
         })
     }
@@ -102,21 +98,17 @@ impl Grant {
 const SETTLED: u8 = 0;
 const HELD: u8 = 1;
 const SPENT: u8 = 2;
-const DROPPED: u8 = 3;
 
-/// One row of a field's log as the device files it: settled, held pending its answer, spent
-/// (docs/spec/fields/log.yaml, Refused), or a row filed earlier that the feed later refused
-/// (docs/spec/fields/log.yaml, Flipped).
+/// One row of a field's log as the device files it: settled, held until the log answers it, or
+/// spent (docs/spec/fields/log.yaml, Refused).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Logged {
     Settled(Row),
     Held(Row),
     Spent(Writer, u64),
-    Dropped(Writer, u64),
 }
 
-/// A merged record's row the deployment has not shown yet, which it can still refuse: what its
-/// revision would name (docs/spec/fields/log.yaml, Flipped).
+/// What the revision of a row answered merged would name (docs/spec/fields/log.yaml, Flipped).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Deferred {
     pub(crate) mutation_id: String,
@@ -156,29 +148,20 @@ impl Logged {
                 out.raw(&writer.0);
                 out.u64(*counter);
             }
-            Self::Dropped(writer, counter) => {
-                out.byte(DROPPED);
-                out.raw(&writer.0);
-                out.u64(*counter);
-            }
         }
         out.finish()
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        match reader.tag(4)? {
+        match reader.tag(3)? {
             0 => Ok(Self::Settled(Row::decode(reader.rest())?)),
             1 => Ok(Self::Held(Row::decode(reader.rest())?)),
-            tag => {
+            _ => {
                 let writer = Writer(reader.array::<WRITER>()?);
                 let counter = reader.u64()?;
                 reader.finish()?;
-                Ok(if tag == 2 {
-                    Self::Spent(writer, counter)
-                } else {
-                    Self::Dropped(writer, counter)
-                })
+                Ok(Self::Spent(writer, counter))
             }
         }
     }
@@ -246,7 +229,6 @@ pub struct TailRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tail {
     pub rows: Vec<TailRow>,
-    pub shown: Option<Vec<u8>>,
     pub cursor: Option<Cursor>,
     pub more: bool,
 }
