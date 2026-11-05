@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use binding::{CallRequest, CoreInput, WatchChange, WatchedDoc};
 use remote::{ChangedRow, RemoteTick, TickEvent};
-use storage::{EmbeddedStore, Shown};
+use storage::EmbeddedStore;
 use value::Value;
 
 use crate::handlers::{Done, Pins, ReadSet, Reads};
@@ -59,8 +59,6 @@ pub(crate) struct Watches {
     hosts: Hosts,
     /// The runs taken so far, which the scale gates count.
     runs: u64,
-    /// docs/spec/fields/disclosure.yaml, Shown
-    shown: Option<BTreeSet<Shown>>,
 }
 
 /// A run the core executes now.
@@ -81,7 +79,6 @@ impl Watches {
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
             runs: 0,
-            shown: None,
         }
     }
 
@@ -138,88 +135,12 @@ impl Watches {
         };
         self.queued.remove(&watch);
         self.readers.delete(watch, &gone.reads);
-        if !left {
-            self.unshow(&gone.reads);
-        }
         outbox.pay(watch);
-    }
-
-    /// docs/spec/fields/disclosure.yaml, Shown
-    fn unshow(&mut self, reads: &ReadSet) {
-        if reads.disclosed.is_empty() {
-            return;
-        }
-        if self.shown.is_none() {
-            let mut listed = None;
-            let ran = self.store.job(&mut |store| {
-                listed = store.fields().shown().ok();
-            });
-            let (Ok(()), Some(listed)) = (ran, listed) else {
-                return;
-            };
-            self.shown = Some(listed.into_iter().collect());
-        }
-        let Some(shown) = &mut self.shown else {
-            return;
-        };
-        let left: Vec<Shown> = shown
-            .iter()
-            .filter(|held| {
-                read(reads, held) && !self.readers.reads(&held.table, &held.row, &held.field)
-            })
-            .cloned()
-            .collect();
-        if left.is_empty() {
-            return;
-        }
-        let names: Vec<String> = left.iter().map(|held| held.name.clone()).collect();
-        let ran = self.store.job(&mut |store| {
-            store.fields().unshow(&names).ok();
-        });
-        if ran.is_ok() {
-            for held in &left {
-                shown.remove(held);
-            }
-        }
-    }
-
-    /// docs/spec/sync/push.yaml, Forward
-    pub(crate) fn reshow(&mut self, shown: &[(String, Value)], outbox: &mut Outbox) -> u64 {
-        let mut replaced = Vec::new();
-        if !shown.is_empty() {
-            let ran = self.store.job(&mut |store| {
-                if let Ok(places) = store.fields().reshow(shown) {
-                    replaced = places;
-                }
-            });
-            if ran.is_err() {
-                replaced.clear();
-            }
-        }
-        let rows = replaced
-            .into_iter()
-            .map(|place| WatchedDoc {
-                table: place.table,
-                id: place.row,
-                doc: None,
-                fields: Some(vec![place.field]),
-            })
-            .collect();
-        self.commit(
-            &WatchChange {
-                tables: Vec::new(),
-                rows,
-            },
-            outbox,
-        )
     }
 
     /// Runs the watches of `provider`, or every watch, again: the identity they read as was
     /// admitted or withdrawn, or the store moved to another partition. Answers how many.
     pub(crate) fn reread(&mut self, provider: Option<u32>, _outbox: &mut Outbox) -> u64 {
-        if provider.is_none() {
-            self.shown = None;
-        }
         let rereads: Vec<Watch> = self
             .watched
             .iter()
@@ -363,8 +284,7 @@ impl Watches {
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
         if entry.reads != reads {
             self.readers.refile(watch, &entry.reads, &reads);
-            let left = std::mem::replace(&mut entry.reads, reads);
-            self.unshow(&left);
+            entry.reads = reads;
         }
         if !(awaits && self.holds(watch, &shown)) {
             let publication = self.publication(watch, signed(self.version), shown);
@@ -388,9 +308,6 @@ impl Watches {
     pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         self.turned(tick);
         self.named(&tick.named, outbox);
-        if let Some(shown) = &mut self.shown {
-            shown.extend(tick.shown.iter().cloned());
-        }
         if self.watched.is_empty() {
             return;
         }
@@ -398,17 +315,12 @@ impl Watches {
             tables: Vec::new(),
             rows: Vec::new(),
         };
-        let mut ahead = WatchChange {
-            tables: Vec::new(),
-            rows: Vec::new(),
-        };
         let mut reported: BTreeSet<(&str, &str)> = BTreeSet::new();
         for event in &tick.events {
-            let (into, ChangedRow { table, id, fields }) = match event {
-                TickEvent::Row(row) => (&mut change, row),
-                TickEvent::Ahead(row) => (&mut ahead, row),
-                _ => continue,
+            let TickEvent::Row(ChangedRow { table, id, fields }) = event else {
+                continue;
             };
+            let into = &mut change;
             if table == "_storage" {
                 wholesale(into, table);
             } else if fields.is_empty() {
@@ -434,8 +346,6 @@ impl Watches {
             }
         }
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        self.readers.reach(&ahead, &mut hit);
-        hit.retain(|watch| self.loading(*watch));
         let changed = !change.tables.is_empty() || !change.rows.is_empty();
         if changed {
             self.readers.reach(&change, &mut hit);
@@ -501,22 +411,6 @@ impl Watches {
         });
         ran.map_err(drop).and(image)
     }
-}
-
-fn read(reads: &ReadSet, held: &Shown) -> bool {
-    let named = reads
-        .disclosed
-        .iter()
-        .any(|read| read.table == held.table && read.fields.contains(&held.field));
-    named
-        && (reads.whole.contains(&held.table)
-            || reads.docs.iter().any(|read| {
-                read.table == held.table
-                    && read
-                        .ids
-                        .binary_search_by(|id| (**id).cmp(held.row.as_str()))
-                        .is_ok()
-            }))
 }
 
 fn wholesale(change: &mut WatchChange, table: &str) {

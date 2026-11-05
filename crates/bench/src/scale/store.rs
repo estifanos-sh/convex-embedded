@@ -92,11 +92,11 @@
 use std::path::Path;
 
 use storage::{
-    AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, EmbeddedStore, Field, FieldAt,
-    FileStoreInput, IndexDef, Membership, Order, Plan, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, ResultEntry, ResultRow,
-    RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
-    TableDef, TablePlacement, Value,
+    AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, EmbeddedStore, FileStoreInput, IndexDef,
+    Membership, Order, Plan, Rejection, RemoteMember, RemotePageWrite, RemoteRowTarget,
+    RemoteSettlementOutcome, RemoteSettlementWrite, ResultEntry, ResultRow, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Value,
 };
 use storage::{
     ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace,
@@ -104,435 +104,16 @@ use storage::{
 };
 use value::Object;
 
-use crate::fixture::deployment::{Deployment, Intent};
-use crate::fixture::device::{schema, Device, FIELD, ROW, TABLE};
-use crate::fixture::{catch_up, fresh, Run};
+use crate::fixture::device::{schema, FIELD, ROW, TABLE};
+use crate::fixture::fresh;
 use crate::HEAP;
-
-fn typed(at: usize) -> Intent {
-    Intent {
-        rank: at,
-        text: "k".to_owned(),
-        ..Intent::default()
-    }
-}
-
-/// A device holding a text of `chars` characters the deployment holds too, then `pending`
-/// keystrokes authored offline.
-fn offline(
-    dir: &Path,
-    label: &str,
-    chars: usize,
-    pending: usize,
-) -> Result<(Deployment, Device), StorageError> {
-    let mut deployment = Deployment::new();
-    let mut device = Device::open(&fresh(dir, label))?;
-    let mut run = Run::default();
-    device.write(Intent {
-        text: "a".repeat(chars),
-        ..Intent::default()
-    })?;
-    device.push(&mut deployment, usize::MAX)?;
-    catch_up(&mut device, &mut deployment, &mut run, 64)?;
-    for at in 0..pending {
-        device.write(typed(chars / 2 + at))?;
-    }
-    Ok((deployment, device))
-}
-
-fn drain(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let (_, device) = offline(dir, &format!("scale-drain-{n}"), 100, n)?;
-    let fields = device.store.fields();
-    let (usage, sent) = HEAP.measure(|| -> Result<(), StorageError> {
-        let window = fields.batch(0, 256)?;
-        let records: Vec<_> = window.iter().map(|held| &held.record).collect();
-        fields.send(&records)
-    });
-    sent?;
-    Ok(usage.blocks)
-}
-
-fn page(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let (mut deployment, device) = offline(dir, &format!("scale-page-{n}"), 100, n)?;
-    let mut other = Device::open(&fresh(dir, &format!("scale-page-{n}-other")))?;
-    let mut run = Run::default();
-    catch_up(&mut other, &mut deployment, &mut run, 64)?;
-    for at in 0..32 {
-        other.write(typed(at))?;
-    }
-    other.push(&mut deployment, usize::MAX)?;
-    // The store's answer alone: the harness's own bookkeeping after it reads every record.
-    let seq = usize::try_from(device.seq()?).unwrap_or(usize::MAX);
-    let entries = &deployment.log[seq..(seq + 32).min(deployment.log.len())];
-    let heads = std::collections::BTreeMap::new();
-    let (usage, fed) = HEAP.measure(|| {
-        device
-            .store
-            .fields()
-            .answer(&device.field, entries, &heads, None, None)
-    });
-    fed?;
-    Ok(usage.blocks)
-}
-
-/// What a read of a field with `n` records pending costs when nothing moved since the last: the
-/// floor under `remote`, whose read opens the same overlay.
-fn kept(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
-    let (_, device) = offline(dir, &format!("scale-kept-{n}"), 100, n)?;
-    device.value()?;
-    let (usage, read) = HEAP.measure(|| device.value());
-    read?;
-    Ok((usage.blocks, usage.peak))
-}
-
-/// What a remote change costs a field with `n` records pending.
-struct Remote {
-    /// The answer page and the read after it, in allocations.
-    blocks: u64,
-    /// The answer page's peak bytes.
-    answer: u64,
-    /// The read's peak bytes.
-    read: u64,
-    /// The pages the answer read.
-    pages: u64,
-    /// The order pages the read read.
-    order: u64,
-    /// The pages one more keystroke read after them.
-    keystroke: u64,
-}
-
-/// What a remote change costs a text of `chars` scalars with `n` records pending: an answer page
-/// and the read of the field after it, which stands the overlay on the version the page moved to,
-/// then one more keystroke. `own` places the device's own oldest record (the deployment's Head
-/// moving under the rest); otherwise the page is 32 entries of another writer, apart from where the
-/// pending records write.
-fn remote(dir: &Path, chars: usize, n: usize, own: bool) -> Result<Remote, StorageError> {
-    let label = if own { "own" } else { "other" };
-    let (mut deployment, mut device) =
-        offline(dir, &format!("scale-remote-{label}-{chars}-{n}"), chars, n)?;
-    if own {
-        device.push(&mut deployment, 1)?;
-    } else {
-        let mut other = Device::open(&fresh(dir, &format!("scale-remote-{chars}-{n}-other")))?;
-        let mut run = Run::default();
-        catch_up(&mut other, &mut deployment, &mut run, 64)?;
-        for at in 0..32 {
-            other.write(typed(at))?;
-        }
-        other.push(&mut deployment, usize::MAX)?;
-    }
-    device.value()?;
-    let seq = usize::try_from(device.seq()?).unwrap_or(usize::MAX);
-    let entries = &deployment.log[seq..(seq + 32).min(deployment.log.len())];
-    let heads: std::collections::BTreeMap<u64, sequence::Own> = entries
-        .iter()
-        .filter_map(|entry| {
-            deployment
-                .heads
-                .get(&entry.seq)
-                .map(|head| (entry.seq, head.clone()))
-        })
-        .collect();
-    let fields = device.store.fields();
-    let maintenance = device.store.maintenance();
-    let before = maintenance.pages();
-    let (answer, answered) =
-        HEAP.measure(|| fields.answer(&device.field, entries, &heads, None, None));
-    answered?;
-    let between = maintenance.pages();
-    let (read, value) = HEAP.measure(|| fields.read(&device.field));
-    let value = value?;
-    let after = maintenance.pages();
-    let Value::String(text) = value else {
-        return Err(StorageError::Invariant(
-            "a text field read no string".to_owned(),
-        ));
-    };
-    let counter = fields.replica()?.next;
-    let typed = Value::String(format!("k{text}"));
-    let start = maintenance.pages();
-    fields.author(counter, &format!("m:{counter}"), &[(device.field, typed)])?;
-    let end = maintenance.pages();
-    Ok(Remote {
-        blocks: answer.blocks + read.blocks,
-        answer: answer.peak,
-        read: read.peak,
-        pages: (between.0 - before.0) + (between.1 - before.1),
-        order: after.0 - between.0,
-        keystroke: (end.0 - start.0) + (end.1 - start.1),
-    })
-}
-
-/// What a feed entry costs a text of `chars` scalars: the answers to `KEYS` keystrokes typed one
-/// at each `KEYS`th of it, each pushed and answered alone with nothing else pending, in
-/// allocations, bytes allocated and the highest peak, and the pages they read.
-fn fed(dir: &Path, chars: usize) -> Result<(u64, u64, u64, u64), StorageError> {
-    const KEYS: usize = 8;
-    const MARKS: usize = 64;
-    let spot = |key: usize| chars * (2 * key + 1) / (2 * KEYS);
-    let rich = crate::fixture::device::rich();
-    let label = if rich {
-        "scale-feed-rich"
-    } else {
-        "scale-feed"
-    };
-    let (mut deployment, mut device) = offline(dir, &format!("{label}-{chars}"), chars, 0)?;
-    let mut run = Run::default();
-    if rich {
-        let at = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
-        let mut marks: Vec<[u32; 4]> = (0..MARKS)
-            .map(|nth| [2, at(3 * (nth % 3) + 1), at(nth * (chars / MARKS)), 5])
-            .collect();
-        marks.extend((0..KEYS).map(|key| [2, 4, at(spot(key) - 4), 16]));
-        for params in marks {
-            device.write(Intent {
-                params,
-                ..Intent::default()
-            })?;
-        }
-        device.push(&mut deployment, usize::MAX)?;
-        catch_up(&mut device, &mut deployment, &mut run, 64)?;
-    }
-    let (mut blocks, mut bytes, mut peak, mut pages) = (0, 0, 0, 0);
-    for at in 0..KEYS {
-        device.write(typed(spot(at)))?;
-        device.push(&mut deployment, usize::MAX)?;
-        let before = device.store.maintenance().pages();
-        let (usage, answered) = HEAP.measure(|| device.feed(&mut deployment, 64));
-        answered?;
-        let after = device.store.maintenance().pages();
-        blocks += usage.blocks;
-        bytes += usage.allocated;
-        peak = peak.max(usage.peak);
-        pages += (after.0 - before.0) + (after.1 - before.1);
-        catch_up(&mut device, &mut deployment, &mut run, 64)?;
-    }
-    Ok((blocks, bytes, peak, pages))
-}
-
-/// Gate 2's feed rows: a keystroke's answer on a text that grew tenfold reads the pages its
-/// entry names, so its allocations, bytes, peak and pages are flat (docs/spec/storage/fields/open.md, Paths).
-pub(super) fn feeds(dir: &Path) -> Result<bool, StorageError> {
-    let small = fed(dir, 100_000)?;
-    let large = fed(dir, 1_000_000)?;
-    let named = |name: &str| {
-        if crate::fixture::device::rich() {
-            format!("rich {name}")
-        } else {
-            name.to_owned()
-        }
-    };
-    let mut flat = super::flat(
-        2,
-        &named("feed entry"),
-        "allocations",
-        100_000,
-        small.0,
-        large.0,
-    );
-    flat &= super::flat(
-        2,
-        &named("feed entry bytes"),
-        "bytes allocated",
-        100_000,
-        small.1,
-        large.1,
-    );
-    flat &= super::flat(
-        2,
-        &named("feed entry peak"),
-        "peak bytes",
-        100_000,
-        small.2,
-        large.2,
-    );
-    flat &= super::flat(
-        2,
-        &named("feed entry pages"),
-        "pages read",
-        100_000,
-        small.3,
-        large.3,
-    );
-    Ok(flat)
-}
-
-fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
-    let (_, device) = offline(dir, &format!("scale-refusal-{chars}-{n}"), chars, n)?;
-    let fields = device.store.fields();
-    let window = fields.batch(0, 1)?;
-    let Some(first) = window.first() else {
-        return Ok(0);
-    };
-    fields.send(&[&first.record])?;
-    let counter = first.record.counter;
-    let (usage, settled) = HEAP.measure(|| {
-        fields.settle(&sequence::Answer::Rejected {
-            counter,
-            data: None,
-        })
-    });
-    settled?;
-    Ok(usage.blocks)
-}
-
-fn place(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let (_, device) = offline(dir, &format!("scale-place-{n}"), 100, n)?;
-    let fields = device.store.fields();
-    let counter = fields.replica()?.next - 1;
-    let name = device.field.name.to_vec();
-    let (usage, found) = HEAP.measure(|| fields.place(counter, &name));
-    found?;
-    Ok(usage.blocks)
-}
-
-fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let device = Device::open(&fresh(dir, &format!("scale-fields-{n}")))?;
-    let kind = &sequence::Kind::Text;
-    let rows: Vec<(String, Vec<u8>)> = (0..n)
-        .map(|at| {
-            (
-                format!("notes|r{at}"),
-                format!("notes-r{at}-body").into_bytes(),
-            )
-        })
-        .collect();
-    let fields: Vec<Field<'_>> = rows
-        .iter()
-        .map(|(row, name)| Field::new(FieldAt::new("notes", row, "body"), name, kind))
-        .collect();
-    for field in &fields {
-        device.store.fields().create(field)?;
-    }
-    let values: Vec<(Field<'_>, Value)> = fields
-        .iter()
-        .map(|field| (*field, Value::String(String::new())))
-        .collect();
-    let counter = device.store.fields().replica()?.next;
-    let (usage, wrote) = HEAP.measure(|| device.store.fields().author(counter, "m", &values));
-    wrote?;
-    Ok(usage.blocks / u64::try_from(n).unwrap_or(1).max(1))
-}
 
 static LIST: std::sync::LazyLock<sequence::Kind> =
     std::sync::LazyLock::new(|| sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))));
 
-/// What `n` appends to a field held pending, then one more, cost: the allocations of the last one's
-/// read and write, the bytes of the record it authors, and its peak beside what it grew the
-/// engine's buffers by.
-struct Appended {
-    blocks: u64,
-    record: u64,
-    peak: u64,
-}
-
 static COUNT: sequence::Kind = sequence::Kind::Count;
 
-/// The list's next value: the item `at` after the items it holds.
-fn listed(value: &mut Value, at: usize) {
-    match value {
-        Value::Array(items) => items.push(Value::Object(Object::from([("n", number(at))]))),
-        _ => *value = Value::Array(vec![Value::Object(Object::from([("n", number(at))]))]),
-    }
-}
-
-/// The count's next value: one more.
-fn counted(value: &mut Value, _: usize) {
-    *value = match value {
-        Value::Float64(count) => Value::Float64(*count + 1.0),
-        _ => number(1),
-    };
-}
-
-fn append(
-    dir: &Path,
-    (label, kind): (&str, &'static sequence::Kind),
-    next: fn(&mut Value, usize),
-    n: usize,
-) -> Result<Appended, StorageError> {
-    let device = Device::open(&fresh(dir, &format!("scale-append-{label}-{n}")))?;
-    let fields = device.store.fields();
-    let field = Field::new(
-        FieldAt::new("notes", "notes|list", "items"),
-        b"notes-list-items",
-        kind,
-    );
-    fields.create(&field)?;
-    let mut counter = fields.replica()?.next;
-    let mut append = |at: usize| -> Result<Vec<u8>, StorageError> {
-        let mut value = fields.read(&field)?;
-        next(&mut value, at);
-        let record = fields.author(counter, "m", &[(field, value)])?;
-        counter += 1;
-        Ok(record.encode())
-    };
-    for at in 0..n {
-        append(at)?;
-    }
-    let maintenance = device.store.maintenance();
-    while maintenance.idle()? {}
-    let before = maintenance.held()?;
-    let (usage, record) = HEAP.measure(|| append(n));
-    let chunk = maintenance.held()?.saturating_sub(before);
-    Ok(Appended {
-        blocks: usage.blocks,
-        record: u64::try_from(record?.len()).unwrap_or(u64::MAX),
-        peak: usage.peak.saturating_sub(chunk),
-    })
-}
-
-/// What `n` rows inserted offline leave held, each a text field of `TYPED` characters with its
-/// record pending: the bytes still live once they are written and the engine's maintenance has
-/// settled, beside what the engine holds (memtables, block cache, segment tables), and the peak of
-/// one more insert beside what that insert grew the engine's buffers by.
-struct Backlog {
-    resident: u64,
-    peak: u64,
-}
-
 const TYPED: usize = 64;
-
-fn backlog(dir: &Path, n: usize) -> Result<Backlog, StorageError> {
-    let device = Device::open(&fresh(dir, &format!("scale-backlog-{n}")))?;
-    let fields = device.store.fields();
-    let kind = &sequence::Kind::Text;
-    let text = Value::String("k".repeat(TYPED));
-    let mut counter = fields.replica()?.next;
-    let mut insert = |at: usize| -> Result<(), StorageError> {
-        let row = format!("notes|r{at}");
-        let name = format!("notes-r{at}-body").into_bytes();
-        let field = Field::new(FieldAt::new("notes", &row, "body"), &name, kind);
-        fields.create(&field)?;
-        fields.author(counter, "m", &[(field, text.clone())])?;
-        counter += 1;
-        Ok(())
-    };
-    let maintenance = device.store.maintenance();
-    // A merge under way holds the index and filter of the segment it writes; settled, the engine
-    // holds only what `held` counts.
-    let settle = || -> Result<(), StorageError> {
-        while maintenance.idle()? {}
-        Ok(())
-    };
-    settle()?;
-    let engine = maintenance.held()?;
-    let (written, wrote) = HEAP.measure(|| -> Result<(), StorageError> {
-        for at in 0..n {
-            insert(at)?;
-        }
-        settle()
-    });
-    wrote?;
-    let engine = maintenance.held()?.cast_signed() - engine.cast_signed();
-    let before = maintenance.held()?;
-    let (one, inserted) = HEAP.measure(|| insert(n));
-    inserted?;
-    let chunk = maintenance.held()?.saturating_sub(before);
-    Ok(Backlog {
-        resident: (written.live - engine).max(0).cast_unsigned(),
-        peak: one.peak.saturating_sub(chunk),
-    })
-}
 
 const ITEMS: &str = "items";
 
@@ -644,7 +225,6 @@ fn read(store: &EmbeddedStore, staged: Staged, n: usize) -> Result<(), StorageEr
         bounds,
         order,
         after: None,
-        merge: None,
         filters: Vec::new(),
         declared: Vec::new(),
         run: Some(fields.into_iter().map(str::to_owned).collect()),
@@ -728,7 +308,6 @@ fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
         }]),
         order: Order::Asc,
         after: None,
-        merge: None,
         filters: Vec::new(),
         declared: Vec::new(),
         run: None,
@@ -841,13 +420,11 @@ fn settle(
     outcome: RemoteSettlementOutcome,
 ) -> Result<(), StorageError> {
     store.remote().settlement().write(&RemoteSettlementWrite {
-        heads: Vec::new(),
-        awaited: Vec::new(),
+        rows: None,
         mutation_id: mutation.to_owned(),
         expected_commit_seq: commit_seq,
         now_ms: 1,
         outcome,
-        record: None,
         observed: None,
     })?;
     Ok(())
@@ -899,49 +476,6 @@ fn title(at: usize) -> Value {
     Value::String(format!("title {at:026}"))
 }
 
-/// A replicated mutation `mutation` writing `row` to the first note: its insert, or a patch.
-fn typed_into(
-    store: &EmbeddedStore,
-    mutation: &str,
-    insert: bool,
-    row: Object,
-) -> Result<(), StorageError> {
-    store.run().start(RunStart {
-        device: false,
-        args: Some(Value::Object(Object::new())),
-        call: None,
-        push: Some(RunPush {
-            mutation_id: mutation.to_owned(),
-            function: "notes:type".to_owned(),
-            id_paths: Vec::new(),
-            schema_hash: "0".repeat(64),
-            module_graph_hash: "0".repeat(64),
-        }),
-    })?;
-    let (table, id, root) = (NOTES.to_owned(), note(0), true);
-    let write = if insert {
-        RunWrite::Insert { table, id, root }
-    } else {
-        RunWrite::Patch {
-            table,
-            id,
-            unset: Vec::new(),
-            time: None,
-            root,
-        }
-    };
-    store
-        .run()
-        .write(&write, ROOM, &Value::Object(row).encode())?;
-    store.run().finish(RunFinish::Returned {
-        result: None,
-        commit_ts: false,
-        effects: RunEffects::default(),
-        changes: false,
-    })?;
-    Ok(())
-}
-
 fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
     Ok(store
         .maintenance()
@@ -966,218 +500,6 @@ fn outbox(path: &str) -> u64 {
         .sum()
 }
 
-/// The bytes the store, and its outbox, hold for each of `k` keystrokes typed offline into the
-/// title of a note whose body is `document` bytes, all queued behind the note's own insert.
-fn queued(dir: &Path, k: usize, document: usize) -> Result<(u64, u64), StorageError> {
-    let label = format!("scale-queued-{k}-{document}");
-    let store = open_notes(dir, &label)?;
-    let path = dir
-        .join(&label)
-        .join("store")
-        .to_string_lossy()
-        .into_owned();
-    let mut row = Object::new();
-    row.insert("body", Value::String("a".repeat(document)));
-    row.insert("title", title(0));
-    typed_into(&store, &format!("{:036}", 0), true, row)?;
-    let (before, carried) = (held(&store)?, outbox(&path));
-    for at in 1..=k {
-        let mut row = Object::new();
-        row.insert("title", title(at));
-        typed_into(&store, &format!("{at:036}"), false, row)?;
-    }
-    let k = u64::try_from(k).unwrap_or(u64::MAX);
-    Ok((
-        held(&store)?.saturating_sub(before) / k,
-        outbox(&path).saturating_sub(carried) / k,
-    ))
-}
-
-/// `queued` at `k` and `10k`, and the outbox's share at `d` and `10d`: flat, and a keystroke
-/// holding under a quarter of the document in the store and in the outbox.
-fn keystrokes(dir: &Path) -> Result<bool, StorageError> {
-    let ((small, carried), (large, carried_large)) =
-        (queued(dir, 100, DOCUMENT)?, queued(dir, 1_000, DOCUMENT)?);
-    let (_, carried_wide) = queued(dir, 100, 10 * DOCUMENT)?;
-    let under = u64::try_from(DOCUMENT / 4).unwrap_or(u64::MAX);
-    let mut pass = true;
-    for (gate, n, (at, at_m)) in [
-        ("queued per keystroke", (100, 1_000), (small, large)),
-        (
-            "outbox per keystroke",
-            (100, 1_000),
-            (carried, carried_large),
-        ),
-        (
-            "outbox per keystroke: row size",
-            (DOCUMENT as u64, 10 * DOCUMENT as u64),
-            (carried, carried_wide),
-        ),
-    ] {
-        let held = at_m <= 2 * at.max(1) && at < under && at_m < under;
-        pass &= held;
-        println!(
-            "{}",
-            super::gate(
-                "B1",
-                gate,
-                "bytes held a keystroke",
-                n,
-                (at, at_m),
-                "<= 2x, < d/4",
-                held
-            )
-        );
-    }
-    Ok(pass)
-}
-
-/// `n` pushed mutations, each writing the harness's field of one row, as (mutation id, commit
-/// sequence).
-fn pushed(device: &Device, n: usize) -> Result<Vec<(String, i64)>, StorageError> {
-    (0..n)
-        .map(|at| {
-            let mutation = format!("late-{at}");
-            device.store.run().start(RunStart {
-                device: false,
-                args: Some(Value::Object(Object::new())),
-                call: None,
-                push: Some(RunPush {
-                    mutation_id: mutation.clone(),
-                    function: "notes:put".to_owned(),
-                    id_paths: Vec::new(),
-                    schema_hash: "0".repeat(64),
-                    module_graph_hash: "0".repeat(64),
-                }),
-            })?;
-            let (table, id, root) = (TABLE.to_owned(), ROW.to_owned(), true);
-            let write = if at == 0 {
-                RunWrite::Insert { table, id, root }
-            } else {
-                RunWrite::Patch {
-                    table,
-                    id,
-                    unset: Vec::new(),
-                    time: None,
-                    root,
-                }
-            };
-            let mut row = Object::new();
-            row.insert(FIELD, Value::String(format!("{at}")));
-            device
-                .store
-                .run()
-                .write(&write, ROOM, &Value::Object(row).encode())?;
-            let finished = device.store.run().finish(RunFinish::Returned {
-                result: None,
-                commit_ts: false,
-                effects: RunEffects::default(),
-                changes: false,
-            })?;
-            Ok((mutation, finished.commit_seq))
-        })
-        .collect()
-}
-
-/// The allocations of the feed page that lands the Heads of `n` records, each sent by its own
-/// pushed mutation. Answered merged, the store keeps each record's after-image and the page
-/// archives `n` late records; answered Head, nothing is kept and the page archives none.
-fn late(dir: &Path, n: usize, merged: bool) -> Result<u64, StorageError> {
-    let mut deployment = Deployment::new();
-    let mut device = Device::open(&fresh(dir, &format!("scale-late-{merged}-{n}")))?;
-    let mut run = Run::default();
-    catch_up(&mut device, &mut deployment, &mut run, 64)?;
-    let mutations = pushed(&device, n)?;
-    device.empty = 1;
-    let replica = device.store.fields().replica()?;
-    for (held, (mutation, commit_seq)) in device
-        .store
-        .fields()
-        .batch(0, n)?
-        .into_iter()
-        .zip(&mutations)
-    {
-        let counter = held.record.counter;
-        device.intents.insert(
-            counter,
-            Intent {
-                rank: usize::try_from(counter).unwrap_or(0),
-                text: "k".to_owned(),
-                empty: true,
-                ..Intent::default()
-            },
-        );
-        device.store.fields().send(&[&held.record])?;
-        let Some(write) = held.record.fields.first() else {
-            continue;
-        };
-        deployment.push(
-            device.writer,
-            counter - replica.base,
-            (write.base, write.base),
-            held.record.clock,
-            match &write.edits {
-                sequence::Edits::Resolved(edits) => edits,
-                sequence::Edits::Positional { .. } => &[],
-            },
-            &device.intents[&counter],
-            true,
-        );
-        device
-            .store
-            .remote()
-            .settlement()
-            .write(&RemoteSettlementWrite {
-                heads: Vec::new(),
-                awaited: Vec::new(),
-                mutation_id: mutation.clone(),
-                expected_commit_seq: *commit_seq,
-                now_ms: 1,
-                outcome: RemoteSettlementOutcome::Applied {
-                    ids: Vec::new(),
-                    dropped: Vec::new(),
-                    schedules: Vec::new(),
-                    projections: Vec::new(),
-                    revisions: std::sync::Arc::from([]),
-                    committed_at: None,
-                },
-                record: Some(if merged {
-                    sequence::Answer::Merge { counter }
-                } else {
-                    sequence::Answer::Head { counter }
-                }),
-                observed: None,
-            })?;
-    }
-    let seq = usize::try_from(device.seq()?).unwrap_or(usize::MAX);
-    let entries = &deployment.log[seq.min(deployment.log.len())..];
-    let heads: std::collections::BTreeMap<u64, sequence::Own> = entries
-        .iter()
-        .filter_map(|entry| {
-            deployment
-                .heads
-                .get(&entry.seq)
-                .map(|head| (entry.seq, head.clone()))
-        })
-        .collect();
-    let (usage, fed) = HEAP.measure(|| {
-        device
-            .store
-            .fields()
-            .answer(&device.field, entries, &heads, None, None)
-    });
-    let fed = fed?;
-    if let storage::Fed::Applied { archived, .. } = &fed {
-        if merged && archived.reroots.len() < n {
-            return Err(StorageError::Invariant(format!(
-                "late archived {} of {n}",
-                archived.reroots.len()
-            )));
-        }
-    }
-    Ok(usage.blocks)
-}
-
 const KNOWN: usize = 16;
 
 fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
@@ -1195,6 +517,7 @@ fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
         row: Some(Value::Object(row)),
         logical_clock: Some(1),
         received_time: 1,
+        lazy: Vec::new(),
     }
 }
 
@@ -1298,6 +621,7 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 row: Some(Value::Object(row)),
                 logical_clock: Some(1),
                 received_time: 1,
+                lazy: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -1461,11 +785,8 @@ pub(super) fn held_row(at: usize) -> storage::Holding {
             table: TABLE.to_owned(),
             server_document_id: convex_id(at),
         },
-        fields: vec![
-            String::from_utf8_lossy(crate::fixture::device::field_at(at).name).into_owned(),
-        ],
-        lazy: Vec::new(),
         files: Vec::new(),
+        grants: Vec::new(),
     }
 }
 
@@ -1497,6 +818,7 @@ fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
                 row: Some(Value::Object(row)),
                 logical_clock: Some(1),
                 received_time: 1,
+                lazy: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -1526,7 +848,6 @@ fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
                 keys: Vec::new(),
             })
             .collect(),
-        fields: Vec::new(),
         page: Some(subscription.clone()),
         skeleton_hash: [0; 32],
     };
@@ -1751,76 +1072,6 @@ fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(store.maintenance().steps() - before)
 }
 
-/// The `append` gates, at 500 and 5,000 items, and the `backlog` gates, at 25,000 and 250,000 rows.
-fn appends(dir: &Path) -> Result<bool, StorageError> {
-    let (small, large) = (
-        append(dir, ("list", &LIST), listed, 500)?,
-        append(dir, ("list", &LIST), listed, 5_000)?,
-    );
-    let mut flat = super::linear(
-        "append",
-        "list append",
-        "allocations a read and write",
-        500,
-        small.blocks,
-        large.blocks,
-    );
-    flat &= super::flat(
-        "append",
-        "list append record",
-        "record bytes",
-        500,
-        small.record,
-        large.record,
-    );
-    flat &= super::linear(
-        "append",
-        "pending appends peak",
-        "peak bytes",
-        500,
-        small.peak,
-        large.peak,
-    );
-    let (small, large) = (
-        append(dir, ("count", &COUNT), counted, 500)?,
-        append(dir, ("count", &COUNT), counted, 5_000)?,
-    );
-    flat &= super::flat(
-        "append",
-        "count append",
-        "allocations a read and write",
-        500,
-        small.blocks,
-        large.blocks,
-    );
-    flat &= super::flat(
-        "append",
-        "pending counts peak",
-        "peak bytes",
-        500,
-        small.peak,
-        large.peak,
-    );
-    let (small, large) = (backlog(dir, 25_000)?, backlog(dir, 250_000)?);
-    flat &= super::flat(
-        "backlog",
-        "unsynced inserts resident",
-        "bytes held",
-        25_000,
-        small.resident,
-        large.resident,
-    );
-    flat &= super::flat(
-        "backlog",
-        "unsynced insert peak",
-        "peak bytes",
-        25_000,
-        small.peak,
-        large.peak,
-    );
-    Ok(flat)
-}
-
 /// The scheduled jobs' and uploads' rows.
 fn queues(dir: &Path) -> Result<bool, StorageError> {
     let mut flat = super::flat(
@@ -1852,8 +1103,7 @@ fn queues(dir: &Path) -> Result<bool, StorageError> {
 
 /// The gates of what the store holds: a keystroke queued offline, and a row a held page lands.
 pub(crate) fn bytes(dir: &Path) -> Result<bool, StorageError> {
-    let mut flat = keystrokes(dir)?;
-    flat &= super::flat(
+    let mut flat = super::flat(
         "B4",
         "held row",
         "bytes held a row",
@@ -1890,14 +1140,6 @@ pub(crate) fn settles(dir: &Path) -> Result<bool, StorageError> {
         200,
         settled(dir, 200)?,
         settled(dir, 2_000)?,
-    );
-    flat &= super::linear(
-        "S8e",
-        "settle-late",
-        "allocations a late archive",
-        100,
-        late(dir, 100, true)?.saturating_sub(late(dir, 100, false)?),
-        late(dir, 1_000, true)?.saturating_sub(late(dir, 1_000, false)?),
     );
     flat &= super::flat(
         "S4",
@@ -1970,132 +1212,6 @@ fn plans(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
-/// Gate 2's text rows: one remote page and one own page applied to a text that grew tenfold.
-fn texts(dir: &Path) -> Result<bool, StorageError> {
-    let blocks = "allocations";
-    let mut flat = true;
-    for (own, name) in [(false, "remote apply"), (true, "own apply")] {
-        let small = remote(dir, 100, 500, own)?;
-        let large = remote(dir, 100, 5_000, own)?;
-        flat &= super::flat(2, name, blocks, 500, small.blocks, large.blocks);
-        let named = |what: &str| format!("{name} {what}");
-        flat &= super::linear(
-            2,
-            &named("read peak"),
-            "peak bytes",
-            500,
-            small.read,
-            large.read,
-        );
-        flat &= super::flat(
-            2,
-            &named("pages"),
-            "pages read",
-            500,
-            small.pages,
-            large.pages,
-        );
-        flat &= super::none(
-            2,
-            &named("read order pages"),
-            "order pages read",
-            500,
-            small.order,
-            large.order,
-        );
-        flat &= super::flat(
-            2,
-            &named("keystroke pages"),
-            "pages read",
-            500,
-            small.keystroke,
-            large.keystroke,
-        );
-        // On a text of 100 scalars the pending records' own scalars fill the overlay's first view
-        // row, which an answer reads and writes whole, until it reaches the row budget near 16,000
-        // records (`sequence::v2::store::BUDGET`): a B-tree node filling, not a cost of the count.
-        // Held on a text whose rows are full, the peak shows what more records or a longer text
-        // cost.
-        let full = remote(dir, 50_000, 500, own)?;
-        let more = remote(dir, 50_000, 5_000, own)?;
-        let long = remote(dir, 500_000, 500, own)?;
-        flat &= super::flat(
-            2,
-            &named("answer peak"),
-            "peak bytes",
-            500,
-            full.answer,
-            more.answer,
-        );
-        flat &= super::flat(
-            2,
-            &named("answer peak by length"),
-            "peak bytes",
-            50_000,
-            full.answer,
-            long.answer,
-        );
-    }
-    Ok(flat)
-}
-
-fn drains(dir: &Path) -> Result<bool, StorageError> {
-    Ok(super::flat(
-        1,
-        "drain",
-        "allocations",
-        1_000,
-        drain(dir, 1_000)?,
-        drain(dir, 10_000)?,
-    ))
-}
-
-fn pages(dir: &Path) -> Result<bool, StorageError> {
-    Ok(super::flat(
-        2,
-        "page",
-        "allocations",
-        500,
-        page(dir, 500)?,
-        page(dir, 5_000)?,
-    ))
-}
-
-fn pending(dir: &Path) -> Result<bool, StorageError> {
-    let (small, small_peak) = kept(dir, 500)?;
-    let (large, large_peak) = kept(dir, 5_000)?;
-    let mut flat = super::flat(2, "pending read", "allocations", 500, small, large);
-    flat &= super::linear(
-        2,
-        "pending read peak",
-        "peak bytes",
-        500,
-        small_peak,
-        large_peak,
-    );
-    Ok(flat)
-}
-
-fn refusals(dir: &Path) -> Result<bool, StorageError> {
-    let mut flat = super::flat(
-        3,
-        "refusal pending",
-        "allocations",
-        500,
-        refusal(dir, 1_000, 500)?,
-        refusal(dir, 1_000, 5_000)?,
-    );
-    flat &= super::flat(
-        3,
-        "refusal text",
-        "allocations",
-        1_000,
-        refusal(dir, 1_000, 200)?,
-        refusal(dir, 10_000, 200)?,
-    );
-    Ok(flat)
-}
-
 fn counts(dir: &Path) -> Result<bool, StorageError> {
     let mut flat = super::flat(
         "S1",
@@ -2116,53 +1232,13 @@ fn counts(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
-fn places(dir: &Path) -> Result<bool, StorageError> {
-    Ok(super::flat(
-        10,
-        "place",
-        "allocations",
-        1_000,
-        place(dir, 1_000)?,
-        place(dir, 10_000)?,
-    ))
-}
-
-fn fields(dir: &Path) -> Result<bool, StorageError> {
-    Ok(super::flat(
-        14,
-        "fields",
-        "allocations a field",
-        1_000,
-        written(dir, 1_000)?,
-        written(dir, 10_000)?,
-    ))
-}
-
 /// A gate group: it prints its gates' lines and answers whether every one held.
 type Group<'a> = dyn Fn(&Path) -> Result<bool, StorageError> + 'a;
 
 /// Every gate group `store` runs, in its order; `reverse` runs them last to first, so each one's
 /// lines can be shown not to depend on what ran before it in the process.
 pub(crate) fn run(dir: &Path, reverse: bool) -> Result<(), StorageError> {
-    let composite = |dir: &Path| super::composite::run(dir, reverse);
-    let mut groups: [&Group<'_>; 16] = [
-        &drains,
-        &pages,
-        &pending,
-        &texts,
-        &feeds,
-        &refusals,
-        &plans,
-        &counts,
-        &settles,
-        &places,
-        &fields,
-        &queues,
-        &bytes,
-        &appends,
-        &super::parity::run,
-        &composite,
-    ];
+    let mut groups: [&Group<'_>; 5] = [&plans, &counts, &settles, &queues, &bytes];
     if reverse {
         groups.reverse();
     }

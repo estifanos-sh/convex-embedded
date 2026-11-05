@@ -152,25 +152,6 @@ impl HeldPage<'_> {
         })
     }
 
-    /// The rows `subscription`'s page holds that it discloses a collaborative field of, each with
-    /// those fields' `fieldRef`s, as the page's last landed write left them.
-    pub fn disclosed(
-        &self,
-        subscription: &str,
-    ) -> Result<Vec<(RemoteMember, Vec<String>)>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            let rows = txn
-                .driver
-                .keys(&mut |keys| keys.membership_fields(&identity, subscription))?;
-            Ok(rows
-                .into_iter()
-                .filter(|(_, refs, _)| !refs.is_empty())
-                .map(|(member, refs, _)| (member, refs))
-                .collect())
-        })
-    }
-
     /// What `subscription`'s page discloses and holds of `members` (docs/spec/fields/feeds.yaml,
     /// Piece).
     pub fn took(
@@ -183,14 +164,11 @@ impl HeldPage<'_> {
             txn.driver.keys(&mut |keys| {
                 let mut took = Vec::new();
                 for member in members {
-                    let (fields, lazy) =
-                        keys.membership_disclosed(&identity, subscription, member)?;
                     let files = keys.file_row_holdings(&identity, subscription, member)?;
-                    if !fields.is_empty() || !lazy.is_empty() || !files.is_empty() {
+                    if !files.is_empty() {
                         took.push(Holding {
                             member: (*member).clone(),
-                            fields,
-                            lazy,
+                            grants: Vec::new(),
                             files,
                         });
                     }
@@ -233,7 +211,6 @@ impl HeldPage<'_> {
                     .keys(&mut |keys| keys.memberships(&identity, subscription))?;
                 txn.membership_keep(subscription, &members, &[])?;
                 txn.driver.keys(&mut |keys| {
-                    keys.membership_superseded(&identity, subscription)?;
                     let Some(held) = keys.held_page_read(&identity, subscription)? else {
                         return Ok(());
                     };
@@ -509,7 +486,7 @@ impl Pending<'_> {
             let uploads = txn.driver.keys(&mut |keys| keys.upload_count(&identity))?;
             Ok(RemotePending {
                 mutations,
-                settlements: usize::from(txn.fields_answered()?),
+                settlements: 0,
                 uploads,
             })
         })

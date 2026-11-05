@@ -28,7 +28,6 @@ impl Staged<'_> {
         &self,
         documents: &mut crate::keyspace::documents::Documents<'_, '_>,
         name: &str,
-        texts: &mut crate::keyspace::documents::Texts<'_>,
     ) -> Result<Replaced, StorageError> {
         let mut out = Vec::with_capacity(self.rows.len() + self.deleted.len());
         for row in self
@@ -37,7 +36,7 @@ impl Staged<'_> {
             .map(|row| row.id.as_str())
             .chain(self.deleted.iter().map(String::as_str))
         {
-            if let Some(indexed) = documents.indexed(name, row, texts)? {
+            if let Some(indexed) = documents.indexed(name, row)? {
                 out.push(indexed);
             }
         }
@@ -71,15 +70,15 @@ fn broken(what: &str, name: &str) -> StorageError {
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
     /// index's rows with the mutation's staged rows laid over them, the first [`value::Limits::SEARCH_RESULTS`] of that
-    /// order, with the stored rows of the first `rows` of them and the merge
-    /// fields `merge` discloses rendered. Ranking and rows are one read, so a row answers as it
+    /// order, with the stored rows of the first `rows` of them; a read of a mutation (`guarded`) refuses a row
+    /// a page stripped (docs/spec/fields/disclosure.yaml, Absent). Ranking and rows are one read, so a row answers as it
     /// stood when it was scored.
     #[inline(never)]
     pub(super) fn search_read(
         &self,
         spec: &SearchSpec<'_>,
         rows: usize,
-        merge: Option<&[String]>,
+        guarded: bool,
     ) -> Result<SearchRanked, StorageError> {
         let runtime = self.store().runtime(&spec.table)?;
         let layout = runtime
@@ -111,7 +110,7 @@ impl Txn<'_> {
             let Ok(mut fields) = value::Entries::new(row.fields) else {
                 return Err(broken("a staged document is not an object", &row.id));
             };
-            entries.push(layout.entry(&mut fields, row.creation_time, None));
+            entries.push(layout.entry(&mut fields, row.creation_time));
         }
         let staged = Staged {
             rows: &spec.staged,
@@ -129,9 +128,21 @@ impl Txn<'_> {
             .filter(|(id, _, _, _)| !staged.holds(id))
             .map(|(id, _, time, _)| (id.clone(), *time))
             .collect::<Vec<_>>();
-        let (fields, reader) = super::documents::reading(&runtime.def, merge);
         let mut rows_read = Objects::default();
-        self.rows_read(&runtime, &stored, &fields, reader, &mut rows_read)?;
+        self.rows_read(&runtime, &stored, &mut rows_read)?;
+        if guarded && !runtime.def.merge_fields.is_empty() {
+            let fields: Vec<String> = runtime
+                .def
+                .merge_fields
+                .iter()
+                .map(|field| field.field.clone())
+                .collect();
+            for (id, _) in &stored {
+                if let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? {
+                    self.fields_guard(&runtime, id, doc.data(), &fields)?;
+                }
+            }
+        }
         Ok(SearchRanked {
             ids: ranked.into_iter().map(|(id, _, _, _)| id).collect(),
             capped,
@@ -139,11 +150,9 @@ impl Txn<'_> {
         })
     }
 
-    /// The value of the top-level key `root` of each row `rows` names by id and creation time,
-    /// in that order, with the collaborative `fields` under it rendered. A root that is itself the
-    /// one field is rendered alone: the row's own fields hold nothing of it, so they are not read.
-    /// Only the row `read` names refuses a field the device lacks
-    /// (docs/spec/fields/disclosure.yaml, Capability).
+    /// The value of the top-level key `root` of each row `rows` names by id and creation time, in
+    /// that order. A row a page stripped of one of `fields` is `Pending`, and only the row `read`
+    /// names refuses it (docs/spec/fields/disclosure.yaml, Absent).
     pub(super) fn doc_built(
         &self,
         table: &str,
@@ -153,41 +162,23 @@ impl Txn<'_> {
         fields: &[String],
     ) -> Result<Vec<Built>, StorageError> {
         let runtime = self.store().runtime(table)?;
-        let fields = super::documents::page_merge_fields(&runtime.def, Some(fields));
-        let render = |id: &str| {
-            let reader = if read == Some(id) {
-                super::dirty::Reader::Caller
-            } else {
-                super::dirty::Reader::Beside
-            };
-            match self.rendered(&runtime.def, &fields, id, reader) {
-                Ok(set) => Ok(Some(set)),
-                Err(StorageError::FieldPending(_)) if read != Some(id) => Ok(None),
-                Err(error) => Err(error),
-            }
-        };
-        let mut out = Vec::with_capacity(rows.len());
-        if fields.iter().all(|field| field.field == root) {
-            for (id, _) in rows {
-                out.push(render(id)?.map_or(Built::Pending, |set| {
-                    set.into_iter()
-                        .next()
-                        .map_or(Built::Absent, |(_, value)| Built::Held(value))
-                }));
-            }
-            return Ok(out);
-        }
         let identity = self.identity_key.read();
         let data = &runtime.layout.data;
+        let mut out = Vec::with_capacity(rows.len());
         self.documents_run(&runtime, &identity, &mut |documents| {
             documents.found(rows, &mut |found, at, bytes| {
                 let id = found.id(&found.hits[at]);
-                let Some(set) = render(id)? else {
-                    out.push(Built::Pending);
-                    return Ok(true);
-                };
+                for field in fields {
+                    if self.fields_stripped(table, id, field)? {
+                        self.fields_met();
+                        if read == Some(id) {
+                            return Err(self.fields_wanted(table, id, field));
+                        }
+                        out.push(Built::Pending);
+                        return Ok(true);
+                    }
+                }
                 let (mut picked, _) = data.pick(bytes, &[root])?;
-                picked.extend(set);
                 out.push(picked.remove(root).map_or(Built::Absent, Built::Held));
                 Ok(true)
             })?;
@@ -196,18 +187,15 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// Writes to `out` the stored rows `rows` names by id and creation time, in that order, with
-    /// the collaborative `fields` rendered for `reader`.
+    /// Writes to `out` the stored rows `rows` names by id and creation time, in that order.
     fn rows_read(
         &self,
         runtime: &TableRuntime,
         rows: &[(String, f64)],
-        fields: &[crate::types::MergeFieldDef],
-        reader: super::dirty::Reader,
         out: &mut dyn Sink,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.page_rows(runtime, fields, reader, out, &mut |visit| {
+        self.page_rows(runtime, out, &mut |visit| {
             let mut found = crate::keyspace::documents::Found::default();
             if !rows.is_empty() {
                 self.documents_run(runtime, &identity, &mut |documents| {
@@ -258,8 +246,8 @@ impl Txn<'_> {
         let mut scored: Vec<(String, Weight)> = Vec::new();
         let mut empty = false;
         let identity = self.identity_key.read();
-        self.texts_documents(runtime, &mut |documents, texts| {
-            let replacing = staged.replacing(documents, index, texts)?;
+        self.documents(runtime, |documents| {
+            let replacing = staged.replacing(documents, index)?;
             let excluded = |number: u64| {
                 replacing
                     .binary_search_by_key(&number, |(held, _)| *held)

@@ -1,5 +1,5 @@
-use sequence::v2::{EditForm, ListEdit, TextEdit};
-use sequence::{v2, Id, Step, Writer};
+use sequence::fold::{Form, Frontier, Row};
+use sequence::{Id, Step, Writer};
 
 /// The ids a `Clock` answer or a reclaim moves: each record of the retried suffix mints from
 /// a new first clock, and every id it minted moves with it, from writer `from` to `to` (the same
@@ -61,46 +61,82 @@ impl Renames {
         }
     }
 
-    /// The writer a reclaim moves from and the fresh one it moves to; none for a `Clock` answer.
-    pub(crate) fn writers(&self) -> Option<(Writer, Writer)> {
-        (self.from != self.to).then_some((self.from, self.to))
+    /// A row's frontier and ops: every id they mint or name, and every item their paths name.
+    pub(crate) fn row(&self, row: &mut Row) {
+        if self.from != self.to {
+            let held = row.frontier.get(&self.from);
+            if held > 0 {
+                let mut known: Vec<(Writer, u64)> = row
+                    .frontier
+                    .entries()
+                    .iter()
+                    .filter(|(writer, _)| *writer != self.from)
+                    .copied()
+                    .collect();
+                known.push((self.to, held));
+                row.frontier = Frontier::new(known);
+            }
+            if row.writer == self.from {
+                row.writer = self.to;
+            }
+        }
+        for op in &mut row.ops {
+            self.path(&mut op.path);
+            self.form(&mut op.form);
+        }
     }
 
-    /// A field's v2 edits: every id they mint or name, and every item their containers' paths
-    /// name. A range's ends are renamed alone, since a range is the run between them in the
-    /// branch, whatever ids it holds.
-    pub(crate) fn resolved(&self, edits: &mut [v2::Edit]) {
-        for edit in edits {
-            self.path(&mut edit.path);
-            match &mut edit.form {
-                EditForm::Text(TextEdit::Insert { left, first, .. }) => {
-                    self.parent(left);
-                    self.id(first);
-                }
-                EditForm::Text(TextEdit::Delete(range))
-                | EditForm::Mark(v2::MarkEdit { range, .. })
-                | EditForm::List(ListEdit::Retract(range)) => {
-                    self.id(&mut range.first);
-                    self.id(&mut range.last);
-                }
-                EditForm::List(ListEdit::Place { parent, left, .. }) => {
-                    self.parent(parent);
-                    self.parent(left);
-                }
-                EditForm::List(ListEdit::Move {
-                    item,
-                    leaves,
-                    parent,
-                    left,
-                    ..
-                }) => {
-                    self.id(item);
-                    self.id(leaves);
-                    self.parent(parent);
-                    self.parent(left);
-                }
-                EditForm::Keyed(_) => {}
+    fn form(&self, form: &mut Form) {
+        match form {
+            Form::Insert {
+                left, right, first, ..
+            } => {
+                self.parent(left);
+                self.parent(right);
+                self.id(first);
             }
+            Form::Delete { first, last } | Form::Mark { first, last, .. } => {
+                self.id(first);
+                self.id(last);
+            }
+            Form::Place {
+                parent,
+                left,
+                right,
+                first,
+                ..
+            } => {
+                self.parent(parent);
+                self.parent(left);
+                self.parent(right);
+                self.id(first);
+            }
+            Form::Move {
+                item,
+                key,
+                parent,
+                left,
+                right,
+                ..
+            } => {
+                self.id(item);
+                self.id(key);
+                self.parent(parent);
+                self.parent(left);
+                self.parent(right);
+            }
+            Form::Retract { items } => {
+                for item in items {
+                    self.id(item);
+                }
+            }
+            Form::Assign { .. }
+            | Form::Unset { .. }
+            | Form::Add { .. }
+            | Form::Remove { .. }
+            | Form::Count { .. }
+            | Form::Cell { .. }
+            | Form::Clear => {}
         }
     }
 }

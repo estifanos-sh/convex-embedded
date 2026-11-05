@@ -79,7 +79,7 @@ use storage::{
 };
 use value::Object;
 
-use crate::fixture::device::{field_at, schema};
+use crate::fixture::device::schema;
 use crate::HEAP;
 
 pub(super) fn store(
@@ -296,33 +296,18 @@ pub(super) fn queue(
     Ok(())
 }
 
-/// A store whose replica holds `n` followed fields, each under a capability past the seq the store
-/// holds it at, with a record of the replica pending in it that no queued push carries; with
-/// `push`, a mutation first, whose queued push the driver sends.
+/// A store with, with `push`, a mutation whose queued push the driver sends.
 fn crowded(
     dir: &Path,
     name: &str,
-    n: usize,
+    _n: usize,
     push: bool,
 ) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = store(dir, name)?;
     (|| {
         prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
         if push {
             queue(&store, "pushed", None)?;
-        }
-        for at in 0..n {
-            let field = field_at(at);
-            store.fields().create(&field)?;
-            let next = store.fields().replica()?.next;
-            store.fields().author(
-                next,
-                &format!("m{at}"),
-                &[(field, Value::String("x".to_owned()))],
-            )?;
-            store.fields().hold(&field, 5, Some([1; 16]))?;
         }
         Ok::<_, storage::StorageError>(())
     })()
@@ -390,21 +375,6 @@ pub(super) fn scoped(
     Ok((driver, socket))
 }
 
-/// The allocations of one frame that answers no push while `n` fields wait for a snapshot, each
-/// with its record's push unanswered.
-fn feeds(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, entropy) = crowded(dir, &format!("feeds-{n}"), n, false)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let ping = || Input::Frame {
-        socket,
-        text: "{\"type\":\"Ping\"}",
-    };
-    driver.input(value::Time::ZERO, ping());
-    driver.effects();
-    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, ping()));
-    Ok(usage.blocks)
-}
-
 /// The row a page holds as `holding`, which names one field of it.
 pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
     let id = holding.member.server_document_id.clone();
@@ -419,252 +389,8 @@ pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRo
         row: Some(Value::Object(row)),
         logical_clock: Some(1),
         received_time: 1,
+        lazy: Vec::new(),
     }
-}
-
-/// The allocations of one frame that answers nothing while `n` fields hold a snapshot the
-/// deployment refused under the capability they hold: each waits for a page to disclose another.
-/// The store holds a page whose rows disclose the fields, which keeps them as it restores them;
-/// the device did not create them, so each owes a snapshot rather than following from seq 0.
-fn refused(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, entropy) = store(dir, &format!("refused-{n}"))?;
-    (|| {
-        prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
-        for at in 0..n {
-            store.fields().hold(&field_at(at), 5, Some([1; 16]))?;
-        }
-        let page = RemoteHeldPage {
-            subscription: "page:s".to_owned(),
-            scope: listed().key(),
-            function: "notes:list".to_owned(),
-            args: Value::Object(Object::new()),
-            position: String::new(),
-            answered: false,
-            cursor: None,
-            last: None,
-            result_key: "notes:list".to_owned(),
-            prints: Vec::new().into(),
-            part: None,
-            owed: false,
-            seam: Some(Value::Object(Object::new())),
-            closing: false,
-        };
-        store
-            .remote()
-            .page()
-            .attempt()
-            .write("page:s", &"0".repeat(64))?;
-        let holdings = (0..n).map(super::store::held_row).collect::<Vec<_>>();
-        store.remote().held().write(
-            RemotePageWrite {
-                subscription: "page:s".to_owned(),
-                members: storage::Membership::Whole(
-                    holdings
-                        .iter()
-                        .map(|holding| holding.member.clone())
-                        .collect(),
-                ),
-                projections: holdings.iter().map(disclosing).collect(),
-                holdings,
-                files: Vec::new(),
-                received_time: 1,
-                results: Vec::new(),
-                kept: false,
-                stands: false,
-                observed: None,
-                read_at: None,
-            },
-            &RemotePageReceipt {
-                page_id: "0".repeat(64),
-            },
-            &page,
-            &[],
-        )?;
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    let (mut driver, socket) = scoped(store, entropy, vec![listed()])?;
-    let ping = || Input::Frame {
-        socket,
-        text: "{\"type\":\"Ping\"}",
-    };
-    driver.input(value::Time::ZERO, ping());
-    let mut refusals = 0;
-    loop {
-        let requests = opened(&driver.effects());
-        if requests.is_empty() {
-            break;
-        }
-        for (request, fields) in requests {
-            refusals += fields;
-            driver.input(
-                value::Time::ZERO,
-                Input::Frame {
-                    socket,
-                    text: &format!(
-                        r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error","errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityStale","message":"refused"}}}}"#
-                    ),
-                },
-            );
-        }
-    }
-    if refusals != n {
-        return Err(format!("{refusals} snapshots were refused of {n}"));
-    }
-    driver.input(value::Time::ZERO, ping());
-    driver.effects();
-    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, ping()));
-    Ok(usage.blocks)
-}
-
-/// The gate of snapshots the deployment refused: a frame beside the fields waiting on a page.
-fn refusing(dir: &Path, n: usize) -> Result<bool, String> {
-    let (small, large) = (refused(dir, n)?, refused(dir, 10 * n)?);
-    Ok(report(
-        "refused snapshots: a frame",
-        "allocations",
-        n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    ))
-}
-
-fn pairing(
-    dir: &Path,
-    other: &Arc<RemoteSubscription>,
-) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
-    let (store, entropy) = store(dir, "unprinted")?;
-    (|| {
-        prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
-        store.fields().hold(&field_at(0), 5, Some([1; 16]))
-    })()
-    .map_err(|error| error.to_string())?;
-    (|| {
-        for (subscription, query) in [("page:s", listed()), ("page:t", Arc::clone(other))] {
-            let page = RemoteHeldPage {
-                subscription: subscription.to_owned(),
-                scope: query.key(),
-                function: query.pull_fn.clone(),
-                args: Value::Object(Object::new()),
-                position: String::new(),
-                answered: true,
-                cursor: None,
-                last: None,
-                result_key: query.result_cache_key.clone(),
-                prints: vec![storage::RemotePrint {
-                    print: [7; 8],
-                    table: Arc::from("notes"),
-                    id: Arc::from(super::store::convex_id(0)),
-                }]
-                .into(),
-                part: None,
-                owed: false,
-                seam: Some(Value::Object(
-                    std::iter::once(("at".to_owned(), Value::Float64(0.0))).collect(),
-                )),
-                closing: false,
-            };
-            let id = if subscription == "page:s" { "0" } else { "1" }.repeat(64);
-            store.remote().page().attempt().write(subscription, &id)?;
-            let holdings = vec![super::store::held_row(0)];
-            store.remote().held().write(
-                RemotePageWrite {
-                    subscription: subscription.to_owned(),
-                    members: storage::Membership::Whole(
-                        holdings
-                            .iter()
-                            .map(|holding| holding.member.clone())
-                            .collect(),
-                    ),
-                    projections: holdings.iter().map(disclosing).collect(),
-                    holdings,
-                    files: Vec::new(),
-                    received_time: 1,
-                    results: Vec::new(),
-                    kept: false,
-                    stands: false,
-                    observed: None,
-                    read_at: None,
-                },
-                &RemotePageReceipt { page_id: id },
-                &page,
-                &[],
-            )?;
-        }
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    Ok((store, entropy))
-}
-
-/// The rows a page's watch names as known, once the query it answers is subscribed, when a field
-/// it discloses was refused while the store held the page unprinted: the refused row is carried
-/// again, never named known (docs/spec/sync/pages.yaml, Fingerprint).
-fn unprinted(dir: &Path) -> Result<usize, String> {
-    let other = Arc::new(RemoteSubscription {
-        pull_fn: "notes:other".to_owned(),
-        pull_args: Value::Object(Object::new()),
-        result_cache_key: "notes:other".to_owned(),
-        cursor: None,
-        end: None,
-    });
-    let (store, entropy) = pairing(dir, &other)?;
-    let kept = Arc::clone(&store);
-    let (driver, socket) = scoped(store, entropy, vec![listed()])?;
-    let mut deployment = Deployment::new(driver, kept, socket);
-    deployment.rerunning = true;
-    deployment.drain()?;
-    let pushes = std::mem::take(&mut deployment.pushes);
-    if pushes.len() != 1 {
-        return Err(format!("{} pins were sent of 1", pushes.len()));
-    }
-    for (request, _) in pushes {
-        deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error","errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
-        ));
-    }
-    deployment.drain()?;
-    let unchanged = deployment
-        .watching
-        .iter()
-        .map(|(query, _)| (*query, Deployment::HOLDS.to_owned()))
-        .collect::<Vec<_>>();
-    deployment.transition(deployment.version.0, &unchanged);
-    deployment.drain()?;
-    let before = deployment.knowns.len();
-    super::rewatch::scoped(
-        &mut deployment,
-        10,
-        RemoteScope {
-            hold: vec![other],
-            release: Vec::new(),
-            leave: Vec::new(),
-        },
-    )?;
-    let named = deployment.knowns.split_off(before);
-    if named.is_empty() {
-        return Err("the subscribed query's page was not watched".to_owned());
-    }
-    Ok(named.into_iter().max().unwrap_or(0))
-}
-
-fn unprinted_gate(dir: &Path) -> Result<bool, String> {
-    let known = unprinted(dir)?;
-    Ok(report(
-        "unprinted: a refused field's row, the page woken",
-        "rows named known",
-        1,
-        as_i64(known),
-        as_i64(known),
-        "= 0",
-        known == 0,
-    ))
 }
 
 /// The bytes allocated taking one inbound frame of `n` bytes from the buffer it arrived in to the
@@ -684,67 +410,6 @@ fn framed(dir: &Path, n: usize) -> Result<u64, String> {
         }
     });
     Ok(usage.allocated)
-}
-
-/// The allocations of the turn that connects while `n` records of another field are pending,
-/// which sends no pin for the field the device created at seq 0.
-fn pins(dir: &Path, n: usize) -> Result<u64, String> {
-    let (store, mut entropy) = store(dir, &format!("pins-{n}"))?;
-    (|| {
-        prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
-        let other = field_at(0);
-        store.fields().create(&other)?;
-        for at in 0..n {
-            let next = store.fields().replica()?.next;
-            store.fields().author(
-                next,
-                &format!("m{at}"),
-                &[(other, Value::String(format!("x{at}")))],
-            )?;
-        }
-        let followed = field_at(1);
-        store.fields().create(&followed)?;
-        let next = store.fields().replica()?.next;
-        store.fields().author(
-            next,
-            "followed",
-            &[(followed, Value::String("x".to_owned()))],
-        )?;
-        store.fields().hold(&followed, 5, Some([1; 16]))?;
-        Ok::<_, storage::StorageError>(())
-    })()
-    .map_err(|error| error.to_string())?;
-    let mut driver = open(
-        store,
-        value::Entropy::new(entropy.read()),
-        Operations::default(),
-    )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Identity,
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    let (usage, ()) = HEAP.measure(|| {
-        driver.input(
-            value::Time::ZERO,
-            Input::Connected {
-                socket,
-                result: Ok(()),
-            },
-        );
-    });
-    // docs/spec/fields/pins.yaml, Disclosed
-    if let Some((_, pins)) = requested(&driver.effects()) {
-        return Err(format!(
-            "the connecting turn sent a call of {pins} pins for a field held at seq 0"
-        ));
-    }
-    Ok(usage.blocks)
 }
 
 /// Each snapshot open the driver put on the wire: its request id and the fields it names.
@@ -879,7 +544,6 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
     (|| {
         prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
         queue(&store, "q0", None)?;
         let unsettled = crate::fixture::minted("notes", 0);
         for at in 1..n {
@@ -1017,7 +681,6 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
     (|| {
         prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
         for at in 0..n {
             let mut call = Object::new();
             call.insert("blob", Value::String("a".repeat(args)));
@@ -1106,11 +769,9 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     (|| {
         prepare(&store, &schema())?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
         let unsettled = crate::fixture::minted("notes", 0);
         for at in 0..n {
             let mutation = format!("q{at}");
-            store.fields().create(&field_at(at))?;
             queue(&store, &mutation, (at > 0).then_some(unsettled.as_str()))?;
         }
         Ok::<_, storage::StorageError>(())
@@ -1938,8 +1599,6 @@ impl Deployment {
             .count()
     }
 
-    const HOLDS: &'static str = r#"{"holds":true}"#;
-
     /// A handler's refusal of a page's run.
     pub(super) const REFUSED: &'static str =
         r#"{"refused":"no","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
@@ -2248,29 +1907,6 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
             deployment.fetches
         ));
     }
-    // The change carried one row's manifest: the page still discloses every row's field, in the
-    // store's record of its rows that a reopened store rebuilds from.
-    let mut disclosed = 0;
-    for page in deployment
-        .store
-        .remote()
-        .held()
-        .list()
-        .map_err(|error| error.to_string())?
-    {
-        disclosed += deployment
-            .store
-            .remote()
-            .held()
-            .disclosed(&page.subscription)
-            .map_err(|error| error.to_string())?
-            .len();
-    }
-    if disclosed != n {
-        return Err(format!(
-            "after one row's change the page discloses {disclosed} of {n} rows' fields"
-        ));
-    }
     Ok(Changed {
         frame: deployment.fetched,
         wire: span.len(),
@@ -2392,7 +2028,6 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
         prepare(&store, &schema())?;
         store.identity().write("unauthenticated", None)?;
         let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
         queue(&store, "pushed", None)
     })()
     .map_err(|error| error.to_string())?;
@@ -2807,98 +2442,7 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
 /// replica holds otherwise.
 fn followed(dir: &Path, n: usize) -> Result<bool, String> {
     let mut held = true;
-    let (small, large) = (feeds(dir, n)?, feeds(dir, 10 * n)?);
-    held &= report(
-        "feeds: a frame",
-        "allocations",
-        n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
-    let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
-    held &= report(
-        "drain-fields: a settled push",
-        "allocations",
-        n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
-    let (small, large) = (rejecting(dir, 16 << 10)?, rejecting(dir, 160 << 10)?);
-    held &= report(
-        "push: a rejected answer's data",
-        "allocated bytes",
-        16 << 10,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2.5 a byte of data added",
-        (large - small) * 2 <= 5 * ((160 << 10) - (16 << 10)),
-    );
-    let (small, large) = (dispatched(dir, n)?, dispatched(dir, 10 * n)?);
-    held &= report(
-        "dispatch: a call",
-        "allocations a carried record",
-        n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
-    let (small, large) = (answered(dir, 10 * n)?, answered(dir, 100 * n)?);
-    held &= report(
-        "settle: a row",
-        "allocations",
-        10 * n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 40 a row",
-        small <= 40 * 10 * n as u64 && large <= 40 * 100 * n as u64,
-    );
-    let ((steps, blocks), (steps_m, blocks_m)) = (pending(dir, n)?, pending(dir, 10 * n)?);
-    held &= report(
-        "pending: a pull's answer",
-        "entries stepped",
-        n,
-        as_i64(usize::try_from(steps).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(steps_m).unwrap_or(usize::MAX)),
-        "<= 2x",
-        steps_m <= 2 * steps.max(1),
-    );
-    held &= report(
-        "pending: a pull's answer",
-        "allocations",
-        n,
-        as_i64(usize::try_from(blocks).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(blocks_m).unwrap_or(usize::MAX)),
-        "<= 2x",
-        blocks_m <= 2 * blocks.max(1),
-    );
-    let (small, large) = (framed(dir, 1_000)?, framed(dir, 10_000)?);
-    held &= report(
-        "frame: an inbound frame",
-        "allocated bytes",
-        1_000,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
-    let (small, large) = (pins(dir, 10 * n)?, pins(dir, 100 * n)?);
-    held &= report(
-        "pins: a connect beside pending records",
-        "allocations",
-        10 * n,
-        as_i64(usize::try_from(small).unwrap_or(usize::MAX)),
-        as_i64(usize::try_from(large).unwrap_or(usize::MAX)),
-        "<= 2x",
-        large <= 2 * small.max(1),
-    );
     held &= watched(dir)?;
-    held &= refusing(dir, n)?;
-    held &= unprinted_gate(dir)?;
     Ok(held)
 }
 
@@ -3392,11 +2936,9 @@ pub(crate) fn run() -> ExitCode {
     let ran = held(&dir).and_then(|held| {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)?;
-        let reopened = super::reopened::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
         let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;
-        let headed = super::headwait::run(&dir)?;
         let refused = super::refusal::run(&dir)?;
         let committed = super::commits::run(&dir)?;
         let kept = super::remoteloss::run(&dir)?;
@@ -3406,11 +2948,9 @@ pub(crate) fn run() -> ExitCode {
             && held
             && dispatched
             && begun
-            && reopened
             && rewatched
             && standing
             && launched
-            && headed
             && refused
             && committed
             && kept

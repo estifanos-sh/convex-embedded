@@ -28,16 +28,14 @@ extension Wire {
     var order: Order
     var pageSize: UInt32?
     var resumeAfterKey: [Scalar]?
-    var merge: [String]?
 
-    init(table: String, index: String? = nil, bounds: [Bound]? = nil, order: Order, pageSize: UInt32? = nil, resumeAfterKey: [Scalar]? = nil, merge: [String]? = nil) {
+    init(table: String, index: String? = nil, bounds: [Bound]? = nil, order: Order, pageSize: UInt32? = nil, resumeAfterKey: [Scalar]? = nil) {
       self.table = table
       self.index = index
       self.bounds = bounds
       self.order = order
       self.pageSize = pageSize
       self.resumeAfterKey = resumeAfterKey
-      self.merge = merge
     }
   }
 
@@ -131,10 +129,9 @@ extension Wire {
   }
 
   enum Read {
-    case doc(table: String, ids: [String], merge: [String]? = nil, early: Bool? = nil)
+    case doc(table: String, ids: [String])
     case names(shape: UInt32)
     case page(spec: ReadSpec)
-    case ahead(places: [FieldPlace])
     case file(storageId: String)
     case uploads(after: String? = nil, limit: UInt32)
     case counts
@@ -942,7 +939,6 @@ extension Wire {
     try Wire.writeOrder(out, value.order)
     try out.option(value.pageSize) { o0 in out.u32(o0) }
     try out.option(value.resumeAfterKey) { o0 in try out.list(o0) { v1 in try Wire.writeScalar(out, v1) } }
-    try out.option(value.merge) { o0 in try out.list(o0) { v1 in out.str(v1) } }
   }
 
   static func readReadSpec(_ input: Reader) throws -> ReadSpec {
@@ -952,8 +948,7 @@ extension Wire {
     let f_order = try Wire.readOrder(input)
     let f_pageSize = try input.option { try input.u32() }
     let f_resumeAfterKey = try input.option { try input.list { try Wire.readScalar(input) } }
-    let f_merge = try input.option { try input.list { try input.str() } }
-    return ReadSpec(table: f_table, index: f_index, bounds: f_bounds, order: f_order, pageSize: f_pageSize, resumeAfterKey: f_resumeAfterKey, merge: f_merge)
+    return ReadSpec(table: f_table, index: f_index, bounds: f_bounds, order: f_order, pageSize: f_pageSize, resumeAfterKey: f_resumeAfterKey)
   }
 
   static func writeIdState(_ out: Writer, _ value: IdState) throws {
@@ -1082,49 +1077,42 @@ extension Wire {
 
   static func writeRead(_ out: Writer, _ value: Read) throws {
     switch value {
-      case .doc(let f_table, let f_ids, let f_merge, let f_early):
+      case .doc(let f_table, let f_ids):
       out.u32(0)
       out.str(f_table)
       try out.list(f_ids) { v0 in out.str(v0) }
-      try out.option(f_merge) { o0 in try out.list(o0) { v1 in out.str(v1) } }
-      try out.option(f_early) { o0 in out.bool(o0) }
       case .names(let f_shape):
       out.u32(1)
       out.u32(f_shape)
       case .page(let f_spec):
       out.u32(2)
       try Wire.writeReadSpec(out, f_spec)
-      case .ahead(let f_places):
-      out.u32(3)
-      try out.list(f_places) { v0 in try Wire.writeFieldPlace(out, v0) }
       case .file(let f_storageId):
-      out.u32(4)
+      out.u32(3)
       out.str(f_storageId)
       case .uploads(let f_after, let f_limit):
-      out.u32(5)
+      out.u32(4)
       try out.option(f_after) { o0 in out.str(o0) }
       out.u32(f_limit)
       case .counts:
-      out.u32(6)
+      out.u32(5)
       case .stand(let f_stand):
-      out.u32(7)
+      out.u32(6)
       try Wire.writeStand(out, f_stand)
       case .jobs(let f_walk):
-      out.u32(8)
+      out.u32(7)
       try Wire.writeWalk(out, f_walk)
       case .functions:
-      out.u32(9)
+      out.u32(8)
     }
   }
 
   static func readRead(_ input: Reader) throws -> Read {
-    switch try input.tag(10) {
+    switch try input.tag(9) {
       case 0:
       let f_table = try input.str()
       let f_ids = try input.list { try input.str() }
-      let f_merge = try input.option { try input.list { try input.str() } }
-      let f_early = try input.option { try input.bool() }
-      return .doc(table: f_table, ids: f_ids, merge: f_merge, early: f_early)
+      return .doc(table: f_table, ids: f_ids)
       case 1:
       let f_shape = try input.u32()
       return .names(shape: f_shape)
@@ -1132,21 +1120,18 @@ extension Wire {
       let f_spec = try Wire.readReadSpec(input)
       return .page(spec: f_spec)
       case 3:
-      let f_places = try input.list { try Wire.readFieldPlace(input) }
-      return .ahead(places: f_places)
-      case 4:
       let f_storageId = try input.str()
       return .file(storageId: f_storageId)
-      case 5:
+      case 4:
       let f_after = try input.option { try input.str() }
       let f_limit = try input.u32()
       return .uploads(after: f_after, limit: f_limit)
-      case 6:
+      case 5:
       return .counts
-      case 7:
+      case 6:
       let f_stand = try Wire.readStand(input)
       return .stand(stand: f_stand)
-      case 8:
+      case 7:
       let f_walk = try Wire.readWalk(input)
       return .jobs(walk: f_walk)
       default:

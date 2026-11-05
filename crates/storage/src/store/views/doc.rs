@@ -37,46 +37,38 @@ pub struct Documents {
 }
 
 impl Doc<'_> {
-    /// Reads the documents of `table` that `ids` names, in that order, from one snapshot,
-    /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
-    /// field); an id no row holds is left out. Undisclosed fields are still hidden from results
-    /// by the read guard.
-    pub fn read(
-        &self,
-        table: &str,
-        ids: &[String],
-        fields: Option<&[String]>,
-        early: bool,
-    ) -> Result<Documents, StorageError> {
+    /// Reads the documents of `table` that `ids` names, in that order, from one snapshot; an id no
+    /// row holds is left out.
+    pub fn read(&self, table: &str, ids: &[String]) -> Result<Documents, StorageError> {
         self.store.snapshot(|txn| {
             Ok(Documents {
-                page: txn.doc_rows_by_id(table, ids, fields, early)?,
+                page: txn.doc_rows_by_id(table, ids)?,
                 unnamed: txn.unnamed(),
             })
         })
     }
 
-    /// The documents of `table` that `ids` names, in that order, as a result the deployment
-    /// returned holds them, each with the merge fields under its top-level `keys` rendered (every
-    /// one when `keys` is empty); an id no row holds is left out.
-    /// docs/spec/fields/disclosure.yaml, Manifest
-    pub fn returned(
+    /// Of each of `ids` by each of `fields`, row by row, whether a page stripped the field of the
+    /// row and the device holds no value of it (docs/spec/fields/disclosure.yaml, Absent).
+    pub fn held(
         &self,
         table: &str,
         ids: &[String],
-        keys: &[String],
-    ) -> Result<Documents, StorageError> {
+        fields: &[String],
+    ) -> Result<Vec<bool>, StorageError> {
         self.store.snapshot(|txn| {
-            Ok(Documents {
-                page: txn.doc_rows_returned(table, ids, keys)?,
-                unnamed: txn.unnamed(),
-            })
+            let mut out = Vec::with_capacity(ids.len() * fields.len());
+            for id in ids {
+                for field in fields {
+                    out.push(txn.fields_stripped(table, id, field)?);
+                }
+            }
+            Ok(out)
         })
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
-    /// in that order, with the merge `fields` under it rendered: what a query's handler builds on
-    /// its first read of the key. The row `read` names is the one the handler read: a field it
+    /// in that order: what a query's handler reads on its first read of the key. The row `read` names is the one the handler read: a field it
     /// lacks refuses the read; another row's leaves that row `Pending`.
     pub fn built(
         &self,
@@ -103,18 +95,6 @@ impl Doc<'_> {
     /// The names of the shape a page named by `shape`, in the order its rows hold them.
     pub fn names(&self, shape: u32) -> Result<std::sync::Arc<[String]>, StorageError> {
         self.store.shape_names(shape)
-    }
-
-    /// Whether the store holds a manifest of each of `fields` of each row `ids` names, row by row
-    /// in their order, from one snapshot.
-    pub fn held(
-        &self,
-        table: &str,
-        ids: &[String],
-        fields: &[String],
-    ) -> Result<Vec<bool>, StorageError> {
-        self.store
-            .snapshot(|txn| txn.fields_held_many(table, ids, fields))
     }
 }
 
@@ -157,8 +137,8 @@ impl Search<'_> {
         &self,
         spec: &crate::types::SearchSpec,
         rows: usize,
-        merge: Option<&[String]>,
+        guarded: bool,
     ) -> Result<crate::types::SearchRanked, StorageError> {
-        self.store.read(|txn| txn.search_read(spec, rows, merge))
+        self.store.read(|txn| txn.search_read(spec, rows, guarded))
     }
 }

@@ -5,8 +5,8 @@ import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure
 
 /**
  * What a query's rows disclose ({@link Accessors}, {@link Lazy}): each row the handler receives holds
- * its collaborative fields as accessors that build them from the core on first read, so a field
- * no run reads is never built and an edit of it never runs the query again.
+ * its collaborative fields as accessors recording the first read, so an edit of a field no run
+ * reads never runs the query again.
  */
 export class Disclosing {
   readonly #disclosure: Disclosure;
@@ -43,7 +43,7 @@ export class Disclosing {
         port.sync(Op.disclose, { table, field });
       },
     };
-    this.#disclosure = new Disclosure(new Map(), rows);
+    this.#disclosure = new Disclosure(rows);
   }
 
   /** The collaborative fields every table declares, which the core answers once. */

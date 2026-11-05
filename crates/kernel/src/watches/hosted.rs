@@ -377,7 +377,7 @@ impl Watches {
                         self.hosts.refusals.remove(&refusal.result_cache_key);
                     }
                 }
-                TickEvent::Ahead(_) | TickEvent::Diagnostic(_) | TickEvent::PushError(_) => {}
+                TickEvent::Diagnostic(_) | TickEvent::PushError(_) => {}
             }
         }
     }
@@ -1252,7 +1252,7 @@ impl Watches {
         if !current || !retained(&self.store, &mut entry.view, &key)? {
             return Ok(Ok(Landed::Run(false)));
         }
-        if !self.online() || reads.waiting || ahead(&self.store, reads)? {
+        if !self.online() || reads.waiting {
             return Ok(Ok(Landed::Run(true)));
         }
         let Some(mut kept) = self
@@ -1328,11 +1328,6 @@ impl Watches {
                 pins: kept,
                 ..Served::run(false)
             });
-        }
-        // A field the run read that holds the device's own record ahead of the deployment is an
-        // optimistic edit, as a changed plain field is: the device shows its own write.
-        if ahead(&self.store, reads)? {
-            return Ok(Served::run(true));
         }
         let Some(mut kept) = entry.view.retained.take() else {
             return Ok(Served::run(false));
@@ -2065,25 +2060,4 @@ fn unpaged(args: &mut Value) {
             options.remove(name);
         }
     }
-}
-
-/// Whether a collaborative field the run read holds a record the deployment has not placed back.
-fn ahead(store: &storage::EmbeddedStore, reads: &Reads) -> Result<bool, StorageError> {
-    let mut places = Vec::new();
-    for docs in &reads.set.docs {
-        let Some(disclosed) = reads
-            .set
-            .disclosed
-            .iter()
-            .find(|held| held.table == docs.table)
-        else {
-            continue;
-        };
-        for id in &docs.ids {
-            for field in &disclosed.fields {
-                places.push((docs.table.clone(), id.to_string(), field.clone()));
-            }
-        }
-    }
-    Ok(!places.is_empty() && store.fields().ahead(&places)?)
 }

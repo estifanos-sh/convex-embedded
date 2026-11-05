@@ -44,7 +44,6 @@ mod feeds;
 mod front;
 mod hosted;
 mod ops;
-mod receipts;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
@@ -371,7 +370,6 @@ pub struct RemoteDriver {
     session: Session,
     pushes: PushLane,
     pulls: PullLane,
-    receipts: receipts::Receipts,
     rows: RowsLane,
     uploads: Uploads,
     downloads: Downloads,
@@ -426,7 +424,6 @@ impl RemoteDriver {
             session: Session::new(config, Store::new(store), entropy, now, operations)?,
             pushes: PushLane::default(),
             pulls: PullLane::default(),
-            receipts: receipts::Receipts::default(),
             rows: RowsLane::default(),
             uploads: Uploads::default(),
             downloads: Downloads::default(),
@@ -992,14 +989,12 @@ impl RemoteDriver {
     /// docs/spec/sync/push.yaml, Forward
     fn forward(&self, function: &str, args: ConvexArgs) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
-        let shown = session.store.read(|store| Ok(store.fields().shown()?))?;
         let args = crate::push::Forward {
             replica: &session.replica()?,
             root: &session.root()?,
             runtime: &session.config.runtime,
             function,
             args,
-            shown,
         }
         .args();
         Ok((crate::protocol::push_function()?.into_udf_path(), args))
@@ -1295,7 +1290,7 @@ impl RemoteDriver {
                 Waiter::Push
                     | Waiter::Page
                     | Waiter::Open { .. }
-                    | Waiter::Snapshot { .. }
+                    | Waiter::Seed { .. }
                     | Waiter::Upload
             )
         {
@@ -1314,13 +1309,9 @@ impl RemoteDriver {
                     waiter.front(),
                 )?);
             }
-            Waiter::Snapshot { install } => tick.merge(self.pulls.feeds.answered(
-                &mut self.session,
-                &mut self.pushes,
-                install,
-                result,
-                at,
-            )?),
+            Waiter::Seed { open } => {
+                self.pulls.feeds.opened(&mut self.session, open, result)?;
+            }
             Waiter::Upload => {
                 let next = !self.fenced;
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);
@@ -1374,10 +1365,8 @@ impl RemoteDriver {
                 } else {
                     Retry::Waiting
                 };
-                if let Ok(accepted) = &answer {
-                    self.pulls
-                        .feeds
-                        .moved(&mut self.session, &accepted.identity_key);
+                if answer.is_ok() {
+                    self.pulls.feeds.reset(&mut self.session);
                 }
                 let authenticated = answer.is_ok() && self.authenticating;
                 self.answer(call, answer.map(Answered::Identity));
@@ -1412,13 +1401,6 @@ impl RemoteDriver {
             self.lanes(tick)?;
         }
         self.unreachable();
-        for page in self.rows.woken() {
-            self.pulls.feeds.wake(&self.session, &page)?;
-        }
-        let lulled = self.rows.lulled();
-        self.pulls
-            .feeds
-            .lull(&self.session, &lulled, &|key| self.rows.awake(key))?;
         if !mismatched {
             self.pulls.feeds.follow(&mut self.session)?;
         }
@@ -1449,9 +1431,6 @@ impl RemoteDriver {
             self.rows_fence_release();
         }
         tick.merge(self.queue_changed_results()?);
-        if self.placed(tick)? {
-            tick.merge(self.queue_changed_results()?);
-        }
         if let Some(through) = self
             .session
             .results_ts
@@ -1459,7 +1438,6 @@ impl RemoteDriver {
         {
             self.rows.confirm(&self.session, through)?;
         }
-        self.receipts.ask(&mut self.session)?;
         if self.uploads.owed() && !self.fenced && !self.session.refused() {
             tick.merge(self.uploads.drain(&mut self.session)?);
         }
@@ -1482,36 +1460,10 @@ impl RemoteDriver {
             }
             self.rows_fence_release();
             let Some(applied) = self.pulls.write_next(&self.session, &self.pushes) else {
-                let writing = !self.pulls.writes.pending.is_empty();
-                tick.merge(self.pulls.feeds.landed(
-                    &mut self.session,
-                    &mut self.pushes,
-                    writing,
-                )?);
                 return Ok(tick);
             };
             tick.merge(self.complete_write(applied)?);
         }
-    }
-
-    /// docs/spec/fields/disclosure.yaml, Receipt
-    fn placed(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
-        let through = self
-            .session
-            .results_ts
-            .and_then(|latest| self.rows.answered_through(latest))
-            .filter(|_| self.pulls.writes.pending.is_empty() && self.rows.quiet(&self.session));
-        let Some(released) =
-            self.receipts
-                .release(&mut self.session, &mut self.pulls.feeds, through)?
-        else {
-            return Ok(false);
-        };
-        tick.merge(released);
-        for (page, reference) in self.pulls.feeds.stale() {
-            self.rows.refreshed(&self.session, &page, &reference)?;
-        }
-        Ok(true)
     }
 
     /// Lifts the replay fence a lost page write set once the scope is written and every held
@@ -1527,7 +1479,7 @@ impl RemoteDriver {
     }
 
     fn require_attempts_resolved(&mut self) -> RemoteResult<()> {
-        self.pulls.feeds.restore(&mut self.session)?;
+        self.pulls.feeds.restore(&self.session)?;
         if self.attempts_checked {
             return Ok(());
         }
@@ -1572,11 +1524,7 @@ impl RemoteDriver {
             .replica()
             .is_some_and(|replica| self.rows.retiring(replica.as_str()));
         Ok(RemotePending {
-            inflight: self.pushes.inflight()
-                + self.pushes.pinning()
-                + self.pulls.feeds.unpinned()
-                + self.pulls.feeds.owing()
-                + self.receipts.headed(),
+            inflight: self.pushes.inflight() + self.pulls.feeds.owing(),
             mutations: durable.mutations,
             refused,
             scope: waiting
@@ -1687,37 +1635,16 @@ impl RemoteDriver {
     /// Settle what the socket delivered, take up the feeds' answers and install what they could
     /// not continue, then let the push lane send its next batch.
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let pushed = self
-            .pushes
-            .settle(&mut self.session, &mut self.pulls.feeds)?;
-        let owned = self.pushes.owned();
-        self.pulls.feeds.own(&mut self.session, owned)?;
-        let unfollowed = self.pushes.unfollowed();
-        let headed = self.pushes.headed();
-        self.receipts.wait(&mut self.session, unfollowed, headed)?;
-        self.receipts.take(&mut self.session)?;
-        let settled = self.pushes.settled();
-        tick.merge(self.pulls.feeds.drain(&mut self.session, &settled)?);
+        let pushed = self.pushes.settle(&mut self.session)?;
         tick.merge(pushed);
-        tick.merge(self.pulls.feeds.take_up(&mut self.session, &settled)?);
-        if self.pulls.feeds.owed() {
-            tick.merge(self.pulls.feeds.install(&mut self.session, &settled)?);
-        }
+        self.pulls.feeds.take_up(&mut self.session, tick)?;
         if !self.fenced {
-            tick.merge(
-                self.pushes
-                    .dispatch(&mut self.session, &mut self.pulls.feeds)?,
-            );
-        }
-        // After dispatch, which hands the feeds each field whose first pin was refused.
-        for (page, reference) in self.pulls.feeds.stale() {
-            self.rows.refreshed(&self.session, &page, &reference)?;
+            tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
         Ok(())
     }
 
-    /// The tick a landed page write reports: the fields its page discloses are held and
-    /// followed once its rows are, and a file it left waiting is read.
+    /// The tick a landed page write reports, and a file it left waiting is read.
     fn complete_write(&mut self, applied: Applied) -> RemoteResult<RemoteTick> {
         let subscription = applied.subscription.clone();
         let read_at = applied.read_at;
@@ -1749,18 +1676,7 @@ impl RemoteDriver {
                 return Ok(tick);
             }
         }
-        let (mut tick, disclosed) = PullLane::complete_write(applied)?;
-        if let Some(disclosed) = disclosed {
-            tick.merge(self.pulls.feeds.disclose(&mut self.session, disclosed)?);
-            // docs/spec/fields/feeds.yaml, Snapshot
-            if self.pulls.feeds.owed() {
-                tick.merge(
-                    self.pulls
-                        .feeds
-                        .install(&mut self.session, &BTreeSet::new())?,
-                );
-            }
-        }
+        let tick = PullLane::complete_write(applied)?;
         if downloads {
             self.downloads.owe();
         }

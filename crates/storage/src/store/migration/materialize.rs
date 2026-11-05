@@ -287,16 +287,14 @@ impl Txn<'_> {
         let doc = table.layout.data.doc(
             &Value::Object(fields).encode(),
             row.doc.creation_time(),
-            &table.merged,
+            &[],
         )?;
         // The partition's entries were dropped as materialization entered it, so the write,
         // which skips entries whose keys it leaves unchanged, may not write them: they are
         // written again once the row holds the document, whose search terms they derive.
         let held = doc.clone();
         self.doc_put(&table, &row.id, doc, false)?;
-        self.texts_documents(&table, &mut |documents, texts| {
-            documents.index(&row.id, &held, texts)
-        })
+        self.documents(&table, |documents| documents.index(&row.id, &held))
     }
 
     /// Whether the candidate takes a synced row's document from the source: the row is the
@@ -360,11 +358,7 @@ impl Txn<'_> {
                         return Err(json_decode("push after-image value"));
                     }
                     // An after-image whose indexed column holds what no index can is not kept.
-                    let Ok(doc) =
-                        table
-                            .layout
-                            .data
-                            .doc(&value.encode(), *creation_time, &table.merged)
+                    let Ok(doc) = table.layout.data.doc(&value.encode(), *creation_time, &[])
                     else {
                         continue;
                     };
@@ -384,17 +378,6 @@ impl Txn<'_> {
                 local_inserts.contains(document_id.as_str()),
             )?;
         }
-        let caps = self.driver.keys(&mut |keys| {
-            push.bases
-                .iter()
-                .map(|base| {
-                    Ok(keys
-                        .field_base_read(generation, &record.identity_key, base, &push.mutation_id)?
-                        .flatten())
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        self.fields_bases_hold(&push.mutation_id, &push.bases, &caps)?;
         self.watermark_write_for_identity(
             &record.identity_key,
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", push.mutation_id),

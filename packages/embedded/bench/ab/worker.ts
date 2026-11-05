@@ -85,8 +85,7 @@ class AbWorker {
             return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
           },
         },
-        read: async (table, id) =>
-          (await store.doc.read(table, [id], ["doc"], false))[0]?.doc ?? null,
+        read: async (table, id) => (await store.doc.read(table, [id]))[0]?.doc ?? null,
         schema: tables(embeddedSchema.runtimeStoreSchema),
         meter,
         items: ask.items,

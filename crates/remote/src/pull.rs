@@ -18,9 +18,10 @@ pub struct PullChange {
     pub fingerprint: storage::Fingerprint,
     /// The hosted files the row names.
     pub files: Vec<String>,
-    /// The id the replica that inserted the row minted for it: the local id a pulling replica
-    /// adopts, so an id inside a collaborative value names the row on every replica alike.
-    pub lineage: Option<String>,
+    /// docs/spec/fields/log.yaml, Feed: each field the page hands a capability of.
+    pub caps: Vec<(String, String, i64)>,
+    /// docs/spec/fields/disclosure.yaml, Absent: the collaborative fields the page stripped.
+    pub lazy: Vec<String>,
 }
 
 impl PullChange {
@@ -29,7 +30,7 @@ impl PullChange {
         value: Value,
         plain_hash: String,
         fingerprint: storage::Fingerprint,
-    ) -> RemoteResult<(Self, Vec<PullMerge>)> {
+    ) -> RemoteResult<Self> {
         let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
@@ -37,15 +38,13 @@ impl PullChange {
             return Err(wire.invalid("fields", "an object"));
         };
         fields.insert("_id".to_owned(), Value::String(row_id.clone()));
-        let lineage = wire.optional_string("lineage")?;
-        let merge = match wire.optional("merge") {
+        let caps = match wire.optional("caps") {
             None => Vec::new(),
-            Some(Value::Array(merge)) => each(merge, |manifest| {
-                PullMerge::decode(manifest, &table, &row_id, lineage.as_deref())
-            })?,
-            Some(_) => return Err(wire.invalid("merge", "an array")),
+            Some(Value::Array(caps)) => each(caps, decode_grant)?,
+            Some(_) => return Err(wire.invalid("caps", "an array")),
         };
-        let change = Self {
+        let lazy = strings(wire.optional("lazy"), "a page change's lazy fields")?;
+        Ok(Self {
             row: RowChange {
                 op: RowChangeOp::Write,
                 table,
@@ -54,40 +53,31 @@ impl PullChange {
             },
             plain_hash,
             fingerprint,
-            files: match wire.optional("files") {
-                None => Vec::new(),
-                Some(Value::Array(files)) => each(files, |file| match file {
-                    Value::String(file) => Ok(file),
-                    _ => Err(RemoteError::protocol("a row's files must be strings")),
-                })?,
-                Some(_) => return Err(wire.invalid("files", "an array")),
-            },
-            lineage,
-        };
-        Ok((change, merge))
+            files: strings(wire.optional("files"), "a row's files")?,
+            caps,
+            lazy,
+        })
     }
+}
 
-    /// docs/spec/sync/pages.yaml, Lean
-    pub(crate) fn merges(changes: &[Value]) -> RemoteResult<Vec<PullMerge>> {
-        let mut merges = Vec::new();
-        for change in changes {
-            let Some(Value::Array(merge)) = change.get("merge") else {
-                continue;
-            };
-            let (Some(Value::String(table)), Some(Value::String(row))) =
-                (change.get("table"), change.get("rowId"))
-            else {
-                return Err(RemoteError::protocol("a change names no table and row"));
-            };
-            let lineage = match change.get("lineage") {
-                Some(Value::String(lineage)) => Some(lineage.as_str()),
-                _ => None,
-            };
-            for manifest in merge {
-                merges.push(PullMerge::decode(manifest.clone(), table, row, lineage)?);
-            }
-        }
-        Ok(merges)
+/// One `{field, cap, upTo}` a page or an `open` answer hands.
+pub(crate) fn decode_grant(value: Value) -> RemoteResult<(String, String, i64)> {
+    let mut grant = Fields::exact(value, "field capability", &["field", "cap", "upTo"])?;
+    Ok((
+        grant.string("field")?,
+        grant.string("cap")?,
+        grant.integer("upTo")?,
+    ))
+}
+
+fn strings(value: Option<Value>, what: &'static str) -> RemoteResult<Vec<String>> {
+    match value {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => each(items, |item| match item {
+            Value::String(text) => Ok(text),
+            _ => Err(RemoteError::protocol(what)),
+        }),
+        Some(_) => Err(RemoteError::protocol(what)),
     }
 }
 
@@ -126,22 +116,6 @@ pub fn hashes(
             let mut plain = Hasher::new(Domain::PLAIN);
             plain.value(&Value::Object(body));
             let plain = Hex::encode(&plain.finish());
-            let merge = match change.get("merge") {
-                Some(Value::Array(merge)) => merge
-                    .iter()
-                    .map(|manifest| match manifest {
-                        Value::Object(manifest) => Value::Object(
-                            manifest
-                                .iter()
-                                .filter(|(name, _)| *name != "cap")
-                                .map(|(name, value)| (name, value.clone()))
-                                .collect(),
-                        ),
-                        manifest => manifest.clone(),
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
             let (Some(table), Some(row_id)) = (change.get("table"), change.get("rowId")) else {
                 return Err(RemoteError::protocol("a page change names no row"));
             };
@@ -166,7 +140,7 @@ pub fn hashes(
                 row_id,
                 ::value::Object::from([
                     ("files", Value::Array(named)),
-                    ("merge", Value::Array(merge)),
+                    ("merge", Value::Array(Vec::new())),
                     ("plainHash", Value::String(plain.clone())),
                 ]),
             );
@@ -175,43 +149,8 @@ pub fn hashes(
         .collect()
 }
 
-/// One collaborative field as a page carries it (docs/spec/fields/feeds.yaml, Disclose): where it is,
-/// and its `fieldRef`, which names it for its life and every record and entry of it; and what the
-/// page discloses of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullMerge {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-    pub reference: String,
-    pub disclosed: Disclosed,
-}
-
-/// What a page discloses of a field.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Disclosed {
-    /// A field the query did not read and that holds more than its empty value: the replica
-    /// holds nothing of it.
-    Lazy,
-    /// A field at seq 0, its kind's empty value, on a deployment that holds no secret yet, so no
-    /// field of it has started: the replica holds it empty, as it holds a field of a row it
-    /// inserts, and follows it once a page discloses it under a capability.
-    Unsealed,
-    /// The seq the field's head stood at and the capability the page discloses, from which the
-    /// replica follows its feed or opens its snapshot.
-    Sealed(Capability),
-}
-
-/// What a page, a feed or a snapshot answer discloses of a field: the seq it names, and the
-/// deployment's seal over the caller's identity, the field and that seq.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Capability {
-    pub seq: u64,
-    pub cap: String,
-}
-
-/// The lineage pairs a feed answer or an opened snapshot names (docs/spec/storage/ids.md, Named):
-/// each a hosted id and the id another replica minted for its row.
+/// The lineage pairs a feed answer names (docs/spec/storage/ids.md, Named): each a hosted id and
+/// the id another replica minted for its row.
 pub(crate) fn named(values: Vec<Value>) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
     each(values, |pair| {
         let mut pair = Fields::exact(pair, "named row", &["table", "id", "lineage"])?;
@@ -230,54 +169,6 @@ pub(crate) fn named(values: Vec<Value>) -> RemoteResult<Vec<storage::RemoteIdMap
         }
         Ok(named)
     })
-}
-
-impl Capability {
-    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::exact(value, "capability", &["seq", "cap"])?;
-        Ok(Self {
-            seq: fields.count("seq")?,
-            cap: fields.string("cap")?,
-        })
-    }
-
-    /// The seal as the store keeps it beside the field: its sixteen bytes.
-    #[must_use]
-    pub fn bytes(&self) -> Option<[u8; 16]> {
-        value::Hex::array(&self.cap)
-    }
-}
-
-impl PullMerge {
-    /// docs/spec/sync/pages.yaml, Lean
-    fn decode(value: Value, table: &str, id: &str, lineage: Option<&str>) -> RemoteResult<Self> {
-        let mut wire = Fields::exact(value, "pull merge", &["field", "ref", "lazy", "seq", "cap"])?;
-        let field = wire.string("field")?;
-        let reference = match wire.optional_string("ref")? {
-            Some(reference) => reference,
-            None => storage::reference(table, lineage.unwrap_or(id), &field),
-        };
-        let lazy = wire.optional_boolean("lazy")?.unwrap_or(false);
-        let seq = wire.optional_count("seq")?;
-        let cap = wire.present_string("cap")?;
-        let disclosed = match (lazy, seq, cap) {
-            (true, None, None) => Disclosed::Lazy,
-            (false, Some(0), None) => Disclosed::Unsealed,
-            (false, Some(seq), Some(cap)) => Disclosed::Sealed(Capability { seq, cap }),
-            _ => {
-                return Err(RemoteError::protocol(
-                    "embedded:pull merge field is neither lazy nor disclosed",
-                ))
-            }
-        };
-        Ok(Self {
-            table: table.to_owned(),
-            id: id.to_owned(),
-            field,
-            reference,
-            disclosed,
-        })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,9 +200,6 @@ impl PullMember {
 pub struct PullResult {
     pub skeleton: Value,
     pub rows: Vec<PullResultRow>,
-    /// The collaborative values the skeleton names by reference, which the device reads from its
-    /// own field store at the seq each names.
-    pub fields: Vec<storage::ResultField>,
     /// The deployment's digest of the part (`resultHash`); none for a part the device stands in
     /// for a page the deployment has not answered.
     pub hash: Option<String>,
@@ -382,28 +270,6 @@ fn keys(value: Option<Value>) -> RemoteResult<Vec<String>> {
     })
 }
 
-/// Every collaborative value a wire array names by reference.
-fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
-    let Value::Array(items) = value else {
-        return Err(RemoteError::protocol("result fields must be an array"));
-    };
-    each(items, |value| {
-        let mut fields = Fields::exact(
-            value,
-            "result field",
-            &["path", "table", "rowId", "field", "seq", "at"],
-        )?;
-        Ok(storage::ResultField {
-            path: fields.string("path")?,
-            table: fields.string("table")?,
-            row_id: fields.string("rowId")?,
-            field: fields.string("field")?,
-            seq: fields.count("seq")?,
-            at: fields.string("at")?,
-        })
-    })
-}
-
 /// Where an answer names its page's rows: an open's or a re-run's `members`, or its changes in
 /// order where it names none, or a `rows` answer's fingerprints, each a change's or one of the
 /// rows the device holds (docs/spec/sync/pages.yaml, Fingerprint).
@@ -425,8 +291,6 @@ pub struct PullPage {
     /// A `rows` answer's fingerprints, one a member in its order.
     pub prints: Option<Vec<u8>>,
     pub changes: Vec<PullChange>,
-    /// The merge manifests of the rows `changes` carries, and of no other row.
-    pub merge: Vec<PullMerge>,
     /// The files the rows `changes` carries name, as the deployment answered them where it ran
     /// the page.
     pub files: Vec<storage::RemoteFile>,
@@ -435,8 +299,6 @@ pub struct PullPage {
     /// carried them, never one the turn reached afterwards.
     pub read_at: Option<Timestamp>,
     pub seam: Option<Value>,
-    /// docs/spec/fields/feeds.yaml, Carried
-    pub opened: BTreeMap<String, Value>,
 }
 
 impl PullPage {
@@ -520,13 +382,6 @@ impl PullPage {
             held.binary_search_by(|row| row.print.cmp(&change.fingerprint.print))
                 .is_err()
         });
-        let rows = self
-            .changes
-            .iter()
-            .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
-            .collect::<std::collections::BTreeSet<_>>();
-        self.merge
-            .retain(|merge| rows.contains(&(merge.table.as_str(), merge.id.as_str())));
         let files = self
             .changes
             .iter()
@@ -554,20 +409,14 @@ impl PullPage {
             "result",
             "resultRows",
             "resultKeys",
-            "resultFields",
             "resultHash",
         ])?;
         let changes = fields.array("changes")?;
         let hashes = hashes(&changes, fields.peek("files"))?;
-        let mut merge = Vec::new();
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .map(|(change, (plain, fingerprint))| {
-                let (change, manifests) = PullChange::decode(change, plain, fingerprint)?;
-                merge.extend(manifests);
-                Ok(change)
-            })
+            .map(|(change, (plain, fingerprint))| PullChange::decode(change, plain, fingerprint))
             .collect::<RemoteResult<Vec<_>>>()?;
         let carried = |change: &PullChange| PullMember {
             table: change.row.table.as_str().into(),
@@ -594,7 +443,6 @@ impl PullPage {
                     Some(rows) => PullResultRow::decode_all(rows)?,
                     None => PullResultRow::paged(&members, &keys(fields.present("resultKeys"))?),
                 },
-                fields: result_fields(fields.required("resultFields")?)?,
                 hash: Some(fields.string("resultHash")?),
             }),
             None if stands => PullPart::Stands,
@@ -609,12 +457,10 @@ impl PullPage {
             removed,
             prints,
             changes,
-            merge,
             files,
             result: Some(result),
             read_at: None,
             seam,
-            opened: BTreeMap::new(),
         })
     }
 }

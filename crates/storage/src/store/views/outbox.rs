@@ -206,8 +206,10 @@ impl Outbox<'_> {
                             local_id: id.clone(),
                         })
                         .collect(),
-                    reads: Vec::new(),
-                    bases: Vec::new(),
+                    counter: 0,
+                    clock: 0,
+                    minted: 0,
+                    fields: Vec::new(),
                     uploads: 0,
                     files: Vec::new(),
                     after_images,

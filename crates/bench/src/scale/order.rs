@@ -288,7 +288,6 @@ fn plan(
         bounds,
         order,
         after,
-        merge: None,
         filters: Vec::new(),
         declared: Vec::new(),
         run: staged.then(|| {

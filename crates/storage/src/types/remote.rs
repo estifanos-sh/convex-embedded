@@ -64,6 +64,8 @@ pub struct AuthoritativeRow {
     pub row: Option<value::Value>,
     pub logical_clock: Option<i64>,
     pub received_time: i64,
+    /// docs/spec/fields/disclosure.yaml, Absent: the collaborative fields the page stripped.
+    pub lazy: Vec<String>,
 }
 
 /// Hosted identity of one row in an authorized query result.
@@ -89,8 +91,6 @@ pub struct ResultEntry {
     pub skeleton: value::Value,
     /// Where each row goes in the skeleton.
     pub rows: Vec<ResultRow>,
-    /// Where each collaborative value goes in the skeleton.
-    pub fields: Vec<ResultField>,
     /// The subscription of the page whose part this is, when that page answered rows: the part
     /// holds the page's members, which the store holds once, as the page's membership, and the
     /// part only whether it holds them, so a part read back names none.
@@ -118,19 +118,6 @@ pub struct ResultRow {
     pub keys: Vec<String>,
 }
 
-/// One collaborative value a retained result names by reference
-/// (docs/spec/fields/feeds.yaml, References): at `path` in its skeleton goes the value at `at` in
-/// `field` at `seq`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultField {
-    pub path: String,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub seq: u64,
-    pub at: String,
-}
-
 /// A retained result's part as the store holds it: its entry, and the rows it splices in that its
 /// page does not hold, which the store indexes under the part itself.
 pub(crate) struct StoredPart {
@@ -146,16 +133,14 @@ impl ResultEntry {
         position: String,
         skeleton: value::Value,
         rows: Vec<ResultRow>,
-        fields: Vec<ResultField>,
         page: Option<String>,
     ) -> Self {
-        let skeleton_hash = Self::digest(&skeleton, &rows, &fields);
+        let skeleton_hash = Self::digest(&skeleton, &rows);
         Self {
             key,
             position,
             skeleton,
             rows,
-            fields,
             page,
             skeleton_hash,
         }
@@ -163,18 +148,11 @@ impl ResultEntry {
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     pub(crate) fn pending(key: String, position: String) -> Self {
-        Self::new(
-            key,
-            position,
-            value::Value::Null,
-            Vec::new(),
-            Vec::new(),
-            None,
-        )
+        Self::new(key, position, value::Value::Null, Vec::new(), None)
     }
 
     #[inline(never)]
-    fn digest(skeleton: &value::Value, rows: &[ResultRow], fields: &[ResultField]) -> Digest {
+    fn digest(skeleton: &value::Value, rows: &[ResultRow]) -> Digest {
         let mut hash = value::Hasher::new(value::Domain::SKELETON);
         Self::frame(&mut hash, skeleton);
         let addresses = value::Value::Array(
@@ -199,18 +177,6 @@ impl ResultEntry {
         );
         Self::frame(&mut hash, &addresses);
         drop(addresses);
-        for field in fields {
-            for text in [
-                &field.path,
-                &field.table,
-                &field.row_id,
-                &field.field,
-                &field.at,
-            ] {
-                hash.bytes(text.as_bytes());
-            }
-            hash.fixed(&field.seq.to_be_bytes());
-        }
         hash.finish()
     }
 
@@ -241,18 +207,6 @@ impl ResultEntry {
                 record = record.text(key);
             }
             (path, table) = (&row.path, &row.table);
-        }
-        record = record.count(self.fields.len());
-        let (mut path, mut table) = ("", "");
-        for field in &self.fields {
-            record = record
-                .text_after(path, &field.path)
-                .text_after(table, &field.table)
-                .text(&field.row_id)
-                .text(&field.field)
-                .int(i64::try_from(field.seq).unwrap_or(i64::MAX))
-                .text(&field.at);
-            (path, table) = (&field.path, &field.table);
         }
         record.bytes(&self.skeleton_hash)
     }
@@ -328,11 +282,6 @@ impl ResultEntry {
                     first.rows.push(ResultRow { path, ..row });
                 }
             }
-            for field in part.fields {
-                if let Some(path) = Self::shifted(&field.path, offset) {
-                    first.fields.push(ResultField { path, ..field });
-                }
-            }
             items.append(&mut more);
             last = Some(part.skeleton);
         }
@@ -351,7 +300,6 @@ impl ResultEntry {
             position: String::new(),
             skeleton: first.skeleton,
             rows: first.rows,
-            fields: first.fields,
             page: None,
             skeleton_hash: hash.finish(),
         })
@@ -409,31 +357,11 @@ impl ResultEntry {
             }
             rows.push(row);
         }
-        let count = values.count()?;
-        let mut fields: Vec<ResultField> = Vec::with_capacity(count);
-        for _ in 0..count {
-            let (path, table) = fields.last().map_or(("", ""), |field| {
-                (field.path.as_str(), field.table.as_str())
-            });
-            fields.push(ResultField {
-                path: values.text_after(path)?,
-                table: values.text_after(table)?,
-                row_id: values.text()?,
-                field: values.text()?,
-                seq: u64::try_from(values.int()?).map_err(|_| StorageError::Decode {
-                    expected: "a field's seq",
-                    index: 0,
-                    got: "a negative number".to_owned(),
-                })?,
-                at: values.text()?,
-            });
-        }
         let entry = Self {
             key,
             position,
             skeleton,
             rows,
-            fields,
             page: None,
             skeleton_hash: values
                 .bytes()?
@@ -479,9 +407,10 @@ pub enum Membership {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Holding {
     pub member: RemoteMember,
-    pub fields: Vec<String>,
-    pub lazy: Vec<String>,
     pub files: Vec<String>,
+    /// docs/spec/fields/log.yaml, Feed: each field the page hands a capability of, its seal and
+    /// the snapshot it is good through.
+    pub grants: Vec<(String, String, i64)>,
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint
@@ -802,19 +731,38 @@ pub struct RemoteSettlementWrite {
     pub expected_commit_seq: i64,
     pub now_ms: i64,
     pub outcome: RemoteSettlementOutcome,
-    /// The push's answer for the mutation's record, which settles its collaborative writes in
-    /// the transaction that settles the mutation: a record answered and its mutation not, or
-    /// the reverse, is never what a crash leaves.
-    pub record: Option<sequence::Answer>,
-    /// Where each field a Head'ed record's run queued a Head entry in beyond those it writes is
-    /// filed (table, row, field), of those the device follows: the record waits in each for that
-    /// entry.
-    pub heads: Vec<(String, String, String)>,
-    /// The `fieldRef` of each other such field, whose Head entry the device's receipt waits for.
-    pub awaited: Vec<String>,
+    /// How the push's answer resolved the record's rows, in the transaction that settles the
+    /// mutation: a record answered and its mutation not, or the reverse, is never what a crash
+    /// leaves.
+    pub rows: Option<SettledRows>,
     /// The newest deployment timestamp the session had seen when it settled the mutation, at or
     /// past every `db.vars.commitTs` the rows it lands carry.
     pub observed: Option<i64>,
+}
+
+/// One field an answer names (docs/spec/fields/log.yaml, Answered): no `row` refuses the device's,
+/// a `row` replaces it, and `carried` and `spent` are what that row names the device lacks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FieldAnswer {
+    pub field: String,
+    pub row: Option<Vec<u8>>,
+    pub carried: Vec<Vec<u8>>,
+    pub spent: Vec<(Vec<u8>, u64)>,
+}
+
+/// docs/spec/fields/log.yaml, Answered
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettledRows {
+    /// Each row stands under `stamp`, but for those `named` by `fieldRef`: a head row under the
+    /// record's dot, or none when the row was refused. `archives` when the deployment's run
+    /// wrote otherwise than the device's: each row the device wrote keeps a revision.
+    Stamped {
+        stamp: u64,
+        named: Vec<FieldAnswer>,
+        archives: bool,
+    },
+    /// The record was refused, with the application's data when it threw some.
+    Refused { data: Option<value::Value> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -918,8 +866,16 @@ impl Rejection {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
-    pub fields: Vec<(String, String)>,
-    pub awaited: Vec<(String, String, String)>,
+}
+
+impl SettledRows {
+    /// Whether the rows the device wrote keep a revision of what it showed.
+    pub(crate) const fn archives(&self) -> bool {
+        match self {
+            Self::Stamped { archives, .. } => *archives,
+            Self::Refused { .. } => true,
+        }
+    }
 }
 
 pub(crate) enum RecordOrder {
@@ -940,6 +896,7 @@ impl AuthoritativeRow {
             row,
             logical_clock: self.logical_clock,
             received_time: self.received_time,
+            lazy: self.lazy.clone(),
         }
     }
 

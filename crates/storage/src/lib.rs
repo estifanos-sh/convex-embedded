@@ -30,14 +30,14 @@ mod store;
 mod types;
 pub use contract::{
     CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID,
-    WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
+    WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
 #[cfg(feature = "bench")]
 pub use driver::{cuts, fenced, filled, withdrawn, Cuts, Filled};
 pub use error::{panic_message, StorageError};
 #[cfg(feature = "bench")]
-pub use fields::Parity;
-pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica, Shown};
+pub use fields::Kinds;
+pub use fields::{Cursor, Fed, Follow, Tail, TailRow};
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
@@ -70,7 +70,7 @@ pub use store::{
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
-    CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldWrite, FileMetadata,
+    CommitResult, DeleteIn, Digest, DocWrite, DocumentSize, FieldAnswer, FieldWrite, FileMetadata,
     FileStoreInput, Filing, Fingerprint, HeldRow, Holding, HostedFile, IdMapping, IdMappingContent,
     IndexDef, JobCompletion, Lease, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate,
     MigrationStep, MutationRecord, MutationStatus, Order, OriginCursor, Overlay, OverlayRow, Page,
@@ -79,11 +79,11 @@ pub use types::{
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
     RemotePageWriteResult, RemotePrint, RemoteRevisionMapping, RemoteRowTarget,
     RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,
-    RetainedRevision, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
-    RunFinish, RunFinished, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchRanked, SearchRow, SearchSpec,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, Walk, WriteBatch, SCHEDULED_JOB_RETENTION_MS,
+    RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince, RetainedRevision, RowChange,
+    RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects, RunFinish, RunFinished, RunPush,
+    RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract,
+    StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite, UploadPlace,
+    UploadReceipt, Walk, WriteBatch, SCHEDULED_JOB_RETENTION_MS,
 };
 pub use value::Value;

@@ -33,7 +33,7 @@ export interface ReplicaPort {
     args: Record<string, Value>,
     answered: (answer: unknown) => void,
   ): () => void;
-  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
+  ahead(): Promise<boolean>;
   idle(): Promise<void>;
   state(): unknown;
   /** Resolves with the client's connection state once it satisfies `reached`. */
@@ -283,9 +283,11 @@ export class Replica implements ReplicaPort {
     return this.opened.holds(table, id);
   }
 
-  /** Whether any of `places` holds a record of this device the deployment has not placed back. */
-  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean> {
-    return this.opened.ahead(places);
+  /** Whether the device still owes a write: its replication is not online and idle. */
+  ahead(): Promise<boolean> {
+    if (this.device === undefined) return Promise.resolve(true);
+    const { replication } = this.device.client[handle].connection.get();
+    return Promise.resolve(!(replication.status === "online" && replication.sync === "idle"));
   }
 
   /** What crossed between the device's threads since the last call, counting on while `on`. */

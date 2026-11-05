@@ -27,14 +27,10 @@ pub(super) struct Settled<'a> {
 
 /// What one settled id's rekey hands back: the row's document taken out of the store, with its
 /// table's runtime, the rows recorded as holding the minted id, and the names of its fields.
-type Rekeyed = (
-    Option<(Arc<TableRuntime>, Doc)>,
-    Vec<(String, String)>,
-    Vec<String>,
-);
+type Rekeyed = (Option<(Arc<TableRuntime>, Doc)>, Vec<(String, String)>);
 
 /// A rekey's commit, and each field it filed under a hosted id, by name, with that id.
-pub(crate) type Moved = (Option<CommitResult>, Vec<(String, String)>);
+pub(crate) type Moved = Option<CommitResult>;
 
 impl Txn<'_> {
     /// The minted ids `bytes` hold of a row or file whose insert or upload may settle, each once.
@@ -151,7 +147,7 @@ impl Txn<'_> {
                 value.held_minted(&mut |id| held.push(id));
             }
         }
-        held.extend(push.reads.iter().map(|read| read.row_id.as_str()));
+        held.extend(push.fields.iter().map(|row| row.row_id.as_str()));
         for checkpoint in &push.revision_checkpoints {
             held.push(&checkpoint.row_id);
             if let Some(revision) = &checkpoint.revision {
@@ -190,8 +186,8 @@ impl Txn<'_> {
                 rename(value);
             }
         }
-        for read in &mut push.reads {
-            id(&mut read.row_id);
+        for row in &mut push.fields {
+            id(&mut row.row_id);
         }
         for checkpoint in &mut push.revision_checkpoints {
             id(&mut checkpoint.row_id);
@@ -213,17 +209,15 @@ impl Txn<'_> {
         let mut moved = Vec::new();
         let mut named = FxHashSet::default();
         let mut rows = Vec::new();
-        let mut fields = Vec::new();
         for row in settled {
             let rekeyed = if row.table == STORAGE {
                 self.rekey_file(row)?
             } else {
                 self.rekey_row(row)?
             };
-            let Some((doc, held, filed)) = rekeyed else {
+            let Some((doc, held)) = rekeyed else {
                 continue;
             };
-            fields.extend(filed.into_iter().map(|name| (name, row.hosted.to_owned())));
             moved.extend(doc.map(|(runtime, doc)| (runtime, row.hosted, doc)));
             named.extend(held);
             renamed.insert(row.minted.to_owned(), row.hosted.to_owned());
@@ -235,7 +229,7 @@ impl Txn<'_> {
             }
         }
         if renamed.is_empty() {
-            return Ok((None, fields));
+            return Ok(None);
         }
         let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
         for (runtime, id, doc) in moved {
@@ -274,7 +268,7 @@ impl Txn<'_> {
                 ..CommitOptions::default()
             },
         )?;
-        Ok((Some(commit), fields))
+        Ok(Some(commit))
     }
 
     /// Files `row` under its hosted id, all but its document, which it answers taken out of the
@@ -284,38 +278,31 @@ impl Txn<'_> {
         let runtime = self.store().runtime(row.table)?;
         let fielded = !runtime.merged.is_empty();
         let identity = self.identity_key.read();
-        // The document leaves before its fields move, so the search indexes over a collaborative
-        // text drop the terms of the text its minted id renders.
-        let rekeyed = self.texts_run(row.table, &mut |keys, texts| {
+        let rekeyed = self.driver.keys(&mut |keys| {
             if !keys.id_mapping_rekey(&identity, row.table, row.minted, row.hosted)? {
                 return Ok(None);
             }
             let mut documents = keys.documents(row.table, &identity, &runtime.layout);
             let doc = documents.read(row.minted)?;
             if doc.is_some() {
-                documents.delete(row.minted, texts)?;
+                documents.delete(row.minted)?;
             }
             keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
-            let names = if fielded {
-                keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?
-            } else {
-                Vec::new()
-            };
-            Ok(Some((doc, names)))
+            if fielded {
+                keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
+            }
+            Ok(Some(doc))
         })?;
-        let Some((doc, names)) = rekeyed else {
+        let Some(doc) = rekeyed else {
             return Ok(None);
         };
-        if fielded {
-            self.store()
-                .fields
-                .lock()
-                .forget(&identity, row.table, row.minted);
-        }
         drop(identity);
+        if fielded {
+            self.fields_resident_moved(row.table, row.minted, row.hosted)?;
+        }
         self.origin_rekey(row)?;
         let held = self.refs_take(row.table, row.minted)?;
-        Ok(Some((doc.map(|doc| (runtime, doc)), held, names)))
+        Ok(Some((doc.map(|doc| (runtime, doc)), held)))
     }
 
     /// Files the file `file` names under its hosted id: its mapping, its metadata and its hold on
@@ -347,11 +334,7 @@ impl Txn<'_> {
         if !rekeyed {
             return Ok(None);
         }
-        Ok(Some((
-            None,
-            self.refs_take(STORAGE, file.minted)?,
-            Vec::new(),
-        )))
+        Ok(Some((None, self.refs_take(STORAGE, file.minted)?)))
     }
 
     /// Writes `doc` under `id` with its plain fields as `rename` leaves them: as it is stored when
@@ -369,15 +352,15 @@ impl Txn<'_> {
             runtime
                 .layout
                 .data
-                .doc(&fields.encode(), doc.creation_time(), &runtime.merged)?
+                .doc(&fields.encode(), doc.creation_time(), &[])?
         } else if moved {
             runtime.layout.data.restored(&doc.bytes)?
         } else {
             return Ok(());
         };
         let mut data = Some(data);
-        self.texts_documents(runtime, &mut |documents, texts| match data.take() {
-            Some(data) => documents.write(id, data, false, texts),
+        self.documents(runtime, |documents| match data.take() {
+            Some(data) => documents.write(id, data, false),
             None => Ok(()),
         })
     }

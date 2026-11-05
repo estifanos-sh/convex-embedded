@@ -117,7 +117,7 @@ impl Target {
             .iter()
             .map(|checkpoint| &checkpoint.table)
             .chain(push.inserts.iter().map(|insert| &insert.table))
-            .chain(push.reads.iter().map(|read| &read.table))
+            .chain(push.fields.iter().map(|row| &row.table))
             .all(|table| replicated(table).is_some()))
     }
 }
@@ -147,7 +147,6 @@ impl Txn<'_> {
             order: Order::Asc,
             page_size: Some(CHECK_PAGE),
             resume_after_key: at.after.take(),
-            merge: None,
         };
         let mut rows = Objects::default();
         let (_, next) = self.scan_page(&spec, &mut rows)?;

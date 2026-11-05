@@ -18,8 +18,7 @@
 //! table's runtime minted is its sixteen bytes there too, and any other text sorts among them as
 //! its text does. The row keeps no copy of its index keys or search terms: an update or delete
 //! derives the old ones from the stored data, so an entry the write leaves unchanged is not
-//! rewritten. A search index over a collaborative text holds the terms of the field's rendered
-//! text ([`Texts`]), which the row does not carry.
+//! rewritten.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -33,14 +32,8 @@ use super::Keys;
 use crate::data::Data;
 use crate::error::StorageError;
 
-/// The rendered text of the searched collaborative text `field` of row `id` (called with the
-/// keys, the id and the field), which a search index over it holds the terms of; `None` while
-/// the store holds no such field.
-pub(crate) type Texts<'a> =
-    dyn FnMut(&Keys<'_>, &str, &str) -> Result<Option<String>, StorageError> + 'a;
-
 /// The terms each search index held of a row, as its stored bytes give them: `None` for an index
-/// whose terms follow a collaborative text, or that the write leaves as it stands.
+/// the write leaves as it stands.
 type Held = Vec<Option<Vec<(String, u32)>>>;
 
 /// A stored row's number and the terms a search index holds of it.
@@ -383,8 +376,8 @@ impl Layout {
             .iter()
             .enumerate()
             .map(|(at, index)| {
-                (!index.merged && !kept.get(at).copied().unwrap_or(false))
-                    .then(|| index.entry(&mut fields.clone(), time, None).terms)
+                (!kept.get(at).copied().unwrap_or(false))
+                    .then(|| index.entry(&mut fields.clone(), time).terms)
             })
             .collect())
     }
@@ -443,9 +436,6 @@ impl Layout {
                 let field = index.fields.first().cloned().unwrap_or_default();
                 super::search::Layout {
                     name: index.name.clone(),
-                    merged: def.merge_fields.iter().any(|held| {
-                        held.field == field && held.kind == crate::types::MergeFieldKind::Text
-                    }),
                     field,
                     filters: index
                         .fields
@@ -1086,13 +1076,7 @@ impl Documents<'_, '_> {
     /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
     /// those whose keys change are deleted and written. An insert names an id the runtime minted
     /// in this transaction, which no row holds, so nothing is read.
-    pub(crate) fn write(
-        &mut self,
-        id: &str,
-        doc: Doc,
-        insert: bool,
-        texts: &mut Texts<'_>,
-    ) -> Result<(), StorageError> {
+    pub(crate) fn write(&mut self, id: &str, doc: Doc, insert: bool) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
@@ -1146,7 +1130,7 @@ impl Documents<'_, '_> {
             kept: &kept,
             insert,
         };
-        self.search_write(&prefix, id, &written, texts)?;
+        self.search_write(&prefix, id, &written)?;
         self.keys.write(row, doc.into_row(number));
         Ok(())
     }
@@ -1158,12 +1142,7 @@ impl Documents<'_, '_> {
 
     /// Writes every index entry of `doc`, which the row holds, for a partition whose entries were
     /// dropped.
-    pub(crate) fn index(
-        &mut self,
-        id: &str,
-        doc: &Doc,
-        texts: &mut Texts<'_>,
-    ) -> Result<(), StorageError> {
+    pub(crate) fn index(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
@@ -1182,17 +1161,12 @@ impl Documents<'_, '_> {
             kept: &[],
             insert: false,
         };
-        self.search_write(&prefix, id, &written, texts)
+        self.search_write(&prefix, id, &written)
     }
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
-    pub(crate) fn update_data(
-        &mut self,
-        id: &str,
-        data: &[u8],
-        texts: &mut Texts<'_>,
-    ) -> Result<bool, StorageError> {
+    pub(crate) fn update_data(&mut self, id: &str, data: &[u8]) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
@@ -1213,7 +1187,7 @@ impl Documents<'_, '_> {
             kept: &kept,
             insert: false,
         };
-        self.search_write(&prefix, id, &written, texts)?;
+        self.search_write(&prefix, id, &written)?;
         let row = self.row_key(&prefix, id);
         self.keys.write(row, doc.into_row(held.number));
         Ok(true)
@@ -1221,7 +1195,7 @@ impl Documents<'_, '_> {
 
     /// Deletes the document `id` holds with its index and order entries; `false` when it holds
     /// none.
-    pub(crate) fn delete(&mut self, id: &str, texts: &mut Texts<'_>) -> Result<bool, StorageError> {
+    pub(crate) fn delete(&mut self, id: &str) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
@@ -1246,7 +1220,7 @@ impl Documents<'_, '_> {
             kept: &[],
             insert: false,
         };
-        self.search_write(&prefix, id, &written, texts)?;
+        self.search_write(&prefix, id, &written)?;
         let order = self.order_key(&prefix, old.creation_time(), id);
         self.keys.delete(order);
         let row = self.row_key(&prefix, id);
@@ -1556,7 +1530,6 @@ impl Documents<'_, '_> {
         prefix: &Key,
         id: &str,
         written: &Written<'_>,
-        texts: &mut Texts<'_>,
     ) -> Result<(), StorageError> {
         let layout = self.layout;
         if layout.search.is_empty() {
@@ -1581,32 +1554,10 @@ impl Documents<'_, '_> {
                 super::search::Search::new(self.keys, base.clone(), self.table, self.identity)
                     .head(number)?
             };
-            let text = if index.merged && stored.is_some() != doc.is_some() {
-                texts(self.keys, id, &index.field)?
-            } else {
-                None
-            };
-            let entry = doc.zip(fields.clone()).map(|(doc, mut fields)| {
-                index.entry(
-                    &mut fields,
-                    doc.creation_time(),
-                    index.merged.then(|| text.as_deref().unwrap_or_default()),
-                )
-            });
+            let entry = doc
+                .zip(fields.clone())
+                .map(|(doc, mut fields)| index.entry(&mut fields, doc.creation_time()));
             let mut search = super::search::Search::new(self.keys, base, self.table, self.identity);
-            if index.merged {
-                if let (Some(entry), Some(stored)) = (&entry, &stored) {
-                    let head = super::search::Head {
-                        length: stored.length,
-                        ..entry.head.clone()
-                    };
-                    search.change(row, Some(stored), Some(&head), &[], &[])?;
-                } else {
-                    let (before, _) = super::search::terms(text.as_deref().unwrap_or_default());
-                    search.write(row, stored.as_ref(), &before, entry.as_ref())?;
-                }
-                continue;
-            }
             let before = written
                 .terms
                 .get(at)
@@ -1617,56 +1568,13 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    /// Moves the terms of the collaborative text `field` of `id` by what `moved` says its rendered
-    /// text did, in every search index over it that holds the row: by the windows its edits
-    /// changed, reading and writing only the terms whose count moved.
-    pub(crate) fn search_moved(
-        &mut self,
-        field: &str,
-        id: &str,
-        moved: &super::search::Moved,
-    ) -> Result<(), StorageError> {
-        let layout = self.layout;
-        let super::search::Moved::Edits(windows) = moved;
-        let (delta, length) = super::search::Moved::delta(windows);
-        if delta.is_empty() && length == 0 {
-            return Ok(());
-        }
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(());
-        };
-        let mut number = None;
-        for index in layout
-            .search
-            .iter()
-            .filter(|index| index.merged && index.field == field)
-        {
-            let Some(base) = self.search_base(&prefix, index, false)? else {
-                continue;
-            };
-            if number.is_none() {
-                number = self.number(&prefix, id)?;
-            }
-            let Some(number) = number else {
-                return Ok(());
-            };
-            super::search::Search::new(self.keys, base, self.table, self.identity).adjust(
-                (number, id),
-                &delta,
-                length,
-            )?;
-        }
-        Ok(())
-    }
-
     /// The number of row `id` and the terms the search index `name` holds of it, while the store
     /// holds the row: the terms the stored row gives ([`super::search::Layout::entry`] over its
-    /// bytes), or, over a collaborative text, those of the text `texts` renders.
+    /// bytes).
     pub(crate) fn indexed(
         &mut self,
         name: &str,
         id: &str,
-        texts: &mut Texts<'_>,
     ) -> Result<Option<Indexed>, StorageError> {
         let layout = self.layout;
         let Some(index) = layout.search.iter().find(|index| index.name == name) else {
@@ -1675,22 +1583,12 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(None);
         };
-        if index.merged {
-            let Some(number) = self.number(&prefix, id)? else {
-                return Ok(None);
-            };
-            let text = texts(self.keys, id, &index.field)?;
-            return Ok(Some((
-                number,
-                super::search::terms(text.as_deref().unwrap_or_default()).0,
-            )));
-        }
         let key = self.row_key(&prefix, id);
         let mut indexed = Ok(None);
         self.keys.read_with(key, &mut |value| {
             indexed = layout.data.split(value).and_then(|(number, data)| {
                 let mut fields = layout.data.entries(data)?;
-                let terms = index.entry(&mut fields, stored_time(value)?, None).terms;
+                let terms = index.entry(&mut fields, stored_time(value)?).terms;
                 Ok(number.map(|number| (number, terms)))
             });
         })?;

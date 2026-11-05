@@ -78,31 +78,19 @@ pub(crate) enum Table {
     ResultsLeft = 66,
     ResultDigests = 67,
     FieldMeta = 68,
-    FieldRecords = 73,
+    FieldRows = 73,
     FieldReplica = 74,
     FieldPending = 78,
-    FieldPins = 80,
-    FieldOrder = 81,
-    FieldView = 82,
-    FieldGone = 83,
-    FieldSteps = 84,
     Fronts = 85,
     DocumentCounts = 86,
     SchedulesByExpiry = 87,
-    FieldFloors = 88,
-    FieldUnanswered = 89,
-    FieldBases = 90,
     ResultsKept = 91,
-    FieldRuns = 92,
     Lineages = 93,
     Refs = 94,
     Subscriptions = 95,
     RemoteSettledRows = 97,
-    FieldNames = 98,
-    FieldDisclosers = 99,
-    FieldMarks = 100,
-    FieldLazy = 101,
-    FieldShown = 102,
+    FieldCaps = 101,
+    FieldDeferred = 105,
     RemoteHeldPrints = 103,
     ResultsLive = 104,
 }
@@ -118,7 +106,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 61] = [
+    pub(crate) const GENERATION: [Self; 49] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -161,25 +149,13 @@ impl Table {
         Self::ResultDigests,
         Self::ResultsLive,
         Self::FieldMeta,
-        Self::FieldOrder,
-        Self::FieldView,
-        Self::FieldGone,
-        Self::FieldRuns,
-        Self::FieldRecords,
+        Self::FieldRows,
         Self::FieldReplica,
         Self::FieldPending,
-        Self::FieldPins,
-        Self::FieldSteps,
         Self::Fronts,
         Self::DocumentCounts,
-        Self::FieldFloors,
-        Self::FieldUnanswered,
-        Self::FieldBases,
-        Self::FieldNames,
-        Self::FieldDisclosers,
-        Self::FieldLazy,
-        Self::FieldShown,
-        Self::FieldMarks,
+        Self::FieldCaps,
+        Self::FieldDeferred,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
@@ -187,26 +163,14 @@ impl Table {
     /// generation in front changes): the field store, the id mappings with the synced rows' heads
     /// they hold and the rows' lineages, scheduled jobs, uploads, stored files, page memberships and retained results; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
-    /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
-    /// push the candidate keeps queued.
-    pub(crate) const CARRIED: [Self; 41] = [
+    /// outlives a schema change.
+    pub(crate) const CARRIED: [Self; 30] = [
         Self::FieldMeta,
-        Self::FieldNames,
-        Self::FieldDisclosers,
-        Self::FieldLazy,
-        Self::FieldShown,
-        Self::FieldMarks,
-        Self::FieldOrder,
-        Self::FieldView,
-        Self::FieldGone,
-        Self::FieldRuns,
-        Self::FieldRecords,
+        Self::FieldCaps,
+        Self::FieldDeferred,
+        Self::FieldRows,
         Self::FieldReplica,
         Self::FieldPending,
-        Self::FieldPins,
-        Self::FieldSteps,
-        Self::FieldFloors,
-        Self::FieldUnanswered,
         Self::IdMappings,
         Self::IdMappingsDeletedByConvex,
         Self::Lineages,

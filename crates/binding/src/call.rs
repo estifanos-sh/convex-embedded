@@ -167,7 +167,6 @@ pub struct ReadSpec {
     pub order: Order,
     pub page_size: Option<u32>,
     pub resume_after_key: Option<Vec<Scalar>>,
-    pub merge: Option<Vec<String>>,
 }
 
 impl ReadSpec {
@@ -190,11 +189,6 @@ impl ReadSpec {
                 v1.encode(out);
             });
         });
-        out.option(self.merge.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -206,7 +200,6 @@ impl ReadSpec {
             page_size: input.option(&mut |input| input.u32())?,
             resume_after_key: input
                 .option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
-            merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
         })
     }
 }
@@ -440,59 +433,25 @@ impl Page {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Read {
-    Doc {
-        table: String,
-        ids: Vec<String>,
-        merge: Option<Vec<String>>,
-        early: Option<bool>,
-    },
-    Names {
-        shape: u32,
-    },
-    Page {
-        spec: ReadSpec,
-    },
-    Ahead {
-        places: Vec<FieldPlace>,
-    },
-    File {
-        storage_id: String,
-    },
-    Uploads {
-        after: Option<String>,
-        limit: u32,
-    },
+    Doc { table: String, ids: Vec<String> },
+    Names { shape: u32 },
+    Page { spec: ReadSpec },
+    File { storage_id: String },
+    Uploads { after: Option<String>, limit: u32 },
     Counts,
-    Stand {
-        stand: Stand,
-    },
-    Jobs {
-        walk: Walk,
-    },
+    Stand { stand: Stand },
+    Jobs { walk: Walk },
     Functions,
 }
 
 impl Read {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Doc {
-                table,
-                ids,
-                merge,
-                early,
-            } => {
+            Self::Doc { table, ids } => {
                 out.u64(0);
                 out.str(table);
                 out.list(ids, &mut |out, v0| {
                     out.str(v0);
-                });
-                out.option(merge.as_ref(), &mut |out, v0| {
-                    out.list(v0, &mut |out, v1| {
-                        out.str(v1);
-                    });
-                });
-                out.option(early.as_ref(), &mut |out, v0| {
-                    out.bool(*v0);
                 });
             }
             Self::Names { shape } => {
@@ -503,47 +462,39 @@ impl Read {
                 out.u64(2);
                 spec.encode(out);
             }
-            Self::Ahead { places } => {
-                out.u64(3);
-                out.list(places, &mut |out, v0| {
-                    v0.encode(out);
-                });
-            }
             Self::File { storage_id } => {
-                out.u64(4);
+                out.u64(3);
                 out.str(storage_id);
             }
             Self::Uploads { after, limit } => {
-                out.u64(5);
+                out.u64(4);
                 out.option(after.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
                 out.u32(*limit);
             }
             Self::Counts => {
-                out.u64(6);
+                out.u64(5);
             }
             Self::Stand { stand } => {
-                out.u64(7);
+                out.u64(6);
                 stand.encode(out);
             }
             Self::Jobs { walk } => {
-                out.u64(8);
+                out.u64(7);
                 walk.encode(out);
             }
             Self::Functions => {
-                out.u64(9);
+                out.u64(8);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(10)? {
+        Ok(match input.tag(9)? {
             0 => Self::Doc {
                 table: input.str()?,
                 ids: input.list(&mut |input| input.str())?,
-                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-                early: input.option(&mut |input| input.bool())?,
             },
             1 => Self::Names {
                 shape: input.u32()?,
@@ -551,21 +502,18 @@ impl Read {
             2 => Self::Page {
                 spec: ReadSpec::decode(input)?,
             },
-            3 => Self::Ahead {
-                places: input.list(&mut |input| FieldPlace::decode(input))?,
-            },
-            4 => Self::File {
+            3 => Self::File {
                 storage_id: input.str()?,
             },
-            5 => Self::Uploads {
+            4 => Self::Uploads {
                 after: input.option(&mut |input| input.str())?,
                 limit: input.u32()?,
             },
-            6 => Self::Counts,
-            7 => Self::Stand {
+            5 => Self::Counts,
+            6 => Self::Stand {
                 stand: Stand::decode(input)?,
             },
-            8 => Self::Jobs {
+            7 => Self::Jobs {
                 walk: Walk::decode(input)?,
             },
             _ => Self::Functions,
@@ -919,21 +867,7 @@ pub struct FieldPlace {
     pub field: String,
 }
 
-impl FieldPlace {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.id);
-        out.str(&self.field);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            field: input.str()?,
-        })
-    }
-}
+impl FieldPlace {}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileMetadata {

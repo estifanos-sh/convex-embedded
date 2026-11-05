@@ -28,7 +28,7 @@ enum class Order(val text: String) {
   }
 }
 
-data class ReadSpec(val table: String, val order: dev.convex.embedded.wire.Order, val index: String? = null, val bounds: List<dev.convex.embedded.wire.Bound>? = null, val pageSize: Long? = null, val resumeAfterKey: List<dev.convex.embedded.wire.Scalar>? = null, val merge: List<String>? = null)
+data class ReadSpec(val table: String, val order: dev.convex.embedded.wire.Order, val index: String? = null, val bounds: List<dev.convex.embedded.wire.Bound>? = null, val pageSize: Long? = null, val resumeAfterKey: List<dev.convex.embedded.wire.Scalar>? = null)
 
 enum class IdState(val text: String) {
   Local("local"),
@@ -70,10 +70,9 @@ data class Walk(val created: Boolean, val order: dev.convex.embedded.wire.Order,
 data class Page(val shape: Long, val records: ByteArray, val next: List<dev.convex.embedded.wire.Scalar>? = null)
 
 sealed interface Read {
-  data class Doc(val table: String, val ids: List<String>, val merge: List<String>? = null, val early: Boolean? = null) : Read
+  data class Doc(val table: String, val ids: List<String>) : Read
   data class Names(val shape: Long) : Read
   data class Page(val spec: dev.convex.embedded.wire.ReadSpec) : Read
-  data class Ahead(val places: List<dev.convex.embedded.wire.FieldPlace>) : Read
   data class File(val storageId: String) : Read
   data class Uploads(val limit: Long, val after: String? = null) : Read
   data object Counts : Read
@@ -482,7 +481,6 @@ internal fun writeReadSpec(out: Writer, value: ReadSpec) {
   writeOrder(out, value.order)
   out.option(value.pageSize) { o0 -> out.u32(o0) }
   out.option(value.resumeAfterKey) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.option(value.merge) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
 }
 
 internal fun readReadSpec(input: Reader): ReadSpec {
@@ -492,8 +490,7 @@ internal fun readReadSpec(input: Reader): ReadSpec {
   val f_order = readOrder(input)
   val f_pageSize = input.option { input.u32() }
   val f_resumeAfterKey = input.option { input.list { readScalar(input) } }
-  val f_merge = input.option { input.list { input.str() } }
-  return ReadSpec(table = f_table, index = f_index, bounds = f_bounds, order = f_order, pageSize = f_pageSize, resumeAfterKey = f_resumeAfterKey, merge = f_merge)
+  return ReadSpec(table = f_table, index = f_index, bounds = f_bounds, order = f_order, pageSize = f_pageSize, resumeAfterKey = f_resumeAfterKey)
 }
 
 internal fun writeIdState(out: Writer, value: IdState) {
@@ -613,8 +610,6 @@ internal fun writeRead(out: Writer, value: Read) {
       out.u32(0L)
       out.str(value.table)
       out.list(value.ids) { v0 -> out.str(v0) }
-      out.option(value.merge) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
-      out.option(value.early) { o0 -> out.bool(o0) }
     }
     is Read.Names -> {
       out.u32(1L)
@@ -624,44 +619,38 @@ internal fun writeRead(out: Writer, value: Read) {
       out.u32(2L)
       writeReadSpec(out, value.spec)
     }
-    is Read.Ahead -> {
-      out.u32(3L)
-      out.list(value.places) { v0 -> writeFieldPlace(out, v0) }
-    }
     is Read.File -> {
-      out.u32(4L)
+      out.u32(3L)
       out.str(value.storageId)
     }
     is Read.Uploads -> {
-      out.u32(5L)
+      out.u32(4L)
       out.option(value.after) { o0 -> out.str(o0) }
       out.u32(value.limit)
     }
     is Read.Counts -> {
-      out.u32(6L)
+      out.u32(5L)
     }
     is Read.Stand -> {
-      out.u32(7L)
+      out.u32(6L)
       writeStand(out, value.stand)
     }
     is Read.Jobs -> {
-      out.u32(8L)
+      out.u32(7L)
       writeWalk(out, value.walk)
     }
     is Read.Functions -> {
-      out.u32(9L)
+      out.u32(8L)
     }
   }
 }
 
 internal fun readRead(input: Reader): Read {
-  return when (input.tag(10)) {
+  return when (input.tag(9)) {
     0 -> {
       val f_table = input.str()
       val f_ids = input.list { input.str() }
-      val f_merge = input.option { input.list { input.str() } }
-      val f_early = input.option { input.bool() }
-      Read.Doc(table = f_table, ids = f_ids, merge = f_merge, early = f_early)
+      Read.Doc(table = f_table, ids = f_ids)
     }
     1 -> {
       val f_shape = input.u32()
@@ -672,26 +661,22 @@ internal fun readRead(input: Reader): Read {
       Read.Page(spec = f_spec)
     }
     3 -> {
-      val f_places = input.list { readFieldPlace(input) }
-      Read.Ahead(places = f_places)
-    }
-    4 -> {
       val f_storageId = input.str()
       Read.File(storageId = f_storageId)
     }
-    5 -> {
+    4 -> {
       val f_after = input.option { input.str() }
       val f_limit = input.u32()
       Read.Uploads(after = f_after, limit = f_limit)
     }
-    6 -> {
+    5 -> {
       Read.Counts
     }
-    7 -> {
+    6 -> {
       val f_stand = readStand(input)
       Read.Stand(stand = f_stand)
     }
-    8 -> {
+    7 -> {
       val f_walk = readWalk(input)
       Read.Jobs(walk = f_walk)
     }

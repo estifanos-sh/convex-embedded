@@ -54,6 +54,18 @@ fn client_id(text: &str) -> Option<([u8; 16], u64)> {
 pub(crate) struct Key(Vec<u8>);
 
 impl Key {
+    /// The key past every key `prefix` starts.
+    pub(crate) fn past(prefix: &[u8]) -> Vec<u8> {
+        let mut out = prefix.to_vec();
+        while let Some(last) = out.pop() {
+            if last < 0xFF {
+                out.push(last + 1);
+                return out;
+            }
+        }
+        vec![0xFF; prefix.len() + 1]
+    }
+
     /// A key in the keyspace named by `space`.
     pub(crate) fn new(space: u8) -> Self {
         Self::within(Vec::with_capacity(ROOM), space)

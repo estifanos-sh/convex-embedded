@@ -51,7 +51,6 @@ export class NativeStore implements StoreBinding {
   readonly identity: StoreBinding["identity"];
   readonly doc: StoreBinding["doc"];
   readonly blob: StoreBinding["blob"];
-  readonly field: StoreBinding["field"];
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];
   readonly upload: StoreBinding["upload"];
@@ -119,21 +118,10 @@ export class NativeStore implements StoreBinding {
       held: (listener) => host.held(listener),
     };
     this.doc = {
-      read: async (table, ids, merge, early) =>
+      read: async (table, ids) =>
         decodeRows(
           shapes,
-          (
-            await reads.one(
-              {
-                kind: "doc",
-                table,
-                ids: [...ids],
-                ...(merge === undefined ? {} : { merge: [...merge] }),
-                ...(early === undefined ? {} : { early }),
-              },
-              "page",
-            )
-          ).page,
+          (await reads.one({ kind: "doc", table, ids: [...ids] }, "page")).page,
           ids,
         ),
       counts: async () => (await reads.one({ kind: "counts" }, "counts")).counts,
@@ -144,11 +132,6 @@ export class NativeStore implements StoreBinding {
             (await reads.one({ kind: "page", spec: encodeSpec(spec) }, "page")).page,
           ),
       },
-    };
-    this.field = {
-      ahead: async (places) =>
-        (await reads.one({ kind: "ahead", places: places.map((place) => ({ ...place })) }, "flag"))
-          .flag,
     };
     this.id = {
       read: async (table, localId) => {

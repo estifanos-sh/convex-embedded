@@ -105,7 +105,6 @@ impl TryFrom<ReadSpec> for storage::ReadSpec {
             resume_after_key: spec
                 .resume_after_key
                 .map(|key| key.into_iter().map(Into::into).collect()),
-            merge: spec.merge,
         })
     }
 }

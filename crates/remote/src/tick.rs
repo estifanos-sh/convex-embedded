@@ -157,8 +157,6 @@ impl ChangedRow {
 pub enum TickEvent {
     /// A row the turn changed, named so a reader of others is not run again.
     Row(ChangedRow),
-    /// docs/spec/fields/feeds.yaml, Ahead
-    Ahead(ChangedRow),
     /// A retained result's cache key whose entry the turn durably rewrote. These watches are
     /// table-invisible by construction (a scalar, aggregate or transformed result changed
     /// server-side with no member or projection row), so the runtime reruns them by key.
@@ -226,29 +224,12 @@ pub struct RemoteTick {
     pub pull_diagnostics: usize,
     /// Authoritative durable and driver-owned work remaining after the latest turn.
     pub pending: Option<RemotePending>,
-    pub shown: Vec<storage::Shown>,
 }
 
 impl RemoteTick {
     /// A row the turn changed.
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
-    }
-
-    pub(crate) fn ahead(&mut self, row: ChangedRow) {
-        self.events.push(TickEvent::Ahead(row));
-    }
-
-    /// Each collaborative field filed at `places` (table, row, field), changed alone.
-    pub(crate) fn fields(&mut self, places: impl IntoIterator<Item = (String, String, String)>) {
-        self.events
-            .extend(places.into_iter().map(|(table, id, field)| {
-                TickEvent::Row(ChangedRow {
-                    table,
-                    id,
-                    fields: vec![field],
-                })
-            }));
     }
 
     /// What a page or settlement wrote: its commits' rows, and the lineage pairs it filed.
@@ -335,7 +316,6 @@ impl RemoteTick {
     /// counters added.
     pub(crate) fn merge(&mut self, other: Self) {
         self.events.extend(other.events);
-        self.shown.extend(other.shown);
         self.rows_applied += other.rows_applied;
         if other.connected.is_some() {
             self.connected = other.connected;

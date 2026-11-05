@@ -4,8 +4,7 @@
 //! - postings: `[POSTINGS][term][number]` → the term's frequency in the row, the row by the
 //!   number its table gave it, which the row carries ([`super::documents`]), read only by ranges:
 //!   a rewrite or delete of a row tokenizes the row it replaces ([`Layout::entry`] over the stored
-//!   bytes, the one function that indexed them) for the terms it held, and an edit of a searched
-//!   collaborative text reads the postings of the terms its window moved;
+//!   bytes, the one function that indexed them) for the terms it held;
 //! - heads: `[HEADS][number]` → the row's id, creation time, token count and filter values, which
 //!   a query reads for each row its postings name;
 //! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum;
@@ -43,14 +42,12 @@ const B: f32 = 0.75;
 /// A term only the last query token prefixes weighs half an exact one.
 const PREFIX_BOOST: f32 = 0.5;
 
-/// A search index as the documents keep it: the field it tokenizes, its filter fields, and whether
-/// the field is a collaborative text, whose terms follow its rendered text rather than the row.
+/// A search index as the documents keep it: the field it tokenizes and its filter fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
     pub(crate) name: String,
     pub(crate) field: String,
     pub(crate) filters: Vec<Filter>,
-    pub(crate) merged: bool,
 }
 
 /// A search index's filter field, and the table whose ids the schema types its values as, which
@@ -59,38 +56,6 @@ pub(crate) struct Layout {
 pub(crate) struct Filter {
     pub(crate) field: String,
     pub(crate) ids: Option<Arc<str>>,
-}
-
-/// How a searched collaborative text's rendered text moved in one transaction: by the windows
-/// its edits changed, each before and after and bounded on both sides by a character that is not
-/// alphanumeric (or the text's end), so no token crosses a window's edge.
-#[derive(Debug)]
-pub(crate) enum Moved {
-    Edits(Vec<(String, String)>),
-}
-
-impl Moved {
-    /// Each term's count change over every window, and the token count's, terms in byte order and
-    /// none that nets to zero.
-    pub(crate) fn delta(windows: &[(String, String)]) -> (Vec<(String, i64)>, i64) {
-        let mut words: Vec<(String, i64)> = Vec::new();
-        for (before, after) in windows {
-            for (text, sign) in [(before, -1i64), (after, 1)] {
-                words.extend(tokens(text).into_iter().map(|word| (word, sign)));
-            }
-        }
-        let length = words.iter().map(|(_, sign)| sign).sum::<i64>();
-        words.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        let mut delta: Vec<(String, i64)> = Vec::new();
-        for (word, sign) in words {
-            match delta.last_mut() {
-                Some((last, by)) if *last == word => *by += sign,
-                _ => delta.push((word, sign)),
-            }
-        }
-        delta.retain(|(_, by)| *by != 0);
-        (delta, length)
-    }
 }
 
 /// The tokens of `text` as Convex's `convex_en` analyzer reads it: each maximal run of
@@ -126,18 +91,16 @@ pub(crate) struct Entry {
 impl Layout {
     /// The entry of a row whose fields `fields` hands out, each name and its value's encoding: a
     /// search field that holds no string has no tokens, and a filter value that is no scalar
-    /// matches no filter. `text`, when given, is the searched text in place of the row's field: a
-    /// collaborative text's rendered text, which the row does not carry.
+    /// matches no filter.
     pub(crate) fn entry(
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
         creation_time: f64,
-        text: Option<&str>,
     ) -> Entry {
         let mut field = None;
         let mut filters = vec![None; self.filters.len()];
         for (name, value) in fields {
-            if text.is_none() && Data::head(&self.field) == name {
+            if Data::head(&self.field) == name {
                 field = Data::at(&self.field, value).ok().flatten();
             }
             for (filter, held) in self.filters.iter().zip(&mut filters) {
@@ -148,7 +111,7 @@ impl Layout {
         }
         let field = field.and_then(Data::text).unwrap_or_default();
         Entry::new(
-            text.unwrap_or(&*field),
+            &field,
             creation_time,
             filters
                 .into_iter()
@@ -605,38 +568,6 @@ impl<'k, 't> Search<'k, 't> {
         self.keys
             .read_with(key, &mut |value| totals = Totals::decode(value))?;
         totals
-    }
-
-    /// Moves each term of `row`, its number and id, by its count in `delta` and its length by
-    /// `length`, reading only those terms' postings; a row unindexed stays so.
-    pub(crate) fn adjust(
-        &mut self,
-        row: (u64, &str),
-        delta: &[(String, i64)],
-        length: i64,
-    ) -> Result<(), StorageError> {
-        let Some(stored) = self.head(row.0)? else {
-            return Ok(());
-        };
-        let mut before = Vec::with_capacity(delta.len());
-        let mut after = Vec::with_capacity(delta.len());
-        for (term, by) in delta {
-            let key = self.posting_key(term, row.0);
-            let mut held = None;
-            self.keys
-                .read_with(key, &mut |value| held = Some(frequency(value)))?;
-            let held = held.transpose()?.unwrap_or(0);
-            let now = i64::from(held).saturating_add(*by).max(0);
-            before.push((term.clone(), held));
-            after.push((term.clone(), u32::try_from(now).unwrap_or(u32::MAX)));
-        }
-        before.retain(|(_, count)| *count > 0);
-        after.retain(|(_, count)| *count > 0);
-        let head = Head {
-            length: u32::try_from((i64::from(stored.length) + length).max(0)).unwrap_or(u32::MAX),
-            ..stored.clone()
-        };
-        self.change(row, Some(&stored), Some(&head), &before, &after)
     }
 
     /// Makes the index hold `entry` for `row`, its number and id, whose head it holds as `stored`

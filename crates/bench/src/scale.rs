@@ -34,8 +34,6 @@
 //!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
 //!   `device` feature).
-//! - `rendered <pack> [dir]`: the collaborative field renders a keystroke costs while three watches
-//!   read its row (`rendered.rs`, the `device` feature).
 //! - `typing <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
 //!   the list is watched (`typing.rs`, the `device` feature).
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
@@ -60,8 +58,6 @@ mod chains;
 #[cfg(not(target_arch = "wasm32"))]
 mod commits;
 #[cfg(not(target_arch = "wasm32"))]
-mod composite;
-#[cfg(not(target_arch = "wasm32"))]
 mod corrupt;
 mod costs;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -79,8 +75,6 @@ mod failover;
 pub(crate) mod floor;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod fresh;
-#[cfg(not(target_arch = "wasm32"))]
-mod headwait;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
@@ -92,19 +86,13 @@ mod order;
 #[cfg(not(target_arch = "wasm32"))]
 mod outbox;
 #[cfg(not(target_arch = "wasm32"))]
-mod parity;
-#[cfg(not(target_arch = "wasm32"))]
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod refusal;
 #[cfg(not(target_arch = "wasm32"))]
 mod remoteloss;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-mod rendered;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod reopen;
-#[cfg(not(target_arch = "wasm32"))]
-mod reopened;
 #[cfg(not(target_arch = "wasm32"))]
 mod rewatch;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -277,17 +265,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("search") => stores(args, &search::run),
         #[cfg(not(target_arch = "wasm32"))]
-        Some("composite") => stores(args, &|dir| {
-            verdict(
-                composite::run(dir, reverse(args)),
-                "a composite gate is not flat",
-            )
-        }),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("feed") => stores(args, &|dir| {
-            verdict(store::feeds(dir), "a feed gate is not flat")
-        }),
-        #[cfg(not(target_arch = "wasm32"))]
         Some("settles") => stores(args, &|dir| {
             verdict(store::settles(dir), "a settlement gate is not flat")
         }),
@@ -303,13 +280,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("bytes") => stores(args, &|dir| {
             verdict(store::bytes(dir), "a bytes gate is not flat")
         }),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("rich") => {
-            crate::fixture::device::enrich();
-            stores(args, &|dir| {
-                verdict(store::feeds(dir), "a rich feed gate is not flat")
-            })
-        }
         #[cfg(not(target_arch = "wasm32"))]
         Some("block") => lines(block::run(&args.get(1).map_or_else(
             || std::env::temp_dir().join("device-harness"),
@@ -334,13 +304,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(
                 launch::run(dir).map_err(storage::StorageError::Invariant),
                 "a relaunched driver costs what the store holds",
-            )
-        }),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("reopened") => stores(args, &|dir| {
-            verdict(
-                reopened::run(dir).map_err(storage::StorageError::Invariant),
-                "a field the device let go of is not answered again",
             )
         }),
         #[cfg(not(target_arch = "wasm32"))]
@@ -371,8 +334,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("fresh") => fresh::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        Some("rendered") => rendered::run(&args[1..]),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("typing") => typing::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("stand") => stand::run(&args[1..]),
@@ -384,7 +345,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
             );
             ExitCode::FAILURE
         }

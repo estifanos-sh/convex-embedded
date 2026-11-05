@@ -749,10 +749,6 @@ pub struct ReadSpec {
     /// Resume strictly after this key tuple, one value per physical order column (`index
     /// columns…, creation_time_ms, id`): a prior page's `next`.
     pub resume_after_key: Option<Vec<ColValue>>,
-    /// merge field paths the caller discloses. When present, a document read materialises only
-    /// these fields; when absent every declared merge field is materialised. Undisclosed fields are
-    /// still guarded out of results, so this only decides which values are computed.
-    pub merge: Option<Vec<String>>,
 }
 
 /// A search read: the rows of `index` matching `query` and every filter, in relevance order,

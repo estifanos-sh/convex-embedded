@@ -20,7 +20,7 @@ use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
 
 use crate::hosted::Asked;
-use crate::outbox::{On, Outbox};
+use crate::outbox::Outbox;
 use crate::watches::Watches;
 
 /// A frame of the host's socket with the order it arrived in, lent from the buffer it was decoded
@@ -721,19 +721,18 @@ impl Client {
             Ok(Answered::Mutation(remote::ActionEnd::Answered(
                 remote::sync::FunctionResult::Value(value),
             ))) if asked.forward() => {
-                let Some((value, shown)) = forwarded(value) else {
+                let Some(value) = forwarded(value) else {
                     let failure = Failure::coded(
                         "EMBEDDED_INVARIANT",
                         "the deployment answered a forwarded call with no forwarded answer",
                     );
                     return outbox.settle(call, CoreAnswer::Failed { failure });
                 };
-                let at = watches.reshow(&shown, outbox);
                 let answer = CoreAnswer::Returned {
                     value: value.encode(),
                 };
                 self.kept(&asked, &answer);
-                outbox.settle_at(call, answer, at, On::Deployment);
+                outbox.settle(call, answer);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.closing => {
                 let end = if sent {
@@ -803,27 +802,11 @@ pub(crate) fn uploaded(
 }
 
 /// docs/spec/sync/push.yaml, Forward
-fn forwarded(answer: Value) -> Option<(Value, Vec<(String, Value)>)> {
+fn forwarded(answer: Value) -> Option<Value> {
     let Value::Object(mut answer) = answer else {
         return None;
     };
-    let Some(Value::Array(placed)) = answer.remove("shown") else {
-        return None;
-    };
-    let value = answer.remove("value")?;
-    let mut shown = Vec::with_capacity(placed.len());
-    for placed in placed {
-        let Value::Object(mut placed) = placed else {
-            return None;
-        };
-        let (Some(Value::String(field)), Some(value)) =
-            (placed.remove("field"), placed.remove("value"))
-        else {
-            return None;
-        };
-        shown.push((field, value));
-    }
-    Some((value, shown))
+    answer.remove("value")
 }
 
 fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {

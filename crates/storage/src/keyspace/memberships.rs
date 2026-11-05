@@ -1,7 +1,5 @@
-//! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → the
-//! `fieldRef` of each collaborative field the page discloses of the row (docs/spec/fields/feeds.yaml,
-//! Durable), then of each it discloses lazily (docs/spec/fields/disclosure.yaml, Absent), and
-//! `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
+//! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → empty,
+//! and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
 //! subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
 //! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
 //! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
@@ -15,12 +13,6 @@ use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
-
-/// docs/spec/fields/disclosure.yaml, Absent
-type Disclosing = (RemoteMember, Vec<String>, Vec<String>);
-
-/// docs/spec/fields/disclosure.yaml, Absent
-pub(crate) type Listed = (Vec<String>, Vec<String>);
 
 const NAMES: u8 = 0;
 const NEXT: u8 = 1;
@@ -155,16 +147,11 @@ impl Keys<'_> {
         identity: &str,
         page: u64,
         member: &RemoteMember,
-        fields: &[String],
-        lazy: &[String],
     ) -> Result<(), StorageError> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
-        let (old, was) = self.membership_listed(&key)?;
-        self.write(key, Self::membership_record(fields, lazy));
-        self.field_disclosers_moved(identity, page, &old, fields)?;
-        self.field_lazy_moved(identity, page, &was, lazy)?;
+        self.write(key, Vec::new());
         let row = self
             .membership_row_key(identity, page, member)?
             .into_bytes();
@@ -181,62 +168,12 @@ impl Keys<'_> {
         let key = self
             .membership_row(identity, page, &member.table, &member.server_document_id)?
             .into_bytes();
-        let (old, was) = self.membership_listed(&key)?;
         self.delete(key);
-        self.field_disclosers_moved(identity, page, &old, &[])?;
-        self.field_lazy_moved(identity, page, &was, &[])?;
         let row = self
             .membership_row_key(identity, page, member)?
             .into_bytes();
         self.delete(row);
         Ok(())
-    }
-
-    fn membership_record(fields: &[String], lazy: &[String]) -> Vec<u8> {
-        let mut record = Record::default();
-        for list in [fields, lazy] {
-            record = record.count(list.len());
-            for field in list {
-                record = record.text(field);
-            }
-        }
-        record.into_bytes()
-    }
-
-    fn membership_listed(&self, key: &[u8]) -> Result<Listed, StorageError> {
-        let Some(bytes) = self.read(key)? else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        Self::membership_decode(&bytes)
-    }
-
-    fn membership_decode(bytes: &[u8]) -> Result<Listed, StorageError> {
-        let mut values = Values::new(bytes);
-        let refs = Self::membership_refs(&mut values)?;
-        let lazy = Self::membership_refs(&mut values)?;
-        values.end()?;
-        Ok((refs, lazy))
-    }
-
-    fn membership_refs(values: &mut Values<'_>) -> Result<Vec<String>, StorageError> {
-        let count = values.count()?;
-        (0..count).map(|_| values.text()).collect()
-    }
-
-    /// What `subscription` holds of `member`: nothing when it holds no such row.
-    pub(crate) fn membership_disclosed(
-        &self,
-        identity: &str,
-        subscription: &str,
-        member: &RemoteMember,
-    ) -> Result<Listed, StorageError> {
-        let Some(page) = self.membership_page(identity, subscription)? else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let key = self
-            .membership_row(identity, page, &member.table, &member.server_document_id)?
-            .into_bytes();
-        self.membership_listed(&key)
     }
 
     /// Whether the subscription whose rows are under `page` holds `table`'s row
@@ -280,55 +217,6 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
-    }
-
-    /// The rows `subscription` holds that it discloses a collaborative field of, each with those
-    /// fields' `fieldRef`s.
-    pub(crate) fn membership_fields(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-    ) -> Result<Vec<Disclosing>, StorageError> {
-        let mut out = Vec::new();
-        let Some(page) = self.membership_page(identity, subscription)? else {
-            return Ok(out);
-        };
-        let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
-        let keys = &*self;
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, value| {
-                let (refs, lazy) = Self::membership_decode(value)?;
-                if refs.is_empty() && lazy.is_empty() {
-                    return Ok(true);
-                }
-                let member = RemoteMember {
-                    table: keys.table_of(&mut fields)?,
-                    server_document_id: fields.packed()?,
-                };
-                out.push((member, refs, lazy));
-                Ok(true)
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub(crate) fn membership_superseded(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-    ) -> Result<(), StorageError> {
-        let Some(page) = self.membership_page(identity, subscription)? else {
-            return Ok(());
-        };
-        for (_, refs, lazy) in self.membership_fields(identity, subscription)? {
-            self.field_disclosers_moved(identity, page, &refs, &[])?;
-            self.field_lazy_moved(identity, page, &lazy, &[])?;
-        }
-        Ok(())
     }
 
     /// Every subscription holding a row, in order.

@@ -9,31 +9,25 @@ use std::cmp::Ordering;
 use std::collections::btree_map;
 use std::ops::Bound as Edge;
 
-use super::documents::{doc_scan, doc_scan_run, reading, TableRuntime};
+use super::documents::{doc_scan, doc_scan_run, TableRuntime};
 use super::run::{no_run, Ordered, Run};
-use super::{Arc, ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
+use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields};
 use crate::keyspace::documents::Found;
 use crate::objects::Objects;
 use crate::query::Filters;
 use crate::types::{Bound, Order, Plan, PlanAnswer};
 
-/// The collaborative fields a read renders: those its filters read, as a filter reads them,
-/// waiting on one the device has not caught up on; besides them, those the run builds, for the
-/// run's `reader`; and of the first, in ascending order, those the run does not build, which its
-/// rows leave out for the handler's first read to build.
-struct Rendering {
-    /// The top-level fields the read's filters read, in ascending order.
+/// What a read reads of a stored row: the top-level fields its filters read, in ascending order;
+/// and the collaborative fields it refuses a row for lacking, those its filters read and, for a
+/// mutation's read, every one (docs/spec/fields/disclosure.yaml, Absent).
+struct Reads {
     read: Vec<String>,
-    filtered: Vec<crate::types::MergeFieldDef>,
-    built: Vec<crate::types::MergeFieldDef>,
-    reader: super::dirty::Reader,
-    unbuilt: Vec<Arc<str>>,
+    guarded: Vec<String>,
 }
 
-impl Rendering {
+impl Reads {
     fn new(table: &crate::types::TableDef, plan: &Plan) -> Self {
-        let (built, reader) = reading(table, plan.merge.as_deref());
         let mut paths = Vec::new();
         for filter in &plan.filters {
             filter.fields(&mut paths);
@@ -41,33 +35,19 @@ impl Rendering {
         let mut read: Vec<String> = paths.iter().map(|path| path.root().to_owned()).collect();
         read.sort_unstable();
         read.dedup();
-        let reads = |field: &crate::types::MergeFieldDef| {
-            read.binary_search_by(|held| held.as_str().cmp(&field.field))
-                .is_ok()
-        };
-        let filtered: Vec<_> = table
+        let guarded = table
             .merge_fields
             .iter()
-            .filter(|field| reads(field))
-            .cloned()
+            .filter(|field| {
+                let root = field.field.split('.').next().unwrap_or(&field.field);
+                plan.run.is_some()
+                    || read
+                        .binary_search_by(|held| held.as_str().cmp(root))
+                        .is_ok()
+            })
+            .map(|field| field.field.clone())
             .collect();
-        let mut unbuilt: Vec<Arc<str>> = (filtered.iter())
-            .filter(|field| !built.iter().any(|held| held.field == field.field))
-            .map(|field| Arc::from(field.field.as_str()))
-            .collect();
-        unbuilt.sort_unstable();
-        let built = built.into_iter().filter(|field| !reads(field)).collect();
-        Self {
-            read,
-            filtered,
-            built,
-            reader,
-            unbuilt,
-        }
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.filtered.is_empty() && self.built.is_empty()
+        Self { read, guarded }
     }
 }
 
@@ -78,13 +58,6 @@ enum Body<'b> {
     Stored,
     /// The fields its filters read, and its size.
     Picked(&'b Fields, usize),
-    /// Its rendered collaborative fields it hands on, the size of those it leaves out, and the
-    /// fields its filters read.
-    Rendered {
-        set: &'b [(String, value::Value)],
-        aside: usize,
-        filtered: Option<&'b Fields>,
-    },
 }
 
 /// Two keys in the walk's order, compared column by column as the index orders them.
@@ -115,7 +88,7 @@ enum Next {
 #[derive(Clone, Copy)]
 struct Reading<'r> {
     runtime: &'r TableRuntime,
-    rendering: &'r Rendering,
+    reads: &'r Reads,
     /// The open run a read of its handler lays over the store's rows, and the buffer its row
     /// lookups key into.
     run: Option<(&'r Run, &'r RefCell<String>)>,
@@ -451,7 +424,7 @@ impl Txn<'_> {
         scan.budget = lsm::STEP;
         // docs/spec/queries/pagination.yaml, Reached
         scan.until.clone_from(&plan.end);
-        let rendering = Rendering::new(&runtime.def, plan);
+        let reads = Reads::new(&runtime.def, plan);
         // The run is held for the whole read: nothing the walk reaches takes it again.
         let mut held = plan.run.as_ref().map(|_| self.store().run.lock());
         let run = match (&plan.run, held.as_deref_mut()) {
@@ -462,7 +435,7 @@ impl Txn<'_> {
         let probe = RefCell::new(String::new());
         let reading = Reading {
             runtime: &runtime,
-            rendering: &rendering,
+            reads: &reads,
             run: run.map(|(_, run)| (run, &probe)),
         };
         let staging = match run {
@@ -525,8 +498,7 @@ impl Txn<'_> {
     }
 
     /// Reads the chunk `place` of the read, `chunk` rows past where the walk stands, walking each
-    /// row as its body is read; what it found, and whether the walk ended in it. A row whose
-    /// collaborative fields the read renders is walked once the chunk's rows are rendered.
+    /// row as its body is read; what it found, and whether the walk ended in it.
     fn plan_chunk(
         &self,
         reading: &Reading<'_>,
@@ -536,40 +508,11 @@ impl Txn<'_> {
         chunk: usize,
         place: usize,
     ) -> Result<(Found, bool), StorageError> {
-        let Reading {
-            runtime, rendering, ..
-        } = *reading;
+        let Reading { runtime, reads, .. } = *reading;
         let data = &runtime.layout.data;
         let filtered = !walk.plan.filters.is_empty();
-        let read: Vec<&str> = rendering.read.iter().map(String::as_str).collect();
+        let read: Vec<&str> = reads.read.iter().map(String::as_str).collect();
         let mut done = false;
-        if rendering.is_empty() {
-            // A walk hands each row on as it is stored, so it builds none but the fields its
-            // filters read: it reads each row's size off its bytes.
-            let found = doc_scan_run(
-                self,
-                runtime,
-                scan.clone(),
-                filter,
-                chunk + 1,
-                chunk,
-                &mut |found, index, stored| {
-                    let picked = if filtered && !reading.shadowed(found.id(&found.hits[index])) {
-                        Some(data.pick(stored, &read)?)
-                    } else {
-                        None
-                    };
-                    let body = match &picked {
-                        Some((fields, size)) => Body::Picked(fields, *size),
-                        None => Body::Stored,
-                    };
-                    done = Self::plan_row(reading, walk, found, (place, index), stored, body)?;
-                    Ok(!done)
-                },
-            )?;
-            return Ok((found, done));
-        }
-        let mut stored = Vec::new();
         let found = doc_scan_run(
             self,
             runtime,
@@ -577,62 +520,26 @@ impl Txn<'_> {
             filter,
             chunk + 1,
             chunk,
-            &mut |found, index, bytes| {
-                if !reading.shadowed(found.id(&found.hits[index])) {
-                    stored.push((index, bytes.to_vec()));
+            &mut |found, index, stored| {
+                let id = found.id(&found.hits[index]);
+                let shadowed = reading.shadowed(id);
+                if !shadowed {
+                    self.fields_guard(runtime, id, stored, &reads.guarded)?;
                 }
-                Ok(true)
+                let picked = if filtered && !shadowed {
+                    Some(data.pick(stored, &read)?)
+                } else {
+                    None
+                };
+                let body = match &picked {
+                    Some((fields, size)) => Body::Picked(fields, *size),
+                    None => Body::Stored,
+                };
+                done = Self::plan_row(reading, walk, found, (place, index), stored, body)?;
+                Ok(!done)
             },
         )?;
-        let mut stored = stored.into_iter().peekable();
-        for index in 0..found.read {
-            let Some((_, bytes)) = stored.next_if(|(at, _)| *at == index) else {
-                if Self::plan_row(reading, walk, &found, (place, index), &[], Body::Stored)? {
-                    return Ok((found, true));
-                }
-                continue;
-            };
-            let id = found.id(&found.hits[index]);
-            let table = &runtime.def;
-            let shown = reading.run.is_none();
-            let given = self.rendered_shown(
-                table,
-                &rendering.filtered,
-                id,
-                super::dirty::Reader::Caller,
-                shown,
-            )?;
-            let mut set =
-                self.rendered_shown(table, &rendering.built, id, rendering.reader, shown)?;
-            let mut aside = 0;
-            for (name, value) in &given {
-                if rendering
-                    .unbuilt
-                    .binary_search_by(|held| (**held).cmp(name))
-                    .is_ok()
-                {
-                    aside += name.len() + 1 + value.size();
-                } else {
-                    set.push((name.clone(), value.clone()));
-                }
-            }
-            let fields = if filtered {
-                let (mut fields, _) = data.pick(&bytes, &read)?;
-                fields.extend(given);
-                Some(fields)
-            } else {
-                None
-            };
-            let body = Body::Rendered {
-                set: &set,
-                aside,
-                filtered: fields.as_ref(),
-            };
-            if Self::plan_row(reading, walk, &found, (place, index), &bytes, body)? {
-                return Ok((found, true));
-            }
-        }
-        Ok((found, false))
+        Ok((found, done))
     }
 
     /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`,
@@ -674,15 +581,6 @@ impl Txn<'_> {
                 data.row(&mut walk.rows, id, hit.creation_time, stored)?,
                 true,
                 None,
-            ),
-            Body::Rendered {
-                set,
-                aside,
-                filtered,
-            } => (
-                data.row_with(&mut walk.rows, id, hit.creation_time, stored, set)? + aside,
-                true,
-                filtered,
             ),
         };
         let read = walk.answer.read;

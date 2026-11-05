@@ -35,8 +35,8 @@ use crate::types::{
     ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
     OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, RemotePrint, ResultEntry, ResultField, ResultRow, RevKey, RevLifecycle,
-    RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    RemotePageAttempt, RemotePrint, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState,
+    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
     StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
     ORIGIN_FLAG_QUARANTINED,
 };
@@ -285,14 +285,6 @@ fn result() -> ResultEntry {
             table: TABLE.to_owned(),
             row_id: ROW.to_owned(),
             keys: Vec::new(),
-        }],
-        fields: vec![ResultField {
-            path: "1".to_owned(),
-            table: TABLE.to_owned(),
-            row_id: ROW.to_owned(),
-            field: "body".to_owned(),
-            seq: 3,
-            at: "/text".to_owned(),
         }],
         page: Some("subscription".to_owned()),
         skeleton_hash: [9; 32],
@@ -659,7 +651,7 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         .data
         .doc(&value::Value::Object(fields).encode(), 1.5, &[])?;
     keys.documents(TABLE, IDENTITY, &layout)
-        .write(ROW, doc, false, &mut |_, _, _| Ok(None))
+        .write(ROW, doc, false)
 }
 
 /// Writes one record of `table` through its keyspace writer. A table its writer fills beside
@@ -803,13 +795,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             let page = keys.membership_enter(IDENTITY, "subscription")?;
             for full in BRANCHES {
                 let id = if full { "hosted" } else { "other" };
-                keys.membership_write(
-                    IDENTITY,
-                    page,
-                    &member(id),
-                    &["body".to_owned()],
-                    &["title".to_owned()],
-                )?;
+                keys.membership_write(IDENTITY, page, &member(id))?;
             }
         }
         Table::Results => {
@@ -1016,43 +1002,17 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.settled_delete(IDENTITY, 1, TABLE, "front")?;
         }
         Table::FieldMeta
-        | Table::FieldOrder
-        | Table::FieldView
-        | Table::FieldGone
-        | Table::FieldRuns
-        | Table::FieldRecords
+        | Table::FieldRows
         | Table::FieldReplica
         | Table::FieldPending
-        | Table::FieldPins
-        | Table::FieldSteps => crate::fields::Samples::write(keys, table)?,
-        Table::FieldNames => keys.field_name_write(IDENTITY, "body", (TABLE, ROW, "body"))?,
-        Table::FieldShown => {
-            keys.field_shown_write(IDENTITY, "body", (TABLE, ROW, "body"), &value())?;
-        }
-        Table::FieldMarks => {
-            keys.field_mark(IDENTITY, crate::keyspace::holders::Mark::Followed, "body")?;
-        }
-        Table::FieldBases => keys.field_bases_write(
-            IDENTITY,
-            "mutation",
-            &[crate::types::push::Base {
-                r#ref: "body".to_owned(),
-                seq: 2,
-                floor: 1,
-            }],
-            &[Some(sequence::Capability {
-                seq: 2,
-                seal: [1; 16],
-            })],
-        )?,
+        | Table::FieldCaps
+        | Table::FieldDeferred => field_samples(keys)?,
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
         | Table::ResultsLive
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
-        | Table::FieldDisclosers
-        | Table::FieldLazy
         | Table::RemoteSettledRows
         | Table::RemoteHeldPrints
         | Table::Subscriptions
@@ -1062,12 +1022,49 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::SchedulesByCreated
         | Table::SchedulesByExpiry
         | Table::RemoteEnvelopes
-        | Table::FieldFloors
-        | Table::FieldUnanswered
         | Table::SchedulesByState
         | Table::SchedulesLocalByState => {}
     }
     Ok(())
+}
+
+/// A followed field's entries, one of each.
+fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+    let writer = sequence::Writer([1; sequence::WRITER]);
+    let place = crate::keyspace::fields::Place {
+        identity: IDENTITY,
+        table: TABLE,
+        row: ROW,
+        field: "body",
+    };
+    keys.field_meta_write(place, &crate::fields::Meta::default())?;
+    keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;
+    keys.field_row_write(place, 1, &crate::fields::Logged::Dropped(writer, 1))?;
+    keys.field_own_write(place, 1, 0)?;
+    keys.field_grant_write(
+        place,
+        &crate::fields::Grant {
+            cap: "cap".to_owned(),
+            up_to: 1,
+        },
+    )?;
+    keys.field_deferred_write(
+        place,
+        1,
+        &crate::fields::Deferred {
+            mutation_id: "mutation".to_owned(),
+            time: 1.0,
+        },
+    )?;
+    keys.field_replica_write(
+        IDENTITY,
+        &crate::fields::Replica {
+            writer: Some(writer),
+            next: 1,
+            clock: 1,
+            reclaimed: None,
+        },
+    )
 }
 
 /// The store's samples, as `node tools/generate.ts` writes them to `keyspace/records.txt`.

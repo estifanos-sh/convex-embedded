@@ -1,7 +1,7 @@
 //! The pull lane: the scope a host publishes, and the page writes the rows lane stages for it,
 //! applied one at a time.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use storage::AuthoritativeRow;
 
@@ -14,27 +14,6 @@ pub(crate) struct PendingRemoteWrite {
     pub read_at: Option<Timestamp>,
     pub subscription: String,
     pub write: RemoteWrite,
-    /// What the write changes of the collaborative fields the page discloses, which the device
-    /// holds and follows once the page lands; `None` for a write that leaves them as they stand.
-    pub fields: Option<Disclosure>,
-}
-
-/// A row by its table and hosted id.
-pub(crate) type Row = (String, String);
-
-/// docs/spec/fields/feeds.yaml, `HeldFields`
-#[derive(Default)]
-pub(crate) struct Disclosure {
-    pub rows: Vec<(Row, Vec<pull::PullMerge>)>,
-    /// docs/spec/fields/disclosure.yaml, Absent
-    pub absent: BTreeSet<String>,
-}
-
-impl Disclosure {
-    /// A page that holds nothing any longer.
-    pub(crate) fn cleared() -> Self {
-        Self::default()
-    }
 }
 
 pub(crate) enum RemoteWrite {
@@ -71,8 +50,6 @@ pub(crate) struct Applied {
     pub generation: u64,
     /// The write keeps what its page holds (`storage::RemotePageWrite::kept`).
     pub kept: bool,
-    /// What the write changes of the fields the page discloses, unless it leaves them.
-    pub fields: Option<Disclosure>,
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -143,15 +120,14 @@ pub(crate) struct PullLane {
 }
 
 impl PullLane {
-    /// The store write a pulled page becomes under `subscription`, how many rows it changes, and
-    /// what it changes of the fields the page discloses, landing the result parts `results`.
+    /// The store write a pulled page becomes under `subscription` and how many rows it changes,
+    /// landing the result parts `results`.
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
         results: Vec<storage::ResultEntry>,
-    ) -> (storage::RemotePageWrite, usize, Disclosure) {
-        let mut disclosure = Disclosure::default();
+    ) -> (storage::RemotePageWrite, usize) {
         let rows = |members: &[pull::PullMember]| {
             members
                 .iter()
@@ -168,13 +144,6 @@ impl PullLane {
             },
             None => storage::Membership::Whole(rows(&page.members)),
         };
-        let mut manifests = BTreeMap::<Row, Vec<pull::PullMerge>>::new();
-        for merge in page.merge {
-            manifests
-                .entry((merge.table.clone(), merge.id.clone()))
-                .or_default()
-                .push(merge);
-        }
         let pulled_at = session.clock.now_ms();
         // Every row in this result is authoritative as of the snapshot it was read at; a
         // settlement that committed later carries a later clock and wins in the store.
@@ -185,35 +154,23 @@ impl PullLane {
         let mut holdings = Vec::with_capacity(page.changes.len());
         let mut projections = Vec::with_capacity(page.changes.len());
         for change in page.changes {
-            let row = (change.row.table.clone(), change.row.id.clone());
-            let merges = manifests.remove(&row).unwrap_or_default();
-            let fields = merges
-                .iter()
-                .filter(|merge| !matches!(merge.disclosed, pull::Disclosed::Lazy))
-                .map(|merge| merge.reference.clone())
-                .collect::<Vec<_>>();
             holdings.push(storage::Holding {
                 member: storage::RemoteMember {
-                    table: row.0.clone(),
-                    server_document_id: row.1.clone(),
+                    table: change.row.table.clone(),
+                    server_document_id: change.row.id.clone(),
                 },
-                fields,
-                lazy: merges
-                    .iter()
-                    .filter(|merge| matches!(merge.disclosed, pull::Disclosed::Lazy))
-                    .map(|merge| merge.reference.clone())
-                    .collect(),
                 files: change.files,
+                grants: change.caps,
             });
-            disclosure.rows.push((row, merges));
             projections.push(AuthoritativeRow {
                 table: change.row.table,
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,
                 row: change.row.row,
-                local_document_id: change.lineage,
+                local_document_id: None,
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
+                lazy: change.lazy,
             });
         }
         let pull_changes = projections.len();
@@ -230,7 +187,7 @@ impl PullLane {
             observed: session.observed(),
             read_at: authoritative_at.map(i64::from),
         };
-        (write, pull_changes, disclosure)
+        (write, pull_changes)
     }
 
     /// One page's part of the retained result `descriptor` names, at `position` among its
@@ -257,7 +214,6 @@ impl PullLane {
             position,
             payload.skeleton,
             rows,
-            payload.fields,
             page,
         )
     }
@@ -269,14 +225,10 @@ impl PullLane {
         if pushes.inflight() > 0 {
             return None;
         }
-        let (generation, mut pending) = self.writes.next()?;
+        let (generation, pending) = self.writes.next()?;
         let subscription = pending.subscription.clone();
         let kept = matches!(&pending.write, RemoteWrite::Held(held) if held.page.kept);
-        let feeds = &self.feeds;
-        let absent = pending.fields.as_mut().map_or(Ok(()), |disclosure| {
-            session.store.apply(|store| feeds.absent(store, disclosure))
-        });
-        let result = absent.and_then(|()| match pending.write {
+        let result = match pending.write {
             RemoteWrite::Held(held) => session.store.apply(move |store| {
                 let HeldWrite {
                     page,
@@ -310,7 +262,7 @@ impl PullLane {
             RemoteWrite::Supersede { subscription } => session
                 .store
                 .apply(move |store| store.remote().held().supersede(&subscription)),
-        });
+        };
         Some(Applied {
             result,
             pull_changes: pending.pull_changes,
@@ -318,15 +270,11 @@ impl PullLane {
             subscription: pending.subscription,
             generation,
             kept,
-            fields: pending.fields,
         })
     }
 
-    /// The tick a page write's completion reports, and, when the write landed and changed them,
-    /// the fields its page discloses: none for a page that left, or holds no rows.
-    pub(crate) fn complete_write(
-        applied: Applied,
-    ) -> RemoteResult<(RemoteTick, Option<Disclosure>)> {
+    /// The tick a page write's completion reports.
+    pub(crate) fn complete_write(applied: Applied) -> RemoteResult<RemoteTick> {
         let active = applied;
         let apply = match active.result {
             Ok(apply) => apply,
@@ -335,7 +283,7 @@ impl PullLane {
             Err(error) if error.refuses() => {
                 let mut tick = RemoteTick::default();
                 tick.diagnostic(RemoteError::from(error).cause());
-                return Ok((tick, None));
+                return Ok(tick);
             }
             Err(error) => return Err(error.into()),
         };
@@ -354,6 +302,6 @@ impl PullLane {
         if let Some(key) = apply.result_changed {
             tick.result(key);
         }
-        Ok((tick, active.fields.filter(|_| !apply.stale)))
+        Ok(tick)
     }
 }

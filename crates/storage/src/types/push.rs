@@ -47,44 +47,30 @@ impl Insert {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Read {
+pub struct FieldRow {
     pub table: String,
     pub row_id: String,
+    pub field: String,
+    pub row: Vec<u8>,
+    pub digest: String,
 }
 
-impl Read {
+impl FieldRow {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.table);
         out.id(&self.row_id);
+        out.str(&self.field);
+        out.bytes(&self.row);
+        out.str(&self.digest);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
             row_id: input.id()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Base {
-    pub r#ref: String,
-    pub seq: i64,
-    pub floor: i64,
-}
-
-impl Base {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.r#ref);
-        out.i64(self.seq);
-        out.i64(self.floor);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            r#ref: input.str()?,
-            seq: input.i64()?,
-            floor: input.i64()?,
+            field: input.str()?,
+            row: input.bytes()?,
+            digest: input.str()?,
         })
     }
 }
@@ -216,8 +202,10 @@ pub struct Push {
     pub mutation_time: f64,
     pub local_schedules: Vec<String>,
     pub inserts: Vec<Insert>,
-    pub reads: Vec<Read>,
-    pub bases: Vec<Base>,
+    pub counter: i64,
+    pub clock: i64,
+    pub minted: i64,
+    pub fields: Vec<FieldRow>,
     pub uploads: u32,
     pub files: Vec<String>,
     pub after_images: Vec<Image>,
@@ -244,10 +232,10 @@ impl Push {
         out.list(&self.inserts, &mut |out, v0| {
             v0.encode(out);
         });
-        out.list(&self.reads, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.bases, &mut |out, v0| {
+        out.i64(self.counter);
+        out.i64(self.clock);
+        out.i64(self.minted);
+        out.list(&self.fields, &mut |out, v0| {
             v0.encode(out);
         });
         out.u32(self.uploads);
@@ -278,8 +266,10 @@ impl Push {
             mutation_time: input.f64()?,
             local_schedules: input.list(&mut |input| input.str())?,
             inserts: input.list(&mut |input| Insert::decode(input))?,
-            reads: input.list(&mut |input| Read::decode(input))?,
-            bases: input.list(&mut |input| Base::decode(input))?,
+            counter: input.i64()?,
+            clock: input.i64()?,
+            minted: input.i64()?,
+            fields: input.list(&mut |input| FieldRow::decode(input))?,
             uploads: input.u32()?,
             files: input.list(&mut |input| input.str())?,
             after_images: input.list(&mut |input| Image::decode(input))?,

@@ -127,7 +127,6 @@ export function encodeSpec(spec: ReadSpec): Call.ReadSpec {
   if (spec.pageSize !== undefined) encoded.pageSize = spec.pageSize;
   if (spec.resumeAfterKey !== undefined)
     encoded.resumeAfterKey = spec.resumeAfterKey.map((value) => scalar(value));
-  if (spec.merge !== undefined) encoded.merge = [...spec.merge];
   return encoded;
 }
 

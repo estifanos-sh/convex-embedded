@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use storage::json::{Json, Raw};
-use storage::{WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_RECORD_TAG};
+use storage::{WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_RECORD_TAG};
 
 use super::{LogLinesMessage, QueryId, SerializedArgs, SessionRequestSeqNumber, UdfPath};
 
@@ -105,7 +105,7 @@ impl Heard {
             mutation: None,
             page,
         };
-        if ![WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH].contains(&path) {
+        if ![WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH].contains(&path) {
             return vec![whole(path.to_owned(), None, self.lines)];
         }
         let mut text = String::with_capacity(self.args.len());

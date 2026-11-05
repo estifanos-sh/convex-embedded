@@ -4,19 +4,6 @@ use super::{
 };
 use crate::keyspace::revisions::Base;
 
-/// Who a row is rendered for: a caller naming the fields it reads, which waits on one the device
-/// has not caught up on (`FieldPending`); a caller reading the row whole, which reads every field
-/// the device holds and waits only on those; or the store itself, which reads what it holds.
-#[derive(Clone, Copy)]
-pub(super) enum Reader {
-    Caller,
-    Whole,
-    Store,
-    /// A row beside the one a handler read, or one the deployment's copy returns: a field it
-    /// lacks refuses uncounted.
-    Beside,
-}
-
 impl Txn<'_> {
     pub(super) fn materialize_dirty_head_for_row(
         &self,
@@ -158,67 +145,6 @@ impl Txn<'_> {
         row: &RowKey,
     ) -> Result<Option<value::Value>, StorageError> {
         self.doc_read(&row.table, &row.document_id)
-    }
-
-    /// The collaborative `fields` of the row `id` as `reader` renders them, each with its name: a
-    /// field `reader` does not wait on that the device has not caught up on is left out.
-    pub(super) fn rendered(
-        &self,
-        table: &TableDef,
-        fields: &[crate::types::MergeFieldDef],
-        id: &str,
-        reader: Reader,
-    ) -> Result<Vec<(String, value::Value)>, StorageError> {
-        self.rendered_shown(table, fields, id, reader, true)
-    }
-
-    /// docs/spec/fields/disclosure.yaml, Shown
-    pub(super) fn run_rendered(
-        &self,
-        table: &TableDef,
-        fields: &[crate::types::MergeFieldDef],
-        id: &str,
-        reader: Reader,
-    ) -> Result<Vec<(String, value::Value)>, StorageError> {
-        self.rendered_shown(table, fields, id, reader, false)
-    }
-
-    pub(super) fn rendered_shown(
-        &self,
-        table: &TableDef,
-        fields: &[crate::types::MergeFieldDef],
-        id: &str,
-        reader: Reader,
-        shown: bool,
-    ) -> Result<Vec<(String, value::Value)>, StorageError> {
-        let mut set = Vec::with_capacity(fields.len());
-        for field in fields {
-            let mut value = match self.fields_render(&table.name, id, &field.field, shown) {
-                Ok(value) => value,
-                Err(refusal @ StorageError::FieldPending(_)) => {
-                    let held = self.fields_held(&table.name, id, &field.field)?;
-                    // docs/spec/fields/disclosure.yaml, Absent
-                    if field.optional
-                        && !held
-                        && !self.fields_started(&table.name, id, &field.field)?
-                    {
-                        continue;
-                    }
-                    if matches!(reader, Reader::Store) || (matches!(reader, Reader::Whole) && !held)
-                    {
-                        continue;
-                    }
-                    if matches!(reader, Reader::Beside) {
-                        return Err(refusal);
-                    }
-                    return Err(self.met(refusal));
-                }
-                Err(error) => return Err(error),
-            };
-            self.localize_ids(table, &field.field, &mut value)?;
-            set.push((field.field.clone(), value));
-        }
-        Ok(set)
     }
 
     /// Rewrites each `v.id` the table declares inside a collaborative value from the row's

@@ -48,17 +48,8 @@ impl Reads<'_> {
         let store = self.store;
         let tally = self.tally;
         Ok(match read {
-            Read::Doc {
-                table,
-                ids,
-                merge,
-                early,
-            } => {
-                let page: binding::Page = store
-                    .doc()
-                    .read(&table, &ids, merge.as_deref(), early == Some(true))?
-                    .page
-                    .try_into()?;
+            Read::Doc { table, ids } => {
+                let page: binding::Page = store.doc().read(&table, &ids)?.page.try_into()?;
                 tally.page(&page);
                 ReadAnswer::Page { page }
             }
@@ -70,9 +61,6 @@ impl Reads<'_> {
                 tally.page(&page);
                 ReadAnswer::Page { page }
             }
-            Read::Ahead { places } => ReadAnswer::Flag {
-                flag: store.fields().ahead(&binding::places(places))?,
-            },
             Read::File { storage_id } => ReadAnswer::File {
                 file: store.file().read(&storage_id)?.map(Into::into),
             },

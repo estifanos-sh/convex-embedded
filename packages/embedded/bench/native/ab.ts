@@ -73,7 +73,7 @@ export class DeviceAb {
           },
         },
         read: async (table: string, id: string) =>
-          (await opened.doc.read(table, [id], ["doc"], false))[0]?.doc ?? null,
+          (await opened.doc.read(table, [id]))[0]?.doc ?? null,
         schema: tables(embeddedSchema.runtimeStoreSchema),
         meter,
         items: this.items,

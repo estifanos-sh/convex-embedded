@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{AuthoritativeRow, EmbeddedStore};
 
-use super::{dispatch::hosted_id_of, feeds::Feeds, session::Session};
+use super::{dispatch::hosted_id_of, session::Session};
 use crate::{
     push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
     sync::Timestamp,
@@ -16,22 +16,16 @@ use crate::{
 /// One record's answer as the store takes it.
 pub(super) struct Settlement<'a> {
     pub envelope: &'a PushEnvelope,
-    pub counter: u64,
     pub answer: &'a RecordAnswer,
     pub hosted_ms: u64,
     pub committed_at: Option<Timestamp>,
-    pub feeds: &'a Feeds,
 }
 
 impl Settlement<'_> {
     /// Settle the mutation and its record. A counter the deployment retired before the device
     /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
-    /// next pull carries are the deployment's. Answers, beside the tick, each field of a row the
-    /// settlement filed under its hosted id, by name, with that id.
-    pub(super) fn write(
-        &self,
-        session: &Session,
-    ) -> RemoteResult<(RemoteTick, Vec<(String, String)>)> {
+    /// next pull carries are the deployment's.
+    pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
         let code = match self.answer.outcome {
             Outcome::Merge | Outcome::Head | Outcome::None => None,
             Outcome::Rejected(code) => Some(code),
@@ -42,10 +36,13 @@ impl Settlement<'_> {
                 ))
             }
         };
-        let record = match code {
-            None => self.answer.record(self.counter),
-            Some(_) => sequence::Answer::Rejected {
-                counter: self.counter,
+        let rows = match code {
+            None => storage::SettledRows::Stamped {
+                stamp: self.answer.stamp.unwrap_or(0),
+                named: self.answer.named.clone(),
+                archives: self.answer.outcome != Outcome::Merge,
+            },
+            Some(_) => storage::SettledRows::Refused {
                 data: self.answer.data.clone(),
             },
         };
@@ -89,9 +86,7 @@ impl Settlement<'_> {
                     expected_commit_seq: queued.commit_seq,
                     now_ms: now,
                     outcome,
-                    record: Some(record),
-                    heads: self.feeds.followed(&answer.heads),
-                    awaited: self.feeds.awaited(answer),
+                    rows: Some(rows),
                     observed,
                 })?)
         })?;
@@ -117,7 +112,6 @@ impl Settlement<'_> {
             }
         };
         tick.projected(&settled.projection);
-        tick.fields(settled.awaited);
         let retained_revisions = settled.projection.reroots;
         tick.revisions(retained_revisions.iter().cloned());
         tick.settlement(RemoteMutationSettlement {
@@ -130,7 +124,7 @@ impl Settlement<'_> {
             rows: self.answer.authoritative.len(),
             mapped: self.mapped(code.is_none()),
         });
-        Ok((tick, settled.fields))
+        Ok(tick)
     }
 
     /// Each row an `applied` answer maps, by table and the local id its insert was allocated.
@@ -212,6 +206,7 @@ fn authoritative_projections(
             row: fields.cloned(),
             logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
+            lazy: Vec::new(),
         });
     }
     let claimed = projections

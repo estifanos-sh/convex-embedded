@@ -10,7 +10,6 @@ import type {
   FunctionsSurface,
   IdSurface,
   RemoteSurface,
-  FieldSurface,
   ScheduleSurface,
   TransferSurface,
   UploadSurface,
@@ -31,7 +30,6 @@ export interface StoreBinding {
   readonly identity: IdentitySurface;
   readonly doc: DocSurface;
   readonly blob: BlobSurface;
-  readonly field: FieldSurface;
   readonly id: IdSurface;
   readonly file: FileSurface;
   readonly upload: UploadSurface;

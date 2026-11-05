@@ -30,8 +30,8 @@ pub(crate) enum Waiter {
     /// One of the rows lane's interactive reads, beside its page request, by the
     /// number it went under.
     Open { open: u64 },
-    /// The feed lane's snapshot request, by the number it was asked under.
-    Snapshot { install: u32 },
+    /// docs/spec/fields/log.yaml, Seeded: the feed lane's `open`, by the number it went under.
+    Seed { open: u32 },
     /// The upload lane's reservation or binding.
     Upload,
     /// The push lane's batch.

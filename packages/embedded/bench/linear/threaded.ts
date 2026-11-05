@@ -47,11 +47,6 @@ export type Asked =
       readonly table: string;
       readonly row: string;
     }
-  | {
-      readonly op: "ahead";
-      readonly id: number;
-      readonly places: readonly { table: string; id: string; field: string }[];
-    }
   | { readonly op: "allocations"; readonly id: number }
   | { readonly op: "calls"; readonly id: number }
   | { readonly op: "meter"; readonly id: number }
@@ -167,11 +162,6 @@ export class Threaded {
   /** The row's document as the store holds it, or `null`. */
   read(table: string, row: string): Promise<unknown> {
     return this.ask((id) => ({ id, op: "read", row, table }));
-  }
-
-  /** Whether any of `places` holds a record of this device the deployment has not placed back. */
-  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean> {
-    return this.ask((id) => ({ id, op: "ahead", places })).then((ahead) => ahead === true);
   }
 
   /** What the store thread's JavaScript heap has allocated since it started, in bytes. */

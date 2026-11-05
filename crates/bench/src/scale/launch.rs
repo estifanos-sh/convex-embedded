@@ -9,7 +9,7 @@ use storage::{EmbeddedStore, RemoteHeldPage, RemotePageReceipt, RemotePageWrite,
 use value::Object;
 
 use super::driver::{disclosing, listed, prepare, report, scoped, store};
-use crate::fixture::device::{field_at, schema};
+use crate::fixture::device::schema;
 use crate::HEAP;
 
 fn page(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
@@ -76,16 +76,6 @@ fn launched(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     let (store, entropy) = store(dir, &format!("launch-{n}"))?;
     (|| {
         prepare(&store, &schema())?;
-        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
-        store.fields().bind(writer)?;
-        let mut pins = Vec::with_capacity(n);
-        for at in 0..n {
-            let field = field_at(at);
-            store.fields().hold(&field, 0, Some([1; 16]))?;
-            pins.push((String::from_utf8_lossy(field.name).into_owned(), Some(0)));
-        }
-        store.fields().hold(&field_at(n), 5, Some([1; 16]))?;
-        store.fields().pinned(&pins)?;
         page(&store, n)
     })()
     .map_err(|error| error.to_string())?;

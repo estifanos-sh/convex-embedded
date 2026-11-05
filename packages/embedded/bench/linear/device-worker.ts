@@ -269,10 +269,8 @@ class DeviceHost implements ThreadHost {
       case "read":
         return this.reply(
           asked.id,
-          (await this.opened.doc.read(asked.table, [asked.row], ["doc"], false))[0]?.doc ?? null,
+          (await this.opened.doc.read(asked.table, [asked.row]))[0]?.doc ?? null,
         );
-      case "ahead":
-        return this.reply(asked.id, await this.opened.field.ahead(asked.places));
       case "allocations":
         return this.reply(asked.id, this.allocations.read());
       case "calls":

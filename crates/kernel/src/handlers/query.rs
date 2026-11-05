@@ -578,11 +578,6 @@ impl Session<'_, '_> {
             bounds: (!stream.bounds.is_empty()).then(|| stream.bounds.clone()),
             order: stream.order,
             after: stream.after.clone(),
-            merge: if self.state.mutation {
-                None
-            } else {
-                Some(Vec::new())
-            },
             filters: stream.filters.clone(),
             declared: stream
                 .def
@@ -653,20 +648,10 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// Names the stored row `id` of `def`, which a mutation's own run read with its collaborative
-    /// fields, among the rows its push names, so its record names the base it read each at.
-    fn based(&self, def: &TableDef, id: &str) -> Result<(), Fault> {
-        if self.state.mutation && self.root() && !def.merge_fields.is_empty() {
-            self.env.store.run().track(&def.name, id).map_err(typed)?;
-        }
-        Ok(())
-    }
-
     /// `rows` of `def` as its handler receives them, each stored one tracked as read.
     fn read_rows(&mut self, def: &TableDef, rows: storage::Objects) -> Result<Buffer, Fault> {
         for document in rows.iter().filter(|document| document.stored) {
             let id = document.id().map_err(|refusal| page_fault(&refusal))?;
-            self.based(def, &id)?;
             self.state.tracker.doc(&def.name, id);
         }
         let mut rows = Buffer::adopt(rows);
@@ -735,7 +720,7 @@ impl Session<'_, '_> {
             .store
             .doc()
             .search()
-            .read(&spec, want, (!self.state.mutation).then_some(&[][..]))
+            .read(&spec, want, self.state.mutation)
             .map_err(typed)?;
         inputs.filters = spec.filters;
         inputs.deleted = spec.deleted;
@@ -759,7 +744,6 @@ impl Session<'_, '_> {
                 .meter
                 .read(&stream.def.name, size)
                 .map_err(typed)?;
-            self.based(&stream.def, &id)?;
             self.state.tracker.doc(&stream.def.name, id);
             search.taken += 1;
             let passes = stream

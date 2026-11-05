@@ -501,9 +501,8 @@ fn torn_page(
     };
     let holding = storage::Holding {
         member: member.clone(),
-        fields: Vec::new(),
-        lazy: Vec::new(),
         files: Vec::new(),
+        grants: Vec::new(),
     };
     let record = storage::RemoteHeldPage {
         subscription: subscription.clone(),
@@ -556,7 +555,6 @@ fn torn_part(record: &storage::RemoteHeldPage, at: usize, table: &str) -> storag
             row_id: format!("r{at}"),
             keys: Vec::new(),
         }],
-        Vec::new(),
         Some(record.subscription.clone()),
     )
 }
@@ -1330,66 +1328,6 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
         "<= 1.2x",
         crowded * 5 <= alone * 6,
     );
-    Ok(held & lulled_gate(dir, n)?)
-}
-
-fn lulled_gate(dir: &Path, n: usize) -> Result<bool, String> {
-    let count = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
-    let mut held = true;
-    let (few, many) = (
-        super::reopened::lulled(dir, n)?,
-        super::reopened::lulled(dir, 10 * n)?,
-    );
-    for (name, unit, at, at_m, bound, holds) in [
-        (
-            "left: fields followed before",
-            "fields the held pages' feeds follow",
-            few.followed,
-            many.followed,
-            "= n",
-            few.followed == n && many.followed == 10 * n,
-        ),
-        (
-            "left: fields followed after leave",
-            "fields a feed follows once every page left",
-            few.asleep,
-            many.asleep,
-            "= 0",
-            few.asleep == 0 && many.asleep == 0,
-        ),
-        (
-            "left: fields followed on hold again",
-            "fields a feed follows again from the seq held",
-            few.woken,
-            many.woken,
-            "= n",
-            few.woken == n && many.woken == 10 * n,
-        ),
-        (
-            "left: snapshots on hold again",
-            "snapshot opens when held again",
-            few.snapshots,
-            many.snapshots,
-            "= 0",
-            few.snapshots == 0 && many.snapshots == 0,
-        ),
-        (
-            "left: rows reads of fields on hold again",
-            "rows reads of pages whose fields slept",
-            few.fetches,
-            many.fetches,
-            "= 0",
-            few.fetches == 0 && many.fetches == 0,
-        ),
-    ] {
-        held &= super::driver::report(name, unit, n, count(at), count(at_m), bound, holds);
-    }
-    for (pages, lulled) in [(n, &few), (10 * n, &many)] {
-        let [(leaving, read, stepped), (woken, again, steps)] = lulled.costs;
-        println!(
-            "left: {pages} pages disclosing a followed field each: leaving {leaving} allocations, {read} store operations, {stepped} entries stepped; held again {woken} allocations, {again} store operations, {steps} entries stepped"
-        );
-    }
     Ok(held)
 }
 

@@ -42,7 +42,6 @@ export interface ReadSpec {
   order: Order;
   pageSize?: number;
   resumeAfterKey?: Scalar[];
-  merge?: string[];
 }
 export type IdState = "local" | "mapped" | "deleted";
 export interface IdMapping {
@@ -79,10 +78,9 @@ export interface Page {
   next?: Scalar[];
 }
 export type Read =
-  | { kind: "doc"; table: string; ids: string[]; merge?: string[]; early?: boolean }
+  | { kind: "doc"; table: string; ids: string[] }
   | { kind: "names"; shape: number }
   | { kind: "page"; spec: ReadSpec }
-  | { kind: "ahead"; places: FieldPlace[] }
   | { kind: "file"; storageId: string }
   | { kind: "uploads"; after?: string; limit: number }
   | { kind: "counts" }
@@ -594,14 +592,6 @@ function writeReadSpec(out: Writer, value: ReadSpec): void {
       writeScalar(out, v0);
     }
   }
-  if (value.merge === undefined || value.merge === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.count(value.merge.length);
-    for (const v0 of value.merge) {
-      out.str(v0);
-    }
-  }
 }
 function readIdState(input: Reader): IdState {
   switch (input.tag(3)) {
@@ -707,19 +697,6 @@ function writeRead(out: Writer, value: Read): void {
       for (const v0 of value.ids) {
         out.str(v0);
       }
-      if (value.merge === undefined || value.merge === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.count(value.merge.length);
-        for (const v0 of value.merge) {
-          out.str(v0);
-        }
-      }
-      if (value.early === undefined || value.early === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.bool(value.early);
-      }
       return;
     case "names":
       out.u32(1);
@@ -729,19 +706,12 @@ function writeRead(out: Writer, value: Read): void {
       out.u32(2);
       writeReadSpec(out, value.spec);
       return;
-    case "ahead":
-      out.u32(3);
-      out.count(value.places.length);
-      for (const v0 of value.places) {
-        writeFieldPlace(out, v0);
-      }
-      return;
     case "file":
-      out.u32(4);
+      out.u32(3);
       out.str(value.storageId);
       return;
     case "uploads":
-      out.u32(5);
+      out.u32(4);
       if (value.after === undefined || value.after === null) out.byte(0);
       else {
         out.byte(1);
@@ -750,19 +720,19 @@ function writeRead(out: Writer, value: Read): void {
       out.u32(value.limit);
       return;
     case "counts":
-      out.u32(6);
+      out.u32(5);
 
       return;
     case "stand":
-      out.u32(7);
+      out.u32(6);
       writeStand(out, value.stand);
       return;
     case "jobs":
-      out.u32(8);
+      out.u32(7);
       writeWalk(out, value.walk);
       return;
     case "functions":
-      out.u32(9);
+      out.u32(8);
 
       return;
   }
@@ -969,11 +939,6 @@ function readIdentityState(input: Reader): IdentityState {
   const result: IdentityState = { identityKey: $identityKey };
   if ($identity !== undefined) result.identity = $identity;
   return result;
-}
-function writeFieldPlace(out: Writer, value: FieldPlace): void {
-  out.str(value.table);
-  out.str(value.id);
-  out.str(value.field);
 }
 function readFileMetadata(input: Reader): FileMetadata {
   const $storageId = input.str();

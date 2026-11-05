@@ -1,14 +1,11 @@
-//! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds,
-//! the standing `rows` reads that watch them, and the `embedded:page`
-//! request that removes a replica a cleared store left (docs/spec/sync/pages.yaml, Stateless).
-
-use std::collections::BTreeMap;
+//! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds and
+//! the standing `rows` reads that watch them (docs/spec/sync/pages.yaml, Stateless).
 
 use crate::{
     codec::Object,
     fields::Fields,
-    pull::{Capability, Disclosed, Listed, PullChange, PullMember, PullMerge, PullPage, PullPart},
-    push::{count, RuntimeWireIdentity},
+    pull::{Listed, PullMember, PullPage, PullPart},
+    push::RuntimeWireIdentity,
     sync::{Timestamp, Value},
     ConvexArgs, RemoteError, RemoteResult,
 };
@@ -49,23 +46,9 @@ impl Open {
         }
         open.fields()
     }
-
-    /// a first page no earlier page predicts or one naming fields it builds, so its read names the
-    /// writer a carried snapshot opens under.
-    fn carries(open: &::value::Object) -> bool {
-        let names = |key: &str| match open.get(key) {
-            Some(Value::Object(seam)) => ["built", "returned", "outlined"].into_iter().any(
-                |name| matches!(seam.get(name), Some(Value::Array(fields)) if !fields.is_empty()),
-            ),
-            _ => false,
-        };
-        names("predicted")
-            || names("after")
-            || !(open.contains_key("after") || open.contains_key("predicted"))
-    }
 }
 
-/// One page request: a read through `embedded:pull`, or the `embedded:page` removal.
+/// One page request: a read through `embedded:pull`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageRequest {
     Open {
@@ -78,47 +61,22 @@ pub enum PageRequest {
         /// bodies the answer leaves out.
         known: Vec<u8>,
     },
-    /// A replica this store left, which the deployment retires and unpins.
-    Remove {
-        replica_id: String,
-    },
 }
 
 impl PageRequest {
-    /// Whether the request is a read a watching replica asks `embedded:pull` for.
-    #[must_use]
-    pub const fn reads(&self) -> bool {
-        matches!(self, Self::Open { .. } | Self::Rerun { .. })
-    }
-
-    /// The request's arguments: a read names the replica `replica_id` only where a snapshot it
-    /// carries opens under its writer (docs/spec/sync/pages.yaml, Stateless).
-    pub fn args(
-        &self,
-        runtime: &RuntimeWireIdentity,
-        replica_id: &str,
-    ) -> RemoteResult<ConvexArgs> {
-        let (request, kind, replica_id) = match self {
-            Self::Open { open } => (
-                Object::of(open.clone()),
-                "open",
-                Open::carries(open).then_some(replica_id),
-            ),
+    /// The request's arguments.
+    pub fn args(&self, runtime: &RuntimeWireIdentity) -> ConvexArgs {
+        let (request, kind) = match self {
+            Self::Open { open } => (Object::of(open.clone()), "open"),
             Self::Rerun { span, known } => (
                 Object::of(span.clone()).value("known", Value::Bytes(known.clone())),
                 "rerun",
-                None,
             ),
-            Self::Remove { replica_id: left } => (Object::default(), "remove", Some(left.as_str())),
         };
-        let request = match replica_id {
-            Some(replica_id) => request.text("replicaId", replica_id),
-            None => request,
-        };
-        Ok(request
+        request
             .text("kind", kind)
             .value("runtime", runtime.value())
-            .request())
+            .request()
     }
 }
 
@@ -128,8 +86,6 @@ pub struct PageRead {
     pages: Vec<Value>,
     spans: Vec<Value>,
     withheld: Option<PageAnswer>,
-    /// docs/spec/fields/feeds.yaml, Carried
-    opened: BTreeMap<String, Value>,
 }
 
 impl PageRead {
@@ -147,42 +103,16 @@ impl PageRead {
                     code,
                     refusal,
                 }),
-                opened: BTreeMap::new(),
             });
         }
         let pages = fields.array("pages")?;
         let spans = fields.array("spans")?;
-        let opened = match fields.optional("opened") {
-            None => BTreeMap::new(),
-            Some(Value::Bytes(packed)) => carried(&Self::manifests(&pages)?, &packed)?,
-            Some(_) => return Err(fields.invalid("opened", "bytes")),
-        };
         fields.only(&[])?;
         Ok(Self {
             pages,
             spans,
             withheld: None,
-            opened,
         })
-    }
-
-    fn manifests(pages: &[Value]) -> RemoteResult<Vec<PullMerge>> {
-        let mut merges = Vec::new();
-        for page in pages {
-            if let Some(Value::Array(changes)) = page.get("changes") {
-                merges.extend(PullChange::merges(changes)?);
-            }
-        }
-        Ok(merges)
-    }
-
-    pub(crate) fn opened(&mut self) -> BTreeMap<String, Value> {
-        std::mem::take(&mut self.opened)
-    }
-
-    /// The merge manifests of every page this read answered.
-    pub(crate) fn merges(&self) -> RemoteResult<Vec<PullMerge>> {
-        Self::manifests(&self.pages)
     }
 
     pub fn stage(self, mint: &mut dyn FnMut() -> String) -> RemoteResult<Vec<PageAnswer>> {
@@ -268,15 +198,7 @@ impl Span {
             Err(fields) => fields,
         };
         let prints = Self::prints(&mut fields)?;
-        let packed = match fields.optional("opened") {
-            None => None,
-            Some(Value::Bytes(packed)) => Some(packed),
-            Some(_) => return Err(fields.invalid("opened", "bytes")),
-        };
-        let mut page = PullPage::fields(fields, Listed::Prints(prints, held))?;
-        if let Some(packed) = packed {
-            page.opened = carried(&page.merge, &packed)?;
-        }
+        let page = PullPage::fields(fields, Listed::Prints(prints, held))?;
         Ok(Spanned::Rows(Box::new(PageAnswer::Rows {
             page_id: page_id.to_owned(),
             page,
@@ -426,77 +348,4 @@ impl PageAnswer {
         let page = PullPage::fields(fields, Listed::Members(members))?;
         Ok(Self::Rows { page_id, page })
     }
-}
-
-/// docs/spec/fields/feeds.yaml, Carried: `count(n) count(place)* u64(size) block`.
-fn carried(merges: &[PullMerge], packed: &[u8]) -> RemoteResult<BTreeMap<String, Value>> {
-    let refused = |_| RemoteError::protocol("carried snapshots that do not read");
-    let mut reader = value::Reader::new(packed);
-    let places = reader.list(&mut value::Reader::count).map_err(refused)?;
-    let size = usize::try_from(reader.u64().map_err(refused)?)
-        .ok()
-        .filter(|size| *size <= value::Limits::FUNCTION_RESULT_BYTES)
-        .ok_or_else(|| RemoteError::protocol("carried snapshots past a function's result"))?;
-    let raw = lz4_flex::block::decompress(reader.rest(), size)
-        .map_err(|_| RemoteError::protocol("carried snapshots that do not unpack"))?;
-    let mut reader = value::Reader::new(&raw);
-    let mut opened = BTreeMap::new();
-    for place in places {
-        let Some(PullMerge {
-            reference,
-            disclosed: Disclosed::Sealed(capability),
-            ..
-        }) = merges.get(place)
-        else {
-            return Err(RemoteError::protocol(
-                "a carried snapshot names no sealed manifest",
-            ));
-        };
-        let snapshot = snapshot(&mut reader, capability).map_err(refused)?;
-        opened.insert(reference.clone(), snapshot);
-    }
-    reader.finish().map_err(refused)?;
-    Ok(opened)
-}
-
-fn snapshot(
-    reader: &mut value::Reader<'_>,
-    capability: &Capability,
-) -> Result<Value, value::Refusal> {
-    let seq = count(capability.seq);
-    let mut snapshot = Object::default().value("seq", seq.clone());
-    if let Some(mark) = reader.option(&mut value::Reader::bytes)? {
-        snapshot = snapshot.value("mark", Value::Bytes(mark));
-    }
-    let root = Value::Bytes(reader.bytes()?);
-    let tops = Value::Bytes(reader.bytes()?);
-    let pages = reader.list(&mut |reader| reader.bytes().map(Value::Bytes))?;
-    let named = reader.list(&mut |reader| {
-        Ok(Object::default()
-            .text("table", reader.text()?)
-            .text("id", reader.text()?)
-            .text("lineage", reader.text()?)
-            .finish())
-    })?;
-    Ok(snapshot
-        .value("root", root)
-        .value("tops", tops)
-        .value("held", Value::Array(Vec::new()))
-        .value(
-            "capability",
-            Object::default()
-                .value("seq", seq)
-                .text("cap", &capability.cap)
-                .finish(),
-        )
-        .value(
-            "page",
-            Object::default()
-                .value("pages", Value::Array(pages))
-                .value("next", Value::Bytes(Vec::new()))
-                .value("done", Value::Boolean(true))
-                .finish(),
-        )
-        .value("named", Value::Array(named))
-        .finish())
 }

@@ -1,9 +1,8 @@
 use std::ops::{Bound, ControlFlow};
 
-use crate::fields::Prefix;
 use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::counts::Count;
-use crate::keyspace::key::Fields;
+use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
@@ -189,7 +188,7 @@ impl Txn<'_> {
         while let Some(table) = Table::CARRIED.get(at) {
             let from = Keys::table_at(*table, source_generation).into_bytes();
             let to = Keys::table_at(*table, candidate_generation).into_bytes();
-            let end = Prefix::end(&from);
+            let end = Key::past(&from);
             let mut page: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
             self.driver.keys(&mut |keys| {
                 let lower = after

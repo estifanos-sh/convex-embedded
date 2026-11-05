@@ -12,11 +12,6 @@
       "minted": "notes|0123456789abcdef0123456789abcdef0000",
       "nested": { "z": 1, "a": [true, null, "x", 2.5], "meta": { "deep": "y" } }
     },
-    "merge": [
-      { "field": "title", "seq": 3, "cap": "b7f1863cda4f0f0577002318f3525cbf" },
-      { "field": "body", "lazy": true, "ref": "r1" },
-      { "field": "summary", "seq": 9, "ref": "r2" }
-    ],
     "files": ["kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5e", "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f"]
   },
   "files": [
@@ -25,6 +20,5 @@
       "file": { "sha256": "00ff10", "size": 3, "creationTime": 1, "url": "https://x" }
     },
     { "storageId": "kg2bcbd0x5fbdyvzpqv1c0x3m97hfg5f", "file": null }
-  ],
-  "merged": ["title", "body", "summary"]
+  ]
 }

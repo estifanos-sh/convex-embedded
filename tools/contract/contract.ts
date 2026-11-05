@@ -175,7 +175,6 @@ const render = (
     `pub const CURRENT_HOST_BRIDGE_CONTRACT_ID: &str =\n    ${host};\n` +
     `pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =\n    ${storage};\n` +
     `pub const WIRE_REASON_CHARS: usize = ${grouped(requests.reasonChars)};\n` +
-    `pub const WIRE_ENDPOINT_PAGE: &str = "embedded:page";\n` +
     `pub const WIRE_ENDPOINT_PULL: &str = ${JSON.stringify(endpoints.pull)};\n` +
     `pub const WIRE_ENDPOINT_PUSH: &str = ${JSON.stringify(endpoints.push)};\n` +
     `pub const WIRE_RECORD_TAG: &str = ${JSON.stringify(surface.recordTag)};\n`;

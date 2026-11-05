@@ -63,7 +63,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "17fd5faa08d00c961117a85b30ee7ab85c6233fc5de5f0d9439039eba167d5a3";
+export const moduleGraphHash = "ed37cf26ca913aea216df6a11d198465fc93ad0b329fc10c12345c948ec466e2";
 
 export const schemaHash = "646be1df36656ebd9fa1bfeee89d69e6b14ae60c253c2a986a2330d104be25b1";
 

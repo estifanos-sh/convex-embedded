@@ -18,9 +18,8 @@ use super::{
 use crate::data::Data;
 use crate::query::FieldPath;
 use crate::types::{
-    CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldDef, MergeFieldKind, RunChange,
-    RunEffects, RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
-    RunWritten,
+    CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
+    RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
 };
 
 /// One staged row: its plain fields and each collaborative field the run wrote to it, as the
@@ -28,8 +27,10 @@ use crate::types::{
 #[derive(Clone)]
 struct Staged {
     data: Object,
-    /// The top-level collaborative fields `data` holds, each written by the run.
+    /// The top-level collaborative fields `data` holds, each written by the run; and those the
+    /// run unset.
     written: Vec<Arc<str>>,
+    cleared: Vec<Arc<str>>,
     creation_time: f64,
     merge_only: bool,
     data_only: bool,
@@ -553,15 +554,10 @@ impl Run {
                 mutation_time: crate::clock::float(now_ms),
                 local_schedules,
                 inserts,
-                reads: self
-                    .reads
-                    .iter()
-                    .map(|(table, row_id)| crate::push::Read {
-                        table: table.clone(),
-                        row_id: row_id.clone(),
-                    })
-                    .collect(),
-                bases: Vec::new(),
+                counter: 0,
+                clock: 0,
+                minted: 0,
+                fields: Vec::new(),
                 uploads,
                 files,
                 after_images,
@@ -689,15 +685,10 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The row `id` of `table` as the run's handler reads it, with every collaborative field it
-    /// holds, and its size as Convex counts the document; `tracked` records a stored row's read
-    /// among the rows its push names.
-    pub(super) fn run_read(
-        &self,
-        table: &str,
-        id: &str,
-        tracked: bool,
-    ) -> Result<Option<RunRow>, StorageError> {
+    /// The row `id` of `table` as the run's handler reads it, and its size as Convex counts the
+    /// document; refused where a page stripped a field of it (docs/spec/fields/disclosure.yaml,
+    /// Absent).
+    pub(super) fn run_read(&self, table: &str, id: &str) -> Result<Option<RunRow>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let mut run = self.store().run.lock();
         let run = run.as_mut().ok_or_else(no_run)?;
@@ -710,47 +701,24 @@ impl Txn<'_> {
             let Some(write) = &touched.write else {
                 return Ok(None);
             };
-            // A row the run did not insert holds each collaborative field it wrote as its patch
-            // left it, and every other as the store does, built as a read of the row builds it.
-            let set = if touched.fresh {
-                Vec::new()
-            } else {
-                let written = write.written.iter().filter_map(|field| {
-                    run.patched(table, id, field)
-                        .map(|value| (field.to_string(), value.clone()))
-                });
-                let unwritten: Vec<MergeFieldDef> = runtime
-                    .def
-                    .merge_fields
-                    .iter()
-                    .filter(|field| !write.written.iter().any(|held| **held == *field.field))
-                    .cloned()
-                    .collect();
-                let mut set =
-                    self.run_rendered(&runtime.def, &unwritten, id, super::dirty::Reader::Whole)?;
-                set.extend(written);
-                set
-            };
             Data::object_in(
                 id,
                 write.creation_time,
                 &encode_without(&write.data, &[]),
-                &set,
+                &[],
             )?
         } else {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(id))? else {
                 return Ok(None);
             };
-            let set = self.run_rendered(
-                &runtime.def,
-                &runtime.def.merge_fields,
-                id,
-                super::dirty::Reader::Caller,
-            )?;
-            if tracked && !runtime.def.merge_fields.is_empty() && run.read.insert(key(table, id)) {
-                run.reads.push((table.to_owned(), id.to_owned()));
-            }
-            data.object(id, doc.creation_time(), doc.data(), &set)?
+            let fields: Vec<String> = runtime
+                .def
+                .merge_fields
+                .iter()
+                .map(|field| field.field.clone())
+                .collect();
+            self.fields_guard(&runtime, id, doc.data(), &fields)?;
+            data.object(id, doc.creation_time(), doc.data(), &[])?
         };
         Ok(Some(RunRow {
             row,
@@ -769,9 +737,7 @@ impl Txn<'_> {
     ) -> Result<Option<(Cow<'r, Object>, f64)>, StorageError> {
         if let Some(touched) = run.touched(&runtime.def.name, id) {
             return Ok(match (&touched.write, touched.deleted) {
-                (Some(write), false) => {
-                    Some((without(&write.data, &runtime.merged), write.creation_time))
-                }
+                (Some(write), false) => Some((Cow::Borrowed(&write.data), write.creation_time)),
                 _ => None,
             });
         }
@@ -853,6 +819,7 @@ impl Txn<'_> {
         row.write = Some(Staged {
             data: fields,
             written,
+            cleared: Vec::new(),
             creation_time,
             merge_only: false,
             data_only: false,
@@ -904,6 +871,11 @@ impl Txn<'_> {
         // or unsets them, and this one's.
         let mut carried: Vec<Arc<str>> =
             previous.map_or_else(Vec::new, |previous| previous.written.clone());
+        let partial_set: Vec<Arc<str>> = written
+            .iter()
+            .filter(|field| partial.contains_key(field))
+            .cloned()
+            .collect();
         for field in &written {
             if partial.contains_key(field) {
                 if !carried.contains(field) {
@@ -929,22 +901,15 @@ impl Txn<'_> {
         for name in unset {
             merged.remove(name);
         }
-        // An earlier write's value of a field this one leaves joins the row only to check it: an
-        // inserted row holds it, a stored row's patch does.
-        for field in &carried {
-            if !merged.contains_key(field) {
-                let held = if fresh {
-                    previous.and_then(|previous| previous.data.get(field))
-                } else {
-                    run.patched(table, id, field)
-                };
-                if let Some(value) = held {
-                    merged.insert(Arc::clone(field), value.clone());
-                }
+        let mut cleared: Vec<Arc<str>> =
+            previous.map_or_else(Vec::new, |previous| previous.cleared.clone());
+        for field in &written {
+            cleared.retain(|held| held != field);
+            if !partial_set.contains(field) && !fresh {
+                cleared.push(Arc::clone(field));
             }
         }
-        let (mut merged, size) =
-            stage_check(target.runtime, merged, target.hosted, &self.numbers())?;
+        let (merged, size) = stage_check(target.runtime, merged, target.hosted, &self.numbers())?;
         let answer = RunWritten {
             read,
             written: size,
@@ -957,24 +922,13 @@ impl Txn<'_> {
             Some(before) => before.kept(def, &merged),
             None => false,
         };
-        if !fresh {
-            // A stored row's collaborative values live in its patches alone, each moved there.
-            for field in &carried {
-                let value = merged.remove(field);
-                if let (true, Some(value)) = (written.contains(field), value) {
-                    run.patch(table, id, field, value);
-                }
-            }
-            for field in written.iter().filter(|field| !carried.contains(field)) {
-                run.patch(table, id, field, Value::Null);
-            }
-        }
         let index = run.touch(table, id, target.root);
         let row = &mut run.rows[index];
         row.deleted = false;
         row.write = Some(Staged {
             data: merged,
             written: carried,
+            cleared,
             creation_time,
             merge_only,
             data_only,
@@ -1018,20 +972,13 @@ impl Txn<'_> {
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
         }
-        let mut replaced = replaced;
-        if !run.touched(table, id).is_some_and(|row| row.fresh) {
-            // A stored row's collaborative values live in its patches alone, each moved there.
-            for field in &written {
-                let value = replaced.remove(field).unwrap_or(Value::Null);
-                run.patch(table, id, field, value);
-            }
-        }
         let index = run.touch(table, id, target.root);
         let row = &mut run.rows[index];
         row.deleted = false;
         row.write = Some(Staged {
             data: replaced,
             written,
+            cleared: Vec::new(),
             creation_time,
             merge_only: false,
             data_only: false,
@@ -1210,24 +1157,7 @@ impl Txn<'_> {
     fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
         let mut built = Built::default();
         let pushed = run.push.is_some();
-        let patches = std::mem::take(&mut run.patches);
-        let dropped: Vec<bool> = patches
-            .iter()
-            .map(|patch| {
-                run.touched(&patch.table, &patch.id)
-                    .is_some_and(|row| row.deleted)
-            })
-            .collect();
-        // The collaborative fields each row's patches wrote, for a write that changed only those.
         let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
-        if changes {
-            for patch in &patches {
-                edited
-                    .entry(key(&patch.table, &patch.id))
-                    .or_default()
-                    .push(patch.field.clone());
-            }
-        }
         let mut deleted = Vec::new();
         for mut row in std::mem::take(&mut run.rows) {
             let runtime = self.store().runtime(&row.table)?;
@@ -1266,26 +1196,20 @@ impl Txn<'_> {
                 continue;
             }
             if let Some(write) = row.write.take() {
+                if changes {
+                    edited.entry(key(&row.table, &row.id)).or_default().extend(
+                        write
+                            .written
+                            .iter()
+                            .chain(&write.cleared)
+                            .map(|field| field.to_string()),
+                    );
+                }
                 let edited = changes.then_some(&mut edited);
                 self.run_staged(&row, write, &runtime, pushed, edited, &mut built)?;
             }
         }
         built.images.append(&mut deleted);
-        for (patch, dropped) in patches.into_iter().zip(dropped) {
-            if dropped {
-                continue;
-            }
-            let runtime = self.store().runtime(&patch.table)?;
-            let value = self.lineage(&runtime, &patch.field, patch.value)?;
-            built.batch.field_writes.push(FieldWrite {
-                row: RowKey {
-                    table: patch.table,
-                    document_id: patch.id,
-                },
-                field: patch.field,
-                value,
-            });
-        }
         Ok(built)
     }
 
@@ -1319,7 +1243,7 @@ impl Txn<'_> {
         built.batch.doc_writes.push(DocWrite {
             table: row.table.clone(),
             id: row.id.clone(),
-            data: Cow::Owned(encode_without(&write.data, &runtime.merged)),
+            data: Cow::Owned(encode_without(&write.data, &[])),
             creation_time: write.creation_time,
             insert: row.fresh,
         });
@@ -1358,15 +1282,22 @@ impl Txn<'_> {
                 });
             }
         }
-        if row.fresh {
+        {
             for field in &runtime.def.merge_fields {
-                if let Some(value) = write.data.remove(&field.field) {
-                    built.batch.field_writes.push(FieldWrite {
-                        row: at(),
-                        field: field.field.clone(),
-                        value: self.lineage(runtime, &field.field, value)?,
-                    });
+                let name = field.field.as_str();
+                let (written, cleared) = (
+                    write.written.iter().any(|held| &**held == name),
+                    write.cleared.iter().any(|held| &**held == name),
+                );
+                if !(written || cleared || (row.fresh && write.data.contains_key(name))) {
+                    continue;
                 }
+                let value = write.data.get(name).cloned().unwrap_or(Value::Null);
+                built.batch.field_writes.push(FieldWrite {
+                    row: at(),
+                    field: field.field.clone(),
+                    value: self.lineage(runtime, name, value)?,
+                });
             }
         }
         Ok(())

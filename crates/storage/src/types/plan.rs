@@ -15,8 +15,6 @@ pub struct Plan {
     pub order: Order,
     /// Resume strictly past this key, one value per physical order column.
     pub after: Option<Vec<ColValue>>,
-    /// The collaborative fields the run builds; every other one stays out of the rows.
-    pub merge: Option<Vec<String>>,
     pub filters: Vec<Expression>,
     /// The collaborative field paths the table declares, which a filter reading one discloses.
     pub declared: Vec<String>,

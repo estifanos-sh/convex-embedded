@@ -178,6 +178,7 @@ pub(super) fn pulled(at: usize) -> AuthoritativeRow {
         row: Some(Value::Object(row)),
         logical_clock: Some(1),
         received_time: 1,
+        lazy: Vec::new(),
     }
 }
 
@@ -342,6 +343,7 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
             row: Some(Value::Object(row)),
             logical_clock: Some(2),
             received_time: 2,
+            lazy: Vec::new(),
         }],
         revisions: std::sync::Arc::from(Vec::new()),
         committed_at: Some(2),
@@ -349,13 +351,11 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
     let operations = store.maintenance().counters().operations;
     let (usage, settled) = HEAP.measure(|| {
         store.remote().settlement().write(&RemoteSettlementWrite {
-            heads: Vec::new(),
-            awaited: Vec::new(),
+            rows: None,
             mutation_id: "insert".to_owned(),
             expected_commit_seq: seq,
             now_ms: 2,
             outcome,
-            record: None,
             observed: None,
         })
     });
@@ -400,19 +400,10 @@ fn rekeyed_text(dir: &Path, edits: usize) -> Result<(u64, u64), StorageError> {
         finish(&store)?;
     }
     let hosted = convex_id(1 << 40);
-    let unsettled = store
-        .doc()
-        .read(TEXTS, std::slice::from_ref(&target), None, false)?
-        .page;
+    let unsettled = store.doc().read(TEXTS, std::slice::from_ref(&target))?.page;
     let measured = settled(&store, TEXTS, &target, &hosted, seq)?;
-    let page = store
-        .doc()
-        .read(TEXTS, std::slice::from_ref(&hosted), None, false)?
-        .page;
-    let gone = store
-        .doc()
-        .read(TEXTS, std::slice::from_ref(&target), None, false)?
-        .page;
+    let page = store.doc().read(TEXTS, std::slice::from_ref(&hosted))?.page;
+    let gone = store.doc().read(TEXTS, std::slice::from_ref(&target))?.page;
     if page.rows.len() + target.len() != unsettled.rows.len() + hosted.len()
         || gone.rows.len() + edits >= unsettled.rows.len()
     {
@@ -473,7 +464,7 @@ fn rekeyed_file(dir: &Path, k: usize) -> Result<(u64, u64), StorageError> {
         usage.blocks,
         store.maintenance().counters().operations - operations,
     );
-    let page = store.doc().read(ATTACHMENTS, &rows, None, false)?.page;
+    let page = store.doc().read(ATTACHMENTS, &rows)?.page;
     let bytes: Vec<u8> = page.rows.pieces().concat();
     let names = |id: &str| {
         bytes
@@ -518,13 +509,11 @@ fn settled(
     let operations = store.maintenance().counters().operations;
     let (usage, written) = HEAP.measure(|| {
         store.remote().settlement().write(&RemoteSettlementWrite {
-            heads: Vec::new(),
-            awaited: Vec::new(),
+            rows: None,
             mutation_id: "insert".to_owned(),
             expected_commit_seq: seq,
             now_ms: 2,
             outcome,
-            record: None,
             observed: None,
         })
     });

@@ -2,7 +2,6 @@
 //! `embedded:push` call, each beside the mutation that authored it, and the deployment's answer for
 //! each.
 
-use sequence::Record;
 use storage::push::Image;
 use storage::{Epoch, QueuedPush};
 
@@ -10,7 +9,6 @@ use crate::{
     codec::{Number, Object},
     fields::Fields,
     json::Json,
-    pull::Capability,
     sync::{SerializedArgs, Value},
     RemoteError, RemoteResult,
 };
@@ -70,11 +68,13 @@ pub struct PushEnvelope {
     pub id_allocations: Vec<String>,
     pub local_schedule_ids: Vec<String>,
     pub inserts: Vec<InsertRef>,
-    /// Each row whose collaborative fields its run read without writing.
-    pub reads: Vec<(String, String)>,
-    /// The seq each collaborative field of a row its run read, and each field it wrote, stood
-    /// on, by `fieldRef`, as its commit found them.
-    pub bases: Vec<(String, u64, Option<Capability>)>,
+    /// docs/spec/fields/log.yaml, Dot: the record's counter, the clock its ids start at and how
+    /// many it minted.
+    pub counter: u64,
+    pub clock: u64,
+    pub minted: u64,
+    /// docs/spec/fields/log.yaml, Written: the row each field it wrote logs.
+    pub fields: Vec<FieldRow>,
     pub uploads: usize,
     /// Each file its run stored, by ordinal: the id the device minted, which binding to the
     /// hosted id its upload answered rewrites.
@@ -90,7 +90,21 @@ pub struct PushEnvelope {
 impl PushEnvelope {
     pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
         let push = queued.push;
-        let caps = fields.based(&push.mutation_id, &push.bases)?;
+        let rows = push
+            .fields
+            .into_iter()
+            .map(|row| {
+                let grant = fields.grant(&row.table, &row.row_id, &row.field)?;
+                Ok(FieldRow {
+                    grant,
+                    table: row.table,
+                    row_id: row.row_id,
+                    field: row.field,
+                    row: row.row,
+                    digest: row.digest,
+                })
+            })
+            .collect::<RemoteResult<Vec<_>>>()?;
         if push.logical_fingerprint.is_empty() {
             return Err(RemoteError::protocol(
                 "push envelope names no logical fingerprint",
@@ -112,26 +126,10 @@ impl PushEnvelope {
                     local_id: insert.local_id,
                 })
                 .collect(),
-            bases: push
-                .bases
-                .into_iter()
-                .zip(caps)
-                .map(|(base, cap)| {
-                    (
-                        base.r#ref,
-                        u64::try_from(base.seq).unwrap_or(0),
-                        cap.map(|cap| Capability {
-                            seq: cap.seq,
-                            cap: value::Hex::encode(&cap.seal),
-                        }),
-                    )
-                })
-                .collect(),
-            reads: push
-                .reads
-                .into_iter()
-                .map(|read| (read.table, read.row_id))
-                .collect(),
+            counter: u64::try_from(push.counter).unwrap_or(0),
+            clock: u64::try_from(push.clock).unwrap_or(0),
+            minted: u64::try_from(push.minted).unwrap_or(0),
+            fields: rows,
             written: push
                 .after_images
                 .into_iter()
@@ -166,54 +164,18 @@ impl PushEnvelope {
         })
     }
 
-    /// The record's entry in a batch: the mutation its device ran, its record's bytes, what its
-    /// claim names, the rows its run read and wrote, by hosted id, and the seq each field it wrote
-    /// stood on. The answer carries only the rows the deployment's run wrote, so the entry names
-    /// none.
-    pub(crate) fn pushed<'a>(&'a self, record: &Record) -> Json<'a> {
-        let read = self
-            .reads
-            .iter()
-            .map(|(table, row_id)| (table.as_str(), row_id.as_str()))
-            .chain(
-                self.written
-                    .iter()
-                    .map(|(table, row_id)| (table.as_str(), row_id.as_str())),
-            )
-            .collect::<Vec<_>>();
-        let mut named: std::collections::BTreeMap<&str, (u64, Option<&Capability>)> = self
-            .bases
-            .iter()
-            .map(|(reference, base, cap)| (reference.as_str(), (*base, cap.as_ref())))
-            .collect();
-        let written = record
-            .fields
-            .iter()
-            .map(|write| (String::from_utf8_lossy(&write.field), write.base))
-            .collect::<Vec<_>>();
-        for (field, base) in &written {
-            named.insert(field, (*base, None));
-        }
-        let bases = named
-            .into_iter()
-            .map(|(reference, (base, cap))| {
-                let mut entry = vec![("base", Json::Owned(count(base)))];
-                if let Some(cap) = cap {
-                    entry.push((
-                        "cap",
-                        Json::Object(vec![
-                            ("cap", Json::Text(&cap.cap)),
-                            ("seq", Json::Owned(count(cap.seq))),
-                        ]),
-                    ));
-                }
-                entry.push(("ref", Json::Owned(Value::String(reference.to_owned()))));
-                Json::Object(entry)
-            })
-            .collect();
+    /// The record's entry in a batch: the mutation its device ran, its dot and the row each field
+    /// it wrote logs, and what its claim names. The answer carries only the rows the deployment's
+    /// run wrote, so the entry names none.
+    pub(crate) fn pushed(&self) -> Json<'_> {
         Json::Object(vec![
             ("args", Json::Value(&self.args)),
-            ("bases", Json::List(bases)),
+            ("clock", Json::Owned(count(self.clock))),
+            ("counter", Json::Owned(count(self.counter))),
+            (
+                "fields",
+                Json::List(self.fields.iter().map(FieldRow::json).collect()),
+            ),
             (
                 "files",
                 Json::List(
@@ -245,13 +207,12 @@ impl PushEnvelope {
                 ),
             ),
             ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
+            ("minted", Json::Owned(count(self.minted))),
             (
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
             ("randomSeed", Json::Text(&self.mutation_id)),
-            ("reads", rows(read)),
-            ("record", Json::Owned(Value::Bytes(record.encode()))),
             (
                 "revisionCheckpoints",
                 Json::List(
@@ -268,48 +229,40 @@ impl PushEnvelope {
 
     /// The entry of a record no call can carry: a call carrying it alone measures `bytes`, past
     /// Convex's argument bound. The deployment answers it `limitExceeded` in Convex's words.
-    pub(crate) fn oversize<'a>(&'a self, record: &Record, bytes: usize) -> Json<'a> {
-        self.stub(
-            record,
-            (
-                "oversize",
-                Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
-            ),
-        )
+    pub(crate) fn oversize(&self, bytes: usize) -> Json<'_> {
+        self.stub((
+            "oversize",
+            Json::Owned(count(u64::try_from(bytes).unwrap_or(u64::MAX))),
+        ))
     }
 
     /// The entry of a record a call carrying it alone the deployment failed untyped with `reason`:
     /// the deployment answers it `EMBEDDED_REJECTED` with that reason, as Convex's client rejects
     /// a mutation its deployment failed rather than send it again.
-    pub(crate) fn failed<'a>(&'a self, record: &Record, reason: &'a str) -> Json<'a> {
-        self.stub(record, ("failed", Json::Text(reason)))
+    pub(crate) fn failed<'a>(&'a self, reason: &'a str) -> Json<'a> {
+        self.stub(("failed", Json::Text(reason)))
     }
 
-    /// A stub of the record: its counter and first clock and the mutation, with no edits,
-    /// arguments or effects, and `why` it travels so, which the deployment refuses without running
-    /// it, spending the counter, so the device archives the record as it archives any refusal.
-    fn stub<'a>(&'a self, record: &Record, why: (&'static str, Json<'a>)) -> Json<'a> {
-        let header = Record {
-            counter: record.counter,
-            clock: record.clock,
-            since: record.since,
-            fields: Vec::new(),
-        };
+    /// A stub of the record: its dot and the mutation, with no edits, arguments or effects, and
+    /// `why` it travels so, which the deployment refuses without running it, spending the counter,
+    /// so the device archives the record as it archives any refusal.
+    fn stub<'a>(&'a self, why: (&'static str, Json<'a>)) -> Json<'a> {
         let mut entry = vec![
             ("args", Json::Owned(Value::Object(value::Object::default()))),
-            ("bases", Json::List(Vec::new())),
+            ("clock", Json::Owned(count(self.clock))),
+            ("counter", Json::Owned(count(self.counter))),
+            ("fields", Json::List(Vec::new())),
             ("files", Json::List(Vec::new())),
             ("functionName", Json::Text(&self.function)),
             ("idPaths", Json::List(Vec::new())),
             ("inserts", Json::List(Vec::new())),
             ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
+            ("minted", Json::Owned(count(self.minted))),
             (
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
             ("randomSeed", Json::Text(&self.mutation_id)),
-            ("reads", Json::List(Vec::new())),
-            ("record", Json::Owned(Value::Bytes(header.encode()))),
             ("revisionCheckpoints", Json::List(Vec::new())),
             ("schedules", Json::List(Vec::new())),
             ("uploads", Json::List(Vec::new())),
@@ -319,18 +272,34 @@ impl PushEnvelope {
     }
 }
 
-/// Rows as an entry names them, by table and hosted id.
-fn rows<'a>(rows: Vec<(&'a str, &'a str)>) -> Json<'a> {
-    Json::List(
-        rows.into_iter()
-            .map(|(table, row_id)| {
-                Json::Object(vec![
-                    ("rowId", Json::Text(row_id)),
-                    ("table", Json::Text(table)),
-                ])
-            })
-            .collect(),
-    )
+/// docs/spec/fields/log.yaml, Written: one field's row a record logs, by its table and hosted row,
+/// with the capability the device holds of it (docs/spec/fields/log.yaml, Refused).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRow {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub row: Vec<u8>,
+    pub digest: String,
+    pub grant: Option<(String, i64)>,
+}
+
+impl FieldRow {
+    fn json(&self) -> Json<'_> {
+        let mut entry = Vec::with_capacity(7);
+        if let Some((cap, _)) = &self.grant {
+            entry.push(("cap", Json::Text(cap)));
+        }
+        entry.push(("digest", Json::Text(&self.digest)));
+        entry.push(("field", Json::Text(&self.field)));
+        entry.push(("row", Json::Owned(Value::Bytes(self.row.clone()))));
+        entry.push(("rowId", Json::Text(&self.row_id)));
+        entry.push(("table", Json::Text(&self.table)));
+        if let Some((_, up_to)) = &self.grant {
+            entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
+        }
+        Json::Object(entry)
+    }
 }
 
 /// One ordinal a scheduled function or upload URL its run made.
@@ -342,66 +311,8 @@ fn ordinals<'a>(count: usize) -> Json<'a> {
     )
 }
 
-/// One field's pin a call carries (`server/batch.ts` `pins`): the seq every record the device may
-/// still push of the field stands at or above, and the capability that shows a page disclosed it
-/// to the device, which a first pin needs; no seq releases it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pin {
-    pub field: String,
-    pub seq: Option<u64>,
-    pub capability: Option<Capability>,
-}
-
-impl Pin {
-    fn json(&self) -> Json<'_> {
-        let mut out = Vec::new();
-        if let Some(capability) = &self.capability {
-            out.push((
-                "capability",
-                Json::Object(vec![
-                    ("cap", Json::Text(&capability.cap)),
-                    ("seq", Json::Owned(count(capability.seq))),
-                ]),
-            ));
-        }
-        out.push(("field", Json::Text(&self.field)));
-        if let Some(seq) = self.seq {
-            out.push(("seq", Json::Owned(count(seq))));
-        }
-        Json::Object(out)
-    }
-}
-
 /// Why the deployment refused a capability (`CAPABILITY_CODES`), each `EMBEDDED_INVALID_ARGUMENT`.
-pub(crate) const CAPABILITY_REFUSALS: [&str; 3] =
-    ["capabilityMissing", "capabilityForeign", "capabilityStale"];
-
-/// What the deployment did with one pin a call carried (`component/sequenced/pins.ts`
-/// `pinAnswerValidator`): took it, or refused a first pin whose capability is not its own for the
-/// caller and field, naming the refusal; a refused pin pins nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pinned {
-    Taken,
-    Refused(&'static str),
-}
-
-impl Pinned {
-    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
-        if matches!(value, Value::Null) {
-            return Ok(Self::Taken);
-        }
-        let mut refused = Fields::exact(value, "pin refusal", &["code", "refusal"])?;
-        if refused.string("code")? != "EMBEDDED_INVALID_ARGUMENT" {
-            return Err(refused.invalid("code", "EMBEDDED_INVALID_ARGUMENT"));
-        }
-        let refusal = refused.string("refusal")?;
-        CAPABILITY_REFUSALS
-            .iter()
-            .find(|known| **known == refusal)
-            .map(|known| Self::Refused(known))
-            .ok_or_else(|| refused.invalid("refusal", "a capability refusal"))
-    }
-}
+pub(crate) const CAPABILITY_REFUSALS: [&str; 2] = ["capabilityMissing", "capabilityForeign"];
 
 /// docs/spec/sync/push.yaml, Forward
 pub(crate) struct Forward<'a> {
@@ -410,7 +321,6 @@ pub(crate) struct Forward<'a> {
     pub runtime: &'a RuntimeWireIdentity,
     pub function: &'a str,
     pub args: crate::ConvexArgs,
-    pub shown: Vec<storage::Shown>,
 }
 
 impl Forward<'_> {
@@ -422,15 +332,6 @@ impl Forward<'_> {
             .value("runtime", self.runtime.value())
             .text("functionName", self.function)
             .value("args", Value::Object(self.args))
-            .value(
-                "shown",
-                Value::Array(
-                    self.shown
-                        .into_iter()
-                        .map(|shown| Value::String(shown.name))
-                        .collect(),
-                ),
-            )
             .request()
     }
 }
@@ -447,10 +348,7 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
 /// A batch call's arguments: `embedded:push`'s `{ request }`, the replica and the root it was
 /// first minted as, which the id prefixes it inserts under belong to, the replica's records in
 /// counter order, `acked`, the newest counter whose answer the device holds, through which the
-/// deployment retires its receipts, `pending`, the replica's merged records still pending
-/// before the batch, which each field's `B` folds on with the batch's records before each one,
-/// `pins`, the replica's pins the deployment holds otherwise, `epoch`, the epoch of the
-/// deployment's state the store replicated (docs/spec/sync/reset.md, Pushed), and `partition`, the
+/// deployment retires its receipts, `epoch`, the epoch of the deployment's state the store replicated (docs/spec/sync/reset.md, Pushed), and `partition`, the
 /// one the store stands in until an answer of the replica is held
 /// (docs/spec/mutations/admission.yaml, Partitioned).
 pub(crate) struct Batch<'a> {
@@ -461,8 +359,6 @@ pub(crate) struct Batch<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
-    pub pending: &'a [u64],
-    pub pins: &'a [Pin],
     pub records: Vec<Json<'a>>,
 }
 
@@ -479,19 +375,6 @@ impl<'a> Batch<'a> {
             request.push(("partition", Json::Text(partition)));
         }
         request.extend([
-            (
-                "pending",
-                Json::List(
-                    self.pending
-                        .iter()
-                        .map(|counter| Json::Owned(count(*counter)))
-                        .collect(),
-                ),
-            ),
-            (
-                "pins",
-                Json::List(self.pins.iter().map(Pin::json).collect()),
-            ),
             ("records", Json::List(self.records)),
             ("replicaId", Json::Text(self.replica.as_str())),
             ("replicaRoot", Json::Text(self.root.as_str())),
@@ -697,58 +580,21 @@ pub struct RecordAnswer {
     pub revisions: std::sync::Arc<[storage::RemoteRevisionMapping]>,
     /// The rows the deployment's run of the record wrote, as it left them.
     pub authoritative: Vec<AuthoritativeChange>,
-    /// For a merged or Head'ed record, each field it writes, by `fieldRef`, with the capability
-    /// its replica follows the field under until the record resolves.
-    pub follow: Vec<(String, Capability)>,
-    /// For a Head'ed record, each field its run queued a Head entry in that the record does not
-    /// write and its push did not start, by `fieldRef`, with the seq the deployment pinned it at
-    /// (docs/spec/fields/disclosure.yaml, Follow).
-    pub heads: Vec<(String, u64)>,
+    /// docs/spec/fields/log.yaml, Stamped
+    pub stamp: Option<u64>,
+    /// docs/spec/fields/log.yaml, Answered
+    pub named: Vec<storage::FieldAnswer>,
 }
 
 impl RecordAnswer {
-    /// The fields a merged or Head'ed record writes, each with the capability its replica follows
-    /// it under until the record resolves and the record's `counter`; none for any other outcome.
-    pub(crate) fn owned(
-        &self,
-        counter: u64,
-    ) -> impl Iterator<Item = (String, Capability, u64)> + '_ {
-        self.follow
-            .iter()
-            .filter(|_| matches!(self.outcome, Outcome::Merge | Outcome::Head))
-            .map(move |(reference, capability)| (reference.clone(), capability.clone(), counter))
-    }
-
-    /// The pins a merged or Head'ed record's answer starts: each field it follows, at the seq its
-    /// write stands on, and each it Head'ed, at the seq its entry stands on, which the deployment
-    /// pinned for the replica where it held none.
-    pub(crate) fn pins(&self) -> impl Iterator<Item = (&str, u64)> + '_ {
-        self.follow
-            .iter()
-            .filter(|_| matches!(self.outcome, Outcome::Merge | Outcome::Head))
-            .map(|(reference, capability)| (reference.as_str(), capability.seq))
-            .chain(
-                self.heads
-                    .iter()
-                    .map(|(reference, seq)| (reference.as_str(), *seq)),
-            )
-    }
-
-    /// A batch call's answers, one per record it ran, in order, and the deployment's answer to
-    /// each of its pins it took up, in order; the pins past those it did not reach.
-    pub(crate) fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, Vec<Pinned>)> {
-        let mut batch = Fields::exact(value, "batch answer", &["answers", "pinned"])?;
-        let answers = batch
+    /// A batch call's answers, one per record it ran, in order.
+    pub(crate) fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
+        let mut batch = Fields::exact(value, "batch answer", &["answers"])?;
+        batch
             .array("answers")?
             .into_iter()
             .map(Self::decode)
-            .collect::<RemoteResult<_>>()?;
-        let pinned = batch
-            .array("pinned")?
-            .into_iter()
-            .map(Pinned::decode)
-            .collect::<RemoteResult<_>>()?;
-        Ok((answers, pinned))
+            .collect()
     }
 
     pub fn decode(value: Value) -> RemoteResult<Self> {
@@ -757,15 +603,14 @@ impl RecordAnswer {
             "record answer",
             &[
                 "outcome",
-                "seq",
                 "readyThrough",
                 "handle",
                 "clock",
+                "stamp",
                 "effects",
                 "error",
+                "fields",
                 "rows",
-                "follow",
-                "heads",
             ],
         )?;
         let outcome = wire.string("outcome")?;
@@ -795,8 +640,8 @@ impl RecordAnswer {
             .transpose()?;
         let effects = wire.present("effects");
         let authoritative = each(wire.array("rows")?, AuthoritativeChange::decode)?;
-        let follow = Self::follow(wire.present("follow"))?;
-        let heads = Self::heads(wire.present("heads"))?;
+        let stamp = wire.optional_count("stamp")?;
+        let named = Self::named(wire.present("fields"))?;
         let mut answer = Self {
             outcome: Outcome::None,
             ready_through,
@@ -808,16 +653,11 @@ impl RecordAnswer {
             uploads: Vec::new(),
             revisions: std::sync::Arc::new([]),
             authoritative,
-            follow,
-            heads,
+            stamp,
+            named,
         };
         if let Some(effects) = effects {
             answer.effects(effects)?;
-        }
-        if !answer.heads.is_empty() && outcome != "head" {
-            return Err(RemoteError::protocol(
-                "embedded:push record answer names heads for a record not Head'ed",
-            ));
         }
         answer.outcome = match (outcome.as_str(), error) {
             ("merge", None) => Outcome::Merge,
@@ -841,38 +681,52 @@ impl RecordAnswer {
         Ok(answer)
     }
 
-    /// The fields a merged or Head'ed record writes, each with the capability its replica follows
-    /// it under.
-    fn follow(wire: Option<Value>) -> RemoteResult<Vec<(String, Capability)>> {
+    fn named(wire: Option<Value>) -> RemoteResult<Vec<storage::FieldAnswer>> {
         match wire {
             None => Ok(Vec::new()),
-            Some(Value::Array(items)) => each(items, |field| {
-                let mut field = Fields::exact(field, "followed field", &["field", "seq", "cap"])?;
-                Ok((
-                    field.string("field")?,
-                    Capability {
-                        seq: field.count("seq")?,
-                        cap: field.string("cap")?,
-                    },
-                ))
+            Some(Value::Array(items)) => each(items, |answered| {
+                let mut answered = Fields::exact(
+                    answered,
+                    "answered field",
+                    &["field", "row", "carried", "spent"],
+                )?;
+                let field = answered.string("field")?;
+                let row = match answered.present("row") {
+                    None => None,
+                    Some(Value::Bytes(row)) => Some(row),
+                    Some(_) => return Err(answered.invalid("row", "bytes")),
+                };
+                let carried = match answered.present("carried") {
+                    None => Vec::new(),
+                    Some(Value::Array(rows)) => each(rows, |row| match row {
+                        Value::Bytes(row) => Ok(row),
+                        _ => Err(RemoteError::protocol(
+                            "embedded:push answered field's carried row is not bytes",
+                        )),
+                    })?,
+                    Some(_) => return Err(answered.invalid("carried", "array")),
+                };
+                let spent = match answered.present("spent") {
+                    None => Vec::new(),
+                    Some(Value::Array(rows)) => each(rows, |entry| {
+                        let mut entry = Fields::exact(entry, "spent row", &["writer", "counter"])?;
+                        let writer = match entry.present("writer") {
+                            Some(Value::Bytes(writer)) => writer,
+                            _ => return Err(entry.invalid("writer", "bytes")),
+                        };
+                        Ok((writer, entry.count("counter")?))
+                    })?,
+                    Some(_) => return Err(answered.invalid("spent", "array")),
+                };
+                Ok(storage::FieldAnswer {
+                    field,
+                    row,
+                    carried,
+                    spent,
+                })
             }),
             Some(_) => Err(RemoteError::protocol(
-                "embedded:push record answer's follow is not an array",
-            )),
-        }
-    }
-
-    /// The fields a Head'ed record's run queued a Head entry in beyond those it writes, each with
-    /// the seq its entry stands on.
-    fn heads(wire: Option<Value>) -> RemoteResult<Vec<(String, u64)>> {
-        match wire {
-            None => Ok(Vec::new()),
-            Some(Value::Array(items)) => each(items, |field| {
-                let mut field = Fields::exact(field, "Head'ed field", &["field", "seq"])?;
-                Ok((field.string("field")?, field.count("seq")?))
-            }),
-            Some(_) => Err(RemoteError::protocol(
-                "embedded:push record answer's heads is not an array",
+                "embedded:push record answer's fields is not an array",
             )),
         }
     }
@@ -952,29 +806,6 @@ impl RecordAnswer {
     #[must_use]
     pub fn applied(&self) -> bool {
         matches!(self.outcome, Outcome::Merge | Outcome::Head | Outcome::None)
-    }
-
-    /// The answer the device's field store takes for the record of `counter`.
-    #[must_use]
-    pub fn record(&self, counter: u64) -> sequence::Answer {
-        match self.outcome {
-            Outcome::Merge => sequence::Answer::Merge { counter },
-            Outcome::Head => sequence::Answer::Head { counter },
-            Outcome::None => sequence::Answer::None { counter },
-            Outcome::Acked => sequence::Answer::Acked { counter },
-            Outcome::OutOfOrder | Outcome::Unbound => sequence::Answer::OutOfOrder {
-                counter,
-                ready_through: u64::try_from(self.ready_through).unwrap_or(0),
-            },
-            Outcome::Clock => sequence::Answer::Clock {
-                counter,
-                clock: self.clock.unwrap_or(0),
-            },
-            Outcome::Rejected(_) => sequence::Answer::Rejected {
-                counter,
-                data: self.data.clone(),
-            },
-        }
     }
 }
 

@@ -11,18 +11,17 @@ use super::{
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
-use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan, Texts};
+use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
-    /// Every collaborative field, each a top-level one, in ascending order: a row's durable copy
-    /// leaves them out.
+    /// Every collaborative field, each a top-level one, in ascending order: a queued image of a
+    /// row leaves them out.
     pub(super) merged: Vec<Arc<str>>,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
     pub(super) walk: Option<Walk>,
-    /// The document validator a written row is checked against, its collaborative fields free to
-    /// be absent.
+    /// The document validator a written row is checked against.
     pub(super) validator: Option<value::Validator>,
     /// Each collaborative field's member validator, beside `def.merge_fields`: a set's.
     pub(super) members: Vec<Option<value::Validator>>,
@@ -60,10 +59,9 @@ impl TableRuntime {
             .map(|field| Arc::from(field.field.as_str()))
             .collect();
         merged.sort_unstable();
-        let absent: Vec<&str> = merged.iter().map(AsRef::as_ref).collect();
         let validator = document
             .as_ref()
-            .map(|document| value::Validator::compile(document, &absent));
+            .map(|document| value::Validator::compile(document, &[]));
         let mut members = Vec::with_capacity(def.merge_fields.len());
         let mut kinds = Vec::with_capacity(def.merge_fields.len());
         for field in &def.merge_fields {
@@ -82,39 +80,6 @@ impl TableRuntime {
             kinds,
         })
     }
-}
-
-/// The collaborative fields a run's read renders and how: every one, waiting on one the device
-/// has not caught up on, for a run that builds every field of a row it reads (`None`); else those
-/// the run builds ahead of its handler's first read, leaving one the device has not caught up on
-/// for that read to ask for, which waits on it.
-pub(super) fn reading(
-    table: &TableDef,
-    built: Option<&[String]>,
-) -> (Vec<crate::types::MergeFieldDef>, super::dirty::Reader) {
-    let reader = match built {
-        None => super::dirty::Reader::Caller,
-        Some(_) => super::dirty::Reader::Store,
-    };
-    (page_merge_fields(table, built), reader)
-}
-
-/// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
-/// `None` keeps the legacy behavior of materialising every declared field.
-pub(super) fn page_merge_fields(
-    table: &TableDef,
-    disclosed: Option<&[String]>,
-) -> Vec<crate::types::MergeFieldDef> {
-    let Some(paths) = disclosed else {
-        return table.merge_fields.clone();
-    };
-    let selected: super::FxHashSet<&str> = paths.iter().map(String::as_str).collect();
-    table
-        .merge_fields
-        .iter()
-        .filter(|field| selected.contains(field.field.as_str()))
-        .cloned()
-        .collect()
 }
 
 impl EmbeddedStore {
@@ -366,8 +331,7 @@ impl Txn<'_> {
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
         scan.budget = lsm::STEP;
-        let (fields, reader) = reading(&runtime.def, spec.merge.as_deref());
-        let found = self.page_rows(&runtime, &fields, reader, rows, &mut |visit| {
+        let found = self.page_rows(&runtime, rows, &mut |visit| {
             doc_scan_run(
                 self,
                 &runtime,
@@ -387,37 +351,19 @@ impl Txn<'_> {
         Ok((runtime, next))
     }
 
-    /// The rows `read` reads, written to `rows` as it reads them, each as it is stored or, with
-    /// the collaborative `fields` rendered for `reader`, copied with them spliced in once the
-    /// read ends; and what the read found.
+    /// The rows `read` reads, written to `rows` as they are stored, and what the read found.
     pub(super) fn page_rows(
         &self,
         runtime: &TableRuntime,
-        fields: &[crate::types::MergeFieldDef],
-        reader: super::dirty::Reader,
         rows: &mut dyn Sink,
         read: &mut dyn FnMut(&mut Bodies<'_>) -> Result<Found, StorageError>,
     ) -> Result<Found, StorageError> {
-        let table = &runtime.def;
         let data = &runtime.layout.data;
-        if fields.is_empty() {
-            return read(&mut |found, at, stored| {
-                let hit = &found.hits[at];
-                data.row(rows, found.id(hit), hit.creation_time, stored)?;
-                Ok(true)
-            });
-        }
-        let mut stored = Vec::new();
-        let found = read(&mut |found, at, bytes| {
+        read(&mut |found, at, stored| {
             let hit = &found.hits[at];
-            stored.push((found.id(hit).to_owned(), hit.creation_time, bytes.to_vec()));
+            data.row(rows, found.id(hit), hit.creation_time, stored)?;
             Ok(true)
-        })?;
-        for (id, creation_time, bytes) in stored {
-            let set = self.rendered(table, fields, &id, reader)?;
-            data.row_with(rows, &id, creation_time, &bytes, &set)?;
-        }
-        Ok(found)
+        })
     }
 
     /// The page `rows` make, the rows `found` read.
@@ -467,7 +413,7 @@ impl Txn<'_> {
         self.documents(&table, |documents| documents.has(id))
     }
 
-    /// The document with its merge fields rendered, its id and creation time among its fields.
+    /// The document, its id and creation time among its fields.
     pub(super) fn doc_read(
         &self,
         table: &str,
@@ -479,19 +425,25 @@ impl Txn<'_> {
         };
         let data = &table.layout.data;
         let mut fields = data.decode(doc.data())?;
-        let set = self.rendered(
-            &table.def,
-            &table.def.merge_fields,
-            id,
-            super::dirty::Reader::Store,
-        )?;
-        fields.extend(set);
         fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
         fields.insert(
             "_creationTime".to_owned(),
             value::Value::Float64(doc.creation_time()),
         );
         Ok(Some(value::Value::Object(fields)))
+    }
+
+    /// The stored row `id` before a change the field log makes: its fields, its id and creation
+    /// time among them.
+    pub(super) fn doc_before(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<value::Object>, StorageError> {
+        Ok(match self.doc_read(table, id)? {
+            Some(value::Value::Object(fields)) => Some(fields),
+            _ => None,
+        })
     }
 
     /// The document's plain fields as the store holds them, its id and creation time among
@@ -515,87 +467,23 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
-    /// The documents of `table` that `ids` names, in that order, as the rows its table stores,
-    /// with the collaborative `fields` named rendered: every one the device holds when none are
-    /// named; waiting on one the device has not caught up on, unless the fields are built
-    /// `early`, ahead of a handler's first read; an id no row holds is left out.
-    pub(super) fn doc_rows_by_id(
-        &self,
-        table: &str,
-        ids: &[String],
-        fields: Option<&[String]>,
-        early: bool,
-    ) -> Result<Page, StorageError> {
+    /// The documents of `table` that `ids` names, in that order, as the rows its table stores; an
+    /// id no row holds is left out.
+    pub(super) fn doc_rows_by_id(&self, table: &str, ids: &[String]) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(table)?;
-        let reader = match fields {
-            None => super::dirty::Reader::Whole,
-            Some(_) if early => super::dirty::Reader::Store,
-            Some(_) => super::dirty::Reader::Caller,
-        };
-        let fields = page_merge_fields(&runtime.def, fields);
-        let (shape, rows) = self.doc_records(&runtime, ids, &fields, reader)?;
-        Ok(Page {
-            shape,
-            rows: rows.finish(),
-            next: None,
-        })
-    }
-
-    /// docs/spec/fields/disclosure.yaml, Manifest
-    pub(super) fn doc_rows_returned(
-        &self,
-        table: &str,
-        ids: &[String],
-        keys: &[String],
-    ) -> Result<Page, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        let fields: Vec<crate::types::MergeFieldDef> = runtime
-            .def
-            .merge_fields
-            .iter()
-            .filter(|field| keys.is_empty() || keys.contains(&field.field))
-            .cloned()
-            .collect();
-        let (shape, rows) =
-            self.doc_records(&runtime, ids, &fields, super::dirty::Reader::Beside)?;
-        Ok(Page {
-            shape,
-            rows: rows.finish(),
-            next: None,
-        })
-    }
-
-    /// The shape of `runtime`'s rows and the rows `ids` names in it, each with its collaborative
-    /// `fields` as `reader` renders them spliced in.
-    fn doc_records(
-        &self,
-        runtime: &TableRuntime,
-        ids: &[String],
-        fields: &[crate::types::MergeFieldDef],
-        reader: super::dirty::Reader,
-    ) -> Result<(u32, Records), StorageError> {
         debug_assert!(Ident::decode(&runtime.def.name).is_ok());
         let data = &runtime.layout.data;
         let mut rows = Records::default();
-        if fields.is_empty() {
-            self.documents(runtime, |documents| {
-                documents.visit(ids, &mut |id, creation_time, bytes| {
-                    data.row(&mut rows, id, creation_time, bytes).map(drop)
-                })
-            })?;
-            return Ok((self.store().shape_id(data), rows));
-        }
-        let docs = self.documents(runtime, |documents| {
-            ids.iter()
-                .map(|id| documents.read(id))
-                .collect::<Result<Vec<_>, _>>()
+        self.documents(&runtime, |documents| {
+            documents.visit(ids, &mut |id, creation_time, bytes| {
+                data.row(&mut rows, id, creation_time, bytes).map(drop)
+            })
         })?;
-        for (id, doc) in ids.iter().zip(docs) {
-            let Some(doc) = doc else { continue };
-            let set = self.rendered(&runtime.def, fields, id, reader)?;
-            data.row_with(&mut rows, id, doc.creation_time(), doc.data(), &set)?;
-        }
-        Ok((self.store().shape_id(data), rows))
+        Ok(Page {
+            shape: self.store().shape_id(data),
+            rows: rows.finish(),
+            next: None,
+        })
     }
 
     /// The newest commit timestamp the store has allocated or seen the deployment answer at:
@@ -657,16 +545,13 @@ impl Txn<'_> {
         let fresh = batch.fresh_ids.clone();
         let mut result = self.commit(batch, &options)?;
         if let Some(mut push) = options.push.take() {
-            let mutation = push.mutation_id.clone();
-            let (bases, caps) = self.fields_bases(&push.record.reads, &fresh, &writes)?;
-            push.record.bases = bases;
-            let wrote = self.fields_commit(&mutation, &fresh, writes)?;
-            let mut placed: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
-            for (table, row, field) in &wrote {
-                placed
-                    .entry((table.as_str(), row.as_str()))
+            let authored = self.fields_commit(&fresh, writes)?;
+            let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
+            for row in &authored.fields {
+                named
+                    .entry((row.table.as_str(), row.row_id.as_str()))
                     .or_default()
-                    .push(field.clone());
+                    .push(row.field.clone());
             }
             for image in &mut push.record.after_images {
                 if let crate::push::Image::Value {
@@ -676,13 +561,18 @@ impl Txn<'_> {
                     ..
                 } = image
                 {
-                    *collaborative = placed
+                    *collaborative = named
                         .get(&(table.as_str(), row_id.as_str()))
                         .cloned()
                         .unwrap_or_default();
                 }
             }
-            self.write_push_envelope(push, &result, &caps)?;
+            drop(named);
+            push.record.counter = authored.counter;
+            push.record.clock = authored.clock;
+            push.record.minted = authored.minted;
+            push.record.fields = authored.fields;
+            self.write_push_envelope(push, &result)?;
         } else if !writes.is_empty() {
             return Err(StorageError::Invariant(
                 "a collaborative write outside a pushed mutation".to_owned(),
@@ -836,12 +726,11 @@ impl Txn<'_> {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
-        // The row stores its data without the collaborative fields, which the field store keeps.
         let data = &table.layout.data;
-        let doc = data.stored(&doc_write.data, doc_write.creation_time, &table.merged)?;
+        let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
         if data_only {
-            if !self.texts_documents(table, &mut |documents, texts| {
-                documents.update_data(&doc_write.id, doc.data(), texts)
+            if !self.documents(table, |documents| {
+                documents.update_data(&doc_write.id, doc.data())
             })? {
                 return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
@@ -863,27 +752,7 @@ impl Txn<'_> {
         insert: bool,
     ) -> Result<(), StorageError> {
         self.creation_time_note(doc.creation_time());
-        let mut doc = Some(doc);
-        self.texts_documents(table, &mut |documents, texts| match doc.take() {
-            Some(doc) => documents.write(id, doc, insert, texts),
-            None => Ok(()),
-        })
-    }
-
-    /// Runs `work` on `table`'s documents in this store's identity partition, with the rendered
-    /// texts of its collaborative fields at hand for the search indexes over them.
-    pub(super) fn texts_documents<T>(
-        &self,
-        table: &TableRuntime,
-        work: &mut dyn FnMut(&mut Documents<'_, '_>, &mut Texts<'_>) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        let identity = self.identity_key.read();
-        self.texts_run(&table.def.name, &mut |keys, texts| {
-            work(
-                &mut keys.documents(&table.def.name, &identity, &table.layout),
-                texts,
-            )
-        })
+        self.documents(table, |documents| documents.write(id, doc, insert))
     }
 
     pub(super) fn write_delete(
@@ -892,8 +761,6 @@ impl Txn<'_> {
         table: &TableRuntime,
     ) -> Result<(), StorageError> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
-        self.texts_documents(table, &mut |documents, texts| {
-            documents.delete(&delete.id, texts).map(drop)
-        })
+        self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
 }

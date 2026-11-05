@@ -1,6 +1,4 @@
-use storage::{
-    CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH,
-};
+use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 
 use crate::{
     config::RemoteFunction,
@@ -10,11 +8,6 @@ use crate::{
 
 pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PULL)
-}
-
-/// The row-sync endpoint a store's left replica is removed through.
-pub(crate) fn page_function() -> RemoteResult<RemoteFunction> {
-    RemoteFunction::parse(WIRE_ENDPOINT_PAGE)
 }
 
 pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {

@@ -12,25 +12,22 @@ pub(super) const REVISIONS: &str = "__e_revisions";
 /// The sequence a revision's settled write waits under: below every commit, so no push holds it.
 const SETTLED: i64 = 0;
 
-/// A write a revision is archived from: its mutation, when it ran, the
-/// field store's record of it (`counter`), whose collaborative after-images it reads while the
-/// record is pending there, those it read before the record left (`left`), and, for a write the
+/// A write a revision is archived from: its mutation, when it ran, its collaborative after-images
+/// as its rows showed them, read before its answer resolved them (`left`), and, for a write the
 /// deployment refused, why (`refused`).
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
-    pub(super) counter: Option<u64>,
     pub(super) left: &'a [((String, String, String), value::Value)],
     pub(super) refused: Option<Refused<'a>>,
 }
 
 impl<'a> Archive<'a> {
-    pub(super) fn of(push: &'a Push, counter: Option<u64>) -> Self {
+    pub(super) fn of(push: &'a Push, left: &'a [((String, String, String), value::Value)]) -> Self {
         Self {
             mutation_id: &push.mutation_id,
             time: push.mutation_time,
-            counter,
-            left: &[],
+            left,
             refused: None,
         }
     }
@@ -60,13 +57,18 @@ impl<'a> Images<'a> {
 pub(super) struct Settling<'a> {
     pub(super) push: Option<&'a Push>,
     pub(super) images: Images<'a>,
+    pub(super) left: Vec<((String, String, String), value::Value)>,
 }
 
 impl<'a> Settling<'a> {
-    pub(super) fn new(push: Option<&'a Push>) -> Self {
+    pub(super) fn new(
+        push: Option<&'a Push>,
+        left: Vec<((String, String, String), value::Value)>,
+    ) -> Self {
         Self {
             push,
             images: Images::new(push.map_or(&[], |push| push.after_images.as_slice())),
+            left,
         }
     }
 }
@@ -114,7 +116,6 @@ impl Txn<'_> {
     pub(super) fn rev_list_retained(
         &self,
         settling: &Settling<'_>,
-        counter: Option<u64>,
         refused: Option<Refused<'_>>,
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
@@ -127,7 +128,7 @@ impl Txn<'_> {
         })?;
         let archive = Archive {
             refused,
-            ..Archive::of(push, counter)
+            ..Archive::of(push, &settling.left)
         };
         self.rev_list_indexed(&archive, &settling.images, retained, now_ms)
     }
@@ -324,6 +325,7 @@ impl Txn<'_> {
             };
             let row_value = self.origin_accepted_row(REVISIONS, &row.document_id)?;
             let mut record = AuthoritativeRow {
+                lazy: Vec::new(),
                 table: REVISIONS.to_owned(),
                 local_document_id: Some(row.document_id.clone()),
                 server_document_id: head.server_document_id.clone(),
@@ -434,38 +436,30 @@ impl Txn<'_> {
             ..
         }) = image
         {
-            // The push names the collaborative fields its write wrote, whose values the field
-            // store renders at the write's record while it is pending
-            // (docs/spec/mutations/revisions.yaml, Named); every other field the row holds is
-            // rendered as the device holds it now.
+            // The push names the collaborative fields its write wrote, whose values its rows
+            // rendered (docs/spec/mutations/revisions.yaml, Named); every other field the row
+            // holds is as the device holds it now.
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {
-                let def = self.store().def(table)?;
                 for field in collaborative {
                     let left = archive.left.iter().find(|((held, row, named), _)| {
                         held == table && row == local_id && named == field
                     });
-                    let image = match (left, archive.counter) {
-                        (Some((_, image)), _) => Some(image.clone()),
-                        (None, Some(counter)) => self
-                            .fields_images((table, local_id, field), &[counter])?
-                            .pop()
-                            .flatten(),
-                        (None, None) => None,
-                    };
-                    if let Some(mut image) = image {
-                        self.localize_ids(&def, field, &mut image)?;
-                        fields.insert(field.clone(), image);
+                    if let Some((_, image)) = left {
+                        fields.insert(field.clone(), image.clone());
                     }
                 }
-                let left: Vec<_> = def
-                    .merge_fields
-                    .iter()
-                    .filter(|field| !fields.contains_key(&field.field))
-                    .cloned()
-                    .collect();
-                let set = self.rendered(&def, &left, local_id, super::dirty::Reader::Store)?;
-                fields.extend(set);
+                let held = self.doc_before(table, local_id)?;
+                let def = self.store().def(table)?;
+                for field in &def.merge_fields {
+                    if !fields.contains_key(&field.field) {
+                        if let Some(value) =
+                            held.as_ref().and_then(|doc| doc.get(field.field.as_str()))
+                        {
+                            fields.insert(field.field.clone(), value.clone());
+                        }
+                    }
+                }
             }
             row.insert("value".to_owned(), value);
         }

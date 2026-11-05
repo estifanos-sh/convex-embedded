@@ -423,7 +423,7 @@ impl<'a> Retained<'a> {
         }
         let mut documents: BTreeMap<(&str, &[String], String), Object> = BTreeMap::new();
         for ((table, keys), ids) in &by_read {
-            let read = self.store.doc().returned(table, ids, keys)?;
+            let read = self.store.doc().read(table, ids)?;
             self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
             let page = read.page;
             let names = self.store.doc().names(page.shape)?;
@@ -462,20 +462,6 @@ impl<'a> Retained<'a> {
                     })?,
             };
             put(&mut root, &row.path, Some(projected(document, &row.keys)));
-        }
-        for field in &self.entry.fields {
-            let Some(local) = self.local(&field.table, &field.row_id)? else {
-                return Ok(None);
-            };
-            let Some((value, unnamed)) =
-                self.store
-                    .fields()
-                    .canonical(&field.table, &local.id, &field.field, field.seq)?
-            else {
-                return Ok(None);
-            };
-            self.unnamed.extend(unnamed.into_iter().map(Arc::from));
-            put(&mut root, &field.path, value.pointer(&field.at).cloned());
         }
         self.localize(&mut root, returns)?;
         Ok(Some(root))

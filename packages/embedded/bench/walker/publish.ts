@@ -209,9 +209,6 @@ export class PublishCost {
       get doc(): never {
         return unused();
       },
-      get field(): never {
-        return unused();
-      },
       get id(): never {
         return unused();
       },

@@ -69,7 +69,6 @@ export const BINDING_DECLARATION = {
         order: "Order",
         pageSize: "u32?",
         resumeAfterKey: "Scalar[]?",
-        merge: "str[]?",
       },
     },
     IdState: { values: ["local", "mapped", "deleted"] },
@@ -113,14 +112,10 @@ export const BINDING_DECLARATION = {
     Read: {
       tag: "kind",
       variants: {
-        // The rows of a table that ids name, one for each id found, in the order given, building
-        // the collaborative fields \`merge\` names (all the device holds when absent); \`early\`
-        // builds them ahead of a handler's first read of them.
-        doc: { table: "str", ids: "str[]", merge: "str[]?", early: "bool?" },
+        // The rows of a table that ids name, one for each id found, in the order given.
+        doc: { table: "str", ids: "str[]" },
         names: { shape: "u32" },
         page: { spec: "ReadSpec" },
-        // Whether any place holds a record of this replica its feed has not brought back.
-        ahead: { places: "FieldPlace[]" },
         file: { storageId: "str" },
         // Up to \`limit\` of the device's uploads past the upload \`after\`, by local storage id.
         uploads: { after: "str?", limit: "u32" },

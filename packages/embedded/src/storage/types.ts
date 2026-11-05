@@ -89,13 +89,6 @@ export interface ReadSpec {
   pageSize?: number;
   /** The key past which the page starts: a prior page's `next`, or a key of the read's order. */
   resumeAfterKey?: ColValue[];
-  /**
-   * The collaborative fields a run builds ahead of its handler's first read: each is built where
-   * the device has caught up on it and left out where it has not, for that read to ask for.
-   * Omitting the list builds every declared field, refusing one the device has not caught up on
-   * (`EMBEDDED_FIELD_PENDING`).
-   */
-  merge?: readonly string[];
 }
 
 export interface DocPage {
@@ -186,26 +179,12 @@ export interface Walk {
 export interface DocSurface {
   /**
    * The rows of `table` that `ids` names, one answer for each id in its order (`undefined` where
-   * no row holds it), read from one snapshot, building the collaborative
-   * fields `merge` names, every one the device holds when `merge` is absent. A field the device
-   * has not caught up on refuses the read (`EMBEDDED_FIELD_PENDING`), unless the read builds it
-   * `early`, ahead of a handler's first read of it, which then asks for it.
+   * no row holds it), read from one snapshot.
    */
-  read(
-    table: string,
-    ids: readonly string[],
-    merge?: readonly string[],
-    early?: boolean,
-  ): Promise<readonly (StoredDoc | undefined)[]>;
+  read(table: string, ids: readonly string[]): Promise<readonly (StoredDoc | undefined)[]>;
   /** What the core's reads have cost so far: plain integers (`crates/kernel/src/reads.rs`). */
   counts(): Promise<ReadCounts>;
   page: { read(spec: ReadSpec): Promise<DocPage> };
-}
-
-/** Collaborative fields as a retained result names them. */
-export interface FieldSurface {
-  /** Whether any of `places` holds a record of this replica its feed has not brought back. */
-  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
 }
 
 /**
