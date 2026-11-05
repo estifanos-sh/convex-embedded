@@ -93,6 +93,10 @@ export interface Instruments {
   readonly late?: boolean;
   /** The marker whose records fail the push calls carrying them (`Tamper.poison`). */
   readonly poison?: string;
+  /** Whether the calls `poison` fails are refused with a `ConvexError` (`Tamper.throws`). */
+  readonly throws?: boolean;
+  /** The URL upload reservations name instead (`Tamper.uploads`). */
+  readonly uploads?: string;
   /** Each upload over a paced uplink: its size and POST, answered to the device after `answered`. */
   readonly posts?: {
     readonly posted: (size: number, post: [number, number]) => void;
@@ -326,7 +330,7 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks, late, poison, withheld, sent } = this.instruments;
+    const { taps, posts, speaks, late, poison, throws, uploads, withheld, sent } = this.instruments;
     const data: DeviceWorkerData = {
       path,
       bundle,
@@ -341,6 +345,8 @@ export class Threaded {
       ...(speaks === undefined ? {} : { speaks }),
       ...(late === true ? { late } : {}),
       ...(poison === undefined ? {} : { poison }),
+      ...(throws === true ? { throws } : {}),
+      ...(uploads === undefined ? {} : { uploads }),
     };
     return { data, transfer: [port2] };
   }

@@ -22,7 +22,9 @@ const ROUNDS: usize = 12;
 enum Failing {
     Nothing,
     PostRefused,
+    PostInternal,
     PostGarbled,
+    PostForbidden,
     BindRefused,
     ReserveUntyped,
     BindUntyped,
@@ -54,6 +56,8 @@ struct Played {
     throwing: Throwing,
     answers: usize,
     receipted: usize,
+    threw: usize,
+    reasons: Vec<String>,
     posts: usize,
     hosted: usize,
     bound: BTreeMap<String, String>,
@@ -71,6 +75,8 @@ impl Played {
             throwing: Throwing::Nothing,
             answers: usize::MAX,
             receipted: 0,
+            threw: 0,
+            reasons: Vec::new(),
             posts: 0,
             hosted: 0,
             bound: BTreeMap::new(),
@@ -96,7 +102,7 @@ impl Played {
 
     fn typed(request: u64, code: &str) -> String {
         format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error","errorData":{{"code":"{code}","message":"no"}}}}"#
+            r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error","errorData":{{"code":"{code}","message":"no","extra":"held-elsewhere"}}}}"#
         )
     }
 
@@ -138,6 +144,7 @@ impl Played {
         let empty = Vec::new();
         let records = request["records"].as_array().unwrap_or(&empty);
         if self.throws(records) {
+            self.threw += 1;
             return Self::typed(id, "EMBEDDED_INVALID_ARGUMENT");
         }
         let replica = request["replicaId"].as_str().unwrap_or_default().to_owned();
@@ -199,6 +206,7 @@ impl Played {
         }
         let seed = record["randomSeed"].as_str().unwrap_or_default().to_owned();
         if let Some(reason) = record.get("failed").and_then(Json::as_str) {
+            self.reasons.push(reason.to_owned());
             let answer = format!(
                 r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":{}}}}}"#,
                 Json::from(reason)
@@ -262,8 +270,16 @@ impl Played {
             })
         };
         match self.failing {
-            Failing::PostRefused => reply(413, "too large"),
-            Failing::PostGarbled => reply(200, "<html>"),
+            Failing::PostRefused => reply(
+                400,
+                r#"{"code":"InvalidStoreFileToken","message":"the token expired"}"#,
+            ),
+            Failing::PostInternal => reply(
+                500,
+                r#"{"code":"InternalServerError","message":"Your request couldn't be completed"}"#,
+            ),
+            Failing::PostGarbled => reply(200, "<html>sign in to the network</html>"),
+            Failing::PostForbidden => reply(403, "<html>blocked by the network</html>"),
             Failing::PostUnavailable => reply(503, "unavailable"),
             Failing::PostLost => Err("socket closed".to_owned()),
             Failing::Nothing
@@ -618,6 +634,7 @@ fn through(dir: &Path, n: usize) -> Result<(u64, u64, u64, u64), String> {
 }
 
 struct Uploaded {
+    early: u64,
     stalled: u64,
     refused: u64,
     lost: u64,
@@ -647,18 +664,20 @@ fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uplo
     device.clocks(&mut played, ROUNDS)?;
     let stalled = device.queued()?;
     let posts = count(played.posts);
-    if matches!(failing, Failing::PostLost | Failing::PostUnavailable) {
-        if stalled != count(n) {
-            return Err(format!(
-                "an outage's wait settled {} of {n} records",
-                count(n) - stalled
-            ));
-        }
+    let early = count(n).saturating_sub(stalled);
+    if matches!(
+        failing,
+        Failing::PostLost
+            | Failing::PostUnavailable
+            | Failing::PostGarbled
+            | Failing::PostForbidden
+    ) {
         played.failing = Failing::Nothing;
         device.clocks(&mut played, ROUNDS)?;
     }
     let settled = device.told.applied.len() + device.told.refused.len();
     Ok(Uploaded {
+        early,
         stalled: device.queued()?,
         refused: count(device.told.refused.len()),
         lost: count(n).saturating_sub(count(settled)),
@@ -668,6 +687,9 @@ fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uplo
 }
 
 struct Thrown {
+    disclosed: u64,
+    calls: u64,
+    starts: u64,
     stalled: u64,
     refused: u64,
     applied: u64,
@@ -684,9 +706,11 @@ fn thrown(dir: &Path, n: usize, throwing: Throwing, label: &str) -> Result<Throw
     played.throwing = throwing;
     let mut device = Device::open(Arc::clone(&held), entropy.read())?;
     let mut ended = false;
+    let mut starts = 0;
     let mut refused = BTreeSet::new();
     let mut applied = BTreeSet::new();
     for _ in 0..ROUNDS {
+        starts += 1;
         device.clocks(&mut played, 4 * n.max(1))?;
         refused.extend(device.told.refused.keys().cloned());
         applied.extend(device.told.applied.iter().cloned());
@@ -696,7 +720,15 @@ fn thrown(dir: &Path, n: usize, throwing: Throwing, label: &str) -> Result<Throw
         ended = true;
         device = Device::open(Arc::clone(&held), entropy.read())?;
     }
+    let disclosed = played
+        .reasons
+        .iter()
+        .filter(|reason| reason.contains("held-elsewhere"))
+        .count();
     Ok(Thrown {
+        disclosed: count(disclosed),
+        calls: count(played.threw),
+        starts,
         stalled: device.queued()?,
         refused: count(refused.len()),
         applied: count(applied.len()),
@@ -820,7 +852,7 @@ fn uploads(dir: &Path, n: usize) -> Result<bool, String> {
     let mut pass = true;
     for (failing, label) in [
         (Failing::PostRefused, "post-refused"),
-        (Failing::PostGarbled, "post-garbled"),
+        (Failing::PostInternal, "post-500"),
         (Failing::BindRefused, "bind-refused"),
         (Failing::ReserveUntyped, "reserve-untyped"),
         (Failing::BindUntyped, "bind-untyped"),
@@ -882,9 +914,16 @@ fn uploads(dir: &Path, n: usize) -> Result<bool, String> {
         );
         pass &= bounded;
     }
+    Ok(pass)
+}
+
+fn outages(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut pass = true;
     for (failing, label) in [
         (Failing::PostUnavailable, "outage-503"),
         (Failing::PostLost, "outage-network"),
+        (Failing::PostGarbled, "portal-200"),
+        (Failing::PostForbidden, "proxy-403"),
     ] {
         let (small, large) = (
             uploading(dir, n, failing, label)?,
@@ -897,6 +936,14 @@ fn uploads(dir: &Path, n: usize) -> Result<bool, String> {
             n as u64,
             small.refused,
             large.refused,
+        );
+        pass &= super::none(
+            "S4",
+            &format!("{label}: writes settled before the deployment answered"),
+            "writes",
+            n as u64,
+            small.early,
+            large.early,
         );
         pass &= super::none(
             "S4",
@@ -945,6 +992,14 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
         )
     );
     pass &= one;
+    pass &= super::none(
+        "S5",
+        "record: refusal reasons naming data beyond its code and message",
+        "reasons",
+        n as u64,
+        small.disclosed,
+        large.disclosed,
+    );
     let rest = small.applied == n as u64 - 1 && large.applied == 10 * n as u64 - 1;
     println!(
         "{}",
@@ -971,6 +1026,21 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
         small.refused,
         large.refused,
     );
+    let per_start = |thrown: &Thrown| thrown.calls / thrown.starts.max(1);
+    let bounded = per_start(&small) <= 3 && per_start(&large) <= 3;
+    println!(
+        "{}",
+        super::gate(
+            "S5",
+            "call: failed calls a start makes before replication ends",
+            "calls",
+            (n as u64, 10 * n as u64),
+            (per_start(&small), per_start(&large)),
+            "<= 3",
+            bounded
+        )
+    );
+    pass &= bounded;
     let ended = small.ended && large.ended;
     println!(
         "{}",
@@ -991,7 +1061,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 64;
     let durable = durables(dir, n)?;
     let through = throughs(dir, n)?;
-    let uploads = uploads(dir, n)?;
+    let uploads = uploads(dir, n)? & outages(dir, n)?;
     let throws = throws(dir, n)?;
     Ok(durable && through && uploads && throws)
 }

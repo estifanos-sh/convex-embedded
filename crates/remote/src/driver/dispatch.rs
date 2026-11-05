@@ -555,6 +555,19 @@ impl PushLane {
             .write(move |store| Ok(store.fields().reclaimed(through)?))
     }
 
+    /// docs/spec/sync/push.yaml, Untyped
+    fn stated(thrown: &FunctionResult, error: &RemoteError) -> String {
+        let FunctionResult::ConvexError(thrown) = thrown else {
+            return error.to_string();
+        };
+        let named = |field: &str| thrown.data.get(field).and_then(value::Value::as_str);
+        match (named("code"), named("message")) {
+            (Some(code), Some(message)) => format!("{code}: {message}"),
+            (Some(text), None) | (None, Some(text)) => text.to_owned(),
+            (None, None) => thrown.message.clone(),
+        }
+    }
+
     fn rolled(
         &mut self,
         session: &Session,
@@ -571,7 +584,7 @@ impl PushLane {
                 if !matches!(error, RemoteError::Protocol(_)) || self.failure.spent(&call.sent) {
                     return Err(error);
                 }
-                error.to_string()
+                Self::stated(&thrown, &error)
             }
         };
         let reason = crate::tick::bounded_cause(&message);

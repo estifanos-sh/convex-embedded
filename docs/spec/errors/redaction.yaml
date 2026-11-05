@@ -27,6 +27,5 @@ Data:
 Settlement:
   rule: >-
     A replay rejected for a thrown `ConvexError` carries its data in its settlement, kept on the
-    receipt beside its code, and a replay of the id fails with an `EmbeddedError` exposing it as
-    `data`.
+    write's `rejected` revision beside its code.
   from: [Data, principles.NoLoss]

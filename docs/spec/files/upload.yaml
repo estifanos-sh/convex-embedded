@@ -35,14 +35,16 @@ One:
 
 Twice:
   rule: >-
-    A failure of the deployment's own answering an attempt (a POST it refuses with a status no retry
-    changes, or a 2xx naming no file; a reservation or binding failed untyped or unreadable; a binding
-    refused `EMBEDDED_INVALID_ARGUMENT`) is tried once more on the reconnect clock, on a fresh URL, so
-    an expired one cures; a second drops the upload as a rejected binding does, its replays settling
-    `EMBEDDED_REJECTED`, archived, and the records behind it go. A POST the network lost, or answered
-    408, 425, 429 or a 5xx, is the deployment out of reach (One), and counts for nothing. A store
-    reopened counts from none.
+    A failure of the deployment's own answering an attempt (a POST it refuses in Convex's error body,
+    `{ code, message }`, with a status no retry changes; a reservation or binding failed untyped or
+    unreadable; a binding refused `EMBEDDED_INVALID_ARGUMENT`) is tried once more on the reconnect
+    clock, on a fresh URL, so an expired one cures; a second drops the upload as a rejected binding
+    does, its replays settling `EMBEDDED_REJECTED`, archived, and the records behind it go. An answer
+    that is not Convex's, whatever its status (a captive portal's page, a proxy's refusal, a 2xx
+    naming no file), a POST the network lost, and a 408, 425, 429 or 503, are the deployment out of
+    reach (One), and count for nothing. A store reopened counts from none.
   from: [One, Order, principles.NoLoss, principles.Typed, principles.OnePath]
+  checked: [posted]
 
 Bind:
   rule: >-

@@ -40,17 +40,21 @@ const MARKS = 0x4e00;
  * alone, so no failed call went again as it was), every other keystroke is in the deployment's text
  * once, the poisoned one is not and its after-image is archived, one record was answered rejected,
  * and the device goes idle showing what the deployment holds. It reports the pushes that failed,
- * the batches sent and the records each carried. Every wait is bounded by
+ * the batches sent and the records each carried. With `thrown`, the calls are refused with a `ConvexError`. Every wait is bounded by
  * `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes
  * `PREFIX.backend.SCALE.untyped.json` and exits 1 when red.
  */
 export class UntypedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(
+    private readonly setting: Setting,
+    private readonly thrown = false,
+  ) {}
 
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "start";
-    const verdict = new Verdict(out, scale, "untyped");
+    const name = this.thrown ? "thrown" : "untyped";
+    const verdict = new Verdict(out, scale, name);
     const guard = setTimeout(
       () => verdict.fail(`the check stalled past its guard at ${stage}`),
       guardMs,
@@ -73,6 +77,7 @@ export class UntypedCheck {
         received: (message) => ReclaimCheck.received(wire, message),
       },
       ...(keys[POISON] === undefined ? {} : { poison: keys[POISON] }),
+      ...(this.thrown ? { throws: true } : {}),
     });
     const settles = () =>
       Promise.race([
@@ -131,13 +136,15 @@ export class UntypedCheck {
     const rejected = wire.outcomes.get("rejected") ?? 0;
     if (rejected !== 1) failures.push(`${rejected} records were answered rejected, not 1`);
     if (shown !== final) failures.push("the device does not show what the deployment holds");
+    if (this.thrown && /Request ID|\n\s+at |data=/.test(error ?? ""))
+      failures.push(`the refusal's reason names more than the error's code and message: ${error}`);
     const ended = performance.now();
 
     const row: Row = {
       browser: "node",
       scale,
       subject: "embedded",
-      workload: "untyped",
+      workload: name,
       phase: "once",
       ops: KEYS,
       ms: ended - started,
@@ -168,11 +175,11 @@ export class UntypedCheck {
       },
     };
     if (out !== undefined) {
-      const written = `${out}.backend.${scale}.untyped.json`;
+      const written = `${out}.backend.${scale}.${name}.json`;
       await mkdir(dirname(written), { recursive: true });
       await writeFile(written, JSON.stringify(report, null, 2));
     }
-    console.info(`check untyped: ${JSON.stringify({ ...report.check, ...report.untyped })}`);
+    console.info(`check ${name}: ${JSON.stringify({ ...report.check, ...report.untyped })}`);
     clearTimeout(guard);
     process.exit(failures.length === 0 ? 0 : 1);
   }

@@ -136,6 +136,8 @@ const CHECKS = [
   "ended",
   "reclaim",
   "untyped",
+  "thrown",
+  "posted",
   "held",
   "watch",
   "refused",

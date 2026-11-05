@@ -53,6 +53,10 @@ export interface DeviceWorkerData {
   readonly late?: boolean;
   /** The marker whose records fail the push calls carrying them (`Tamper.poison`). */
   readonly poison?: string;
+  /** Whether the calls `poison` fails are refused with a `ConvexError` (`Tamper.throws`). */
+  readonly throws?: boolean;
+  /** The URL upload reservations name instead (`Tamper.uploads`). */
+  readonly uploads?: string;
 }
 
 /**
@@ -137,6 +141,8 @@ class DeviceHost implements ThreadHost {
     this.tamper.speaks = data.speaks ?? null;
     this.tamper.late = data.late === true;
     this.tamper.poison = data.poison ?? null;
+    this.tamper.throws = data.throws === true;
+    this.tamper.uploads = data.uploads ?? null;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
       dialer: this.outage,
@@ -419,6 +425,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
   if (fields?.addon !== undefined && addon === undefined) return undefined;
   const taps = record(fields?.taps);
   const poison = text(fields?.poison);
+  const uploads = text(fields?.uploads);
   return {
     path,
     bundle,
@@ -432,6 +439,8 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(fields?.withhold === true ? { withhold: true } : {}),
     ...(fields?.late === true ? { late: true } : {}),
     ...(poison === undefined ? {} : { poison }),
+    ...(fields?.throws === true ? { throws: true } : {}),
+    ...(uploads === undefined ? {} : { uploads }),
     ...(fields?.speaks === "device" ||
     fields?.speaks === "deployment" ||
     fields?.speaks === "older" ||

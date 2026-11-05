@@ -37,23 +37,35 @@ impl RemoteUploadReceipt {
                 "upload POST failed with status {}: {}",
                 reply.status, reply.body
             );
-            return Err(
-                if (400..500).contains(&reply.status) && !matches!(reply.status, 408 | 425 | 429) {
-                    RemoteError::Protocol(message)
-                } else {
-                    RemoteError::Transport(message)
-                },
-            );
+            let waits =
+                matches!(reply.status, 408 | 425 | 429 | 503) || !Self::authored(&reply.body);
+            return Err(if waits {
+                RemoteError::Transport(message)
+            } else {
+                RemoteError::Protocol(message)
+            });
         }
-        let value = storage::json::value(&reply.body)
-            .map_err(|_| RemoteError::protocol("upload response was not JSON"))?;
-        let storage_id = Fields::open(value, "upload response")?.string("storageId")?;
-        if storage_id.is_empty() {
-            return Err(RemoteError::protocol(
-                "upload response returned empty storageId",
-            ));
-        }
-        Ok(Self { storage_id })
+        let stored = storage::json::value(&reply.body)
+            .ok()
+            .and_then(|value| {
+                Fields::open(value, "upload response")
+                    .ok()?
+                    .string("storageId")
+                    .ok()
+            })
+            .filter(|storage_id| !storage_id.is_empty());
+        stored.map(|storage_id| Self { storage_id }).ok_or_else(|| {
+            RemoteError::Transport("upload POST answered 2xx naming no file".to_owned())
+        })
+    }
+
+    fn authored(body: &str) -> bool {
+        let Ok(Value::Object(fields)) = storage::json::value(body) else {
+            return false;
+        };
+        ["code", "message"]
+            .iter()
+            .all(|name| matches!(fields.get(name), Some(Value::String(_))))
     }
 }
 

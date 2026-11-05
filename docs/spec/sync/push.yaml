@@ -75,9 +75,10 @@ Untyped:
     resent as it was: each of its records goes alone on the reconnect clock, and a record that fails
     alone goes as its stub naming the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun,
     the device keeping a `rejected` revision. A `ConvexError` answering the stub, or a call of no
-    record, blames none, and ends replication with its code (sync/replication.yaml, Terminal).
+    record, blames none, and ends replication with its code (sync/replication.yaml, Terminal). The
+    stub names the failure by the code and message its error carries, never the rest of its data.
   from: [Stub, sync/replication.Terminal, principles.NoLoss, principles.Typed]
-  checked: [untyped]
+  checked: [untyped, thrown]
 
 Forward:
   rule: >-

@@ -12,13 +12,13 @@ evidence of zero loss: a write is accounted for only when it merged, or its vers
 A mutation, and the record its push carries for the collaborative fields it wrote, move through
 one lifecycle, which the durable rows hold after any restart.
 
-| State       | Durable facts                                                                 | Meaning after restart                                                                                   |
-| ----------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `Absent`    | no receipt, no push envelope                                                  | Never acknowledged (acceptance is memory-only), or settled and its receipt, if it had one, acknowledged |
-| `Failed`    | receipt `failed` with its error                                               | The handler failed. Nothing it wrote committed. A replay of the id answers the error and never commits. |
-| `Queued`    | push envelope at its `commit_seq`, and a receipt `committed` when one is kept | Committed locally, not yet settled. The driver pushes its record as the commit authored it.             |
-| `Committed` | receipt `committed` with its result, no envelope                              | Committed locally and settled applied, or never replicated. A replay of the id answers the result.      |
-| `Rejected`  | receipt `rejected` with its closed code and its `ConvexError` data            | Committed locally, then settled without being applied. A replay of the id fails with that code.         |
+| State       | Durable facts                                                                                                  | Meaning after restart                                                                                                                                                  |
+| ----------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Absent`    | no receipt, no push envelope                                                                                   | Never acknowledged (acceptance is memory-only), or settled and its receipt, if it had one, acknowledged                                                                |
+| `Failed`    | receipt `failed` with its error                                                                                | The handler failed. Nothing it wrote committed. A replay of the id answers the error and never commits.                                                                |
+| `Queued`    | push envelope at its `commit_seq`, and a receipt `committed` when one is kept                                  | Committed locally, not yet settled. The driver pushes its record as the commit authored it.                                                                            |
+| `Committed` | receipt `committed` with its result, no envelope                                                               | Committed locally and settled applied, or never replicated. A replay of the id answers the result.                                                                     |
+| `Rejected`  | a `rejected` revision with its closed code and its `ConvexError` data; the receipt, if kept, stays `committed` | Committed locally, then settled without being applied. A replay of the id answers the result the call got; the refusal is the revision, and its code the logged error. |
 
 The edges are: accept (memory only), commit (one transaction holds the rows, the receipt, the
 record and the envelope), applied settlement, rejecting settlement, failure, and acknowledgement.
@@ -30,13 +30,13 @@ error), never the call, and goes when that worker acknowledges the answer, which
 answer is on its way to its page, or when the worker ends; a leader watches every worker the store
 keeps receipts for when it takes its term, so the receipts of a worker that ended unanswered go
 too. A caller that never replays (a Node or mobile client, or a leader's own page) keeps no
-receipt, and its answer is the call's alone. A rejecting settlement records its closed code
-(`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) on the receipt, with
-the data of the `ConvexError` an `EMBEDDED_REJECTED` handler threw (any other error is redacted, as
-Convex redacts it, and carries none), in the same transaction that archives the write and takes
-its record out of each field's pending set; a replay then fails with an `EmbeddedError`
-whose `code` is that code and whose `data` is that data, as a Convex
-client reads `ConvexError.data`. If an envelope disagrees with its record, the read fails
+receipt, and its answer is the call's alone. A rejecting settlement leaves the receipt as the call
+kept it: the call resolved at its local commit, so a replay answers that result. The closed code
+(`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`) and the data of the
+`ConvexError` an `EMBEDDED_REJECTED` handler threw (any other error is redacted, as Convex redacts
+it, and carries none) are kept on the write's `rejected` revision, in the same transaction that
+archives the write and takes its record out of each field's pending set; the code also reaches the
+client's `logger`. If an envelope disagrees with its record, the read fails
 `EMBEDDED_STORAGE` instead of guessing.
 
 ## Plain writes and revisions
@@ -272,8 +272,8 @@ snapshot of a field whose page does not check.
 - A kill after commit leaves `Queued`, with the row present and its record unchanged.
 - A kill after an applied settlement leaves nothing to push; a kept receipt answers a replay with
   the result.
-- A kill after a rejecting settlement leaves `Rejected` while its receipt is kept. A replay answers
-  the rejection and never commits.
+- A kill after a rejecting settlement leaves `Rejected` (the revision). A kept receipt still answers
+  a replay with the call's result, and the id never commits again.
 - A kill after failure leaves `Failed` while its receipt is kept, and the id never commits.
 - The replica identity persists before any write is acknowledged.
 - A commit sequence is never reissued across reopen.
@@ -408,8 +408,7 @@ as the handler threw it. [Errors](/reference/errors) lists every code.
 
 A write past a bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with a `refusal`
 from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `error.refusal` on the
-device and `data.refusal` on the deployment name the same bound for the same write, and a same-id
-retry of a write settled that way answers the same refusal. A capability refusal is
+device and `data.refusal` on the deployment name the same bound for the same write. A capability refusal is
 `EMBEDDED_INVALID_ARGUMENT` with its `refusal` from `CapabilityCode` (`capabilityMissing`,
 `capabilityForeign`, `capabilityStale`). The authoring limits and the refusal each one answers are
 listed under [Collaborative fields](/features/collaborative-fields#limits).
@@ -427,8 +426,7 @@ such as a query a device answers offline, handles that code.
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
   learn whether its reclaimed mutations were applied. It settles them as rejected
   `EMBEDDED_REPLAY_RECLAIMED`, keeps their local after-images as revisions, and takes the
-  authoritative rows from the next pull. Locally, a kept receipt of a reclaimed mutation answers a
-  replay of its id with that rejection.
+  authoritative rows from the next pull.
 - **Acceptance.** An accepted call that has not committed is not durable. The caller was never
   acknowledged, and a kill forgets it.
 - **Retention behind an offline replica.** A replica's pins hold a field's floor until it returns

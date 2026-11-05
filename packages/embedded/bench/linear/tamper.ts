@@ -96,6 +96,8 @@ export class Tamper {
    * limit or throw to the push, which refuses that record typed.
    */
   poison: string | null = null;
+  throws = false;
+  uploads: string | null = null;
   #tampered = 0;
   readonly #reaching: { count: number; resolve: () => void }[] = [];
   /** `answer` lost its one answer. */
@@ -186,6 +188,20 @@ export class Tamper {
 
   /** `text` as the device receives it. */
   frame(text: string): string {
+    if (this.uploads !== null && text.includes("uploadUrl")) {
+      const frame = record(JSON.parse(text));
+      const result = record(frame?.result);
+      if (frame?.type === "MutationResponse" && typeof result?.uploadUrl === "string") {
+        this.tampered += 1;
+        return JSON.stringify({
+          ...frame,
+          result: {
+            ...result,
+            uploadUrl: `${this.uploads}${encodeURIComponent(result.uploadUrl)}`,
+          },
+        });
+      }
+    }
     if (this.deployed !== undefined && this.identity !== undefined) {
       const frame = record(JSON.parse(text));
       if (frame?.type === "Transition" && Array.isArray(frame.modifications)) {
@@ -315,6 +331,11 @@ export class Tamper {
     );
     if (records.length < 2 && !named) return text;
     this.tampered += 1;
+    if (this.throws)
+      return JSON.stringify({
+        ...frame,
+        args: [{ ...args, request: { ...request, replicaId: "not-a-replica" } }],
+      });
     return JSON.stringify({ ...frame, args: [{ ...args, poisoned: true }] });
   }
 

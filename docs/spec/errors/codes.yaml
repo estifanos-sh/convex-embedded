@@ -42,8 +42,9 @@ Rejected:
 
 Settled:
   rule: >-
-    A same-id retry of a write settled without applying is rejected with its settlement code
-    (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`, `EMBEDDED_REPLAY_RECLAIMED`).
+    A write settled without applying is refused with its settlement code (`EMBEDDED_REJECTED`,
+    `EMBEDDED_INADMISSIBLE`, `EMBEDDED_REPLAY_RECLAIMED`), kept on its `rejected` revision and logged;
+    the call resolved at its local commit, so a same-id retry answers that result.
   from: [Typed, principles.NoLoss]
 
 Pending:
