@@ -35,8 +35,7 @@ receipt, and its answer is the call's alone. A rejecting settlement records its 
 the data of the `ConvexError` an `EMBEDDED_REJECTED` handler threw (any other error is redacted, as
 Convex redacts it, and carries none), in the same transaction that archives the write and takes
 its record out of each field's pending set; a replay then fails with an `EmbeddedError`
-(`name` `ConvexEmbeddedMutationRejectedError`) whose `code` is that code and whose `data` is that
-data, as a Convex
+whose `code` is that code and whose `data` is that data, as a Convex
 client reads `ConvexError.data`. If an envelope disagrees with its record, the read fails
 `EMBEDDED_STORAGE` instead of guessing.
 

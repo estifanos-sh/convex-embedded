@@ -16,7 +16,8 @@ Judged:
 Batch:
   rule: >-
     One `embedded:push` call carries queued records as authored, oldest first, as many as one Convex
-    array and `functionArgumentBytes` hold, naming the newest counter whose answer the device holds.
+    array and `functionArgumentBytes` hold, naming the newest counter whose answer the device holds
+    durably (Durable).
   from: [principles.Convex, principles.OnePath]
 
 Carried:
@@ -58,12 +59,24 @@ Lost:
     receipt, or reclaimed once the receipt retired (sync/reclaim.yaml, Settled).
   from: [Settles, principles.NoLoss]
 
+Durable:
+  rule: >-
+    A call names as `acked`, which retires receipts, only an answer a fence that returned since its
+    settlement made durable: a power cut that takes a settlement back finds its receipt and the
+    record's true outcome (Lost), never `acked`. A store reopened names none until its next fence.
+    A call finding one sequencer batch of answers unnamed fences first, so a device with no
+    lifecycle edge leaves that many receipts held, a call retires what the last carried and a batch,
+    and a run costs one sync per batch of records.
+  from: [Lost, principles.NoLoss, principles.Cost]
+
 Untyped:
   rule: >-
-    A call the deployment failed untyped is never resent as it was: each of its records goes alone on
-    the reconnect clock, and a record that fails alone goes as its stub naming the failure, which the
-    deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a `rejected` revision.
-  from: [Stub, principles.NoLoss, principles.Typed]
+    A call the deployment failed untyped, or with a `ConvexError` no contract mismatch names, is never
+    resent as it was: each of its records goes alone on the reconnect clock, and a record that fails
+    alone goes as its stub naming the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun,
+    the device keeping a `rejected` revision. A `ConvexError` answering the stub, or a call of no
+    record, blames none, and ends replication with its code (sync/replication.yaml, Terminal).
+  from: [Stub, sync/replication.Terminal, principles.NoLoss, principles.Typed]
   checked: [untyped]
 
 Forward:

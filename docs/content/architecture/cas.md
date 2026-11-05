@@ -139,7 +139,7 @@ Archive, Origin, Denial, Kept).
 - A replicated mutation resolves at its local commit, online or offline; `connectionState()`
   counts it in `inflightMutations` until the deployment settles it ([client](/guide/client)).
 - A refusal is logged through the client's `logger`, as Convex's client logs a failed mutation, and
-  a replay of the same mutation id fails with `MutationRejectedError`, whose `code` and `data` are
+  a replay of the same mutation id fails with an `EmbeddedError`, whose `code` and `data` are
   the refusal's ([functions](/guide/functions), [guarantees](/features/guarantees)).
 - The application's own replicated queries read the kept versions with the `list` and `get`
   helpers of `revisions(table)`, offline and reactively, and a mutation can `restore` one, which

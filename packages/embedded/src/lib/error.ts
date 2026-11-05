@@ -550,43 +550,6 @@ export function redacted(
   return { message };
 }
 
-/** The closed code a deployment settled a local write with instead of applying it. */
-export type MutationRejection =
-  | "EMBEDDED_REPLAY_RECLAIMED"
-  | "EMBEDDED_INADMISSIBLE"
-  | "EMBEDDED_REJECTED";
-
-/** @internal */
-export class MutationRejectedError extends EmbeddedError {
-  declare readonly code: MutationRejection;
-
-  /**
-   * @param recorded The settlement the store kept: its code, and after a colon an inadmissible
-   * append's refusal.
-   * @param data The `ConvexError` data the settlement carried, when the handler threw one.
-   */
-  constructor(mutationId: string, recorded: string | undefined, data?: Value) {
-    const [code, named] = (recorded ?? "").split(":");
-    const rejection: MutationRejection =
-      code === "EMBEDDED_REPLAY_RECLAIMED" || code === "EMBEDDED_INADMISSIBLE"
-        ? code
-        : "EMBEDDED_REJECTED";
-    const refusal =
-      rejection === "EMBEDDED_INADMISSIBLE"
-        ? ADMISSION_CODES.find((known) => known === named)
-        : undefined;
-    super(
-      rejection,
-      `mutation ${mutationId} was settled without being applied: ${recorded ?? rejection}`,
-      {
-        ...(refusal === undefined ? {} : { refusal }),
-        ...(data === undefined ? {} : { data }),
-      },
-    );
-    this.name = "ConvexEmbeddedMutationRejectedError";
-  }
-}
-
 /**
  * The error names a store instance that ended: a commit whose durable sync failed, or any call on
  * the instance after it. A reset lets go of such an instance before it deletes the store.

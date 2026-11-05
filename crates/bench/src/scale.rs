@@ -91,6 +91,8 @@ mod parity;
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod refusal;
+#[cfg(not(target_arch = "wasm32"))]
+mod remoteloss;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rendered;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

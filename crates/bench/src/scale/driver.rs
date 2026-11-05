@@ -54,6 +54,7 @@
 //! - `headwait`: a record Head'ed in a field it does not write (`headwait.rs`): the device
 //!   reads idle only once the Head's entry is placed in each field it follows, and opens no
 //!   snapshot while a push is unanswered.
+//! - `remoteloss`: writes lost, misreported, stalled and applied twice (`remoteloss.rs`).
 //! - `hosted`: `n` of the host's subscriptions to one deployment query of a few hundred rows, its
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
 //!   the bytes the driver keeps afterwards, stay those of one result whatever `n` is, and a
@@ -3169,6 +3170,7 @@ pub(crate) fn run() -> ExitCode {
         let headed = super::headwait::run(&dir)?;
         let refused = super::refusal::run(&dir)?;
         let committed = super::commits::run(&dir)?;
+        let kept = super::remoteloss::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3179,7 +3181,8 @@ pub(crate) fn run() -> ExitCode {
             && launched
             && headed
             && refused
-            && committed)
+            && committed
+            && kept)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

@@ -30,14 +30,20 @@ pub(crate) struct RemoteUploadReceipt {
 }
 
 impl RemoteUploadReceipt {
-    /// A successful answer's `{ storageId }`; any other status is a failed transfer, which a
-    /// later turn retries.
+    /// docs/spec/files/upload.yaml, Twice
     pub(crate) fn decode(reply: &RemoteUploadReply) -> RemoteResult<Self> {
         if !(200..300).contains(&reply.status) {
-            return Err(RemoteError::Transport(format!(
+            let message = format!(
                 "upload POST failed with status {}: {}",
                 reply.status, reply.body
-            )));
+            );
+            return Err(
+                if (400..500).contains(&reply.status) && !matches!(reply.status, 408 | 425 | 429) {
+                    RemoteError::Protocol(message)
+                } else {
+                    RemoteError::Transport(message)
+                },
+            );
         }
         let value = storage::json::value(&reply.body)
             .map_err(|_| RemoteError::protocol("upload response was not JSON"))?;

@@ -47,6 +47,8 @@ pub(super) struct Uploads {
     retry: Retry,
     /// The clock fired since the walk that failed: the next turn walks again.
     owed: bool,
+    /// docs/spec/files/upload.yaml, Twice
+    struck: BTreeSet<String>,
 }
 
 /// The lane's walk of the upload queue, from its front to its end, once: a request or a POST
@@ -102,6 +104,7 @@ pub(crate) enum Settled {
     Released,
     /// The transfer failed, or the claim no longer holds its upload: the lane's walk fails it.
     Failed(RemoteError),
+    Refused(RemoteError),
 }
 
 impl Posted {
@@ -135,6 +138,7 @@ impl Posted {
                     Settled::Held(receipt)
                 }
                 Ok(_) => Settled::Failed(lost(self.claim.local_storage_id())),
+                Err(error @ RemoteError::Protocol(_)) => Settled::Refused(error),
                 Err(error) => Settled::Failed(error),
             });
         }
@@ -168,11 +172,7 @@ impl Uploads {
     }
 
     /// Carries the lane's walk on until a request or a POST pauses it or the walk ends, and moves
-    /// nothing while one is under way or the lane waits for the clock. One upload's failure never
-    /// fails its siblings': an upload whose bytes the store does not hold as it names them, or
-    /// whose reservation the deployment refused, is dropped, so replays naming its file settle
-    /// refused, and one that failed otherwise stays claimed through the walk and is released at
-    /// its end for the next, which waits for the clock.
+    /// nothing while one is under way or the lane waits for the clock.
     pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         // A reservation names the epoch the store replicated: the lane stays owed until the
@@ -223,19 +223,25 @@ impl Uploads {
                         self.failed(&mut tick, upload, error)?;
                     }
                     Ok(None) => self.delete(session, &upload)?,
+                    Err(error @ RemoteError::Protocol(_)) => {
+                        self.strike(session, &mut tick, upload, &error)?;
+                    }
                     Err(error) => self.failed(&mut tick, upload, error)?,
                 }
                 self.walk_on(session, &mut tick)?;
             }
             Step::Binding { upload } => match self.bound(session, &mut tick, &upload, result) {
-                Ok(true) => {
+                Ok(None) => {
                     if next {
                         self.walk_on(session, &mut tick)?;
                     }
                 }
-                Ok(false) => {
-                    self.walk.failed.push(upload.local_storage_id);
-                    self.end(session)?;
+                Ok(Some(error)) | Err(error @ RemoteError::Protocol(_)) => {
+                    if self.strike(session, &mut tick, upload, &error)? && next {
+                        self.walk_on(session, &mut tick)?;
+                    } else {
+                        self.end(session)?;
+                    }
                 }
                 Err(error) => {
                     self.walk.failed.push(upload.local_storage_id);
@@ -289,6 +295,10 @@ impl Uploads {
                 self.walk.failed.push(upload.local_storage_id);
                 self.end(session)?;
                 Self::survive(&mut tick, error)?;
+            }
+            Settled::Refused(error) => {
+                self.owed = self.strike(session, &mut tick, upload, &error)?;
+                self.end(session)?;
             }
         }
         Ok(tick)
@@ -404,6 +414,24 @@ impl Uploads {
         }
         tick.diagnostic(error.cause());
         Ok(())
+    }
+
+    fn strike(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        upload: PendingUpload,
+        error: &RemoteError,
+    ) -> RemoteResult<bool> {
+        if self.struck.contains(&upload.local_storage_id) {
+            tick.diagnostic(error.cause());
+            self.delete(session, &upload)?;
+            return Ok(true);
+        }
+        tick.notice(error.cause());
+        self.struck.insert(upload.local_storage_id.clone());
+        self.walk.failed.push(upload.local_storage_id);
+        Ok(false)
     }
 
     /// Ends the walk, releasing what it could not move: the next walk then waits for the clock.
@@ -524,6 +552,7 @@ impl Uploads {
         what: &str,
     ) -> RemoteResult<()> {
         self.claimed.remove(&upload.local_storage_id);
+        self.struck.remove(&upload.local_storage_id);
         let local_storage_id = upload.local_storage_id.clone();
         let now_ms = session.clock.now_ms();
         let completed = session.store.write(move |store| {
@@ -547,6 +576,7 @@ impl Uploads {
     /// hold: no upload will map its file, so replays naming it settle refused.
     fn delete(&mut self, session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
         self.claimed.remove(&upload.local_storage_id);
+        self.struck.remove(&upload.local_storage_id);
         let local_storage_id = upload.local_storage_id.clone();
         session.store.write(move |store| {
             store.upload().delete(&local_storage_id)?;
@@ -561,11 +591,11 @@ impl Uploads {
         tick: &mut RemoteTick,
         upload: &PendingUpload,
         result: FunctionResult,
-    ) -> RemoteResult<bool> {
+    ) -> RemoteResult<Option<RemoteError>> {
         match Self::classify(result)? {
             Answer::Value(bound) => {
                 self.complete(session, tick, upload, Reservation::bound(bound)?, "posted")?;
-                Ok(true)
+                Ok(None)
             }
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
@@ -574,13 +604,12 @@ impl Uploads {
                     store.upload().receipt().forget(&local_storage_id, now_ms)?;
                     Ok(())
                 })?;
-                tick.notice(error.cause());
-                Ok(false)
+                Ok(Some(error))
             }
             Answer::Rejected(error) => {
                 tick.diagnostic(error.cause());
                 self.delete(session, upload)?;
-                Ok(true)
+                Ok(None)
             }
         }
     }

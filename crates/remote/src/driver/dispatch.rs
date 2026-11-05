@@ -68,6 +68,13 @@ struct Ready {
     entry: String,
 }
 
+/// docs/spec/sync/reclaim.yaml, Settled
+#[derive(Clone, Copy)]
+struct Limit {
+    records: usize,
+    through: Option<u64>,
+}
+
 /// What the store holds to send now.
 enum Next {
     /// A merged record awaits its entries through the feed: the next batch is authored once
@@ -138,6 +145,14 @@ impl Failed {
         }
     }
 
+    /// docs/spec/sync/push.yaml, Untyped
+    fn spent(&self, sent: &VecDeque<Sent>) -> bool {
+        let Some(front) = sent.front() else {
+            return true;
+        };
+        matches!(self, Self::Refuse { counter, .. } if *counter == front.counter)
+    }
+
     /// What a call carrying `sent` that failed untyped with `reason` leaves: the records it carried
     /// go alone, or its one record as its stub. A call of pins alone blames no record.
     fn failed(&self, sent: &VecDeque<Sent>, reason: String) -> Self {
@@ -179,6 +194,35 @@ impl Failed {
     }
 }
 
+/// docs/spec/sync/push.yaml, Durable
+#[derive(Default)]
+struct Answers {
+    fenced: Option<u64>,
+    unfenced: Option<(u64, u64)>,
+}
+
+impl Answers {
+    fn settled(&mut self, fences: u64, wire: u64) {
+        self.fence(fences);
+        let (_, newest) = self.unfenced.get_or_insert((fences, wire));
+        *newest = (*newest).max(wire);
+    }
+
+    fn fence(&mut self, fences: u64) {
+        if let Some((_, wire)) = self.unfenced.filter(|(at, _)| *at < fences) {
+            self.fenced = Some(self.fenced.map_or(wire, |held| held.max(wire)));
+            self.unfenced = None;
+        }
+    }
+
+    fn unnamed(&self, named: Option<u64>) -> u64 {
+        self.unfenced.map_or(0, |(_, wire)| {
+            wire.saturating_add(1)
+                .saturating_sub(named.map_or(0, |named| named.saturating_add(1)))
+        })
+    }
+}
+
 /// Where a replica a push of which was answered reclaimed stands.
 enum Reclaim {
     /// A record at or below the counter the deployment settled through is unanswered: it goes
@@ -194,9 +238,9 @@ enum Reclaim {
 #[derive(Default)]
 pub(crate) struct PushLane {
     call: Option<Call>,
-    /// The newest counter whose answer the device holds durably, as the wire counts it, which the
-    /// next call names so the deployment retires its receipts through it.
+    /// docs/spec/sync/push.yaml, Durable
     acked: Option<u64>,
+    answers: Answers,
     /// The counter, as the device keeps it, through which the deployment settled a replica a push
     /// of which it answered reclaimed or acked: a copy of this store pushed under this replica
     /// (a store restored from an older copy of itself, docs/spec/sync/reclaim.yaml, Rotate). Once
@@ -366,6 +410,7 @@ impl PushLane {
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
         let committed_at = self.committed_at;
         let base = call.base;
+        let fences = session.store.read(|store| Ok(store.wal().fences()?))?;
         let mut reclaimed = None;
         let mut stopped = false;
         let mut first = true;
@@ -438,16 +483,10 @@ impl PushLane {
                 stopped = true;
                 break;
             }
-            if matches!(
-                answer.outcome,
-                Outcome::Acked | Outcome::Rejected(RejectionCode::Reclaimed)
-            ) {
-                let through = u64::try_from(answer.ready_through).unwrap_or(0) + base;
-                reclaimed = Some(reclaimed.map_or(through, |held: u64| held.max(through)));
-            }
+            reclaimed = reclaimed.max(Self::through(&answer, base));
             first = false;
             self.failure.settled(sent.counter);
-            self.acked = Some(self.acked.map_or(wire, |acked| acked.max(wire)));
+            self.answers.settled(fences, wire);
             if answer.outcome != Outcome::Merge {
                 if let Some(at) = committed_at {
                     self.wait = Some(self.wait.map_or(at, |wait| wait.max(at)));
@@ -463,6 +502,22 @@ impl PushLane {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
         }
+    }
+
+    fn named(record: &Record) -> Vec<String> {
+        record
+            .fields
+            .iter()
+            .map(|write| String::from_utf8_lossy(&write.field).into_owned())
+            .collect()
+    }
+
+    fn through(answer: &RecordAnswer, base: u64) -> Option<u64> {
+        matches!(
+            answer.outcome,
+            Outcome::Acked | Outcome::Rejected(RejectionCode::Reclaimed)
+        )
+        .then(|| u64::try_from(answer.ready_through).unwrap_or(0) + base)
     }
 
     /// The call's answers are settled: the records it carried that they did not admit go again,
@@ -500,6 +555,39 @@ impl PushLane {
             .write(move |store| Ok(store.fields().reclaimed(through)?))
     }
 
+    fn rolled(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        failed: FunctionResult,
+    ) -> RemoteResult<bool> {
+        let Some(call) = self.call.as_mut() else {
+            return Ok(false);
+        };
+        let message = match failed {
+            FunctionResult::ErrorMessage(message) => message,
+            thrown => {
+                let error = function_result_error(WIRE_ENDPOINT_PUSH, &thrown);
+                if !matches!(error, RemoteError::Protocol(_)) || self.failure.spent(&call.sent) {
+                    return Err(error);
+                }
+                error.to_string()
+            }
+        };
+        let reason = crate::tick::bounded_cause(&message);
+        tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
+        self.failure = self.failure.failed(&call.sent, reason);
+        self.unpinned
+            .extend(call.pins.drain(..).map(|pin| pin.field));
+        let again = Self::again(session, &call.sent);
+        self.call = None;
+        self.retry = Retry::Waiting;
+        match again {
+            Err(error) if !error.is_transient() => Err(error),
+            _ => Ok(false),
+        }
+    }
+
     /// Takes up the call's result once it arrives: whether the call holds answers to settle.
     fn receive(
         &mut self,
@@ -521,23 +609,7 @@ impl PushLane {
             // Convex rolled the call back, writing nothing: once the clock fires, each record it
             // carried goes alone, and a record whose call alone failed goes as the stub the
             // deployment refuses, so every failure ends in a typed answer (`Failed`).
-            FunctionResult::ErrorMessage(message) => {
-                let reason = crate::tick::bounded_cause(&message);
-                tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-                self.failure = self.failure.failed(&call.sent, reason);
-                self.unpinned
-                    .extend(call.pins.drain(..).map(|pin| pin.field));
-                let again = Self::again(session, &call.sent);
-                self.call = None;
-                self.retry = Retry::Waiting;
-                return match again {
-                    Err(error) if !error.is_transient() => Err(error),
-                    _ => Ok(false),
-                };
-            }
-            result @ FunctionResult::ConvexError(_) => {
-                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result))
-            }
+            failed => return self.rolled(session, tick, failed),
         };
         self.committed_at = committed_at;
         self.retry = Retry::Clear;
@@ -690,6 +762,7 @@ impl PushLane {
             self.failure = Failed::None;
             self.reclaimed = None;
             self.acked = None;
+            self.answers = Answers::default();
             self.remainder = false;
         }
         Ok(reclaim)
@@ -716,9 +789,19 @@ impl PushLane {
             self.orphaned.clear();
             self.refused.clear();
             self.loaded = false;
-            (self.reclaimed, self.acked) = session
-                .store
-                .read(|store| Ok((store.fields().replica()?.reclaimed, store.fields().acked()?)))?;
+            let (reclaimed, answered, fences) = session.store.read(|store| {
+                Ok((
+                    store.fields().replica()?.reclaimed,
+                    store.fields().acked()?,
+                    store.wal().fences()?,
+                ))
+            })?;
+            self.reclaimed = reclaimed;
+            self.acked = None;
+            self.answers = Answers {
+                fenced: None,
+                unfenced: answered.map(|wire| (fences, wire)),
+            };
             self.replica = Some(replica);
         }
         feeds.refused(session, std::mem::take(&mut self.refused))?;
@@ -840,6 +923,19 @@ impl PushLane {
         Ok(false)
     }
 
+    fn name(&mut self, session: &Session) -> RemoteResult<()> {
+        let unnamed = self.answers.unnamed(self.acked);
+        let fences = session.store.read(|store| {
+            if unnamed >= Limits::SEQUENCER_BATCH as u64 {
+                store.wal().fence_write()?;
+            }
+            Ok(store.wal().fences()?)
+        })?;
+        self.answers.fence(fences);
+        self.acked = self.answers.fenced;
+        Ok(())
+    }
+
     /// docs/spec/mutations/admission.yaml, Partitioned
     fn partition(&self, session: &Session) -> RemoteResult<Option<String>> {
         if self.acked.is_some() {
@@ -871,6 +967,7 @@ impl PushLane {
         if pins.is_empty() || !self.connect(session, &pins)? {
             return Ok(());
         }
+        self.name(session)?;
         let replica = session.replica()?;
         let root = session.root()?;
         let partition = self.partition(session)?;
@@ -960,6 +1057,7 @@ impl PushLane {
         if !self.connect(session, &pins)? {
             return Ok(tick);
         }
+        self.name(session)?;
         let replica = session.replica()?;
         let root = session.root()?;
         let partition = self.partition(session)?;
@@ -984,8 +1082,12 @@ impl PushLane {
             records: Vec::new(),
         }
         .measure();
+        let limit = Limit {
+            records: carries,
+            through: self.reclaimed,
+        };
         let (ready, pending, base, cut) = match session.store.write(move |store| {
-            Self::next(store, writer, remainder, &current, frame, &failed, carries)
+            Self::next(store, writer, remainder, &current, frame, &failed, limit)
         })? {
             Next::Hold => {
                 self.pin(session, feeds, pins, &epoch, queued)?;
@@ -1101,7 +1203,7 @@ impl PushLane {
         runtime: &RuntimeWireIdentity,
         frame: usize,
         failed: &Failed,
-        carries: usize,
+        limit: Limit,
     ) -> RemoteResult<Next> {
         let fields = store.fields();
         if !remainder && fields.answered()? {
@@ -1149,6 +1251,9 @@ impl PushLane {
                 .map(|counter| listed(&[*counter]))
                 .sum::<usize>();
             let counter = record.counter;
+            if limit.through.is_some_and(|through| counter > through) {
+                break;
+            }
             from = counter + 1;
             record.counter = counter.saturating_sub(base);
             record.since = record.since.saturating_sub(base);
@@ -1169,11 +1274,7 @@ impl PushLane {
             entry.write(&mut text);
             used += bytes;
             ready.push(Ready {
-                fields: record
-                    .fields
-                    .iter()
-                    .map(|write| String::from_utf8_lossy(&write.field).into_owned())
-                    .collect(),
+                fields: Self::named(&record),
                 counter,
                 entry: text,
                 envelope: Arc::new(envelope),
@@ -1181,7 +1282,7 @@ impl PushLane {
             records.push(record);
             if let Some(last) = ready.last() {
                 let last = (last.envelope.commit_seq, last.envelope.mutation_id.as_str());
-                if ready.len() == carries {
+                if ready.len() == limit.records {
                     cut = queue.follows(last)?;
                     break;
                 }

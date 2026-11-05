@@ -2347,7 +2347,7 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
     Ok((intact, emptied))
 }
 
-fn image(path: &str, copy: &str) -> Result<(), StorageError> {
+pub(super) fn image(path: &str, copy: &str) -> Result<(), StorageError> {
     let parent = Path::new(path)
         .parent()
         .ok_or_else(|| StorageError::Invariant("the probe's store has no folder".to_owned()))?;

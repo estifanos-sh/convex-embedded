@@ -105,6 +105,7 @@ pub(crate) struct Driver {
     setup: AtomicU8,
     #[cfg(feature = "bench")]
     unsynced: AtomicBool,
+    fences: AtomicU64,
 }
 
 struct Open {
@@ -340,6 +341,7 @@ impl Driver {
             setup: AtomicU8::new(UNSET),
             #[cfg(feature = "bench")]
             unsynced: AtomicBool::new(false),
+            fences: AtomicU64::new(0),
         })
     }
 
@@ -503,7 +505,12 @@ impl Driver {
             .map_err(|error| self.failed(error))?;
         #[cfg(feature = "bench")]
         self.unsynced.store(false, Ordering::Release);
+        self.fences.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    pub(crate) fn fences(&self) -> u64 {
+        self.fences.load(Ordering::Acquire)
     }
 
     /// docs/spec/storage/outbox.md, Stale: called after the outbox's order, before the log's sync.
