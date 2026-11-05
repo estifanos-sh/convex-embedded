@@ -208,6 +208,7 @@ const REPLICATION = [
   "text-catch-up",
   ...CHECKS,
 ];
+const NAMED = ["shapes"];
 const SUBJECTS = ["embedded", "indexeddb", "lsm-engine", "turso", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
 const SEQUENTIAL = ["automerge-paper", "seph-blog1", "rustcode", "sveltecomponent"];
@@ -838,7 +839,10 @@ const backendRace = async (
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
   const names = list(values.workloads) ?? known;
   const unknown = names.filter(
-    (name) => !known.includes(name) && (browsers !== undefined || !TYPISTS.test(name)),
+    (name) =>
+      !known.includes(name) &&
+      !NAMED.includes(name) &&
+      (browsers !== undefined || !TYPISTS.test(name)),
   );
   if (unknown.length > 0) {
     throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${known.join(", ")}`);
@@ -924,7 +928,11 @@ const backendRace = async (
             const started = Date.now() / 1000;
             /** Whether the devices are this race's runtime's processes, not browser pages. */
             const native = browsers === undefined;
-            const check = CHECKS.includes(workload) || TYPISTS.test(workload) || !native;
+            const check =
+              CHECKS.includes(workload) ||
+              NAMED.includes(workload) ||
+              TYPISTS.test(workload) ||
+              !native;
             const out = native ? prefix : `${prefix}.${host}`;
             const report = at(out, `backend.${scale}.${workload}.json`);
             rmSync(report, { force: true });

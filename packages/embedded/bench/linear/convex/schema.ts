@@ -285,6 +285,18 @@ export default defineEmbeddedSchema({
     "run",
     "n",
   ]),
+  shapeRows: replicatedTable({ run: v.string(), n: v.number(), fields: v.any() }).index("by_run", [
+    "run",
+    "n",
+  ]),
+  shapeLocal: localTable({ run: v.string(), n: v.number(), body: v.string() }).index("by_run", [
+    "run",
+    "n",
+  ]),
+  controlShapes: defineTable({ run: v.string(), n: v.number(), fields: v.any() }).index("by_run", [
+    "run",
+    "n",
+  ]),
   /** The `reap` check's scheduler hold (`scheduler.ts`): its waits begun, its release. */
   gates: defineTable({ kind: v.string() }).index("by_kind", ["kind"]),
 });

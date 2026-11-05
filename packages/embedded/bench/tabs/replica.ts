@@ -196,7 +196,15 @@ export class BrowserReplica implements ReplicaPort {
     args: Record<string, Value>,
     answered: (answer: unknown) => void,
   ): () => void {
-    const page = this.calling();
+    return this.watchOn(this.calling(), reference, args, answered);
+  }
+
+  watchOn(
+    page: Page,
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    answered: (answer: unknown) => void,
+  ): () => void {
     this.watches += 1;
     const id = this.watches;
     this.answers.set(id, answered);

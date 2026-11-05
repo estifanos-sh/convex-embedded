@@ -46,6 +46,10 @@ export const embeddedManifest = {
     rows: { kind: "query", placement: "remote", visibility: "public" },
     seed: { kind: "mutation", placement: "remote", visibility: "public" },
     set: { kind: "mutation", placement: "remote", visibility: "public" },
+    shapePage: { kind: "query", placement: "remote", visibility: "public" },
+    shapeSeed: { kind: "mutation", placement: "remote", visibility: "public" },
+    shapeSet: { kind: "mutation", placement: "remote", visibility: "public" },
+    window: { kind: "query", placement: "remote", visibility: "public" },
   },
   deferred: {
     cancel: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -233,6 +237,11 @@ export const embeddedManifest = {
   settledJobs: {
     touch: { kind: "mutation", placement: "remote", visibility: "internal" },
   },
+  shapes: {
+    page: { kind: "query", placement: "replicated", visibility: "public" },
+    seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    set: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
   signin: {
     enroll: { kind: "mutation", placement: "replicated", visibility: "public" },
     read: { kind: "query", placement: "replicated", visibility: "public" },
@@ -316,9 +325,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "2cdf5003fda4667aa6da55ff7aef9166fca49b6ed91870bc17cb513063541f0d";
+export const moduleGraphHash = "d8c49f0727e5c3de4285bcd3b49ed88825acfe454be3a46a198d5394a567f860";
 
-export const schemaHash = "1837719700f28065993e5c40e48cf79fe1c13ab37325d5252b06f23d5c8d1100";
+export const schemaHash = "9389949d6c25a7339b6b6ccde4f219ed0f4533108bebef51f0e70cd6378a3664";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
@@ -328,6 +337,7 @@ export const localModules = {
   "local/jobs": "../local/jobs.js",
   "local/lates": "../local/lates.js",
   "local/linear": "../local/linear.js",
+  "local/shapes": "../local/shapes.js",
   "local/spreads": "../local/spreads.js",
 };
 

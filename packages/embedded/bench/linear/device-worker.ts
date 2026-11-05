@@ -65,6 +65,7 @@ export interface DeviceWorkerData {
  */
 class Crossings implements ThreadPort {
   counting = false;
+  readonly totals = { messages: 0, watches: 0, answers: 0 };
   messages = 0;
   bytes = 0;
   /** The `watches` messages posted to the page, each one transition, and the answers they carry. */
@@ -76,12 +77,18 @@ class Crossings implements ThreadPort {
   on(event: "message", listener: (request: WorkerRequest) => void): void {
     this.port.on(event, (request) => {
       this.count(request);
+      this.totals.messages += 1;
       listener(request);
     });
   }
 
   postMessage(response: WorkerResponse): void {
     this.count(response);
+    this.totals.messages += 1;
+    if (response.op === "watches") {
+      this.totals.watches += 1;
+      this.totals.answers += response.answers.length;
+    }
     if (this.counting && response.op === "watches") {
       this.watches += 1;
       this.answers += response.answers.length;
@@ -123,6 +130,17 @@ class DeviceHost implements ThreadHost {
   private readonly allocations = new Allocations();
   private readonly outage: Outage;
   private readonly withheld = new Withheld((told) => this.probe.postMessage(told));
+  private readonly frames = {
+    sent: 0,
+    sentBytes: 0,
+    received: 0,
+    receivedBytes: 0,
+    adds: 0,
+    removes: 0,
+    updates: 0,
+    transitions: 0,
+    mutations: 0,
+  };
 
   constructor(
     private readonly data: DeviceWorkerData,
@@ -247,6 +265,17 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.allocations.read());
       case "calls":
         return this.reply(asked.id, this.calls.read());
+      case "frames":
+        return this.reply(asked.id, { ...this.frames, ...this.crossings.totals });
+      case "meter":
+        return this.reply(asked.id, {
+          store: this.allocations.read(),
+          calls: this.calls.read(),
+          reads: { ...(await this.opened.doc.counts()) },
+          frames: { ...this.frames },
+          heap: this.heap(),
+          crossings: { ...this.crossings.totals },
+        });
       case "reads":
         return this.reply(asked.id, { ...(await this.opened.doc.counts()) });
       case "builtins":
@@ -280,9 +309,38 @@ class DeviceHost implements ThreadHost {
    * `dialer`'s sockets, each frame handed to the main thread while a check taps them, and each
    * received frame through the tamper.
    */
+  private heap(): number[] {
+    const read: unknown = Reflect.get(Object(this.artifact.module), "heapRead");
+    const counts: unknown = typeof read === "function" ? Reflect.apply(read, undefined, []) : [];
+    return Array.isArray(counts) ? counts.map(Number) : [];
+  }
+
+  private counted(direction: "sent" | "received", text: string): void {
+    const { frames } = this;
+    const among = (word: string): number => {
+      let count = 0;
+      for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length))
+        count += 1;
+      return count;
+    };
+    if (direction === "sent") {
+      frames.sent += 1;
+      frames.sentBytes += Buffer.byteLength(text);
+      frames.adds += among('"type":"Add"');
+      frames.removes += among('"type":"Remove"');
+      frames.mutations += among('"type":"Mutation"');
+    } else {
+      frames.received += 1;
+      frames.receivedBytes += Buffer.byteLength(text);
+      frames.updates += among('"type":"QueryUpdated"');
+      frames.transitions += among('"type":"Transition"');
+    }
+  }
+
   private tap(dialer: Dialer): Dialer {
     const { taps } = this.data;
     const told = (direction: "sent" | "received", text: string) => {
+      this.counted(direction, text);
       if (this.tapped && taps?.[direction] === true)
         this.probe.postMessage({ direction, op: "frame", text } satisfies Told);
     };

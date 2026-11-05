@@ -521,6 +521,28 @@ verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the
 workspace for it alone.
 
+### Shapes
+
+`--workloads shapes` (`--host node --venue backend --subjects embedded-heap`, named only, never in a
+default run; `bench/shapes.ts`) asks how the whole product scales: each shape is driven through the
+public API, beside Convex's own client on `controls:*` where that client can do it, at n, 10n and
+100n, and reported per operation by counted work: the client thread's JS allocation, the store
+thread's and the addon's (bytes, blocks), store calls and engine reads, messages crossed, frames and
+bytes on the wire, function runs, documents and their bytes from the deployment's log, disk and
+resident memory, then milliseconds. Rows land in `<out>.backend.1.shapes.json` as they finish and a
+table prints at the end; a shape that throws is a failure of that shape, and the rest go on. The
+shapes are `table` (rows in a table: first and later page, a change held and not held, an own write,
+reopen), `answer` (one answer's rows), `depth` (pages held: load page k, a change, an own write, the
+delivered list, reconnect, reopen), `queries` (queries held: one change, reconnect, leave), `pending`
+(writes offline, by decile, reopen, drain and what a watcher sees), `session` (one store's operations
+by decile with what stays resident), `store` (device-only: open, read, write and folds at live rows,
+overwrites of one row and tombstones), `fields` (row bytes and fields per row up to Convex's limits),
+`watchers`, `clients` (many on one deployment, each with one change) and, with `--host browser`,
+`tabs`. `EMBEDDED_SHAPES` names which run, `EMBEDDED_SHAPES_SIZES` the factors (`1,10,100`) and
+`EMBEDDED_SHAPES_SESSION` the session's operations (100,000). Nothing here is a verdict: the
+workload is read by its ratios per 10x, and a shape that fails to finish is the only thing it fails
+on. Wall time means a lock, `lockf /tmp/heavy.lock`; the counters need none.
+
 ### The core floor
 
 What each operation of the notes demo costs the core alone, with no platform around it, is

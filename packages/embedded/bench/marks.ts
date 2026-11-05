@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, statSync, watch } from "node:fs";
+import { closeSync, openSync, readSync, statSync, watch, watchFile } from "node:fs";
 
 import type { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
@@ -19,9 +19,12 @@ export class Marks {
   #partial = "";
 
   constructor(private readonly log: string) {
-    watch(log, () => {
+    const wake = () => {
       for (const check of this.#waiting) check();
-    });
+    };
+    watch(log, wake);
+    // macOS's file events stop arriving for a watched file, and a fence then waits forever.
+    watchFile(log, { interval: 1000, persistent: false }, wake);
   }
 
   /** The completions from `since` on. */

@@ -15,10 +15,15 @@ const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
 const query: QueryBuilder<Model, "public"> = queryGeneric;
 
 export const seed = mutation({
-  args: { run: v.string(), count: v.number(), bytes: v.optional(v.number()) },
-  handler: async (ctx, { run, count, bytes = 0 }) => {
+  args: {
+    run: v.string(),
+    count: v.number(),
+    bytes: v.optional(v.number()),
+    from: v.optional(v.number()),
+  },
+  handler: async (ctx, { run, count, bytes = 0, from = 0 }) => {
     const ids = [];
-    for (let n = 0; n < count; n += 1)
+    for (let n = from; n < from + count; n += 1)
       ids.push(await ctx.db.insert("controlRows", { run, n, body: `${n}:`.padEnd(bytes, "x") }));
     return ids;
   },
@@ -95,4 +100,42 @@ export const point = query({
       .query("controlRows")
       .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
       .unique(),
+});
+
+export const window = query({
+  args: { run: v.string(), lo: v.number(), hi: v.number() },
+  handler: async (ctx, { run, lo, hi }) =>
+    await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", lo).lt("n", hi))
+      .collect(),
+});
+
+export const shapeSeed = mutation({
+  args: { run: v.string(), n: v.number(), fields: v.any() },
+  handler: async (ctx, { run, n, fields }) => {
+    await ctx.db.insert("controlShapes", { run, n, fields });
+    return null;
+  },
+});
+
+export const shapeSet = mutation({
+  args: { run: v.string(), n: v.number(), key: v.string(), value: v.any() },
+  handler: async (ctx, { run, n, key, value }) => {
+    const row = await ctx.db
+      .query("controlShapes")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { fields: { ...row.fields, [key]: value } });
+    return null;
+  },
+});
+
+export const shapePage = query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("controlShapes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
 });

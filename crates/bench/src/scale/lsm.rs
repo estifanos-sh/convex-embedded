@@ -23,6 +23,7 @@
 //! - A scan parses about the entries it returns: over a store of `n` and `10n` rows at rest, a
 //!   scan of limit 1, 16 and 64 from a key parses entries and allocates within twice at `10n`
 //!   what it does at `n`.
+//! - A first page past `n` deleted rows, with no close since, steps onto about what it returns.
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it.
 use std::collections::BTreeMap;
 use std::ops::{Bound, ControlFlow};
@@ -443,6 +444,38 @@ fn scans(n: u32) -> Result<bool, Error> {
         );
     }
     Ok(pass)
+}
+
+/// Entries a first page steps onto once the `n` rows before it are deleted, with no close since.
+fn walked(n: u32) -> Result<u64, Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let engine = Arc::new(Engine::open_with(io, "walked", Options::default())?);
+    for start in (0..n + 64).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n + 64) {
+            txn.write(key(at), vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.delete(key(at));
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    let before = engine.steps();
+    let txn = engine.transaction();
+    txn.visit(
+        Bound::Unbounded,
+        Bound::Unbounded,
+        Order::Asc,
+        64,
+        &mut |_, _| ControlFlow::Continue(()),
+    )?;
+    Ok(engine.steps() - before)
 }
 
 struct Closed {
@@ -1025,6 +1058,22 @@ pub(crate) fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    match (walked(20_000), walked(200_000)) {
+        (Ok(small), Ok(large)) => {
+            flat &= super::flat(
+                "walk",
+                "first page past deletions",
+                "entries",
+                20_000,
+                small,
+                large,
+            );
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("scale: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     match closing(40) {
         Ok(pass) => flat &= pass,
         Err(error) => {

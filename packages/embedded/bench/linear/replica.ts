@@ -294,6 +294,18 @@ export class Replica implements ReplicaPort {
     return this.opened.builtins();
   }
 
+  meter(): Promise<unknown> {
+    return this.opened.meter();
+  }
+
+  frames(): Promise<unknown> {
+    return this.opened.frames();
+  }
+
+  flush(): Promise<void> {
+    return this.client().flush();
+  }
+
   calls(): ReturnType<Threaded["calls"]> {
     return this.opened.calls();
   }
