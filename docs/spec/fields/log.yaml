@@ -54,7 +54,9 @@ Snapshot:
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
     in memory: a record the call ran before it hands its rows to the next through the call (`own`), and
     a row it wrote through `written`, whose reads are the transaction's. Nothing reads its own
-    transaction through a bound at its snapshot, and a nested write hands its rows up.
+    transaction through a bound at its snapshot, and a nested write hands its rows up. Convex does
+    not count a read on the snapshot, so a run's `getTransactionMetrics` adds the row it read there
+    as the `get` it stands for.
   from: [Deferred, mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
   source:
     - name: Convex useStaleSnapshot
@@ -183,10 +185,13 @@ Adopted:
 
 Unplaced:
   rule: >-
-    A row naming an id neither its frontier's rows nor the row itself minted is refused where it is
-    read: at the push `EMBEDDED_INVALID_ARGUMENT` writing nothing, at a fold through Settled, never
-    placed silently.
-  from: [Stated, Forced]
+    A row naming an id neither its frontier's rows nor the row itself minted is never placed: at
+    the push its handler reads the row moved through the rows its frontier names and those already
+    shown, not the row as last rendered, for plain Convex's next mutation reads what the last one
+    wrote, and its write is a Head, so a refused run costs the rows built on it their merge and not
+    their text, and a later row built on a Head's ids is unplaced in turn; at a fold, through
+    Settled.
+  from: [Stated, Forced, fields/merge.Head, principles.Convex]
 
 Once:
   rule: >-
@@ -230,9 +235,10 @@ Bounded:
 Answered:
   rule: >-
     A record's answer names a field whose row did not stand as authored: with `row`, the row its head
-    write folded under the record's dot; with none, the device's row was refused. A record whose rows
-    stood answers no field.
-  from: [Written, Refused]
+    write folded under the record's dot; with `row: false`, the device's row was refused, and a
+    merge naming it so keeps the `rejected` revision Flipped does. A record whose rows stood answers
+    no field.
+  from: [Written, Refused, Flipped]
 
 Feed:
   rule: >-

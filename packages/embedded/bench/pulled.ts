@@ -20,6 +20,7 @@ const seed = makeFunctionReference<"mutation">("pulled:seed");
 const set = makeFunctionReference<"mutation">("pulled:set");
 const rows = makeFunctionReference<"query">("pulled:rows");
 const gated = makeFunctionReference<"query">("pulled:gated");
+const pieces = makeFunctionReference<"query">("pulled:pieces");
 const pull = makeFunctionReference<"query">("embedded:pull");
 const plainSeed = makeFunctionReference<"mutation">("controls:seed");
 const plainRows = makeFunctionReference<"query">("controls:rows");
@@ -29,6 +30,9 @@ const ASKED = [640, 4_096, 6_400];
 const BYTES = 100;
 const BATCH = 2_000;
 const SAMPLES = 3;
+const PIECE_ROWS = 24;
+const PIECE_BYTES = 900_000;
+const PIECE_WAIT_MS = 30_000;
 
 type Json = Record<string, unknown>;
 type Page = { page: { n: number; body: string }[]; isDone: boolean };
@@ -48,7 +52,9 @@ type Sample = { ms: number; execution: number; documents: number; runs: number }
  * 4. `change`: the deployment fixing the row the run read answers the query.
  * 5. `held`: a page held and watched failing reports once and answers when fixed.
  * 6. `system`: a run hitting Convex's system timeout, a pull's 15 s failure, reports the same way.
- * 7. `cost`: an `embedded:pull` open and a `controls:rows` read of the same layout at each size,
+ * 7. `piece`: a page past Convex's read limit splits, and its later piece refused while the first
+ *    answers reports the refusal, never loading for good.
+ * 8. `cost`: an `embedded:pull` open and a `controls:rows` read of the same layout at each size,
  *    interleaved, each past Convex's cache; and a device's own pull of each at the largest table.
  */
 export class PulledCheck {
@@ -370,9 +376,40 @@ export class PulledCheck {
     await slow.reached((value) => record(value)?.body === "fixed");
     await device.idle();
     noted();
+    phase = "piece";
+    const split = `${run}-piece`;
+    await hosted.mutation(seed, { run: `${split}:gate`, from: 0, count: 1, bytes: 0 });
+    for (let from = 0; from < PIECE_ROWS; from += 4)
+      await hosted.mutation(seed, { run: split, from, count: 4, bytes: PIECE_BYTES });
+    const piece = watching(pieces, {
+      run: split,
+      paginationOpts: { numItems: PIECE_ROWS, cursor: null },
+    });
+    const within = async (event: Promise<void>): Promise<boolean> =>
+      await Promise.race([
+        event.then(() => true),
+        new Promise<false>((resolve) => setTimeout(() => resolve(false), PIECE_WAIT_MS)),
+      ]);
+    const whole = await within(
+      piece.reached((value) => (value as Page | undefined)?.page.length === PIECE_ROWS),
+    );
+    const shown = (piece.last as Page | undefined)?.page.length;
+    let reported = false;
+    if (whole) {
+      await device.idle();
+      await hosted.mutation(set, { run: `${split}:gate`, n: 0, body: "throw" });
+      reported = await within(piece.failed(1));
+      if (!reported)
+        failures.push(`piece: a later piece's refusal reported nothing in ${PIECE_WAIT_MS} ms`);
+    } else
+      failures.push(
+        `piece: the split page never showed its ${PIECE_ROWS} rows (${shown} shown, ${JSON.stringify(piece.errors[0])})`,
+      );
+    const atPiece = { whole, shown, reported, errors: piece.errors.length, error: piece.errors[0] };
+    noted();
     if (statuses.size !== 1 || !statuses.has("online"))
       failures.push(`replication read ${[...statuses].join(", ")}, now ${status()}`);
-    for (const watch of [gate, other, page, slow]) watch.stop();
+    for (const watch of [gate, other, page, slow, piece]) watch.stop();
 
     phase = "device";
     const pulls: Json[] = [];
@@ -446,6 +483,7 @@ export class PulledCheck {
       afterReconnect,
       afterChange,
       heldFailing,
+      atPiece,
       heldFixed,
       atSystem,
       statuses: [...statuses],

@@ -5,6 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
+import { Lineage } from "../src/component/sequenced/lineage";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -16,6 +17,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const get = makeFunctionReference<"query">("history:get");
 const archive = makeFunctionReference<"query">("notes:archive");
+const below = makeFunctionReference<"query">("fieldlog:below");
 
 const KEYS = 16;
 const LATE = 8;
@@ -29,6 +31,7 @@ interface Shape {
 /** What one case of the check counted. */
 interface Counted {
   feedsBeforeTyping: number;
+  floorPassed: boolean;
   keystrokeMs: number;
   idleMs: number[];
   characters: Record<string, number>;
@@ -49,8 +52,9 @@ const count = (text: string, char: string) => text.split(char).length - 1;
  * and reopens it online; `logged` is a note a third device started, typed into by a hosted client
  * while they are away. `plain` is a note no device started, typed into by a hosted client while
  * they are away: the log holds no value they wrote on, so their writes run at head, each
- * archived, and only its text is held. `floored` rewrites a logged note past the log's floor
- * while they are away: its archived writes are reported, its text held. `first` runs first, on a
+ * archived, and only its text is held. `floored` rewrites a logged note while they are away and
+ * the third device writes on the rewrite, so the floor passes what they hold: no snapshot holds
+ * their base, so their writes run at head, each archived, and only the text is held. `first` runs first, on a
  * deployment no device has pushed to, whose pages hold no capability: its writes too run at head.
  * `cleared` empties a note no device started while they are away, so the open seeds no row.
  */
@@ -99,6 +103,7 @@ export class ReconnectCheck {
       if (name !== "fresh" && name !== "first")
         await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "-----" });
       const baseText = name === "fresh" || name === "first" ? "" : "-----";
+      let kept: Replica | undefined;
       if (name === "logged" || name === "floored") {
         const starter = new Replica(join(stores, `reconnect-${run}-c`, "store.db"), url);
         await starter.open(true);
@@ -111,7 +116,8 @@ export class ReconnectCheck {
         await starter.mutation(edit, { id, pos: 0, remove: 0, text: "-" });
         await starter.idle();
         stopStarter();
-        await starter.destroy();
+        if (name === "floored") kept = starter;
+        else await starter.destroy();
       }
       const typedBase = name === "logged" || name === "floored" ? `-${baseText}` : baseText;
       const devices = ["a", "b"].map(
@@ -147,16 +153,35 @@ export class ReconnectCheck {
       }
       if (name === "cleared")
         await hosted.mutation(edit, { id, pos: 0, remove: baseText.length, text: "" });
-      if (name === "floored")
+      let floorPassed = false;
+      if (name === "floored" && kept !== undefined) {
+        const text = `${"h".repeat(KEYS)}${"f".repeat(BULK)}`;
         for (let at = 0; at < REWRITES; at += 1) {
-          const text = (await hosted.query(get, { id })) as Shape;
+          const held = (await hosted.query(get, { id })) as Shape;
           await hosted.mutation(edit, {
             id,
             pos: 0,
-            remove: Array.from(text.text).length,
-            text: `${"h".repeat(KEYS)}${"f".repeat(BULK)}`,
+            remove: Array.from(held.text).length,
+            text,
           });
         }
+        const follower = kept;
+        await new Promise<void>((resolve) => {
+          const stop = follower.watch<Shape | null>(get, { id }, (answer) => {
+            if (answer?.text === text) {
+              stop();
+              resolve();
+            }
+          });
+        });
+        await follower.mutation(edit, { id, pos: 0, remove: 0, text: "c" });
+        await follower.idle();
+        floorPassed = await within(
+          async () =>
+            (await hosted.query(below, { field: Lineage.ref("notes", id, "body") })) as boolean,
+        );
+        if (!floorPassed) failures.push(`${name}: the floor never passed what the devices hold`);
+      }
       for (const stop of stops.splice(0)) stop();
       const from = performance.now();
       if (name === "reopened") {
@@ -185,6 +210,7 @@ export class ReconnectCheck {
         b: KEYS,
         A: LATE,
         ...(name === "logged" || name === "plain" || name === "floored" ? { h: KEYS } : {}),
+        ...(name === "floored" ? { c: 1 } : {}),
       };
       const read = async () => ((await hosted.query(get, { id })) as Shape | null)?.text ?? "";
       const held = async (device: Replica) =>
@@ -215,8 +241,10 @@ export class ReconnectCheck {
         archived.some((held) => held > 0)
       )
         failures.push(`${name}: ${archived.join(" and ")} writes ran at head and were archived`);
+      await kept?.destroy();
       cases[name] = {
         feedsBeforeTyping,
+        floorPassed,
         keystrokeMs: Math.max(...keystrokes),
         idleMs,
         characters,

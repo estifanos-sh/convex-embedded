@@ -14,6 +14,7 @@ import { Field } from "./field";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
+import type { View } from "./view";
 import type {
   Bounded,
   Cursor,
@@ -24,6 +25,7 @@ import type {
   Seeded,
   Stamped,
   Stated,
+  Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Cursor} */
@@ -143,19 +145,21 @@ export class Writing {
       await this.db.patch("fieldRendered", rendered._id, { digest });
   }
 
-  /** {@link Hosted}, {@link Seeded} */
+  /** {@link Hosted}, {@link Seeded}, {@link Unplaced} */
   async head(
     named: Named,
     head: Value | undefined,
     written: Value | undefined,
     dot: readonly [Writer, number],
     seq: number,
+    stated?: View,
   ): Promise<Row> {
     if (head !== undefined && (await Field.open(this.db, named.field, named.kind)).root === null)
       await this.adopt(named, head, hashValue(Domain.PLAIN, head));
     await this.#started(named);
     const field = await Field.open(this.db, named.field, named.kind);
-    const row = await Compile.row(field, head, written, dot, this.now);
+    const view = stated === undefined ? field.shown : field.shown.union(stated);
+    const row = await Compile.row(field, head, written, dot, this.now, view);
     await Log.append(this.db, named.field, row, seq);
     await field.raise(this.db, [row]);
     return row;

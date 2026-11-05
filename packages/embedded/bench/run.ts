@@ -169,6 +169,7 @@ const CHECKS = [
   "written",
   "gone",
   "reconnect",
+  "midrun",
   "raw",
   "reread",
   "refile",

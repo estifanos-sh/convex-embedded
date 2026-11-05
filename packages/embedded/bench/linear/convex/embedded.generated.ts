@@ -71,6 +71,7 @@ export const embeddedManifest = {
     voided: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   fieldlog: {
+    below: { kind: "query", placement: "remote", visibility: "public" },
     burn: { kind: "mutation", placement: "remote", visibility: "public" },
     busy: { kind: "query", placement: "remote", visibility: "public" },
     collected: { kind: "query", placement: "remote", visibility: "public" },
@@ -196,6 +197,7 @@ export const embeddedManifest = {
   },
   pulled: {
     gated: { kind: "query", placement: "replicated", visibility: "public" },
+    pieces: { kind: "query", placement: "replicated", visibility: "public" },
     rows: { kind: "query", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -361,7 +363,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "36a33d8136a469067e513244dc5f6e26ff0083be0097f9133f7dca69a854e337";
+export const moduleGraphHash = "cf8b1a4d20cfa7aeeb65afc4ae739abbd11b974c1d2cc69b71c803e10c0a6372";
 
 export const schemaHash = "c5aa9cf99522795bd805d38d62f1bc5620273c4ca6163fc7d5e74bcd87de9df6";
 

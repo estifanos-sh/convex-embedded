@@ -223,30 +223,13 @@ Order:
     arrives, one read an entry and every entry waiting in one frame, as Convex's client subscribes
     its queries, beside them and beside every such read already on the wire, whose answer it never
     waits for: a later page whose predecessor has not landed opens past its cursor's row, unless a
-    pending page of its query may yet hold that row. A later page's open names the bounds and the
-    fields its predecessor's read answered (fields/disclosure.yaml, Lazy), reading no state
-    of a replica's, so an edit to one page never runs the next page's open again; a first page, or
-    one opened past a boundary row with no predecessor held, carries what Predicted names. So a
+    pending page of its query may yet hold that row. A later page's open names the bounds its
+    predecessor's read answered, reading no state of a replica's, so an edit to one page never runs
+    the next page's open again. So a
     query asked while another opens costs its own round trips alone, and a list loaded a page at a
     time costs one round trip a page.
   from: [Stateless, principles.Events]
   checked: [paged, priority, open]
-
-Predicted:
-  rule: >-
-    A first page, or one opened past a boundary row with no predecessor held, names the fields a
-    page the device holds of the same query and arguments read and returned, else those of the page of the same query the deployment last
-    answered the device, else none. Every run on the deployment, a page's own included, also
-    predicts each collaborative field its query's declared `returns` holds beside `_id: v.id` of the
-    field's table, but one the device predicts returned, so a handler that reads what it returns
-    renders once though nothing was learned yet. Its run builds what is predicted before its handler
-    reads, and keeps only what it reads or returns, so a
-    prediction never discloses a field nor persists one, a pending rest included: a field built from
-    the declared `returns` and never read leaves only as Returned discloses it, nothing new. A run
-    renders a predicted field it does not read only because a run of the same query read it or its
-    result's type holds it (fields/disclosure.yaml, Lazy, Returned). The device keeps one prediction
-    a query, nothing on the deployment.
-  from: [Order, principles.Cost, principles.Authorization]
 
 Alone:
   rule: >-

@@ -48,8 +48,8 @@ export class Compile {
     written: Value | undefined,
     dot: readonly [Writer, number],
     stamp: number,
+    view = field.shown,
   ): Promise<Row> {
-    const view = field.shown;
     const frontier = view.frontier;
     const compile = new Compile(field, await field.tail(view), frontier, dot, view);
     await compile.#walk(field.kind, [], head, written);

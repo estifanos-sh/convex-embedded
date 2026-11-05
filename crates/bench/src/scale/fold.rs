@@ -11,6 +11,11 @@
 //!   the log as the grant reaches it, on a seed a later bound reads past, and on no log that holds
 //!   the value (docs/spec/fields/log.yaml, Unlanded).
 
+#![expect(
+    clippy::use_debug,
+    clippy::too_many_lines,
+    reason = "a harness: its failures name what they saw, its gates read in order"
+)]
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -434,7 +439,7 @@ fn written(dir: &Path, how: Arrives, later: usize) -> Result<bool, Failed> {
     let mut device = Device::open(dir, &format!("fold-written-{label}-{later}"))?;
     let first = device.write(Some("a"))?;
     device.merged(&first)?;
-    let Some(base) = first.row.clone() else {
+    let Some(base) = first.row else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     let base = stamped(&base, 1);
@@ -484,9 +489,8 @@ fn written(dir: &Path, how: Arrives, later: usize) -> Result<bool, Failed> {
             .map_err(|_| invariant("model row".to_owned()))?;
         settled.push(row);
     }
-    let expected = match model.value(None) {
-        Ok(Value::String(value)) => value,
-        _ => return Err(invariant("the model renders no text".to_owned())),
+    let Ok(Value::String(expected)) = model.value(None) else {
+        return Err(invariant("the model renders no text".to_owned()));
     };
     match how {
         Arrives::Answer => device.named(&plain, Some(&head))?,
@@ -644,6 +648,10 @@ fn unlanded_log(body: &str) -> Result<(Fold, Row, Row), Failed> {
     Ok((log, seed, prepend))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "taken by `map_err`, which hands the error over"
+)]
 fn sequence_error(error: sequence::Error) -> Failed {
     invariant(error.to_string())
 }
@@ -688,7 +696,7 @@ impl Device {
                     Row::decode(&field.row).map_err(|_| invariant("a queued row".to_owned()))?,
                 );
             }
-            after = Some((queued.push.commit_seq, queued.push.mutation_id.clone()));
+            after = Some((queued.push.commit_seq, queued.push.mutation_id));
         }
         Ok((rows, records))
     }
@@ -799,21 +807,21 @@ fn unlanded(
     for row in &rows {
         log.apply(row).map_err(sequence_error)?;
     }
-    let merged = match log.value(None).map_err(sequence_error)? {
+    let rendered = match log.value(None).map_err(sequence_error)? {
         Value::String(text) => text,
         other => return Err(invariant(format!("the log renders {}", other.size()))),
     };
-    let want = if seeded {
+    let expected = if seeded {
         shown.clone()
     } else {
         format!("ZZ{shown}")
     };
     let body = device.body()?;
-    if merged != want || body.as_deref() != Some(want.as_str()) {
+    if rendered != expected || body.as_deref() != Some(expected.as_str()) {
         return Err(invariant(format!(
             "typed {} characters: the log renders {} and the device {}",
             shown.len(),
-            merged,
+            rendered,
             body.unwrap_or_default(),
         )));
     }
@@ -860,7 +868,7 @@ fn killed(dir: &Path) -> Result<bool, Failed> {
     device.merged(&first)?;
     device.merged(&second)?;
     device = device.reopen()?;
-    let (Some(one), Some(two)) = (first.row.clone(), second.row.clone()) else {
+    let (Some(one), Some(two)) = (first.row, second.row) else {
         return Err(invariant("a write carried no row".to_owned()));
     };
     let held = device.body()?;
@@ -881,7 +889,7 @@ fn spent(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open(dir, "fold-spent")?;
     let first = device.write(Some("a"))?;
     device.merged(&first)?;
-    let Some(base) = first.row.clone() else {
+    let Some(base) = first.row else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     let base = stamped(&base, 1);
@@ -1216,4 +1224,34 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         large.4,
     );
     Ok(held)
+}
+
+/// What a device holds resident for one followed text field of `k` keystrokes, every one settled,
+/// and what reopening it and reading the field costs: resident is what dropping the device frees.
+pub(crate) fn memory(dir: &Path) -> Result<(), Failed> {
+    for k in [1_000_usize, 10_000] {
+        let mut device = Device::open(dir, &format!("fold-memory-{k}"))?;
+        let mut text = String::with_capacity(k);
+        for at in 0..k {
+            text.push(char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)));
+            let sent = device.write(Some(&text))?;
+            device.merged(&sent)?;
+        }
+        let (opening, device) = HEAP.measure(|| {
+            let device = device.reopen()?;
+            device.body()?;
+            Ok::<_, Failed>(device)
+        });
+        let device = device?;
+        let before = HEAP.process().live;
+        drop(device);
+        let resident = before - HEAP.process().live;
+        let per = resident / i64::try_from(k).unwrap_or(i64::MAX);
+        println!(
+            "memory text {k} keystrokes: resident {resident} bytes ({per} a keystroke), \
+             reopening and reading {} bytes at peak, {} allocations",
+            opening.peak, opening.blocks
+        );
+    }
+    Ok(())
 }

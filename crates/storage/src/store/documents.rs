@@ -331,7 +331,7 @@ impl Txn<'_> {
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
         scan.budget = lsm::STEP;
-        let found = self.page_rows(&runtime, rows, &mut |visit| {
+        let found = Self::page_rows(&runtime, rows, &mut |visit| {
             doc_scan_run(
                 self,
                 &runtime,
@@ -353,7 +353,6 @@ impl Txn<'_> {
 
     /// The rows `read` reads, written to `rows` as they are stored, and what the read found.
     pub(super) fn page_rows(
-        &self,
         runtime: &TableRuntime,
         rows: &mut dyn Sink,
         read: &mut dyn FnMut(&mut Bodies<'_>) -> Result<Found, StorageError>,
@@ -547,7 +546,7 @@ impl Txn<'_> {
         let held = self.fields_held_before(&writes)?;
         let mut result = self.commit(batch, &options)?;
         if let Some(mut push) = options.push.take() {
-            let authored = self.fields_commit(&push.mutation_id, &fresh, &absent, held, writes)?;
+            let authored = self.fields_commit(&push.mutation_id, &fresh, &absent, &held, writes)?;
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
             for (table, row, field) in &authored.named {
                 named

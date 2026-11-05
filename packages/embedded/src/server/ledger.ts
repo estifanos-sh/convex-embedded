@@ -88,6 +88,14 @@ export class Ledger {
     this.#unflushed.set(`${key(table, id)}\u0000${field}`, { table, id, field });
   }
 
+  /** Row `id` was deleted: the values the run wrote to it are gone with it, as Convex's are. */
+  drop(table: string, id: string): void {
+    const row = key(table, id);
+    for (const field of this.#values.get(row)?.fields.keys() ?? [])
+      this.#unflushed.delete(`${row}\u0000${field}`);
+    this.#values.delete(row);
+  }
+
   #written(table: string, id: string): Written {
     const held = this.#values.get(key(table, id));
     if (held !== undefined) return held;

@@ -49,6 +49,15 @@ interface Routed {
 }
 
 /** {@link RootLaw}, {@link Containers} */
+class UnplacedRow extends ConvexError<{ code: string; message: string }> {
+  constructor() {
+    super({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      message: "a row names an id its frontier does not hold",
+    });
+  }
+}
+
 export class Field {
   #viewing: Ids | undefined;
   readonly #read = new Map<string, Logged[]>();
@@ -415,11 +424,17 @@ export class Field {
 
   /** {@link Unplaced} */
   static #placed(this: void, { skipped }: Placing): void {
-    if (skipped > 0)
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_ARGUMENT",
-        message: "a row names an id its frontier does not hold",
-      });
+    if (skipped > 0) throw new UnplacedRow();
+  }
+
+  /** {@link Unplaced}: the view through `own`, or nothing where one of them cannot be placed. */
+  async through(after: View, own: readonly Row[]): Promise<Cut[] | undefined> {
+    try {
+      return await this.view(after, own);
+    } catch (error) {
+      if (error instanceof UnplacedRow) return undefined;
+      throw error;
+    }
   }
 
   /** {@link Stated} */

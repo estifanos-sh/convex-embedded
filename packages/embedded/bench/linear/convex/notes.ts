@@ -114,7 +114,7 @@ export const edit = replicated.mutation({
       called.visibility !== "public" ||
       request.requestId === "" ||
       request.scheduledFunctionId !== null ||
-      metrics.documentsRead.remaining < 1
+      metrics.documentsRead.used < 1
     )
       throw new ConvexError({ refused: "meta" });
     const flagged =

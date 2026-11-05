@@ -208,6 +208,20 @@ export const jobs = query({
   },
 });
 
+/** Whether a view of nothing stands below the field's floor: the floor has moved. */
+export const below = query({
+  args: { field: v.string() },
+  handler: async (ctx, { field }) =>
+    (
+      await ctx.runQuery(components.embedded.fields.view, {
+        field,
+        kind: { kind: "text" },
+        after: new ArrayBuffer(0),
+        own: [],
+      })
+    ).below,
+});
+
 export const experimental_reuseContext = true;
 
 export const grant = mutation({

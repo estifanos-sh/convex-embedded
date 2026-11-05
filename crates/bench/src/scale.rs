@@ -74,7 +74,7 @@ mod failover;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 pub(crate) mod floor;
 #[cfg(not(target_arch = "wasm32"))]
-mod fold;
+pub(crate) mod fold;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod fresh;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -259,7 +259,6 @@ fn verdict(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm a harness")]
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]

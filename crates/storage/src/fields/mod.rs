@@ -6,6 +6,10 @@ mod kinds;
 mod meta;
 mod renames;
 
+#[cfg_attr(
+    not(feature = "bench"),
+    expect(unreachable_pub, reason = "the bench alone reaches it")
+)]
 pub use kinds::Kinds;
 pub use meta::{Cursor, Fed, Follow, Tail, TailRow};
 pub(crate) use meta::{Deferred, Grant, Logged, Meta, Replica, Typed, Unlanded};

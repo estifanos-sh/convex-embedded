@@ -240,6 +240,7 @@ export class Capture implements HostedWriter {
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
     this.ledger.track(table, id, true);
+    this.ledger.drop(table, id);
     await this.writer().delete(table, id);
     this.#wrote(table, id, null);
     const fields = this.installation.kinds.get(table);

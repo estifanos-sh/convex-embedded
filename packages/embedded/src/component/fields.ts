@@ -107,13 +107,9 @@ export const view = query({
     if (pushed === undefined) return { ...answer, cuts, unstated: false, below: false };
     const past = stated.copy;
     past.raise(pushed.writer.hex, pushed.counter);
-    return {
-      ...answer,
-      cuts,
-      through: await held.view(past, [...rows, pushed]),
-      unstated: false,
-      below: false,
-    };
+    const through = await held.through(past, [...rows, pushed]);
+    if (through === undefined) return { ...answer, cuts, unstated: false, below: true };
+    return { ...answer, cuts, through, unstated: false, below: false };
   },
 });
 
@@ -172,6 +168,11 @@ export const push = mutation({
       const row = admitted(at);
       return Log.closed(row, await Log.prior(ctx.db, field, row));
     };
+    const stated = async (at: number, field: string): Promise<View> => {
+      const view = View.of((await closed(at, field)).frontier);
+      view.raise(writer.hex, dot - 1);
+      return view;
+    };
     const tainted = async (
       { field, kind }: { field: string; kind: Kind },
       row: Row,
@@ -190,7 +191,14 @@ export const push = mutation({
       if (compile !== undefined)
         await tainted(
           named,
-          await writing.head(named, compile.head, compile.written, [writer, dot], args.seq),
+          await writing.head(
+            named,
+            compile.head,
+            compile.written,
+            [writer, dot],
+            args.seq,
+            at === undefined ? undefined : await stated(at, named.field),
+          ),
           cap,
           upTo,
         );

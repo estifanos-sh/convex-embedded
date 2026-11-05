@@ -423,7 +423,10 @@ stands exactly once on the deployment and both devices with no write archived; `
 note while they are away, `plain` and `cleared` move a note no device started, and `first` runs on a
 deployment no device pushed to: each holds its text once, its archived writes reported,
 docs/spec/fields/log.yaml, Unlanded,
-`bench/reconnect.ts`), `raw` (writes that bypass the replicated functions, run with the
+`bench/reconnect.ts`), `midrun` (one device types `16` and `160` keystrokes, offline and online, one
+of them thrown by the deployment alone: what ends on the row is what plain Convex's same calls leave
+there, on a device and on the deployment, every other keystroke's text once,
+docs/spec/fields/log.yaml, Unplaced, `bench/midrun.ts`), `raw` (writes that bypass the replicated functions, run with the
 Convex CLI as an operator runs them: an internal mutation patching a note's collaborative column
 applies as plain Convex does and the fold adopts it, so a device's next edit stands beside what it
 wrote; `convex import --append` of a note holding one is imported; and a device's offline write to a

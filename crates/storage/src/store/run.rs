@@ -1141,11 +1141,11 @@ impl Txn<'_> {
                             .written
                             .iter()
                             .chain(&write.cleared)
-                            .map(|field| field.to_string()),
+                            .map(std::string::ToString::to_string),
                     );
                 }
                 let edited = changes.then_some(&mut edited);
-                self.run_staged(&row, write, &runtime, pushed, edited, &mut built)?;
+                self.run_staged(&row, &write, &runtime, pushed, edited, &mut built)?;
             }
         }
         built.images.append(&mut deleted);
@@ -1158,7 +1158,7 @@ impl Txn<'_> {
     fn run_staged(
         &self,
         row: &Touched,
-        mut write: Staged,
+        write: &Staged,
         runtime: &TableRuntime,
         pushed: bool,
         edited: Option<&mut FxHashMap<String, Vec<String>>>,
@@ -1188,11 +1188,7 @@ impl Txn<'_> {
         });
         let imaged = row.root && pushed;
         if imaged || edited.is_some() {
-            let mut plain = match without(&write.data, &runtime.merged) {
-                Cow::Owned(kept) => kept,
-                Cow::Borrowed(_) if !row.fresh => std::mem::take(&mut write.data),
-                Cow::Borrowed(fields) => fields.clone(),
-            };
+            let mut plain = without(&write.data, &runtime.merged).into_owned();
             if let Some(edited) = edited {
                 let mut after = if imaged {
                     plain.clone()

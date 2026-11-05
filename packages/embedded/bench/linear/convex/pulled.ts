@@ -1,5 +1,5 @@
 import { paginationOptsValidator } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/pulled";
 
@@ -31,6 +31,26 @@ export const rows = replicated.query({
       .query("pulled")
       .withIndex("by_run", (q) => q.eq("run", run))
       .paginate(paginationOpts),
+});
+
+/**
+ * `rows` of `run`, whose pieces past the first throw once `run:gate`'s row 0 says `throw`: a split
+ * page's later piece refused while its first piece answers.
+ */
+export const pieces = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const gate = await ctx.db
+      .query("pulled")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:gate`).eq("n", 0))
+      .unique();
+    if (paginationOpts.cursor !== null && gate?.body === "throw")
+      throw new ConvexError({ code: "PIECE", message: "a later piece refused" });
+    return await ctx.db
+      .query("pulled")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+  },
 });
 
 /**

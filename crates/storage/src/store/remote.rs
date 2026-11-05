@@ -1101,6 +1101,10 @@ impl Txn<'_> {
 
     /// Writes each of `records`: a record the caller hands over is moved into the store's write,
     /// and one it lends is copied once, where the store must own the row.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one transaction's steps, in the order the answer's rows take them"
+    )]
     pub(super) fn remote_doc_page_write(
         &self,
         records: Vec<Cow<'_, AuthoritativeRow>>,

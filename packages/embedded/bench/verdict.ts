@@ -67,6 +67,8 @@ export class Verdict {
   }
 
   static message(error: unknown): string {
-    return (error instanceof Error ? error.message : String(error)).slice(0, 600);
+    if (!(error instanceof Error)) return String(error).slice(0, 600);
+    const frame = error.stack?.split("\n").find((line) => line.includes("/bench/"));
+    return `${error.message.slice(0, 600)}${frame === undefined ? "" : ` (${frame.trim()})`}`;
   }
 }

@@ -692,9 +692,9 @@ impl RecordAnswer {
                 )?;
                 let field = answered.string("field")?;
                 let row = match answered.present("row") {
-                    None => None,
+                    None | Some(Value::Boolean(false)) => None,
                     Some(Value::Bytes(row)) => Some(row),
-                    Some(_) => return Err(answered.invalid("row", "bytes")),
+                    Some(_) => return Err(answered.invalid("row", "bytes or false")),
                 };
                 let carried = match answered.present("carried") {
                     None => Vec::new(),
@@ -710,9 +710,8 @@ impl RecordAnswer {
                     None => Vec::new(),
                     Some(Value::Array(rows)) => each(rows, |entry| {
                         let mut entry = Fields::exact(entry, "spent row", &["writer", "counter"])?;
-                        let writer = match entry.present("writer") {
-                            Some(Value::Bytes(writer)) => writer,
-                            _ => return Err(entry.invalid("writer", "bytes")),
+                        let Some(Value::Bytes(writer)) = entry.present("writer") else {
+                            return Err(entry.invalid("writer", "bytes"));
                         };
                         Ok((writer, entry.count("counter")?))
                     })?,

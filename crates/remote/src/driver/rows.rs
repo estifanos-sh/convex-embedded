@@ -11,7 +11,7 @@ use super::{
     front::Front,
     ops::Waiter,
     scope::{ResultKey, Scope},
-    session::{contract_failure, failure_parts, function_result_error, Session},
+    session::{contract_failure, failure_parts, Session},
     subscription::{HeldWrite, PendingRemoteWrite, PullLane, RemoteWrite, WriteQueue},
     RemoteSubscription,
 };
@@ -399,7 +399,7 @@ impl HeldPage {
         let Some(Value::Object(seam)) = &self.seam else {
             return None;
         };
-        let after: ::value::Object = ["edge", "order", "built", "returned", "outlined"]
+        let after: ::value::Object = ["edge", "order"]
             .into_iter()
             .filter_map(|name| Some((name.to_owned(), seam.get(name)?.clone())))
             .collect();
@@ -424,44 +424,6 @@ impl HeldPage {
             .map(|end| (end.cursor.as_str(), end.last.as_deref()))
     }
 
-    /// The key [`Self::asks`] names alike: `function \0` the arguments but `paginationOpts`.
-    fn kin(&self) -> String {
-        Self::kin_of(self.function(), self.args())
-    }
-
-    fn kin_of(function: &str, args: &Value) -> String {
-        let mut key = format!("{function}\0");
-        match args {
-            Value::Object(fields) => storage::json::write(
-                &Value::Object(
-                    fields
-                        .iter()
-                        .filter(|(key, _)| *key != PAGINATION)
-                        .map(|(key, value)| (key.to_owned(), value.clone()))
-                        .collect(),
-                ),
-                &mut key,
-            ),
-            args => storage::json::write(args, &mut key),
-        }
-        key
-    }
-
-    /// docs/spec/sync/pages.yaml, Predicted
-    fn predicted(&self) -> Option<Value> {
-        let Some(Value::Object(seam)) = &self.seam else {
-            return None;
-        };
-        let predicted: ::value::Object = ["built", "returned", "outlined"]
-            .into_iter()
-            .filter_map(|name| match seam.get(name)? {
-                Value::Array(fields) if fields.is_empty() => None,
-                fields => Some((name.to_owned(), fields.clone())),
-            })
-            .collect();
-        (!predicted.is_empty()).then_some(Value::Object(predicted))
-    }
-
     /// Whether `args` asks this page's query, whatever page of it.
     fn asks(&self, function: &str, args: &Value) -> bool {
         self.function() == function
@@ -482,9 +444,7 @@ impl HeldPage {
 /// cursor's boundary row when no held page ends there, or never, when its cursor names neither.
 /// A lone start names the endpoint whose holding would let it open after a page instead.
 enum Start {
-    First {
-        predicted: Option<Value>,
-    },
+    First,
     After {
         seam: Option<Value>,
         args: Value,
@@ -493,7 +453,6 @@ enum Start {
         args: Value,
         boundary: Option<Value>,
         wants: Endpoint,
-        predicted: Option<Value>,
     },
     Orphan,
 }
@@ -692,10 +651,6 @@ pub(crate) struct RowsLane {
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
     /// row its local cursor stands after.
     lasts: BTreeSet<(String, Arc<str>)>,
-    /// Each held page naming the fields its runs read, by [`HeldPage::kin`].
-    kin: BTreeSet<(String, Arc<str>)>,
-    /// The fields the last page held of each function named, by function.
-    last: BTreeMap<String, Value>,
     /// Held pages whose newest result the store's record does not hold yet.
     fresh: BTreeSet<Arc<str>>,
     /// Each page the store refused, by entry and position, read whole again since and not yet
@@ -920,10 +875,6 @@ impl RowsLane {
             self.pendings
                 .insert((page.function().to_owned(), Arc::clone(&page_id)));
             self.pend(&page.scope, true);
-        }
-        if let Some(predicted) = page.predicted() {
-            self.kin.insert((page.kin(), Arc::clone(&page_id)));
-            self.last.insert(page.function().to_owned(), predicted);
         }
         if let Some((cursor, last)) = page.end() {
             if !self.orphans.is_empty() {
@@ -1283,7 +1234,6 @@ impl RowsLane {
                 .remove(&(held.function().to_owned(), Arc::clone(page_id)));
             self.pend(&held.scope, false);
         }
-        self.kin.remove(&(held.kin(), Arc::clone(page_id)));
         if let Some((cursor, last)) = held.end() {
             self.ends.remove(&(
                 format!("{}\0{cursor}", held.function()),
@@ -1326,7 +1276,6 @@ impl RowsLane {
                     args: subscription.pull_args.clone(),
                     boundary: Some(cursor.boundary.clone()),
                     wants: Endpoint::Last(key),
-                    predicted: self.predicted(subscription),
                 };
             };
             let mut args = subscription.pull_args.clone();
@@ -1341,9 +1290,7 @@ impl RowsLane {
             .pointer("/paginationOpts/cursor")
             .and_then(Value::as_str)
         else {
-            return Start::First {
-                predicted: self.predicted(subscription),
-            };
+            return Start::First;
         };
         let key = format!("{function}\0{hosted}");
         let found = Self::marked(&self.ends, &key).find_map(asked);
@@ -1356,17 +1303,8 @@ impl RowsLane {
                 args: subscription.pull_args.clone(),
                 boundary: None,
                 wants: Endpoint::End(key),
-                predicted: self.predicted(subscription),
             },
         }
-    }
-
-    /// docs/spec/sync/pages.yaml, Predicted
-    fn predicted(&self, subscription: &RemoteSubscription) -> Option<Value> {
-        let kin = HeldPage::kin_of(&subscription.pull_fn, &subscription.pull_args);
-        let held = Self::marked(&self.kin, &kin)
-            .find_map(|page_id| self.pages.get(&**page_id)?.predicted());
-        held.or_else(|| self.last.get(&subscription.pull_fn).cloned())
     }
 
     /// Whether a held page of `subscription`'s query is still pending, so a page it continues may
@@ -1506,7 +1444,7 @@ impl RowsLane {
             }
         }
         self.superseded.extend(orphaned);
-        self.supersede(pulls)?;
+        self.supersede(pulls);
         if !self.superseded.is_empty() {
             self.owed = true;
         }
@@ -1947,7 +1885,6 @@ impl RowsLane {
         self.entries.clear();
         self.ends.clear();
         self.lasts.clear();
-        self.kin.clear();
         self.fresh.clear();
         self.pendings.clear();
         self.landed.clear();
@@ -1982,10 +1919,10 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, Swap: an entry whose first page is read ahead of the pass is not
     /// among those opening.
-    fn settle(&mut self, pulls: &mut PullLane) -> RemoteResult<()> {
-        self.supersede(pulls)?;
+    fn settle(&mut self, pulls: &mut PullLane) {
+        self.supersede(pulls);
         if self.superseded.is_empty() || !self.opening.is_empty() || !self.ahead.is_empty() {
-            return Ok(());
+            return;
         }
         for key in std::mem::take(&mut self.superseded) {
             // A page the deployment answered again under the id it held before is held anew: its
@@ -1995,7 +1932,6 @@ impl RowsLane {
             }
             Self::release(pulls, key);
         }
-        Ok(())
     }
 
     /// Whether the lane holds nothing on the wire and no pass under way.
@@ -2049,7 +1985,7 @@ impl RowsLane {
                     }
                     self.restore(session, pulls)?;
                     self.repin(pulls);
-                    self.supersede(pulls)?;
+                    self.supersede(pulls);
                     self.reopening = false;
                     let replica = session.replica()?;
                     if self.retiring.as_deref() != Some(replica.as_str()) && self.retiring.is_some()
@@ -2106,7 +2042,7 @@ impl RowsLane {
                     self.retiring = Some(replica.as_str().to_owned());
                 }
                 if self.pages.is_empty() && pulls.scope.is_empty() {
-                    self.settle(pulls)?;
+                    self.settle(pulls);
                     return Ok(());
                 }
                 self.opens_all(session)?;
@@ -2137,7 +2073,7 @@ impl RowsLane {
             // Nothing on the deployment reaches a page but its watch, so every page this pass
             // opened or re-ran is watched before the pass settles.
             self.watched(session)?;
-            self.settle(pulls)?;
+            self.settle(pulls);
             return Ok(());
         }
         self.opens_all(session)
@@ -2265,16 +2201,10 @@ impl RowsLane {
     /// boundary.
     fn begin(key: &Arc<str>, subscription: &Arc<RemoteSubscription>, start: Start) -> Opened {
         let pin = Self::pin(subscription);
-        let (after, predicted, own_args, boundary) = match start {
-            Start::First { predicted } => (None, predicted, None, None),
-            Start::Orphan => (None, None, None, None),
-            Start::After { seam, args } => (seam, None, Some(args), None),
-            Start::Lone {
-                args,
-                boundary,
-                predicted,
-                ..
-            } => (None, predicted, Some(args), boundary),
+        let (after, own_args, boundary) = match start {
+            Start::First | Start::Orphan => (None, None, None),
+            Start::After { seam, args } => (seam, Some(args), None),
+            Start::Lone { args, boundary, .. } => (None, Some(args), boundary),
         };
         let held = HeldPage {
             query: Arc::clone(subscription),
@@ -2294,7 +2224,6 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             after,
-            predicted,
             boundary,
             end: subscription.end.clone(),
         }
@@ -2577,7 +2506,7 @@ impl RowsLane {
         if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
             return Err(error);
         }
-        let mut tick = RemoteTick::default();
+        let tick = RemoteTick::default();
         if rebases != self.rebases {
             self.unstand(session, standing);
             self.left(then);
@@ -3656,9 +3585,7 @@ impl RowsLane {
                         self.resetting(&page_id, held);
                         continue;
                     }
-                    if held.primary() {
-                        self.refuses(&held.scope, &refused, (code, refusal, data));
-                    }
+                    self.refuses(&held.scope, &refused, (code, refusal, data));
                     // The page stays held, its part holding no page, so its query loads while the
                     // rows, files and fields it held stay in the store. Nothing asks for it again:
                     // its watch answers anew when Convex runs it again, once what the run read
@@ -3709,7 +3636,7 @@ impl RowsLane {
             });
         }
         self.sweep(session, pulls)?;
-        self.supersede(pulls)?;
+        self.supersede(pulls);
         while let Some((page_id, scope, page, kept)) = pages.pop() {
             let carried = if firsts.get(&scope) == Some(&pages.len()) {
                 parts.remove(&scope).unwrap_or_default()
@@ -3873,10 +3800,7 @@ impl RowsLane {
 
     /// Stages the forgetting of each superseded page's record, behind the writes already staged
     /// and so ahead of every write of the pages that replace it.
-    fn supersede(&mut self, pulls: &mut PullLane) -> RemoteResult<()> {
-        if self.superseding.is_empty() {
-            return Ok(());
-        }
+    fn supersede(&mut self, pulls: &mut PullLane) {
         for key in std::mem::take(&mut self.superseding) {
             pulls.writes.stage_last(PendingRemoteWrite {
                 pull_changes: 0,
@@ -3885,7 +3809,6 @@ impl RowsLane {
                 write: RemoteWrite::Supersede { subscription: key },
             });
         }
-        Ok(())
     }
 
     fn release(pulls: &mut PullLane, key: String) {

@@ -17,8 +17,6 @@ pub struct Open {
     pub args: Value,
     /// docs/spec/sync/pages.yaml, Order
     pub after: Option<Value>,
-    /// docs/spec/sync/pages.yaml, Predicted
-    pub predicted: Option<Value>,
     /// The row a local cursor stands after, for a later page no held page continues.
     pub boundary: Option<Value>,
     /// Where the device pinned the page's end: past a row, or at the end of the range.
@@ -34,9 +32,6 @@ impl Open {
             .value("args", self.args.clone());
         if let Some(after) = &self.after {
             open = open.value("after", after.clone());
-        }
-        if let Some(predicted) = &self.predicted {
-            open = open.value("predicted", predicted.clone());
         }
         if let Some(boundary) = &self.boundary {
             open = open.value("boundary", boundary.clone());
@@ -65,6 +60,7 @@ pub enum PageRequest {
 
 impl PageRequest {
     /// The request's arguments.
+    #[must_use]
     pub fn args(&self, runtime: &RuntimeWireIdentity) -> ConvexArgs {
         let (request, kind) = match self {
             Self::Open { open } => (Object::of(open.clone()), "open"),

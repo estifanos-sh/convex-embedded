@@ -38,6 +38,10 @@ impl Fields<'_> {
     }
 
     /// Every field the device follows.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
     pub fn followed(&self) -> Result<Vec<Follow>, StorageError> {
         self.store.read(|txn| txn.fields_followed())
     }
@@ -104,6 +108,11 @@ impl Fields<'_> {
     pub fn unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_unreached(place)))
+    }
+
+    /// docs/spec/fields/log.yaml, Seeded
+    pub fn proof(&self, place: &FieldPlace) -> Result<String, StorageError> {
+        self.store.read(|txn| txn.fields_proof(place))
     }
 
     /// docs/spec/fields/log.yaml, Unlanded

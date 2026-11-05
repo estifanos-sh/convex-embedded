@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import { convexToJson } from "convex/values";
+import { convexToJson, jsonToConvex, type JSONValue } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
 import { record, text } from "../src/lib/record";
@@ -212,7 +212,10 @@ export class MismatchCheck {
     });
     await device.deploy(answer, async (udfPath, args) =>
       convexToJson(
-        await hosted.query(makeFunctionReference<"query">(udfPath), (args as Json[])[0]),
+        await hosted.query(
+          makeFunctionReference<"query">(udfPath),
+          jsonToConvex((args as JSONValue[])[0] ?? null),
+        ),
       ),
     );
     await device.mutation(mark, {});

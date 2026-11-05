@@ -1,10 +1,16 @@
-import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "convex/server";
+import type {
+  GenericDataModel,
+  GenericDocument,
+  GenericMutationCtx,
+  TransactionMetrics,
+} from "convex/server";
 import { type Value } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 
 import { Domain } from "../lib/domain";
-import { hostedError, inadmissible } from "../lib/error";
+import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
+import { DocumentSize } from "../lib/size";
 import { Cuts } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { Same } from "../component/sequenced/same";
@@ -19,6 +25,7 @@ import type {
   Reads,
   Snapshot,
   Stated,
+  Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery" | "runMutation">;
@@ -56,6 +63,7 @@ export class Bases {
   readonly #written: ReadonlySet<string>;
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   #entered: boolean;
+  readonly #unmetered = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
   constructor(
     private readonly ctx: Ctx,
@@ -74,6 +82,17 @@ export class Bases {
     this.#written = new Set(written.map(({ table, rowId }) => key(table, rowId)));
   }
 
+  /** A pushed row the codec refuses is the record's invalid argument, never the deployment's fault. */
+  static #decode(this: void, row: ArrayBuffer): Row {
+    try {
+      return Row.decode(new Uint8Array(row));
+    } catch (error) {
+      if (error instanceof EmbeddedError)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `a pushed field row: ${error.message}`);
+      throw error;
+    }
+  }
+
   static named(
     this: void,
     fields: readonly { table: string; rowId: string; field: string; row: ArrayBuffer }[],
@@ -81,7 +100,7 @@ export class Bases {
   ): RecordField[] {
     return fields.map(({ table, rowId, field, row }) => {
       const ref = Lineage.ref(table, rowId, field);
-      const decoded = Row.decode(new Uint8Array(row));
+      const decoded = Bases.#decode(row);
       return {
         table,
         rowId,
@@ -133,7 +152,32 @@ export class Bases {
       const id = this.ctx.db.normalizeId(table, rowId);
       return id === null ? null : await this.ctx.db.get(table, id);
     }
-    return await this.ctx.runQuery(ROW, { table, id: rowId }, { useStaleSnapshot: true });
+    const row: GenericDocument | null = await this.ctx.runQuery(
+      ROW,
+      { table, id: rowId },
+      { useStaleSnapshot: true },
+    );
+    this.#unmetered.databaseQueries += 1;
+    if (row !== null) {
+      this.#unmetered.documentsRead += 1;
+      this.#unmetered.bytesRead += DocumentSize.value(row);
+    }
+    return row;
+  }
+
+  /** {@link Snapshot}: `metrics` with the rows read on the snapshot, as their `get`s would spend. */
+  metered(metrics: TransactionMetrics): TransactionMetrics {
+    const unmetered = this.#unmetered;
+    const spend = (metric: keyof typeof unmetered) => ({
+      used: metrics[metric].used + unmetered[metric],
+      remaining: metrics[metric].remaining - unmetered[metric],
+    });
+    return {
+      ...metrics,
+      databaseQueries: spend("databaseQueries"),
+      documentsRead: spend("documentsRead"),
+      bytesRead: spend("bytesRead"),
+    };
   }
 
   async overlay(table: string, row: GenericDocument): Promise<Record<string, Value>> {
@@ -178,7 +222,7 @@ export class Bases {
     return below !== true && Same.value(kind, through, expected);
   }
 
-  /** {@link Stated}, {@link Adopted} */
+  /** {@link Stated}, {@link Adopted}, {@link Unplaced} */
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
     const { table, rowId, field, ref, after, row, own, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
@@ -213,11 +257,11 @@ export class Bases {
     }
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
+    const moved = Cuts.apply(value, view.cuts);
     if (view.below) {
-      const held = value === undefined ? undefined : await this.hosting(table, field, value);
+      const held = moved === undefined ? undefined : await this.hosting(table, field, moved);
       return { started: true, value: held, through: held, below: true };
     }
-    const moved = Cuts.apply(value, view.cuts);
     const through = view.through === undefined ? moved : Cuts.apply(value, view.through);
     return {
       started: view.started || value !== undefined,

@@ -379,6 +379,7 @@ export class Mutation {
       case "head":
         return {
           ...base,
+          ...(verdict.at === undefined ? {} : { at: verdict.at }),
           compile: { ...(head === undefined ? {} : { head }), written: verdict.written },
         };
     }

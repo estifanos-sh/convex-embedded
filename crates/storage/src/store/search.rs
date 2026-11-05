@@ -201,7 +201,7 @@ impl Txn<'_> {
         out: &mut dyn Sink,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.page_rows(runtime, out, &mut |visit| {
+        Self::page_rows(runtime, out, &mut |visit| {
             let mut found = crate::keyspace::documents::Found::default();
             if !rows.is_empty() {
                 self.documents_run(runtime, &identity, &mut |documents| {

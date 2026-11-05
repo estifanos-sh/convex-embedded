@@ -336,6 +336,13 @@ export class Run {
     return {
       ...ctx,
       db: this.capture,
+      meta: {
+        ...ctx.meta,
+        getTransactionMetrics: async () => {
+          const metrics = await ctx.meta.getTransactionMetrics();
+          return this.source === undefined ? metrics : this.source.metered(metrics);
+        },
+      },
       runQuery: queryCall(async (reference, args, options) => {
         if (applicationName(reference) !== undefined) this.#stream?.word();
         return await queries(reference, args, options);

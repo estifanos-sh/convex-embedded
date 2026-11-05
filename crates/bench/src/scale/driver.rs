@@ -732,6 +732,7 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
 
 /// The pages a deployment served, under the span its read's group named each by, which a page's
 /// `rows` read names again (docs/spec/sync/pages.yaml, Watch).
+#[cfg(feature = "device")]
 #[derive(Default, Clone)]
 pub(super) struct Served {
     pages: BTreeMap<String, serde_json::Value>,
@@ -757,6 +758,7 @@ fn rerun_moved(standing: Vec<(u64, String)>) -> Result<Vec<(u64, String)>, Strin
         .collect()
 }
 
+#[cfg(feature = "device")]
 impl Served {
     /// What `named`, a group's page or a span's arguments, names of its page's span.
     fn key(named: &serde_json::Value) -> String {

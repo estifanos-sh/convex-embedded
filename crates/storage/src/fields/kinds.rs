@@ -4,6 +4,10 @@ use value::Value;
 use crate::types::MergeFieldKind;
 
 /// A declared kind as the store keeps it beside its field, and as a schema declares it.
+#[cfg_attr(
+    not(feature = "bench"),
+    expect(unreachable_pub, reason = "the bench alone reaches it")
+)]
 pub struct Kinds;
 
 impl Kinds {
@@ -11,6 +15,10 @@ impl Kinds {
     /// shape names a nested kind that container and every other key plain; a text with marks
     /// rich.
     #[must_use]
+    #[cfg_attr(
+        not(feature = "bench"),
+        expect(unreachable_pub, reason = "the bench alone reaches it")
+    )]
     pub fn of(kind: MergeFieldKind, shape: Option<&Value>) -> Kind {
         match (kind, shape) {
             (MergeFieldKind::Text, Some(shape)) => Self::shape(shape).unwrap_or(Kind::Text),

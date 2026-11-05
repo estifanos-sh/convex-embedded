@@ -59,7 +59,7 @@ export class Frames {
       const request = record(arg) && record(arg.request) ? arg.request : {};
       const kind = typeof request.kind === "string" ? request.kind : "other";
       this.kinds[kind] = (this.kinds[kind] ?? 0) + 1;
-      if (kind === "rows" || kind === "open" || kind === "rerun")
+      if (kind === "rows" || kind === "open" || kind === "rerun" || kind === "feed")
         this.fetches.add(Number(modification.queryId));
     }
   }

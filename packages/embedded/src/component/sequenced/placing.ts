@@ -7,7 +7,7 @@ import { Ids } from "./ids";
 import { Keys } from "./keys";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
-import type { Dead, Forced, Intervals } from "../../../../../docs/spec/fields/log.yaml";
+import type { Dead, Forced, Intervals, Unplaced } from "../../../../../docs/spec/fields/log.yaml";
 import type { Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
 
 const EMPTY_PAGE = '{"w":[],"r":[]}';
@@ -192,6 +192,15 @@ export class Placing {
     }
   }
 
+  /** {@link Unplaced}: an insert whose origin a refused row minted is not placed. */
+  static #anchored(this: void, fragment: Fragment, { form }: Op): boolean {
+    if (form.kind !== "insert" || fragment.holds(form.first)) return true;
+    return (
+      (form.left === undefined || fragment.holds(form.left)) &&
+      (form.right === undefined || fragment.holds(form.right))
+    );
+  }
+
   static #spans(this: void, op: Op): readonly (Id | undefined)[] {
     const { form } = op;
     return form.kind === "insert" ? [form.first, form.first.add(width(op) - 1)] : Placing.#ends(op);
@@ -206,6 +215,10 @@ export class Placing {
       }
       const group = this.groups.find((candidate) => within(held, candidate));
       if (group === undefined) continue;
+      if (!Placing.#anchored(group.fragment, unit.op)) {
+        this.skipped++;
+        continue;
+      }
       Placing.put(group.fragment, unit);
     }
   }

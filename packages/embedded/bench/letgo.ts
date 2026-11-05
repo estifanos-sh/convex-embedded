@@ -89,6 +89,7 @@ export class LetgoCheck {
         failures.push(
           `${held}: not idle within ${settleMs} ms: ${device.fault ?? JSON.stringify(device.state())}`,
         );
+      const settled = (await device.query(one, { n })) as { note: string | null } | null;
       const deployed = (await hosted.query(one, { n })) as { note: string | null } | null;
       notes[held] = deployed?.note;
       if (deployed?.note !== "hello")
@@ -97,7 +98,9 @@ export class LetgoCheck {
       await device.open(false);
       const local = (await device.query(one, { n })) as { note: string | null } | null;
       if (local?.note !== "hello")
-        failures.push(`${held}: the reopened device reads ${JSON.stringify(local)} of the note`);
+        failures.push(
+          `${held}: the reopened device reads ${JSON.stringify(local)} of the note, ${JSON.stringify(settled)} before it closed`,
+        );
       await device.destroy();
     }
     clearTimeout(guard);

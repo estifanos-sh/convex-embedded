@@ -19,8 +19,6 @@ use crate::types::{
     WriteBatch,
 };
 
-/// A row its answer's head write stands for that the fold cannot take yet: the feed delivers it.
-
 /// docs/spec/fields/log.yaml, Bounded
 const VALUE_BYTES: usize = value::Limits::DOCUMENT_BYTES;
 
@@ -99,12 +97,12 @@ fn wire(value: u64) -> i64 {
 
 /// What `object` holds at the dotted `path`.
 fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
-    let (head, rest) = path
+    let (first, rest) = path
         .split_once('.')
         .map_or((path, None), |(h, r)| (h, Some(r)));
-    let held = object.get(head)?;
-    match (rest, held) {
-        (None, held) => Some(held),
+    let found = object.get(first)?;
+    match (rest, found) {
+        (None, found) => Some(found),
         (Some(rest), Value::Object(inner)) => at_path(inner, rest),
         _ => None,
     }
@@ -216,27 +214,26 @@ impl Txn<'_> {
                 .into_bytes())
         })?;
         let held = self.store().fields.lock().folds.remove(&key);
-        let mut fold = match held {
-            Some(fold) => fold,
-            None => {
-                let mut fold = Fold::new(kind.clone());
-                let mut waiting = Vec::new();
-                self.driver.keys(&mut |keys| {
-                    keys.field_rows(at, &mut |logged| replay(&mut fold, logged, &mut waiting))
-                })?;
-                // A row an answer replaced keeps its ordinal though its frontier may name rows
-                // filed after it (docs/spec/fields/merge.yaml, Ready).
-                while !waiting.is_empty() {
-                    let before = waiting.len();
-                    for logged in std::mem::take(&mut waiting) {
-                        replay(&mut fold, logged, &mut waiting)?;
-                    }
-                    if waiting.len() == before {
-                        return Err(corrupt("a field's row before a row its frontier names"));
-                    }
+        let mut fold = if let Some(fold) = held {
+            fold
+        } else {
+            let mut fold = Fold::new(kind.clone());
+            let mut waiting = Vec::new();
+            self.driver.keys(&mut |keys| {
+                keys.field_rows(at, &mut |logged| replay(&mut fold, logged, &mut waiting))
+            })?;
+            // A row an answer replaced keeps its ordinal though its frontier may name rows
+            // filed after it (docs/spec/fields/merge.yaml, Ready).
+            while !waiting.is_empty() {
+                let before = waiting.len();
+                for logged in std::mem::take(&mut waiting) {
+                    replay(&mut fold, logged, &mut waiting)?;
                 }
-                fold
+                if waiting.len() == before {
+                    return Err(corrupt("a field's row before a row its frontier names"));
+                }
             }
+            fold
         };
         let answer = work(&mut fold)?;
         self.store().fields.lock().folds.insert(key, fold);
@@ -253,8 +250,8 @@ impl Txn<'_> {
         mutation_id: &str,
         fresh: &[RowKey],
         absent: &[bool],
-        held: Vec<Option<Value>>,
-        writes: Vec<FieldWrite>,
+        held: &[Option<Value>],
+        edits: Vec<FieldWrite>,
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
         let (mut replica, writer) = self.fields_writer()?;
@@ -263,9 +260,9 @@ impl Txn<'_> {
         let mut clock = replica.clock;
         let first = clock;
         let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
-        let mut fields = Vec::with_capacity(writes.len());
-        let mut named = Vec::with_capacity(writes.len());
-        for ((write, absent), base) in writes.into_iter().zip(absent).zip(held) {
+        let mut fields = Vec::with_capacity(edits.len());
+        let mut named = Vec::with_capacity(edits.len());
+        for ((write, absent), base) in edits.into_iter().zip(absent).zip(held) {
             let FieldWrite { row, field, value } = write;
             let table = row.table;
             let id = row.document_id;
@@ -297,7 +294,7 @@ impl Txn<'_> {
                     clock = self.fields_typed(
                         &typed,
                         stored,
-                        base,
+                        base.as_ref(),
                         &value,
                         (&writer, dot),
                         (mutation_id, first, clock),
@@ -362,7 +359,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         stored: Option<Meta>,
-        base: Option<Value>,
+        base: Option<&Value>,
         value: &Value,
         dot: (&Writer, u64),
         (mutation_id, first, clock): (&str, u64, u64),
@@ -378,8 +375,8 @@ impl Txn<'_> {
                 return Ok(clock);
             };
             let mut next = 0;
-            let mut digest = base.as_ref().map(digest_of);
-            match &base {
+            let mut digest = base.map(digest_of);
+            match base {
                 Some(base) if seeds(&kind, base)? => {
                     let deployment = Writer::deployment();
                     let row = self.fields_local_row(
@@ -530,17 +527,14 @@ impl Txn<'_> {
         );
         let mut shadow = Fold::new(kind.clone());
         let mut frontier = stand;
-        let mut ordinal = 0;
-        for row in rows {
+        for (ordinal, row) in (0_u64..).zip(rows) {
             shadow.hold(&row).map_err(engine)?;
-            let at_ordinal = ordinal;
-            ordinal += 1;
-            if at_ordinal < typed_from {
+            if ordinal < typed_from {
                 continue;
             }
             let Some(typed) = self
                 .driver
-                .keys(&mut |keys| keys.field_typed_read(there, at_ordinal))?
+                .keys(&mut |keys| keys.field_typed_read(there, ordinal))?
             else {
                 continue;
             };
@@ -611,6 +605,7 @@ impl Txn<'_> {
     /// docs/spec/fields/log.yaml, Unlanded: no log reaches the value the writes were made on, so
     /// the field is no longer followed and its records run at head as plain Convex.
     pub(crate) fn fields_let_go(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        self.fields_shown(place)?;
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let key = self.driver.keys(&mut |keys| {
@@ -625,6 +620,60 @@ impl Txn<'_> {
         self.store()
             .let_go
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Named: each record a let-go field's writes stand for
+    /// keeps what its write showed in its after-image, the local log that rendered it going.
+    fn fields_shown(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let local = local_place(place);
+        let there = at_place(&identity, &local);
+        let mut rows = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.field_rows(there, &mut |logged| {
+                if let Logged::Held(row) = logged {
+                    rows.push(row);
+                }
+                Ok(())
+            })
+        })?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let kind = self.fields_kind(&place.0, &place.2)?;
+        let runtime = self.store().runtime(&place.0)?;
+        let mut shadow = Fold::new(kind);
+        for (ordinal, row) in (0_u64..).zip(rows) {
+            shadow.hold(&row).map_err(engine)?;
+            let Some(typed) = self
+                .driver
+                .keys(&mut |keys| keys.field_typed_read(there, ordinal))?
+            else {
+                continue;
+            };
+            let Some(mut push) = self.queued_push_held(&typed.mutation_id)? else {
+                continue;
+            };
+            let mut value = shadow.value(None).map_err(engine)?;
+            self.localize_ids(&runtime.def, &place.2, &mut value)?;
+            for image in &mut push.after_images {
+                if let crate::push::Image::Value {
+                    table,
+                    row_id,
+                    value: Value::Object(fields),
+                    collaborative,
+                    ..
+                } = image
+                {
+                    if *table == place.0 && *row_id == place.1 {
+                        collaborative.retain(|field| *field != place.2);
+                        put_path(fields, &place.2, Some(value.clone()));
+                    }
+                }
+            }
+            self.queued_push_held_write(&typed.mutation_id, &push)?;
+        }
         Ok(())
     }
 
@@ -646,6 +695,26 @@ impl Txn<'_> {
             self.fields_let_go(place)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Seeded: the digest of the value the device holds of `place`
+    /// as the deployment rendered it, before any write of its own.
+    pub(crate) fn fields_proof(&self, place: &FieldPlace) -> Result<String, StorageError> {
+        let identity = self.fields_identity();
+        let base = self
+            .driver
+            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
+            .and_then(|meta| meta.unlanded)
+            .and_then(|unlanded| unlanded.base);
+        if let Some(base) = base {
+            return Ok(base);
+        }
+        let doc = self.doc_before(&place.0, &place.1)?;
+        let held = doc
+            .as_ref()
+            .and_then(|doc| at_path(doc, &place.2))
+            .unwrap_or(&Value::Null);
+        Ok(digest_of(held))
     }
 
     /// Whether `push` names a field whose log has yet to land: it goes once it has, as a row.
@@ -973,7 +1042,7 @@ impl Txn<'_> {
         keys: &Keys<'_>,
         identity: &str,
         place: &FieldPlace,
-        meta: Meta,
+        meta: &Meta,
     ) -> Result<Follow, StorageError> {
         let grant = match &meta.unlanded {
             Some(unlanded) => Some(unlanded.grant.clone()),
@@ -1000,7 +1069,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             keys.field_metas(&identity)?
                 .into_iter()
-                .map(|(place, meta)| Self::fields_follow_of(keys, &identity, &place, meta))
+                .map(|(place, meta)| Self::fields_follow_of(keys, &identity, &place, &meta))
                 .collect()
         })
     }
@@ -1016,7 +1085,7 @@ impl Txn<'_> {
             let mut out = Vec::with_capacity(changed.len());
             for place in &changed {
                 if let Some(meta) = keys.field_meta_read(at_place(&identity, place))? {
-                    out.push(Self::fields_follow_of(keys, &identity, place, meta)?);
+                    out.push(Self::fields_follow_of(keys, &identity, place, &meta)?);
                 }
             }
             Ok(out)
@@ -1025,6 +1094,10 @@ impl Txn<'_> {
 
     /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
     /// what the fold renders once the field has landed (docs/spec/fields/log.yaml, Feed).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one transaction's steps, in the order the answer's rows take them"
+    )]
     pub(crate) fn fields_feed(
         &self,
         place: &FieldPlace,
@@ -1444,7 +1517,7 @@ impl Txn<'_> {
                 row: id,
                 field: &def.field,
             };
-            let stripped = lazy.iter().any(|field| *field == def.field);
+            let stripped = lazy.contains(&def.field);
             let landed = self
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at))?
@@ -1501,6 +1574,10 @@ impl Txn<'_> {
 
     /// Resolves the rows of the queued `push` by its answer: each stands stamped, is replaced by
     /// a head row, or is refused and spent; the document follows what its fold then renders.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one transaction's steps, in the order the answer's rows take them"
+    )]
     pub(super) fn fields_settle(
         &self,
         push: &crate::push::Push,
@@ -1538,10 +1615,10 @@ impl Txn<'_> {
                     }
                     match answer {
                         None => Ok(None),
-                        Some(answer) => answer.row.as_deref().map(Some).ok_or(()),
+                        Some(answer) => answer.row.as_deref().map(Some).ok_or(true),
                     }
                 }
-                SettledRows::Refused { .. } => Err(()),
+                SettledRows::Refused { .. } => Err(false),
             };
             let deferred = Deferred {
                 mutation_id: push.mutation_id.clone(),
@@ -1568,7 +1645,19 @@ impl Txn<'_> {
                         moved.extend(self.fields_render(&place, &kind)?);
                     }
                 }
-                Err(()) => {
+                Err(flipped) => {
+                    if flipped {
+                        let held = self
+                            .driver
+                            .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
+                        if let Some(Logged::Held(mine)) = held {
+                            moved
+                                .extend(self.fields_flip_archive(&place, &kind, &mine, &deferred)?);
+                            self.store()
+                                .flipped
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     self.driver.keys(&mut |keys| {
                         keys.field_row_write(at, ordinal, &Logged::Spent(writer, dot))?;
                         keys.field_own_delete(at, &writer, dot)
@@ -1685,7 +1774,7 @@ impl Txn<'_> {
     pub(super) fn fields_images(
         &self,
         push: &crate::push::Push,
-    ) -> Result<Vec<((String, String, String), Value)>, StorageError> {
+    ) -> Result<Vec<(FieldPlace, Value)>, StorageError> {
         let identity = self.fields_identity();
         let Some(writer) = self.fields_replica()?.writer else {
             return Ok(Vec::new());

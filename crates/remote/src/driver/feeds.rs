@@ -275,10 +275,11 @@ impl Feeds {
             });
         }
         if !named && matches!(fed, Fed::Applied { moved: true }) {
+            let (table, id, field) = place;
             tick.row(ChangedRow {
-                table: place.0.clone(),
-                id: place.1.clone(),
-                fields: vec![place.2.clone()],
+                table,
+                id,
+                fields: vec![field],
             });
         }
         match fed {
@@ -301,8 +302,8 @@ impl Feeds {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Seeded: `embedded:push open` of `names`. No digest is sent: the
-    /// seed is whatever the row holds when it runs, which the feed then delivers.
+    /// docs/spec/fields/log.yaml, Seeded: `embedded:push open` of `names`, each naming the digest
+    /// of the value the device holds as its proof.
     fn open(&mut self, session: &mut Session, names: Vec<String>) -> RemoteResult<()> {
         let Some(epoch) = session.epoch()? else {
             for name in &names {
@@ -313,21 +314,27 @@ impl Feeds {
             }
             return Ok(());
         };
-        let fields = names
-            .iter()
-            .filter_map(|name| self.held.get(name))
-            .map(|held| {
-                let follow = &held.follow;
-                let mut field = Object::default()
-                    .text("table", &follow.table)
-                    .text("rowId", &follow.row)
-                    .text("field", &follow.field);
-                if let (Some(cap), Some(up_to)) = (&follow.cap, follow.up_to) {
-                    field = field.text("cap", cap).value("upTo", Value::Int64(up_to));
-                }
-                field.finish()
-            })
-            .collect();
+        let mut fields = Vec::with_capacity(names.len());
+        for held in names.iter().filter_map(|name| self.held.get(name)) {
+            let follow = &held.follow;
+            let place = (
+                follow.table.clone(),
+                follow.row.clone(),
+                follow.field.clone(),
+            );
+            let digest = session
+                .store
+                .read(|store| Ok(store.fields().proof(&place)?))?;
+            let mut field = Object::default()
+                .text("table", &follow.table)
+                .text("rowId", &follow.row)
+                .text("field", &follow.field)
+                .text("digest", &digest);
+            if let (Some(cap), Some(up_to)) = (&follow.cap, follow.up_to) {
+                field = field.text("cap", cap).value("upTo", Value::Int64(up_to));
+            }
+            fields.push(field.finish());
+        }
         let args = Object::default()
             .text("kind", "open")
             .value("runtime", session.config.runtime.value())
@@ -436,11 +443,7 @@ fn decode_answer(value: Value) -> RemoteResult<(Tail, Vec<storage::RemoteIdMappi
     let Some(tail) = answer.array("tails")?.into_iter().next() else {
         return Err(RemoteError::protocol("a feed answer holds no tail"));
     };
-    let mut tail = Fields::exact(
-        tail,
-        "feed tail",
-        &["rows", "shown", "cursor", "more", "named"],
-    )?;
+    let mut tail = Fields::exact(tail, "feed tail", &["rows", "cursor", "more", "named"])?;
     let rows = tail
         .array("rows")?
         .into_iter()
