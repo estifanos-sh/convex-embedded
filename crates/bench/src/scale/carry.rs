@@ -25,7 +25,16 @@ struct Leader {
 
 impl Leader {
     fn open(pack: &str, path: &Path, online: bool) -> Result<Self, String> {
-        let (driven, root) = Driven::prepared(pack, None, path, online, &|_| Ok(()))?;
+        Self::prepared(pack, path, online, &|_| Ok(()))
+    }
+
+    fn prepared(
+        pack: &str,
+        path: &Path,
+        online: bool,
+        prepare: &dyn Fn(&EmbeddedStore) -> Result<(), storage::StorageError>,
+    ) -> Result<Self, String> {
+        let (driven, root) = Driven::prepared(pack, None, path, online, prepare)?;
         let db = path.join("device.db").to_string_lossy().into_owned();
         let mut leader = Self {
             driven,
@@ -136,6 +145,7 @@ enum Written {
     Device,
     Hosted,
     Forwarded,
+    Thrown,
 }
 
 struct Pending {
@@ -251,6 +261,15 @@ impl Page {
                     ("misnamed", Value::Boolean(true)),
                 ]),
             ),
+            Written::Thrown => request(
+                CallKind::Mutation,
+                "attachments:storeThenThrow",
+                &super::scheduled::args(&[
+                    ("run", Value::String(run)),
+                    ("n", Value::Float64(f64::from(written.at))),
+                    ("bytes", Value::Bytes(vec![0; 8])),
+                ]),
+            ),
         };
         if stood {
             asked.stand = Stand::Provider {
@@ -296,6 +315,18 @@ impl Page {
         leader.driven.drive(inputs)
     }
 
+    fn rows(&self, leader: &mut Leader) -> Result<u64, String> {
+        let n = u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
+        match leader.driven.call(
+            CallKind::Query,
+            "watch:window",
+            &watch_args(&self.client, &[("lo", 0.0), ("hi", f64::from(n))]),
+        )? {
+            Some(Value::Array(rows)) => Ok(rows.len() as u64),
+            _ => Err("watch:window answered no rows".to_owned()),
+        }
+    }
+
     fn hear(&mut self, leader: &mut Leader) {
         for (call, at) in std::mem::take(&mut self.calls) {
             match leader.driven.settled(call) {
@@ -330,6 +361,7 @@ struct Deployment {
     applied: BTreeMap<String, u64>,
     held: Vec<u64>,
     frames: u64,
+    lines: Vec<String>,
 }
 
 impl Deployment {
@@ -395,7 +427,12 @@ impl Deployment {
             .get(&(self.session, request))
             .cloned()
             .unwrap_or_default();
-        self.played.answered(request, &format!("r{run}"))
+        let lines = serde_json::to_string(&self.lines).unwrap_or_default();
+        self.played
+            .answered(request, &format!("r{run}"))
+            .into_iter()
+            .map(|frame| frame.replace(r#""logLines":[]"#, &format!(r#""logLines":{lines}"#)))
+            .collect()
     }
 
     fn release(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -411,6 +448,13 @@ impl Deployment {
         }
         driven.drive(replies)?;
         self.exchange(driven)
+    }
+
+    fn drop_socket(&self, driven: &mut Driven) -> Result<(), String> {
+        driven.drive(vec![CoreInput::Closed {
+            socket: self.played.socket,
+            reason: "the network went".to_owned(),
+        }])
     }
 
     fn warm(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -450,6 +494,7 @@ struct Counted {
     frames: u64,
     receipts: u64,
     kept: u64,
+    unprinted: u64,
 }
 
 impl Counted {
@@ -459,6 +504,7 @@ impl Counted {
                 match &pending.answer {
                     None => self.unanswered += 1,
                     Some(CoreAnswer::Returned { .. }) => {}
+                    Some(CoreAnswer::Threw { .. }) if page.written == Written::Thrown => {}
                     Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure })
                         if failure.code.as_deref() == Some(INDETERMINATE) =>
                     {
@@ -756,6 +802,23 @@ fn queued(ground: &Ground, n: u32) -> Result<Counted, String> {
     hosted_end(leader, &page, &deployment)
 }
 
+fn dropped(ground: &Ground, n: u32) -> Result<Counted, String> {
+    let mut leader = ground.leader("dropped", n, true)?;
+    let mut deployment = Deployment::default();
+    deployment.up(&mut leader.driven)?;
+    deployment.drop_socket(&mut leader.driven)?;
+    let mut page = Page::new("page", Written::Hosted, n);
+    page.attach(&mut leader)?;
+    page.post(&mut leader, 0..n as usize)?;
+    leader = leader.die()?;
+    deployment.up(&mut leader.driven)?;
+    let fates = page.attach(&mut leader)?;
+    page.replay(&mut leader, &fates, usize::MAX)?;
+    deployment.exchange(&mut leader.driven)?;
+    page.hear(&mut leader);
+    hosted_end(leader, &page, &deployment)
+}
+
 fn taken(ground: &Ground, n: u32) -> Result<Counted, String> {
     let mut leader = ground.leader("taken", n, true)?;
     let mut deployment = Deployment::default();
@@ -870,9 +933,136 @@ fn forwarded(ground: &Ground, n: u32) -> Result<Counted, String> {
     hosted_end(leader, &page, &deployment)
 }
 
+fn moved(ground: &Ground, n: u32) -> Result<Counted, String> {
+    let signed = |store: &EmbeddedStore| {
+        store
+            .identity()
+            .write("user-a", Some(&Value::String("a".to_owned())))
+    };
+    let path = ground.dir.join(format!("moved-{n}"));
+    let mut leader = Leader::prepared(ground.pack, &path, false, &signed)?;
+    let mut page = Page::new("page", Written::Device, n);
+    page.attach(&mut leader)?;
+    page.post(&mut leader, 0..n as usize)?;
+    let mut other = Page::new("other", Written::Device, 0);
+    other.attach(&mut leader)?;
+    let call = leader.driven.next_call();
+    leader.driven.drive(vec![CoreInput::Auth {
+        call,
+        provider: other.provider,
+        source: false,
+        fresh: true,
+    }])?;
+    if page.rows(&mut leader)? != 0 {
+        return Err("the store did not move".to_owned());
+    }
+    let fates = page.attach(&mut leader)?;
+    page.replay(&mut leader, &fates, usize::MAX)?;
+    page.hear(&mut leader);
+    let mut counted = Counted::default();
+    counted.answers(&[&page])?;
+    counted.twice = page.rows(&mut leader)?;
+    page.acknowledge(&mut leader)?;
+    counted.receipts = leader.receipts(&page.ids())?;
+    Ok(counted)
+}
+
+fn thrown(ground: &Ground, n: u32) -> Result<Counted, String> {
+    let mut leader = ground.leader("thrown", n, false)?;
+    let mut page = Page::new("page", Written::Thrown, n);
+    page.attach(&mut leader)?;
+    page.post(&mut leader, 0..n as usize)?;
+    let (mut leader, kept) = leader.after(&page.ids())?;
+    let fates = page.attach(&mut leader)?;
+    page.replay(&mut leader, &fates, usize::MAX)?;
+    page.hear(&mut leader);
+    let mut counted = Counted {
+        kept,
+        ..Counted::default()
+    };
+    counted.answers(&[&page])?;
+    counted.receipts = kept + leader.receipts(&page.ids())?;
+    Ok(counted)
+}
+
+fn swept(ground: &Ground, n: u32) -> Result<Counted, String> {
+    let mut leader = ground.leader("swept", n, false)?;
+    let mut page = Page::new("page", Written::Device, n);
+    page.attach(&mut leader)?;
+    page.post(&mut leader, 0..n as usize)?;
+    let middle = page.pending.len() / 2;
+    let awaited: Vec<String> = page.pending[middle..]
+        .iter()
+        .map(|pending| pending.id.clone())
+        .collect();
+    page.hear(&mut leader);
+    for pending in &mut page.pending[middle..] {
+        pending.answer = None;
+    }
+    leader.driven.drive(vec![CoreInput::Keep {
+        client: page.client.clone(),
+        mutation_ids: awaited,
+    }])?;
+    let client = page.client.clone();
+    let ids: Vec<(&str, String)> = page
+        .pending
+        .iter()
+        .map(|pending| (client.as_str(), pending.id.clone()))
+        .collect();
+    let (heard, awaited) = ids.split_at(middle);
+    let (mut leader, kept) = leader.after(awaited)?;
+    let (next, swept) = leader.after(heard)?;
+    leader = next;
+    let fates = page.attach(&mut leader)?;
+    page.replay(&mut leader, &fates, usize::MAX)?;
+    page.hear(&mut leader);
+    let mut counted = Counted {
+        kept,
+        ..Counted::default()
+    };
+    counted.answers(&[&page])?;
+    counted.rows(&mut leader, &[&page])?;
+    page.acknowledge(&mut leader)?;
+    counted.receipts = swept + leader.receipts(awaited)?;
+    Ok(counted)
+}
+
+fn lines(ground: &Ground, n: u32) -> Result<Counted, String> {
+    let mut leader = ground.leader("lines", n, true)?;
+    let mut deployment = Deployment {
+        lines: vec!["[LOG] 'joined'".to_owned()],
+        ..Deployment::default()
+    };
+    deployment.up(&mut leader.driven)?;
+    deployment.holding = true;
+    let mut page = Page::new("page", Written::Hosted, n);
+    page.attach(&mut leader)?;
+    let older = page.worker();
+    page.post(&mut leader, 0..n as usize)?;
+    deployment.exchange(&mut leader.driven)?;
+    let fates = page.attach(&mut leader)?;
+    leader
+        .driven
+        .drive(vec![CoreInput::Gone { worker: older }])?;
+    page.replay(&mut leader, &fates, usize::MAX)?;
+    deployment.exchange(&mut leader.driven)?;
+    leader.driven.logged.clear();
+    deployment.release(&mut leader.driven)?;
+    page.hear(&mut leader);
+    let printed = leader
+        .driven
+        .logged
+        .get(&Some(page.provider))
+        .copied()
+        .unwrap_or(0);
+    let mut counted = hosted_end(leader, &page, &deployment)?;
+    counted.unprinted = u64::from(n).saturating_sub(printed);
+    Ok(counted)
+}
+
 type Scenario = fn(&Ground, u32) -> Result<Counted, String>;
 
-const SCENARIOS: [(&str, Scenario); 17] = [
+const SCENARIOS: [(&str, Scenario); 22] = [
     ("device: never sent", unsent),
     ("device: sent, none reached the leader", uncommitted),
     ("device: half committed, no answer read", half),
@@ -887,7 +1077,12 @@ const SCENARIOS: [(&str, Scenario); 17] = [
     ("device: the client ends while replays run", ending),
     ("device: the page dies with its leader", gone),
     ("device: two clients, one set of ids", clients),
+    ("device: the store moved, no answer read", moved),
+    ("device: a thrown run, no answer read", thrown),
+    ("device: a client keeps what it awaits", swept),
+    ("hosted: the lines of a joined original", lines),
     ("hosted: queued, no session", queued),
+    ("hosted: queued on a session whose socket closed", dropped),
     ("hosted: the session took them, no answer", taken),
     ("hosted: answered, no answer read", kept),
     ("hosted: a newer worker replays what is on the wire", joined),
@@ -900,11 +1095,12 @@ fn laws(ground: &Ground) -> Result<bool, String> {
     let mut held = true;
     for (name, scenario) in SCENARIOS {
         let (small, large) = (scenario(ground, n)?, scenario(ground, m)?);
-        let rows: [(&str, u64, u64, bool); 7] = [
+        let rows: [(&str, u64, u64, bool); 8] = [
             ("lost", small.lost, large.lost, true),
             ("twice", small.twice, large.twice, true),
             ("unanswered", small.unanswered, large.unanswered, true),
             ("receipts left", small.receipts, large.receipts, true),
+            ("lines unprinted", small.unprinted, large.unprinted, true),
             (
                 "indeterminate",
                 small.indeterminate,
@@ -943,6 +1139,7 @@ struct Cost {
     replay: (u64, u64),
     attach: (u64, u64),
     ack: (u64, u64),
+    keep: (u64, u64),
 }
 
 fn disk(path: &Path) -> u64 {
@@ -1036,6 +1233,16 @@ fn cost(ground: &Ground, n: u32) -> Result<Cost, String> {
     });
     ran?;
     cost.ack = per(usage);
+    let mut swept = Page::new("swept", Written::Device, n);
+    swept.attach(&mut leader)?;
+    swept.post(&mut leader, 0..n as usize)?;
+    let input = CoreInput::Keep {
+        client: swept.client.clone(),
+        mutation_ids: Vec::new(),
+    };
+    let (usage, ran) = HEAP.measure(|| leader.driven.drive(vec![input]));
+    ran?;
+    cost.keep = per(usage);
     Ok(cost)
 }
 
@@ -1095,6 +1302,16 @@ fn costs(ground: &Ground) -> Result<(), String> {
         ),
         ("ack and flush: allocations", small.ack.0, large.ack.0),
         ("ack and flush: bytes requested", small.ack.1, large.ack.1),
+        (
+            "keep, per receipt swept: allocations",
+            small.keep.0,
+            large.keep.0,
+        ),
+        (
+            "keep, per receipt swept: bytes requested",
+            small.keep.1,
+            large.keep.1,
+        ),
     ];
     for (name, at, at_m) in rows {
         println!(

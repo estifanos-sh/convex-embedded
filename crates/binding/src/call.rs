@@ -2344,6 +2344,10 @@ pub enum CoreInput<'a> {
         client: String,
         mutation_ids: Vec<String>,
     },
+    Keep {
+        client: String,
+        mutation_ids: Vec<String>,
+    },
     Gone {
         worker: String,
     },
@@ -2555,16 +2559,26 @@ impl<'a> CoreInput<'a> {
                     out.str(v0);
                 });
             }
-            Self::Gone { worker } => {
+            Self::Keep {
+                client,
+                mutation_ids,
+            } => {
                 out.u64(17);
+                out.str(client);
+                out.list(mutation_ids, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Gone { worker } => {
+                out.u64(18);
                 out.str(worker);
             }
             Self::Ended { client } => {
-                out.u64(18);
+                out.u64(19);
                 out.str(client);
             }
             Self::Heard { fence, leader } => {
-                out.u64(19);
+                out.u64(20);
                 out.str(fence);
                 out.str(leader);
             }
@@ -2574,61 +2588,61 @@ impl<'a> CoreInput<'a> {
                 source,
                 fresh,
             } => {
-                out.u64(20);
+                out.u64(21);
                 out.u32(*call);
                 out.u32(*provider);
                 out.bool(*source);
                 out.bool(*fresh);
             }
             Self::Retire { provider } => {
-                out.u64(21);
+                out.u64(22);
                 out.u32(*provider);
             }
             Self::Jobs { local } => {
-                out.u64(22);
+                out.u64(23);
                 out.bool(*local);
             }
             Self::Stage { call, url } => {
-                out.u64(23);
+                out.u64(24);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(24);
+                out.u64(25);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(25);
+                out.u64(26);
                 out.u32(*call);
                 out.str(sha256);
             }
             Self::Release { op } => {
-                out.u64(26);
+                out.u64(27);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(27);
+                out.u64(28);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(28);
+                out.u64(29);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(29);
+                out.u64(30);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(30);
+                out.u64(31);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -2638,7 +2652,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(31);
+                out.u64(32);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2652,7 +2666,7 @@ impl<'a> CoreInput<'a> {
                 status,
                 failure,
             } => {
-                out.u64(32);
+                out.u64(33);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -2662,14 +2676,14 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Network { online } => {
-                out.u64(33);
+                out.u64(34);
                 out.bool(*online);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(34)? {
+        Ok(match input.tag(35)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2735,65 +2749,69 @@ impl<'a> CoreInput<'a> {
                 client: input.str()?,
                 mutation_ids: input.list(&mut |input| input.str())?,
             },
-            17 => Self::Gone {
+            17 => Self::Keep {
+                client: input.str()?,
+                mutation_ids: input.list(&mut |input| input.str())?,
+            },
+            18 => Self::Gone {
                 worker: input.str()?,
             },
-            18 => Self::Ended {
+            19 => Self::Ended {
                 client: input.str()?,
             },
-            19 => Self::Heard {
+            20 => Self::Heard {
                 fence: input.str()?,
                 leader: input.str()?,
             },
-            20 => Self::Auth {
+            21 => Self::Auth {
                 call: input.u32()?,
                 provider: input.u32()?,
                 source: input.bool()?,
                 fresh: input.bool()?,
             },
-            21 => Self::Retire {
+            22 => Self::Retire {
                 provider: input.u32()?,
             },
-            22 => Self::Jobs {
+            23 => Self::Jobs {
                 local: input.bool()?,
             },
-            23 => Self::Stage {
+            24 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            24 => Self::Write {
+            25 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            25 => Self::Open {
+            26 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            26 => Self::Release { op: input.u32()? },
-            27 => Self::Connected {
+            27 => Self::Release { op: input.u32()? },
+            28 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            28 => Self::Frame {
+            29 => Self::Frame {
                 socket: input.u32()?,
                 text: input.text().map(Cow::Borrowed)?,
             },
-            29 => Self::Closed {
+            30 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            30 => Self::Token {
+            31 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            31 => Self::Uploaded {
+            32 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            32 => Self::Downloaded {
+            33 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
@@ -2878,6 +2896,13 @@ impl<'a> CoreInput<'a> {
                 client,
                 mutation_ids,
             } => CoreInput::Ack {
+                client,
+                mutation_ids,
+            },
+            Self::Keep {
+                client,
+                mutation_ids,
+            } => CoreInput::Keep {
                 client,
                 mutation_ids,
             },

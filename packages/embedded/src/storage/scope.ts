@@ -28,6 +28,10 @@ export class CoreScope implements ScopeSurface {
       this.loop.give({ kind: "ack", client, mutationIds: [...mutationIds] });
   }
 
+  keep(client: string, mutationIds: readonly string[]): void {
+    this.loop.give({ kind: "keep", client, mutationIds: [...mutationIds] });
+  }
+
   gone(worker: string, provider: number | undefined): void {
     if (provider !== undefined) this.host.retire(provider);
     this.loop.give({ kind: "gone", worker });

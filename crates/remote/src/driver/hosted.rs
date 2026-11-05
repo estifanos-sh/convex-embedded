@@ -90,8 +90,8 @@ impl Hosted {
     }
 
     /// Sends the host's mutation `call` in request order: under `request` when an earlier driver
-    /// of the core's session numbered it, else numbered now, `receipt` kept before any socket
-    /// takes it.
+    /// of the core's session numbered it, else numbered now, `receipt` kept as the first socket
+    /// takes it (docs/spec/runtime/tabs.yaml, Hosted).
     pub(crate) fn mutation(
         session: &mut Session,
         call: u64,
@@ -106,14 +106,11 @@ impl Hosted {
             session.base.resend(request, path, args, at);
             request
         } else {
-            let request = session.base.mutation(path, args, at);
-            if let Some((mutation, owner)) = receipt {
-                session
-                    .store
-                    .write(|store| Ok(store.mutation().receipt().send(&owner, &mutation)?))?;
-            }
-            request
+            session.base.mutation(path, args, at)
         };
+        if let Some(receipt) = receipt {
+            session.untaken.insert(request, receipt);
+        }
         session.base.claim(request);
         session.ops.mutation(request, Waiter::Mutation { call });
         session.need()

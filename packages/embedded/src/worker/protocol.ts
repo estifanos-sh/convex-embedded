@@ -98,6 +98,7 @@ export type WorkerRequest =
   | { id: number; op: "watch.close"; watchId: number }
   | { id: number; op: "observe"; spans: boolean }
   | { id: number; mutationIds: string[]; op: "ack" }
+  | { id: number; mutationIds: string[]; op: "keep" }
   | { id: number; online: boolean; op: "network" }
   | {
       authRequestId: number;
@@ -149,6 +150,7 @@ export type WorkerResponse =
   | { authenticated: boolean; op: "identity" }
   /** The worker holds its own lock from now until it dies; the page watches it for that death. */
   | { op: "leased" }
+  | { op: "attached" }
   | { error: SerializedError; op: "terminal" };
 
 export interface SerializedError {

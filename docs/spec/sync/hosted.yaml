@@ -63,7 +63,8 @@ Logs:
     The console output a deployment's answer carries (a query's result, a mutation's or an action's
     response) is printed through `logger` as Convex's client prints it, `[CONVEX Q|M|A(path)] [LEVEL]`
     and the text, and only by the client whose call it answers, never broadcast: a hosted call's and
-    a forwarded write's to the provider that made it, a hosted query's to the providers watching it,
+    a forwarded write's to the provider that made it, or a call its client may replay to that
+    client's provider now, the one that made it retired or not, a hosted query's to the providers watching it,
     a replayed record's to the provider that authored its mutation, and a held page's to the
     providers whose watches answer into the retained result it files under, so a page of one
     query's arguments prints for its own watches and never for another's. A follower tab's write

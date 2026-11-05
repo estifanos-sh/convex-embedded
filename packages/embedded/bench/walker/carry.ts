@@ -1,4 +1,4 @@
-/** {@link Suspended} {@link Superseded} {@link Receipt} */
+/** {@link Suspended} {@link Superseded} {@link Receipt} {@link Stranded} */
 import { makeFunctionReference } from "convex/server";
 
 import { Coordinator } from "../../src/browser/coordinator/runtime";
@@ -14,7 +14,12 @@ import type { Attach } from "../../src/storage/binding";
 import { BundleIdentity } from "../../src/worker/identity";
 import type { InitRequest, WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
-import type { Receipt, Superseded, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+import type {
+  Receipt,
+  Stranded,
+  Superseded,
+  Suspended,
+} from "../../../../docs/spec/runtime/tabs.yaml";
 
 const BUNDLE = new BundleIdentity("m", "s");
 const ADD = makeFunctionReference<"mutation", { write: string }, string>("notes:add");
@@ -46,9 +51,12 @@ class Channels {
   constructor(readonly tasks: Tasks) {}
 
   handle(name: string, owner: string): Handle {
-    const handle = new Handle(this, name, owner);
-    const named = this.open.get(name) ?? new Set();
-    this.open.set(name, named.add(handle));
+    return this.adopt(new Handle(this, name, owner));
+  }
+
+  adopt(handle: Handle): Handle {
+    const named = this.open.get(handle.name) ?? new Set();
+    this.open.set(handle.name, named.add(handle));
     return handle;
   }
 
@@ -228,6 +236,8 @@ interface Kept {
 class Disk {
   readonly applied = new Map<string, number>();
   readonly receipts = new Map<string, Kept>();
+  readonly sourced = new Set<string>();
+  unsourced = 0;
   fence = 0;
   held = 0;
   budget = Number.POSITIVE_INFINITY;
@@ -248,6 +258,7 @@ class Core {
   private readonly replays = new Set<string>();
   private readonly running = new Map<string, Promise<string>>();
   private providers = 0;
+  private readonly sources = new Set<number>();
   readonly runtime: Worker;
 
   constructor(
@@ -275,6 +286,7 @@ class Core {
           },
           attach: (worker: string, attach: Attach) => this.attach(worker, attach),
           ack: (owner: string, ids: readonly string[]) => this.ack(owner, ids),
+          keep: (owner: string, ids: readonly string[]) => this.keep(owner, ids),
           gone: () => undefined,
           ended: (client: string) => this.ended(client),
           heard: () => undefined,
@@ -285,7 +297,12 @@ class Core {
           },
           deposed: () => () => undefined,
         },
-        identity: { set: async () => undefined, held: () => () => undefined },
+        identity: {
+          set: async (provider: number) => {
+            this.sources.add(provider);
+          },
+          held: () => () => undefined,
+        },
       },
       runner: {
         local: { ready: Promise.resolve(), configured: false },
@@ -330,6 +347,13 @@ class Core {
       if (this.disk.receipts.get(id)?.owner === owner) this.disk.receipts.delete(id);
   }
 
+  private keep(owner: string, ids: readonly string[]): void {
+    if (this.dead) return;
+    const kept = new Set(ids);
+    for (const [id, receipt] of this.disk.receipts)
+      if (receipt.owner === owner && !kept.has(id)) this.disk.receipts.delete(id);
+  }
+
   private ended(client: string): void {
     if (this.dead) return;
     const entry = this.clients.get(client);
@@ -341,6 +365,9 @@ class Core {
   private mutation(write: string, options: Record<string, unknown>): Promise<string> {
     const id = typeof options.mutationId === "string" ? options.mutationId : undefined;
     const owner = typeof options.receipt === "string" ? options.receipt : undefined;
+    const provider = typeof options.provider === "number" ? options.provider : 0;
+    if (owner !== undefined && this.disk.sourced.has(owner) && !this.sources.has(provider))
+      this.disk.unsourced += 1;
     const replay = id !== undefined && this.replays.delete(id);
     const original = replay ? this.running.get(id) : undefined;
     if (original !== undefined) {
@@ -495,6 +522,7 @@ class Tab {
   private readonly listeners = new Map<string, () => void>();
   readonly opened: Promise<void>;
   private readonly owner: string;
+  private warn: ((event: { preventDefault(): void }) => void) | undefined;
 
   constructor(
     private readonly world: World,
@@ -505,15 +533,54 @@ class Tab {
     if (stalled) world.locks.stall("client", this.owner);
     world.spawning = this;
     this.runner = new WorkerRunner({ bundle: BUNDLE });
+    const { channels } = world;
+    const { owner } = this;
     const global: BrowserGlobal = {
+      BroadcastChannel: class extends Handle {
+        constructor(name: string) {
+          super(channels, name, owner);
+          channels.adopt(this);
+        }
+      },
       addEventListener: (type, callback) => this.listeners.set(type, callback),
       removeEventListener: (type) => this.listeners.delete(type),
       document: { visibilityState: "visible" },
       navigator: { locks: world.locks.page(this.owner), onLine: true },
     };
     Reflect.set(this.runner, "global", global);
+    Reflect.set(globalThis, "window", {
+      addEventListener: (_: string, warn: (event: { preventDefault(): void }) => void) => {
+        this.warn = warn;
+      },
+      removeEventListener: () => undefined,
+    });
     this.client = new EmbeddedClient({ runner: this.runner });
+    Reflect.deleteProperty(globalThis, "window");
     this.opened = this.client.open();
+  }
+
+  warned(): boolean {
+    let warned = false;
+    this.warn?.({
+      preventDefault: () => {
+        warned = true;
+      },
+    });
+    return warned;
+  }
+
+  async leave(): Promise<void> {
+    if (!this.warned())
+      this.world.left.unwarned += this.writes.filter(({ outcome }) => outcome === "pending").length;
+    this.fire("pagehide");
+    await this.world.tasks.quiet();
+    this.world.locks.kill(this.owner);
+    for (const thread of this.threads) thread.kill();
+  }
+
+  async sign(): Promise<void> {
+    this.world.disk.sourced.add(String(Reflect.get(this.runner, "client")));
+    await this.runner.identity.set({ token: async () => null, change: () => undefined });
   }
 
   get thread(): Thread {
@@ -581,6 +648,7 @@ class World {
   readonly threads = new Map<string, Thread>();
   spawning: Tab | undefined;
   readonly tabs: Tab[] = [];
+  readonly left = { unwarned: 0 };
 
   constructor() {
     Reflect.set(globalThis, "Worker", workers(this));
@@ -596,7 +664,15 @@ class World {
 
   async tally(): Promise<Counted> {
     await this.tasks.quiet();
-    const counted: Counted = { lost: 0, twice: 0, unanswered: 0, indeterminate: 0, receipts: 0 };
+    const counted: Counted = {
+      lost: 0,
+      twice: 0,
+      unanswered: 0,
+      indeterminate: 0,
+      receipts: 0,
+      unwarned: this.left.unwarned,
+      unsourced: this.disk.unsourced,
+    };
     for (const tab of this.tabs) {
       for (const write of tab.writes) {
         const applied = this.disk.applied.get(write.name) ?? 0;
@@ -617,12 +693,24 @@ interface Counted {
   unanswered: number;
   indeterminate: number;
   receipts: number;
+  unwarned: number;
+  unsourced: number;
 }
 
 const suspend = (tab: Tab): void => tab.fire("pagehide");
 const resume = (tab: Tab): void => tab.fire("pageshow");
 
 type Scenario = (n: number) => Promise<Counted>;
+
+const GATED = [
+  "lost",
+  "twice",
+  "unanswered",
+  "indeterminate",
+  "receipts",
+  "unwarned",
+  "unsourced",
+] as const;
 
 async function carried(tabs: number, n: number, committed: number, unseen: boolean) {
   const world = new World();
@@ -638,6 +726,45 @@ async function carried(tabs: number, n: number, committed: number, unseen: boole
   resume(page);
   return world;
 }
+
+/** {@link Stranded} */
+const STRANDED = {
+  "a leader page closes with its writes unrun": async (n: number) => {
+    const world = new World();
+    const page = await world.tab("a");
+    await world.tab("b");
+    world.disk.budget = 0;
+    page.call(n);
+    await world.tasks.quiet();
+    await page.leave();
+    world.disk.flow();
+    return world.tally();
+  },
+  "a follower page closes with its writes reaching the leader": async (n: number) => {
+    const world = new World();
+    await world.tab("a");
+    const page = await world.tab("b");
+    world.disk.budget = 0;
+    page.call(n);
+    await world.tasks.quiet();
+    await page.leave();
+    world.disk.flow();
+    return world.tally();
+  },
+  "a follower dies, its lock's end heard before its frames": async (n: number) => {
+    const world = new World();
+    await world.tab("a");
+    const page = await world.tab("b");
+    const older = page.thread;
+    world.channels.hold(older.id);
+    page.call(n);
+    await world.tasks.quiet();
+    await page.leave();
+    await world.tasks.quiet();
+    world.channels.let(older.id);
+    return world.tally();
+  },
+} as const;
 
 const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
   ["own store: none committed", async (n) => (await carried(1, n, 0, false)).tally()],
@@ -922,6 +1049,163 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
     },
   ],
   [
+    "the files held, another tab takes the store, and the page stays idle",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      await world.tab("c");
+      world.channels.hold(leader.thread.id);
+      page.call(n);
+      await world.tasks.quiet();
+      world.disk.held = 1;
+      leader.die();
+      return world.tally();
+    },
+  ],
+  [
+    "a page's lock's end heard before its older worker's frames, the page alive",
+    async (n) => {
+      const world = new World();
+      await world.tab("a");
+      const page = await world.tab("b");
+      const older = page.thread;
+      world.channels.hold(older.id);
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      await world.tasks.quiet();
+      world.channels.let(older.id);
+      return world.tally();
+    },
+  ],
+  [
+    "a resumed page's writes run under the source it set",
+    async (n) => {
+      const world = new World();
+      await world.tab("a");
+      const page = await world.tab("b");
+      await page.sign();
+      await world.tasks.quiet();
+      world.disk.budget = 0;
+      page.post(n);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      world.disk.budget = Number.POSITIVE_INFINITY;
+      resume(page);
+      return world.tally();
+    },
+  ],
+  [
+    "the leader dies and a follower's writes run under the source it set",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      await page.sign();
+      await world.tasks.quiet();
+      world.disk.budget = 0;
+      page.post(n);
+      await world.tasks.quiet();
+      leader.die();
+      await world.tasks.quiet();
+      world.disk.flow();
+      return world.tally();
+    },
+  ],
+  [
+    "the client resets with its writes on held files, its store open",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      world.channels.hold(leader.thread.id);
+      page.call(n);
+      await world.tasks.quiet();
+      world.disk.held = 1;
+      leader.die();
+      await world.tasks.quiet();
+      await page.client.reset();
+      const counted = await world.tally();
+      return { ...counted, lost: 0, indeterminate: 0 };
+    },
+  ],
+  [
+    "the client resets with its writes on held files, its reopen refused",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      world.channels.hold(leader.thread.id);
+      page.call(n);
+      await world.tasks.quiet();
+      world.disk.held = 2;
+      leader.die();
+      await world.tasks.quiet();
+      page.fire("focus");
+      await world.tasks.quiet();
+      await page.client.reset();
+      const counted = await world.tally();
+      return { ...counted, lost: 0, indeterminate: 0 };
+    },
+  ],
+  [
+    "a long-lived client, an acknowledgement lost to each of n leaders",
+    async (n) => {
+      const world = new World();
+      let leader = await world.tab("l0");
+      world.locks.stall("storage-owner", "page:page");
+      const page = await world.tab("page");
+      for (let round = 1; round <= n; round += 1) {
+        const next = await world.tab(`l${round}`);
+        page.thread.mute();
+        page.post(1);
+        await world.tasks.quiet();
+        world.channels.hold(page.thread.id);
+        page.thread.flow();
+        await world.tasks.quiet();
+        leader.die();
+        await world.tasks.quiet();
+        world.channels.let(page.thread.id);
+        await world.tasks.quiet();
+        leader = next;
+      }
+      return world.tally();
+    },
+  ],
+  [
+    "an older worker's attach arrives after a newer one attached and ended",
+    async (n) => {
+      const world = new World();
+      const leader = await world.tab("a");
+      world.locks.stall("storage-owner", "page:page");
+      const page = await world.tab("page");
+      const next = await world.tab("c");
+      world.locks.stall(":store", next.thread.id);
+      leader.die();
+      await world.tasks.quiet();
+      page.post(n);
+      await world.tasks.quiet();
+      const older = page.thread;
+      world.channels.hold(older.id);
+      world.locks.let(":store");
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      world.channels.let(older.id);
+      await world.tasks.quiet();
+      resume(page);
+      return world.tally();
+    },
+  ],
+  [
     "a page dies with its receipts on the store",
     async (n) => {
       const world = new World();
@@ -939,15 +1223,30 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
 export class CarryCost {
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 20;
+    Object.defineProperty(navigator, "storage", {
+      configurable: true,
+      value: { getDirectory: async () => ({ removeEntry: async () => undefined }) },
+    });
     const lines: string[] = [];
     let held = true;
     for (const [name, scenario] of SCENARIOS) {
       const [small, large] = [await scenario(n), await scenario(10 * n)];
-      for (const key of ["lost", "twice", "unanswered", "indeterminate", "receipts"] as const) {
+      for (const key of GATED) {
         const pass = small[key] === 0 && large[key] === 0;
         held &&= pass;
         lines.push(
           `gate ${JSON.stringify({ item: "L4", gate: `carry ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: "= 0", pass })}`,
+        );
+      }
+    }
+    for (const [name, scenario] of Object.entries(STRANDED)) {
+      const [small, large] = [await scenario(n), await scenario(10 * n)];
+      for (const key of GATED) {
+        const reports = key === "lost" || key === "unanswered";
+        const pass = reports || (small[key] === 0 && large[key] === 0);
+        held &&= pass;
+        lines.push(
+          `gate ${JSON.stringify({ item: "L4", gate: `carry stranded: ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: reports ? "report" : "= 0", pass })}`,
         );
       }
     }

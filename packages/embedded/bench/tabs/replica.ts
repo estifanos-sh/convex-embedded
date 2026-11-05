@@ -10,6 +10,14 @@ import { chromium, webkit, type BrowserContext, type Page } from "playwright";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import type { ReplicaPort } from "../linear/replica";
 import { adapt } from "./app";
+import type { Stranded as StrandedRule } from "../../../../docs/spec/runtime/tabs.yaml";
+
+declare global {
+  var asked: number | undefined;
+}
+
+/** A write whose own tab the device ended before its answer ({@link StrandedRule}). */
+export class Stranded extends Error {}
 
 const TYPES: Record<string, string> = {
   ".html": "text/html",
@@ -41,6 +49,7 @@ export interface Promotion {
   /** Whether the follower's first request after its leader went was answered. */
   readonly promoted: boolean;
   readonly stranded: number;
+  readonly unwarned: number;
   /** Why it was not: the request's refusal, or the tab's local state. */
   readonly error?: string;
   /** From the leader's end to that answer. */
@@ -74,7 +83,6 @@ export class BrowserReplica implements ReplicaPort {
   private readonly listeners = new Set<() => void>();
   private readonly errors: string[] = [];
   private watches = 0;
-  private readonly unanswered = new Map<Page, Set<Promise<unknown>>>();
 
   constructor(
     private readonly browser: string,
@@ -137,15 +145,19 @@ export class BrowserReplica implements ReplicaPort {
     args: Record<string, Value>,
   ): Promise<unknown> {
     const page = this.calling();
-    const answering = page
-      .evaluate(([name, held]) => tab.mutation(name, held), [
-        getFunctionName(reference),
-        encoded(args),
-      ] as const)
-      .finally(() => this.unanswered.get(page)?.delete(answering));
-    const waiting = this.unanswered.get(page) ?? new Set();
-    this.unanswered.set(page, waiting.add(answering));
-    return answering;
+    return page
+      .evaluate(
+        ([name, held]) => {
+          globalThis.asked = (globalThis.asked ?? 0) + 1;
+          return tab.mutation(name, held).finally(() => {
+            globalThis.asked = (globalThis.asked ?? 0) - 1;
+          });
+        },
+        [getFunctionName(reference), encoded(args)] as const,
+      )
+      .catch((error: unknown) => {
+        throw this.ending.has(page) ? new Stranded(String(error)) : error;
+      });
   }
 
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
@@ -325,9 +337,8 @@ export class BrowserReplica implements ReplicaPort {
     if (leader === undefined || follower === undefined || leader === follower)
       throw new Error("a failover needs a leader tab and a tab following it");
     const how: Ending = ending === "crash" && this.browser !== "chromium" ? "close" : ending;
-    const waiting = this.unanswered.get(leader) ?? new Set();
-    const stranded = waiting.size;
-    if (how !== "suspend") await Promise.allSettled(waiting);
+    const { stranded, unwarned } =
+      how === "suspend" ? { stranded: 0, unwarned: 0 } : await this.leaving(leader);
     let error: string | undefined;
     if (how === "suspend") {
       const departed = await this.freeze(leader, true);
@@ -364,9 +375,19 @@ export class BrowserReplica implements ReplicaPort {
       ending: how,
       promoted: error === undefined,
       stranded,
+      unwarned,
       ...(error === undefined ? {} : { error }),
       ms,
     };
+  }
+
+  async leaving(page: Page): Promise<{ stranded: number; unwarned: number }> {
+    return page.evaluate(() => {
+      const leaving = new Event("beforeunload", { cancelable: true });
+      dispatchEvent(leaving);
+      const stranded = globalThis.asked ?? 0;
+      return { stranded, unwarned: leaving.defaultPrevented ? 0 : stranded };
+    });
   }
 
   /** CDP's freeze fires neither lifecycle event: each is fired at the document, as a browser does. */

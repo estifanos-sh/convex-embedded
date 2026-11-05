@@ -6,9 +6,9 @@ impl Txn<'_> {
         owner: &str,
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
-        let identity = self.identity_key.read();
+        let selector = &self.store().selector_key;
         self.driver
-            .keys(&mut |keys| keys.mutation_read(&identity, owner, mutation_id))
+            .keys(&mut |keys| keys.mutation_read(selector, owner, mutation_id))
     }
 
     pub(super) fn receipts_drain(&self) -> Result<(), StorageError> {
@@ -16,9 +16,10 @@ impl Txn<'_> {
         if acks.is_empty() {
             return Ok(());
         }
+        let selector = &self.store().selector_key;
         self.driver.keys(&mut |keys| {
-            for (identity, owner, mutation_id) in &acks {
-                keys.mutation_delete(identity, owner, mutation_id)?;
+            for (owner, mutation_id) in &acks {
+                keys.mutation_delete(selector, owner, mutation_id)?;
             }
             Ok(())
         })

@@ -1,9 +1,11 @@
 //! The ledger tables, each keyed by identity first:
 //!
 //! - meta: `[identity][key]` → the value's text;
-//! - mutations: `[identity][owner][mutation id]` → status, result, error: the receipt of the answer
-//!   a call got, kept for the client (`owner`) that may replay the call under the same id until it
-//!   acknowledges the answer or ends (docs/spec/runtime/tabs.yaml, Receipt).
+//! - mutations: `[selector][owner][mutation id]` → status, result, error: the receipt of the answer
+//!   a call got, under the store's selector as a client outlives its partition
+//!   (docs/spec/runtime/tabs.yaml, Receipt).
+
+use rustc_hash::FxHashSet;
 
 use super::record::{Record, Values};
 use super::table::Table;
@@ -84,22 +86,22 @@ impl Keys<'_> {
 
     fn mutation_key(
         &self,
-        identity: &str,
+        selector: &str,
         owner: &str,
         mutation_id: &str,
     ) -> Result<Vec<u8>, StorageError> {
         Ok(self
-            .keyed(Table::Mutations, identity, &[owner, mutation_id])?
+            .keyed(Table::Mutations, selector, &[owner, mutation_id])?
             .into_bytes())
     }
 
     pub(crate) fn mutation_read(
         &mut self,
-        identity: &str,
+        selector: &str,
         owner: &str,
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
-        let Some(bytes) = self.read(&self.mutation_key(identity, owner, mutation_id)?)? else {
+        let Some(bytes) = self.read(&self.mutation_key(selector, owner, mutation_id)?)? else {
             return Ok(None);
         };
         let stored = Stored::decode(&bytes)?;
@@ -113,33 +115,35 @@ impl Keys<'_> {
 
     pub(crate) fn mutation_write(
         &mut self,
-        identity: &str,
+        selector: &str,
         owner: &str,
         mutation_id: &str,
         row: &MutationRow<'_>,
     ) -> Result<(), StorageError> {
-        let key = self.mutation_key(identity, owner, mutation_id)?;
+        let key = self.mutation_key(selector, owner, mutation_id)?;
         self.write(key, row.encode());
         Ok(())
     }
 
     pub(crate) fn mutation_delete(
         &mut self,
-        identity: &str,
+        selector: &str,
         owner: &str,
         mutation_id: &str,
     ) -> Result<(), StorageError> {
-        let key = self.mutation_key(identity, owner, mutation_id)?;
+        let key = self.mutation_key(selector, owner, mutation_id)?;
         self.delete(key);
         Ok(())
     }
 
-    pub(crate) fn mutation_owner_clear(
+    pub(crate) fn mutation_owner_keep(
         &mut self,
-        identity: &str,
+        selector: &str,
         owner: &str,
+        kept: &[String],
     ) -> Result<(), StorageError> {
-        let prefix = self.keyed(Table::Mutations, identity, &[owner])?;
+        let prefix = self.keyed(Table::Mutations, selector, &[owner])?;
+        let kept: FxHashSet<&str> = kept.iter().map(String::as_str).collect();
         let mut held = Vec::new();
         self.range(
             prefix,
@@ -147,12 +151,15 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, _| {
-                held.push(fields.text()?);
+                let mutation_id = fields.text()?;
+                if !kept.contains(mutation_id.as_str()) {
+                    held.push(mutation_id);
+                }
                 Ok(true)
             },
         )?;
         for mutation_id in &held {
-            self.mutation_delete(identity, owner, mutation_id)?;
+            self.mutation_delete(selector, owner, mutation_id)?;
         }
         Ok(())
     }
@@ -160,9 +167,9 @@ impl Keys<'_> {
     /// Every owner holding a receipt, one seek each.
     pub(crate) fn mutation_owners_read(
         &mut self,
-        identity: &str,
+        selector: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.scoped(Table::Mutations, identity)?;
+        let prefix = self.scoped(Table::Mutations, selector)?;
         let mut owners = Vec::new();
         let mut after = None;
         loop {

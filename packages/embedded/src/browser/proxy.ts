@@ -8,7 +8,15 @@ import {
 } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
-import { clientName, storageOwnerLockName, workerName } from "./coordinator/protocol";
+import {
+  channelName,
+  clientName,
+  storageOwnerLockName,
+  workerName,
+  type BroadcastChannelLike,
+  type Message,
+} from "./coordinator/protocol";
+import { Peer } from "./coordinator/peer";
 import { runtimeScope, type BundleIdentity } from "../worker/identity";
 import { Opfs } from "./opfs";
 import { Program } from "./program";
@@ -17,7 +25,7 @@ import { asError, PortRunner, type Link as PortLink } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
-import type { Written } from "../../../../docs/spec/storage/opfs.md";
+import type { Again, Written } from "../../../../docs/spec/storage/opfs.md";
 import type { Leave, Receipt, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
@@ -38,10 +46,12 @@ export interface PageLockManager {
 type BrowserEvent =
   | "focus"
   | "freeze"
+  | "keydown"
   | "offline"
   | "online"
   | "pagehide"
   | "pageshow"
+  | "pointerdown"
   | "resume"
   | "visibilitychange";
 
@@ -50,6 +60,7 @@ interface Listening {
 }
 
 export interface BrowserGlobal {
+  BroadcastChannel?: new (name: string) => BroadcastChannelLike;
   addEventListener?: (type: BrowserEvent, callback: () => void, options: Listening) => void;
   document?: { visibilityState?: string };
   navigator?: { onLine?: boolean; locks?: PageLockManager };
@@ -89,10 +100,8 @@ declare const Worker:
  * on each `online` and `offline` event what `navigator.onLine` reads is forwarded to the worker's
  * remote: the state, not the event's name, since Chromium fires `online` at a document it is
  * navigating away from while its emulated network stays down, which the worker would dial on. A
- * generation whose store files an ended worker still held (`StoreHeldError`) wakes its client on
- * the page's next `online`, `pageshow`, `resume`, `focus` or visible `visibilitychange`, the events
- * after which the files may be free, since none says when they are; the client's next call opens
- * it too (`held`). A page that turns hidden fences the store ({@link Edges}).
+ * generation whose store files an ended worker still held wakes its client as {@link Again} says.
+ * A page that turns hidden fences the store ({@link Edges}).
  */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);
@@ -117,6 +126,7 @@ export class WorkerRunner extends PortRunner<Link> {
   private readonly leaving = new AbortController();
   private readonly left = Promise.withResolvers<void>();
   private generation = 0;
+  private hearing: readonly Peer[] = [];
 
   constructor(private readonly init: WorkerRunnerInit) {
     super();
@@ -136,6 +146,8 @@ export class WorkerRunner extends PortRunner<Link> {
     this.listeners.set("pageshow", resume);
     this.listeners.set("resume", resume);
     this.listeners.set("focus", wake);
+    this.listeners.set("keydown", wake);
+    this.listeners.set("pointerdown", wake);
     this.listeners.set("visibilitychange", () => {
       if (this.global.document?.visibilityState !== "hidden") this.wake();
       else if (this.state === "active" && this.link !== undefined)
@@ -203,6 +215,29 @@ export class WorkerRunner extends PortRunner<Link> {
     if (this.held) this.woken.write(undefined);
   }
 
+  /** {@link Again} */
+  private hear(): void {
+    const { runtime } = this;
+    const Channel = this.global.BroadcastChannel;
+    if (runtime === undefined || Channel === undefined || this.hearing.length > 0) return;
+    const scope = runtimeScope(runtime);
+    const seeker = randomId("runner");
+    const listen = {
+      foreign: () => undefined,
+      message: (message: Message) => {
+        if (message.op === "lead") this.wake();
+      },
+    };
+    const control = new Peer(new Channel(channelName(scope, "control")), listen);
+    this.hearing = [control, new Peer(new Channel(channelName(scope, `worker:${seeker}`)), listen)];
+    control.send({ op: "seek", workerId: seeker });
+  }
+
+  private unhear(): void {
+    for (const peer of this.hearing) peer.close();
+    this.hearing = [];
+  }
+
   /**
    * Tells the worker's remote the device's network hint, now and after every resume.
    * See {@link Written}.
@@ -248,6 +283,7 @@ export class WorkerRunner extends PortRunner<Link> {
   close(): Promise<void> {
     return this.closing.run(() => {
       this.state = "closed";
+      this.unhear();
       for (const [type, listener] of this.listeners)
         this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
       return this.end().finally(() => {
@@ -292,6 +328,7 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   private spawn(): Link {
+    this.unhear();
     const { runtime: identity } = this;
     if (identity === undefined)
       throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
@@ -341,7 +378,7 @@ export class WorkerRunner extends PortRunner<Link> {
         link.owner = storageOwner;
         const compiling = storageOwner ? this.program() : undefined;
         const answered = this.request(link, {
-          carried: this.handed(link),
+          carried: this.handed(link, held),
           client: this.client,
           generation,
           identity,
@@ -369,7 +406,6 @@ export class WorkerRunner extends PortRunner<Link> {
       },
     );
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
-    this.reinstate(link, held);
     this.claim(link, identity);
     return link;
   }
@@ -527,6 +563,7 @@ export class WorkerRunner extends PortRunner<Link> {
     link.posted.reject(error);
     link.queued.abort();
     link.released.resolve();
+    if (StoreHeldError.decode(error) !== undefined) this.hear();
     if (link.departed) return;
     link.worker.close?.();
     link.worker.terminate?.();

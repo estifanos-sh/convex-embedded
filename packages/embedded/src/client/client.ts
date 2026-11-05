@@ -341,7 +341,7 @@ export class EmbeddedClient implements QuerySource {
     this.log = Logger.resolve(convex);
     this.unsaved = new UnsavedWarning(
       convex.unsavedChangesWarning,
-      () => this.convex.get().inflightMutations > 0,
+      () => this.inflight.size > 0 || this.convex.get().inflightMutations > 0,
     );
     this.settings = options;
     this.hosted = options.hosted;

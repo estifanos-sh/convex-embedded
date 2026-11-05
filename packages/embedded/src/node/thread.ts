@@ -113,6 +113,7 @@ export class Thread {
         void this.shutdown();
         return;
       case "ack":
+      case "keep":
       case "depart":
       case "owner":
       case "program":

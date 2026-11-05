@@ -99,6 +99,7 @@ pub(super) struct Driven {
     /// gate that reads them.
     pub(super) published: Option<Vec<Publication>>,
     held: BTreeMap<u32, Vec<u8>>,
+    pub(super) logged: BTreeMap<Option<u32>, u64>,
 }
 
 pub(super) struct Publication {
@@ -235,6 +236,7 @@ impl Driven {
             plays,
             published: None,
             held: BTreeMap::new(),
+            logged: BTreeMap::new(),
         })
     }
 
@@ -288,6 +290,7 @@ impl Driven {
         let wire = &mut self.wire;
         let published = &mut self.published;
         let held = &mut self.held;
+        let logged = &mut self.logged;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
@@ -297,6 +300,9 @@ impl Driven {
             while !input.rest().is_empty() {
                 match CoreEffect::decode(input)? {
                     CoreEffect::Settle { call, answer } => answers.push((call, answer)),
+                    CoreEffect::Log { provider, .. } => {
+                        *logged.entry(provider).or_default() += 1;
+                    }
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
                     }

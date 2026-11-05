@@ -86,7 +86,7 @@ import { ReloadCheck } from "./reload";
 import { SessionCheck } from "./session";
 import { EditorCheck } from "./editor";
 import { Device } from "./device";
-import { BrowserReplica, type Ending, type Promotion } from "./tabs/replica";
+import { BrowserReplica, type Ending, type Promotion, Stranded } from "./tabs/replica";
 import { WrittenCheck } from "./written";
 import { Verdict } from "./verdict";
 import type { Start } from "../../../docs/spec/runtime/thread.yaml";
@@ -667,6 +667,7 @@ type Report =
       stale: number;
       /** Each end of the device's leader tab, and whether the tab it typed in took over. */
       promotions: Promotion[];
+      stranded: number[];
     }
   | { done: "offline"; replicaId: string | undefined }
   | { done: "online" }
@@ -1068,6 +1069,7 @@ async function device(index: number): Promise<void> {
     const local: number[] = [];
     const errors: string[] = [];
     const promotions: Promotion[] = [];
+    const stranded: number[] = [];
     let reopened = 0;
     // drain-text's returning device's first record names ids the floor's version no longer holds,
     // and each later one stands on its own Head'ed predecessors, whose ids the deployment minted:
@@ -1181,7 +1183,8 @@ async function device(index: number): Promise<void> {
               }
             },
             (error: unknown) => {
-              errors.push(String(error).slice(0, 200));
+              if (error instanceof Stranded) stranded.push(record);
+              else errors.push(String(error).slice(0, 200));
             },
           ),
       );
@@ -1200,6 +1203,7 @@ async function device(index: number): Promise<void> {
       reopened,
       stale,
       promotions,
+      stranded,
     });
   };
   /** What the device holds, read from its store alone, and its archives against its images. */
@@ -1489,6 +1493,7 @@ async function parent(): Promise<void> {
     }
     return {
       done: "typed",
+      stranded: [],
       born,
       removed,
       shouted: [],
@@ -1572,6 +1577,7 @@ async function parent(): Promise<void> {
       crashed: promotions.filter((promotion) => promotion.ending === "crash").length,
       suspended: promotions.filter((promotion) => promotion.ending === "suspend").length,
       stranded: promotions.reduce((sum, promotion) => sum + promotion.stranded, 0),
+      unwarned: promotions.reduce((sum, promotion) => sum + promotion.unwarned, 0),
       ms: quantiles(promotions.map((promotion) => promotion.ms)),
       errors: [...new Set(unpromoted.map((promotion) => promotion.error))].slice(0, 3),
     };
@@ -1725,6 +1731,8 @@ async function parent(): Promise<void> {
   };
   /** Each lost keystroke as `device:keystroke`, the deployment's own writer numbered last. */
   const gone: string[] = [];
+  const stranded = new Set(typed.flatMap((report) => report.stranded));
+  const strandedLands = { applied: 0, lost: 0 };
   for (const report of writes)
     for (const [typedMarker] of report.born) {
       const kind = shouted.has(typedMarker) ? "shout" : failed.has(typedMarker) ? "fail" : "typed";
@@ -1737,6 +1745,10 @@ async function parent(): Promise<void> {
             : kept.has(typedMarker)
               ? "archived"
               : "gone";
+      if (stranded.has(typedMarker)) {
+        strandedLands[outcome === "gone" ? "lost" : "applied"] += 1;
+        continue;
+      }
       outcomes[kind][outcome] += 1;
       if (outcome === "gone") {
         const typed = typedMarker - MARKS;
@@ -1744,6 +1756,8 @@ async function parent(): Promise<void> {
       }
     }
   const lost = outcomes.typed.gone + outcomes.shout.gone + outcomes.fail.gone;
+  if (failover !== undefined) extra.strandedLands = strandedLands;
+  const unwarned = promotions.reduce((sum, promotion) => sum + promotion.unwarned, 0);
   const happened = {
     heads: [...heads].filter((record) => struck.has(record)).length,
     rejected: [...failed].filter((record) => struck.has(record)).length,
@@ -1830,6 +1844,7 @@ async function parent(): Promise<void> {
         )
       : []),
     ...(failover !== undefined && promotions.length === 0 ? ["no leader tab ended"] : []),
+    ...(unwarned === 0 ? [] : [`${unwarned} writes left with their tab, its page warning of none`]),
     ...(stale === 0 ? [] : [`${stale} capability refusals after ${reopened} reopens`]),
     ...(unpromoted.length === 0
       ? []

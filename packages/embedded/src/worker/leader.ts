@@ -83,6 +83,8 @@ export class Leader {
   readonly storagePath: string;
   readonly runners = new Map<string, RunnerState>();
   private readonly clients = new Map<string, RunnerState>();
+  /** {@link Superseded} */
+  private readonly newest = new Map<string, number>();
   /** Each page's runner by the core's number for its provider. */
   private readonly providers = new Map<number, RunnerState>();
   /** The token requests a page has yet to answer, by id. */
@@ -139,6 +141,7 @@ export class Leader {
   ): Promise<void> {
     const older = this.clients.get(runner.client);
     this.clients.set(runner.client, runner);
+    this.newest.set(runner.client, runner.generation);
     if (older !== undefined && older !== runner) {
       older.queued = undefined;
       this.disconnect(older);
@@ -178,8 +181,7 @@ export class Leader {
   /** Admits a follower's attach over `peer`, or throws the refusal to send it. */
   admit(message: Attach, peer: Peer): RunnerState {
     assertSameRuntimeIdentity(message.identity, this.identity);
-    const newest = this.clients.get(message.client);
-    if (newest !== undefined && newest.generation > message.generation) {
+    if ((this.newest.get(message.client) ?? 0) > message.generation) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         "A newer worker of this ConvexEmbeddedClient already attached.",
@@ -283,6 +285,7 @@ export class Leader {
           this.disconnect(runner);
           return Promise.resolve(undefined);
         case "ack":
+        case "keep":
         case "depart":
         case "init":
         case "owner":
@@ -405,6 +408,7 @@ export class Leader {
   }
 
   lost(client: string): void {
+    this.newest.delete(client);
     if (!this.runtime.abandoned) this.runtime.store.scope.ended(client);
   }
 
@@ -412,6 +416,12 @@ export class Leader {
     const runner = this.runners.get(worker);
     if (runner !== undefined && !this.runtime.abandoned)
       this.runtime.store.scope.ack(runner.client, mutationIds);
+  }
+
+  keep(worker: string, mutationIds: readonly string[]): void {
+    const runner = this.runners.get(worker);
+    if (runner !== undefined && !this.runtime.abandoned)
+      this.runtime.store.scope.keep(runner.client, mutationIds);
   }
 
   /** The leader heard the term `term`, which the core judges against its own. */

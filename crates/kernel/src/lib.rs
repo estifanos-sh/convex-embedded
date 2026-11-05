@@ -872,6 +872,12 @@ impl Core {
             } => {
                 self.receipts(&mut |store| store.mutation().receipt().ack(&client, &mutation_ids));
             }
+            CoreInput::Keep {
+                client,
+                mutation_ids,
+            } => {
+                self.receipts(&mut |store| store.mutation().receipt().keep(&client, &mutation_ids));
+            }
             CoreInput::Gone { worker } => {
                 if let Some(provider) = self.scope.gone(&worker) {
                     self.depart(provider);
@@ -992,6 +998,7 @@ impl Core {
             CoreInput::Arrive { call, hosted } => self.arrive(call, hosted),
             input @ (CoreInput::Attach { .. }
             | CoreInput::Ack { .. }
+            | CoreInput::Keep { .. }
             | CoreInput::Gone { .. }
             | CoreInput::Ended { .. }
             | CoreInput::Heard { .. }) => self.coordinated(input),

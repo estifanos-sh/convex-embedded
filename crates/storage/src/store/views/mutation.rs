@@ -64,9 +64,9 @@ impl Receipt<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 txn.receipts_drain()?;
-                let identity = txn.identity_key.read();
+                let selector = &txn.store().selector_key;
                 txn.driver
-                    .keys(&mut |keys| keys.mutation_write(&identity, owner, mutation_id, row))
+                    .keys(&mut |keys| keys.mutation_write(selector, owner, mutation_id, row))
             })
         })
     }
@@ -74,11 +74,10 @@ impl Receipt<'_> {
     /// docs/spec/runtime/tabs.yaml, Receipt.
     pub fn ack(&self, owner: &str, mutation_ids: &[String]) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            let identity = txn.identity_key.read();
             txn.store().acks.lock().extend(
-                mutation_ids.iter().map(|mutation_id| {
-                    (identity.to_string(), owner.to_owned(), mutation_id.clone())
-                }),
+                mutation_ids
+                    .iter()
+                    .map(|mutation_id| (owner.to_owned(), mutation_id.clone())),
             );
             Ok(())
         })
@@ -93,21 +92,26 @@ impl Receipt<'_> {
         })
     }
 
-    pub fn clear(&self, owner: &str) -> Result<(), StorageError> {
+    /// docs/spec/runtime/tabs.yaml, Receipt.
+    pub fn keep(&self, owner: &str, mutation_ids: &[String]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                let identity = txn.identity_key.read();
+                let selector = &txn.store().selector_key;
                 txn.driver
-                    .keys(&mut |keys| keys.mutation_owner_clear(&identity, owner))
+                    .keys(&mut |keys| keys.mutation_owner_keep(selector, owner, mutation_ids))
             })
         })
     }
 
+    pub fn clear(&self, owner: &str) -> Result<(), StorageError> {
+        self.keep(owner, &[])
+    }
+
     pub fn owners(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| {
-            let identity = txn.identity_key.read();
+            let selector = &txn.store().selector_key;
             txn.driver
-                .keys(&mut |keys| keys.mutation_owners_read(&identity))
+                .keys(&mut |keys| keys.mutation_owners_read(selector))
         })
     }
 }

@@ -129,7 +129,7 @@ pub struct EmbeddedStore {
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
     clock: Guarded<Clock>,
     replica_id: Guarded<Option<[u8; 16]>>,
-    acks: Guarded<Vec<(String, String, String)>>,
+    acks: Guarded<Vec<(String, String)>>,
     /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
     gate: Guarded<views::gate::Held>,

@@ -31,8 +31,13 @@ A file a worker that never departed still holds refuses the next open `EMBEDDED_
 
 ## Again
 
-The client opens again on the next call or watch, or the page's `online`, `pageshow`, `resume`,
-`focus` or visible `visibilitychange`, resubscribing its watches; never on its own.
+The client opens again on the next call or watch, on the page's `online`, `pageshow`, `resume`,
+`focus`, `pointerdown`, `keydown` or visible `visibilitychange`, or on hearing a leader of its scope,
+which it asks after once as it is refused, for one that took the store found its files free;
+resubscribing its watches. A page alone in its scope that hears none of these stays held: no event
+says an ended worker's handles closed, and a lock asked again is granted at once, which would be a
+poll (principles.Events). Its local status reads failed `StoreHeldError`, its writes stay kept and its
+warning stands.
 
 ## Waits
 

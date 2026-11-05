@@ -78,6 +78,7 @@ export interface ScopeSurface {
    */
   attach(worker: string, attach: Attach): Promise<{ provider: number; fates: Fate[] }>;
   ack(client: string, mutationIds: readonly string[]): void;
+  keep(client: string, mutationIds: readonly string[]): void;
   /** `worker` ended, after every request it made. */
   gone(worker: string, provider: number | undefined): void;
   ended(client: string): void;

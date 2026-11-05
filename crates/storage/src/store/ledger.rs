@@ -20,10 +20,10 @@ impl Txn<'_> {
             result,
         } = &options.mutation
         {
-            let identity = self.identity_key.read();
+            let selector = &self.store().selector_key;
             self.driver.keys(&mut |keys| {
                 keys.mutation_write(
-                    &identity,
+                    selector,
                     owner,
                     mutation_id,
                     &MutationRow {

@@ -180,7 +180,10 @@ export class Coordinator {
       watches: new Map(),
     };
     this.ready.promise.catch(() => undefined);
-    for (const held of init.carried ?? []) this.pending.set(held.request.id, held);
+    for (const held of init.carried ?? []) {
+      if (held.request.op === "install") this.install = held;
+      this.pending.set(held.request.id, held);
+    }
   }
 
   /** Resolves once the page's init is answered, either way. */
@@ -228,6 +231,8 @@ export class Coordinator {
         return this.depart();
       case "ack":
         return this.acknowledge(request.mutationIds);
+      case "keep":
+        return this.keep(request.mutationIds);
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
@@ -330,6 +335,17 @@ export class Coordinator {
       });
   }
 
+  private keep(mutationIds: string[]): void {
+    if (this.state.kind === "leader") this.state.leader.keep(this.workerId, mutationIds);
+    else if (this.state.kind === "follower" || this.state.kind === "attaching")
+      this.inbox?.send({
+        mutationIds,
+        op: "keep",
+        term: this.state.term,
+        workerId: this.workerId,
+      });
+  }
+
   private forward(held: Held): void {
     if (this.state.kind !== "follower") return;
     held.sent = true;
@@ -419,6 +435,10 @@ export class Coordinator {
         if (message.workerId !== this.workerId)
           this.leading(message.term)?.acknowledge(message.workerId, message.mutationIds);
         return;
+      case "keep":
+        if (message.workerId !== this.workerId)
+          this.leading(message.term)?.keep(message.workerId, message.mutationIds);
+        return;
       case "resetting":
         this.heard(message.term);
         if (this.current(message.term)) this.resetting = true;
@@ -429,6 +449,7 @@ export class Coordinator {
         this.resetting = false;
         for (const held of this.pending.values()) if (!held.sent) this.forward(held);
         this.started(message.localConfigured);
+        this.post({ op: "attached" });
         return;
       case "rejected":
         if (this.state.kind !== "attaching" || !sameTerm(message.term, this.state.term)) return;
@@ -635,6 +656,7 @@ export class Coordinator {
       this.resetting = false;
       await current.attach(this.runner, this.carry(), { carries: true, held: this.held, reset });
       this.started(runtime.runner.local.configured);
+      this.post({ op: "attached" });
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);
       if (

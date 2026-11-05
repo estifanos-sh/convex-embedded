@@ -1,4 +1,5 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
+import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 
 interface UnloadEvent {
   preventDefault(): void;
@@ -19,9 +20,8 @@ const CONFIRMATION = "Are you sure you want to leave? Your changes may not be sa
 
 /**
  * Convex's `unsavedChangesWarning` (convex-js `browser/sync/client.ts`): on by default where the
- * page has a `window`, it asks the browser to confirm leaving while `unsaved` says a mutation is in
- * flight, counted as `connectionState().inflightMutations` counts one, so a write the device has not
- * settled with the deployment warns as a hosted mutation unanswered does.
+ * page has a `window`, it asks the browser to confirm leaving while `unsaved` says a mutation has no
+ * answer, or one the device committed has not settled with the deployment ({@link Stranded}).
  */
 export class UnsavedWarning {
   private readonly page: Partial<Page> | undefined;

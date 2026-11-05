@@ -531,6 +531,7 @@ export const BINDING_DECLARATION = {
           carried: "Carried[]",
         },
         ack: { client: "str", mutationIds: "str[]" },
+        keep: { client: "str", mutationIds: "str[]" },
         gone: { worker: "str" },
         ended: { client: "str" },
         heard: { fence: "str", leader: "str" },

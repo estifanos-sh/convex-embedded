@@ -341,6 +341,7 @@ impl Client {
             | CoreInput::Arrive { .. }
             | CoreInput::Attach { .. }
             | CoreInput::Ack { .. }
+            | CoreInput::Keep { .. }
             | CoreInput::Gone { .. }
             | CoreInput::Ended { .. }
             | CoreInput::Heard { .. }
@@ -536,11 +537,18 @@ impl Client {
     fn owners(&self, route: Route) -> Vec<Owner> {
         match route {
             Route::Call(call) => {
-                let provider = u32::try_from(call).ok().and_then(|call| {
-                    self.mutations
-                        .get(&call)
-                        .map(Asked::provider)
-                        .or_else(|| self.actions.get(&call).map(|(_, provider)| *provider))
+                let call = u32::try_from(call).ok();
+                let asked = call.and_then(|call| self.mutations.get(&call));
+                // docs/spec/sync/hosted.yaml, Logs: a client outlives the provider that asked.
+                if let Some((mutation, client)) = asked.and_then(Asked::receipt) {
+                    return vec![Owner::Record {
+                        mutation: mutation.clone(),
+                        worker: Some(client.clone()),
+                    }];
+                }
+                let provider = asked.map(Asked::provider).or_else(|| {
+                    call.and_then(|call| self.actions.get(&call))
+                        .map(|(_, provider)| *provider)
                 });
                 vec![Owner::Provider(provider.flatten())]
             }

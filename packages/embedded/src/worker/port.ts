@@ -22,7 +22,7 @@ import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
-import type { Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Receipt, Stranded, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
 import { randomId } from "../lib/random";
 import {
   deserializeError,
@@ -106,6 +106,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * requests and which a worker that replaces the one it told is told; unset before the first.
    */
   private installed: { source: AuthSource | undefined } | undefined;
+  private readonly hosting = new Map<string, boolean>();
 
   /**
    * One port call, answered by the worker's runner. The frame around the result crossed the
@@ -136,8 +137,13 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.invoke("flush", []);
   }
 
+  /** {@link Stranded} */
   async hosted(name: string): Promise<boolean> {
-    return (await this.keep({ args: [name], op: "call", path: "hosted" })) === true;
+    const known = this.hosting.get(name);
+    if (known !== undefined) return known;
+    const hosted = (await this.keep({ args: [name], op: "call", path: "hosted" })) === true;
+    this.hosting.set(name, hosted);
+    return hosted;
   }
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
@@ -147,9 +153,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   async mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
-    options: RunMutationOptions = {},
+    _options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const mutationId = options.mutationId ?? `${this.client}:${this.nextId}`;
+    const mutationId = `${this.client}:${this.nextId}`;
     return await this.keep(
       { args: [functionName(ref), args, { mutationId }], op: "call", path: "mutation" },
       mutationId,
@@ -387,8 +393,27 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       if (pending.link === undefined || pending.link.ended !== undefined) pending.link = link;
   }
 
-  protected handed(link: L): Held[] {
+  /** {@link Suspended} */
+  protected handed(link: L, fresh: boolean): Held[] {
     const held: Held[] = [];
+    if (this.installed !== undefined) {
+      const request: WorkerRequest = {
+        fresh,
+        id: this.nextId++,
+        op: "install",
+        source: this.installed.source !== undefined,
+      };
+      this.pending.set(request.id, {
+        kept: false,
+        link,
+        mutationId: undefined,
+        posted: true,
+        reject: () => undefined,
+        request,
+        resolve: () => undefined,
+      });
+      held.push({ request, sent: false });
+    }
     for (const pending of this.pending.values()) {
       if (pending.link !== link || !pending.kept) continue;
       held.push({ request: pending.request, sent: pending.posted });
@@ -436,6 +461,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         return this.owned(message.runner);
       case "leased":
         return this.leased(link);
+      case "attached":
+        return this.sweep(link);
       case "terminal":
         return this.fail(link, deserializeError(message.error));
     }
@@ -449,6 +476,14 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     else pending.resolve(result);
     if (pending.mutationId !== undefined && this.acknowledges)
       link.port.postMessage({ id: this.nextId++, mutationIds: [pending.mutationId], op: "ack" });
+  }
+
+  /** {@link Receipt} */
+  private sweep(link: L): void {
+    const mutationIds: string[] = [];
+    for (const { mutationId } of this.pending.values())
+      if (mutationId !== undefined) mutationIds.push(mutationId);
+    link.port.postMessage({ id: this.nextId++, mutationIds, op: "keep" });
   }
 
   /** Lands a transition's answers in their watches, which hear them once all have landed. */

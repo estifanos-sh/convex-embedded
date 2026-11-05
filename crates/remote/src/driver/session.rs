@@ -1,6 +1,8 @@
 //! The Convex sync session: its link to the deployment, its token, the frames it reads, and its
 //! round trips.
 
+use std::collections::BTreeMap;
+
 use storage::{Epoch, CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
@@ -177,6 +179,8 @@ pub(crate) struct Session {
     /// The request id the store records as numbered: every request handed to a socket is below
     /// it first, so no later driver numbers one again.
     numbered: SessionRequestSeqNumber,
+    /// The receipts of the mutations no socket took yet, as `(mutation, owner)`.
+    pub(crate) untaken: BTreeMap<SessionRequestSeqNumber, (String, String)>,
     /// How the last connection ended, which the reconnect backoff's first wait follows.
     pub close: Close,
     pub silence: Silence,
@@ -218,6 +222,7 @@ impl Session {
             connection_count: 0,
             id: SessionId::new(Uuid::from_bytes(id)),
             numbered,
+            untaken: BTreeMap::new(),
             close: Close::Unknown,
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
@@ -512,6 +517,12 @@ impl Session {
         self.number()?;
         let mut sent = 0;
         while let Some(message) = self.base.pop_next_message() {
+            if let ClientMessage::Mutation { request_id, .. } = &message {
+                if let Some((mutation, owner)) = self.untaken.remove(request_id) {
+                    self.store
+                        .write(|store| Ok(store.mutation().receipt().send(&owner, &mutation)?))?;
+                }
+            }
             self.effects.push(Effect::Send {
                 socket,
                 frame: message.encode(),
