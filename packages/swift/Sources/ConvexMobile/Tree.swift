@@ -263,7 +263,8 @@ final class Node {
   }
 
   func decode<T: Decodable>(_ type: T.Type) throws -> T {
-    try TreeDecoder(node: self, path: .keys(Link.root)).decode(type)
+    assert(MemoryLayout<TreeDecoder>.size == 24)
+    return try TreeDecoder(node: self, path: .keys(Link.root)).decode(type)
   }
 }
 
@@ -604,7 +605,8 @@ private enum Path {
   }
 }
 
-/// Reads as `JSONDecoder` with its default strategies.
+/// Reads as `JSONDecoder` with its default strategies. Three words, an existential's inline buffer: a
+/// fourth boxes every decoder passed as a `Decoder` (asserted in `Node.decode`).
 private struct TreeDecoder: Decoder {
   let node: Node
   let path: Path
