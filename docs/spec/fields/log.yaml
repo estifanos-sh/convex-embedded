@@ -374,7 +374,22 @@ Flipped:
 Followed:
   rule: >-
     A device follows a field from its first local write, or a run's read of a field it holds no
-    value of, for as long as it holds the row. A write to a field it has not landed waits for the
-    feed online and is refused `EMBEDDED_FIELD_PENDING` offline; a list's read never folds. Pages
-    never overwrite a landed field: the row's value is what its fold renders.
-  from: [Feed, Rendered, principles.Deterministic, principles.NoLoss]
+    value of, for as long as it holds the row; a list's read never folds. Pages never overwrite a
+    landed field: the row's value is what its fold renders.
+  from: [Feed, Rendered, Unlanded, principles.Deterministic, principles.NoLoss]
+
+Unlanded:
+  rule: >-
+    A write of a field whose log the device has not landed is not refused: the row's value is what
+    it is written on, so it commits at once, online or offline, as a row of a local fold seeded from
+    that value, under the capability and bound the row last carried. Its record waits. The feed
+    under that bound lands the log, and when the log renders the value the writes were made on, or
+    its seed does for a later bound past a log another device started, each write becomes the row it
+    would have been, on that frontier: it merges, and what others wrote since stands beside it. No
+    text doubles, for the local fold never reaches the log and a write past the landing is an
+    ordinary row on the rows before it. When no capability is held, the deployment takes none, or no
+    frontier renders that value, the local fold is dropped and the records go carrying no row: each
+    runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head). A read of a
+    field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
+  from:
+    [Feed, Seeded, Written, Whole, fields/merge.Head, principles.NoLoss, principles.Deterministic]

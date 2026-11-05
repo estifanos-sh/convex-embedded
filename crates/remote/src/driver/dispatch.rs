@@ -653,6 +653,9 @@ impl PushLane {
         let mut cut = false;
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
+            if fields.landing(&item.push)? {
+                break;
+            }
             let mut envelope = PushEnvelope::decode(&fields, item)?;
             if envelope.runtime.contract_id != runtime.contract_id {
                 return Err(RemoteError::foreign(format!(

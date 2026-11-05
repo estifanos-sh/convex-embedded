@@ -174,6 +174,7 @@ impl EmbeddedStore {
                 closed: super::AtomicBool::new(false),
                 loads: super::AtomicU64::new(0),
                 met: super::AtomicU64::new(0),
+                let_go: super::AtomicU64::new(0),
                 flipped: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),

@@ -214,10 +214,10 @@ Manifest:
 
 Forwarded:
   rule: >-
-    A mutation reading or writing a manifest-only field, blind `patch` included, commits and records
-    nothing, no page authorizing its history: reachable, the deployment runs it; offline,
-    `EMBEDDED_FIELD_PENDING`.
-  from: [Manifest, principles.Authorization]
+    A mutation reading a field whose value the row does not hold commits and records nothing:
+    reachable, it loads; offline, `EMBEDDED_FIELD_PENDING`. A write of a field whose value the row
+    holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Unlanded).
+  from: [Manifest, fields/log.Unlanded, principles.Authorization]
   checked: [unread]
 
 Landing:

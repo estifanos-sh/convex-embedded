@@ -1,0 +1,240 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
+
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+import type { Unlanded } from "../../../docs/spec/fields/log.yaml";
+
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const edit = makeFunctionReference<"mutation">("notes:edit");
+const get = makeFunctionReference<"query">("history:get");
+const archive = makeFunctionReference<"query">("notes:archive");
+
+const KEYS = 16;
+const LATE = 8;
+const BULK = 4096;
+const REWRITES = 6;
+
+interface Shape {
+  text: string;
+}
+
+/** What one case of the check counted. */
+interface Counted {
+  feedsBeforeTyping: number;
+  keystrokeMs: number;
+  idleMs: number[];
+  characters: Record<string, number>;
+  agree: boolean;
+  deployment: number;
+  archived: number[];
+}
+
+const count = (text: string, char: string) => text.split(char).length - 1;
+
+/**
+ * The `reconnect` product check, {@link Unlanded}: two devices open a note online and never write
+ * it, so neither follows its field, go offline, type at either end of it while a hosted client
+ * types too, and come back together, one still typing through the landing. Every character typed
+ * stands exactly once on the deployment and both devices, and no write is archived. `fresh` is a
+ * note no write started, so two devices meet at its seed; `started` one a hosted write started;
+ * `reopened` closes a store offline and reopens it online. `floored` rewrites the note past the
+ * log's floor while they are away: its count of writes run at head is reported, its text held.
+ */
+export class ReconnectCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "start";
+    const verdict = new Verdict(out, scale, "reconnect");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const started = performance.now();
+    const within = async (done: () => Promise<boolean>): Promise<boolean> => {
+      const deadline = performance.now() + settleMs;
+      while (performance.now() < deadline) {
+        if (await done()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return false;
+    };
+    const cases: Record<string, Counted> = {};
+    for (const name of ["fresh", "started", "reopened", "floored"] as const) {
+      stage = name;
+      const run = crypto.randomUUID().slice(0, 8);
+      let feeds = 0;
+      const taps = {
+        sent: (message: string) => {
+          if (message.includes('"kind":"feed"') && message.includes('"type":"Add"')) feeds += 1;
+        },
+      };
+      const [id] = (await hosted.mutation(seed, { run, count: 1 })) as [GenericId<"notes">];
+      if (name !== "fresh") await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "base " });
+      const baseText = name === "fresh" ? "" : "base ";
+      const devices = ["a", "b"].map(
+        (who) => new Replica(join(stores, `reconnect-${run}-${who}`, "store.db"), url, { taps }),
+      );
+      const [a, b] = devices as [Replica, Replica];
+      const stops: (() => void)[] = [];
+      for (const device of devices) {
+        await device.open(true);
+        await new Promise<void>((resolve) => {
+          stops.push(
+            device.watch<Shape | null>(get, { id }, (answer) => {
+              if (answer?.text === baseText) resolve();
+            }),
+          );
+        });
+      }
+      const feedsBeforeTyping = feeds;
+      for (const device of devices) await device.online(false);
+      const keystrokes: number[] = [];
+      let atA = baseText.length;
+      const type = async (device: Replica, pos: number, char: string) => {
+        const from = performance.now();
+        await device.mutation(edit, { id, pos, remove: 0, text: char });
+        keystrokes.push(performance.now() - from);
+      };
+      for (let key = 0; key < KEYS; key += 1) {
+        await type(a, atA, "a");
+        atA += 1;
+        await type(b, 0, "b");
+        if (name !== "floored") await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "h" });
+      }
+      if (name === "floored")
+        for (let at = 0; at < REWRITES; at += 1) {
+          const text = (await hosted.query(get, { id })) as Shape;
+          await hosted.mutation(edit, {
+            id,
+            pos: 0,
+            remove: Array.from(text.text).length,
+            text: `${"h".repeat(KEYS)}${"f".repeat(BULK)}`,
+          });
+        }
+      for (const stop of stops.splice(0)) stop();
+      const from = performance.now();
+      if (name === "reopened") {
+        await a.close();
+        await a.open(true);
+      } else await a.online(true);
+      await b.online(true);
+      for (let key = 0; key < LATE; key += 1) {
+        await type(a, atA, "A");
+        atA += 1;
+      }
+      const idleMs: number[] = [];
+      for (const device of devices) {
+        const idled = await Promise.race([
+          device.idle().then(() => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+        ]);
+        idleMs.push(performance.now() - from);
+        if (!idled)
+          failures.push(
+            `${name}: a device never went idle${device.fault === undefined ? "" : `: ${device.fault}`}`,
+          );
+      }
+      const expected: Record<string, number> = {
+        a: KEYS,
+        b: KEYS,
+        A: LATE,
+        h: KEYS,
+      };
+      const read = async () => ((await hosted.query(get, { id })) as Shape | null)?.text ?? "";
+      const held = async (device: Replica) =>
+        ((await device.query(get, { id })) as Shape | null)?.text ?? "";
+      const stands = (text: string) =>
+        Object.entries(expected).every(([char, times]) => count(text, char) === times);
+      let there = "";
+      const agree = await within(async () => {
+        there = await read();
+        const shown = await Promise.all(devices.map(held));
+        return stands(there) && shown.every((text) => text === there);
+      });
+      const shown = await Promise.all(devices.map(held));
+      const characters = Object.fromEntries(
+        Object.keys(expected).map((char) => [char, count(there, char)]),
+      );
+      if (!agree)
+        failures.push(
+          `${name}: the deployment holds ${JSON.stringify(characters)} of ${JSON.stringify(expected)} and the devices hold ${shown
+            .map((text) => (text === there ? "the same" : text.slice(0, 60)))
+            .join(", ")}`,
+        );
+      const archived = await Promise.all(
+        devices.map(async (device) => ((await device.query(archive, { id })) as string[]).length),
+      );
+      if (name !== "floored" && archived.some((held) => held > 0))
+        failures.push(`${name}: ${archived.join(" and ")} writes ran at head and were archived`);
+      cases[name] = {
+        feedsBeforeTyping,
+        keystrokeMs: Math.max(...keystrokes),
+        idleMs,
+        characters,
+        agree,
+        deployment: Array.from(there).length,
+        archived,
+      };
+      for (const device of devices) await device.destroy();
+    }
+    const ended = performance.now();
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "reconnect",
+      phase: "once",
+      ops: Object.keys(cases).length,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: 0 },
+        happened: {
+          heads: 0,
+          rejected: Object.values(cases).reduce(
+            (sum, { archived }) => sum + archived.reduce((all, held) => all + held, 0),
+            0,
+          ),
+        },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: Object.values(cases).map(({ agree }, device) => ({
+          device,
+          idle: true,
+          valuesMatch: agree,
+        })),
+      },
+      reconnect: cases,
+    };
+    for (const failure of failures) console.error(`reconnect: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.reconnect.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    console.info(`check reconnect: ${JSON.stringify(report.check)} ${JSON.stringify(cases)}`);
+    clearTimeout(guard);
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}

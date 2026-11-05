@@ -23,8 +23,7 @@ Elsewhere:
     limit, detaches nothing, and the field stays undetached until a record naming it is refused in
     a call with room.
     The device then meets the field as any deleted row's (mutations/delete.yaml, Gone): its write
-    is archived `rejected`, its feed or open is refused `capabilityStale` once the field is
-    collected, and the row leaves it with the page that no longer holds it; nothing it wrote is
+    is archived `rejected`, its feed answers nothing once the field is collected, and the row leaves it with the page that no longer holds it; nothing it wrote is
     lost and nothing is sent again.
   from:
     [

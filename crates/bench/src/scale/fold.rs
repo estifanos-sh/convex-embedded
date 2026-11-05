@@ -7,6 +7,9 @@
 //!   the device has written since, arriving by the answer, the feed, or across a reopen.
 //! - `offline`: `k` records written offline to one field past 8,192, every one settled.
 //! - `killed`: a store closed between the answer and the log's: the wait outlives it.
+//! - `unlanded`: a row's field typed into before its log lands, before and after the landing, on
+//!   the log as the grant reaches it, on a seed a later bound reads past, and on no log that holds
+//!   the value (docs/spec/fields/log.yaml, Unlanded).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -555,6 +558,300 @@ fn offline(dir: &Path, k: usize) -> Result<(u64, u64), Failed> {
 
 /// The store closes between the answer and the log, and between the write and its answer: the
 /// flip still keeps a revision, and a settled row still lands.
+/// A device holding `body` under a grant, with no log.
+fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed> {
+    let device = Device::open(dir, label)?;
+    let mut row = Object::new();
+    row.insert("_id", Value::String(device.id.clone()));
+    row.insert("_creationTime", Value::Float64(1.0));
+    row.insert(TITLE, Value::Float64(0.0));
+    row.insert(BODY, Value::String(body.to_owned()));
+    device.store.remote().page().write(RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: Membership::Whole(vec![RemoteMember {
+            table: NOTES.to_owned(),
+            server_document_id: device.id.clone(),
+        }]),
+        projections: vec![AuthoritativeRow {
+            table: NOTES.to_owned(),
+            local_document_id: None,
+            server_document_id: device.id.clone(),
+            plain_hash: "1".repeat(64),
+            row: Some(Value::Object(row)),
+            logical_clock: Some(2),
+            received_time: 2,
+            lazy: Vec::new(),
+        }],
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: 2,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+    })?;
+    device.store.fields().grant_all(&[(
+        NOTES.to_owned(),
+        device.id.clone(),
+        BODY.to_owned(),
+        "cap".to_owned(),
+        5,
+    )])?;
+    Ok(device)
+}
+
+/// The rows the log holds: the seed taking the empty value to `body`, and a row another writer
+/// prepends to it.
+fn unlanded_log(body: &str) -> Result<(Fold, Row, Row), Failed> {
+    let deployment = Writer::deployment();
+    let other = Writer::replica(&"b".repeat(32));
+    let mut log = Fold::new(Kind::Text);
+    let empty = log.frontier();
+    let ops = log
+        .write(
+            None,
+            (&deployment, 1),
+            (&deployment, 1),
+            &Value::String(body.to_owned()),
+        )
+        .map_err(sequence_error)?;
+    let seed = Row {
+        writer: deployment,
+        counter: 1,
+        stamp: 1,
+        frontier: empty,
+        ops,
+    };
+    log.settle(&deployment, 1, 1).map_err(sequence_error)?;
+    let frontier = log.frontier();
+    let ops = log
+        .write(
+            None,
+            (&other, 1),
+            (&other, 1),
+            &Value::String(format!("ZZ{body}")),
+        )
+        .map_err(sequence_error)?;
+    log.settle(&other, 1, 1).map_err(sequence_error)?;
+    let prepend = Row {
+        writer: other,
+        counter: 1,
+        stamp: 1,
+        frontier,
+        ops,
+    };
+    Ok((log, seed, prepend))
+}
+
+fn sequence_error(error: sequence::Error) -> Failed {
+    invariant(error.to_string())
+}
+
+impl Device {
+    fn fed_under(&mut self, rows: Vec<&Row>, up_to: i64) -> Result<storage::Fed, Failed> {
+        self.cursor += 1;
+        let tail = Tail {
+            rows: rows
+                .into_iter()
+                .map(|row| TailRow {
+                    row: row.encode(),
+                    refused: false,
+                })
+                .collect(),
+            cursor: Some(Cursor {
+                ts: self.cursor,
+                seq: 0,
+            }),
+            more: false,
+        };
+        Ok(self
+            .store
+            .fields()
+            .feed(&self.place(), &tail, Some(up_to))?
+            .0)
+    }
+
+    /// Every queued record's rows, in order.
+    fn queued_rows(&self) -> Result<(Vec<Row>, usize), Failed> {
+        let mut after = None;
+        let mut rows = Vec::new();
+        let mut records = 0;
+        while let Some(queued) = self.store.remote().envelope().after(
+            after
+                .as_ref()
+                .map(|(seq, mutation): &(i64, String)| (*seq, mutation.as_str())),
+        )? {
+            records += 1;
+            for field in &queued.push.fields {
+                rows.push(
+                    Row::decode(&field.row).map_err(|_| invariant("a queued row".to_owned()))?,
+                );
+            }
+            after = Some((queued.push.commit_seq, queued.push.mutation_id.clone()));
+        }
+        Ok((rows, records))
+    }
+}
+
+/// `k` keystrokes before the landing and `after` past it, against a log another writer moved.
+/// Answers the allocations of a keystroke and of the landing per keystroke.
+fn unlanded(
+    dir: &Path,
+    k: usize,
+    after: usize,
+    seeded: bool,
+    reopened: bool,
+) -> Result<(u64, u64), Failed> {
+    let mut device = unlanded_device(
+        dir,
+        &format!("fold-unlanded-{k}-{seeded}-{reopened}"),
+        "base",
+    )?;
+    let (mut log, seed, prepend) = unlanded_log("base")?;
+    let mut shown = "base".to_owned();
+    let (typing, typed) = HEAP.measure(|| {
+        for _ in 0..k {
+            shown.push('x');
+            if device.write(Some(&shown))?.row.is_some() {
+                return Err(invariant("an unlanded write authored a row".to_owned()));
+            }
+        }
+        Ok::<_, Failed>(())
+    });
+    typed?;
+    if device.body()?.as_deref() != Some(shown.as_str()) {
+        return Err(invariant("the keystrokes do not show".to_owned()));
+    }
+    let count = u64::try_from(k).unwrap_or(u64::MAX).max(1);
+    let per = typing.blocks / count;
+    if reopened {
+        device = device.reopen()?;
+    }
+    let queued = device
+        .store
+        .remote()
+        .envelope()
+        .after(None)?
+        .ok_or_else(|| invariant("no record is queued".to_owned()))?;
+    if !device.store.fields().landing(&queued.push)? {
+        return Err(invariant(
+            "a record went before its field landed".to_owned(),
+        ));
+    }
+    let (landed, went) = HEAP.measure(|| {
+        if seeded {
+            let fed = device.fed_under(Vec::new(), 5)?;
+            if !matches!(fed, storage::Fed::Unseeded) {
+                return Err(invariant(
+                    "a field no log started did not ask a seed".to_owned(),
+                ));
+            }
+            device.store.fields().grant_all(&[(
+                NOTES.to_owned(),
+                device.id.clone(),
+                BODY.to_owned(),
+                "fresh".to_owned(),
+                9,
+            )])?;
+            device.fed_under(vec![&seed, &prepend], 9)?;
+        } else {
+            device.fed_under(vec![&seed], 5)?;
+        }
+        Ok::<_, Failed>(())
+    });
+    went?;
+    let landing = landed.blocks / count;
+    let queued = device
+        .store
+        .remote()
+        .envelope()
+        .after(None)?
+        .ok_or_else(|| invariant("no record is queued".to_owned()))?;
+    if device.store.fields().landing(&queued.push)? {
+        return Err(invariant("a landed field's record still waits".to_owned()));
+    }
+    if seeded {
+        shown.insert_str(0, "ZZ");
+        if device.body()?.as_deref() != Some(shown.as_str()) {
+            return Err(invariant(
+                "the landing did not show the log's row".to_owned(),
+            ));
+        }
+    }
+    for _ in 0..after {
+        shown.push('y');
+        if device.write(Some(&shown))?.row.is_none() {
+            return Err(invariant("a landed write authored no row".to_owned()));
+        }
+    }
+    let (rows, records) = device.queued_rows()?;
+    if rows.len() != k + after || records != k + after {
+        return Err(invariant(format!(
+            "{records} records hold {} rows of {} writes",
+            rows.len(),
+            k + after
+        )));
+    }
+    if !seeded {
+        device.fed_under(vec![&prepend], 5)?;
+    }
+    for row in &rows {
+        log.apply(row).map_err(sequence_error)?;
+    }
+    let merged = match log.value(None).map_err(sequence_error)? {
+        Value::String(text) => text,
+        other => return Err(invariant(format!("the log renders {}", other.size()))),
+    };
+    let want = if seeded {
+        shown.clone()
+    } else {
+        format!("ZZ{shown}")
+    };
+    let body = device.body()?;
+    if merged != want || body.as_deref() != Some(want.as_str()) {
+        return Err(invariant(format!(
+            "typed {} characters: the log renders {} and the device {}",
+            shown.len(),
+            merged,
+            body.unwrap_or_default(),
+        )));
+    }
+    Ok((per, landing))
+}
+
+/// No log holds the value the writes were made on: they run at head, each kept as a revision,
+/// and the device follows no field until it writes again.
+fn unreachable_base(dir: &Path, k: usize) -> Result<(u64, u64, u64), Failed> {
+    let mut device = unlanded_device(dir, &format!("fold-unreachable-{k}"), "base")?;
+    let (_, seed, prepend) = unlanded_log("moved")?;
+    let mut shown = "base".to_owned();
+    let mut sent = Vec::with_capacity(k);
+    for _ in 0..k {
+        shown.push('x');
+        sent.push(device.write(Some(&shown))?);
+    }
+    device.fed_under(vec![&seed, &prepend], 5)?;
+    let let_go = device.store.fields().let_go();
+    let (rows, records) = device.queued_rows()?;
+    let body = device.body()?;
+    let lost = u64::from(body.as_deref() != Some(shown.as_str()))
+        + u64::try_from(k.saturating_sub(records)).unwrap_or(0);
+    let carried = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+    for one in &sent {
+        device.answer(
+            one,
+            SettledRows::Stamped {
+                stamp: 2,
+                named: Vec::new(),
+                archives: true,
+            },
+        )?;
+    }
+    let kept = device.revisions()?;
+    Ok((let_go, carried + lost, kept))
+}
+
 fn killed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open(dir, "fold-killed")?;
     let first = device.write(Some("a"))?;
@@ -863,6 +1160,30 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     );
     held &= killed(dir)?;
     held &= spent(dir)?;
+    for (seeded, reopened) in [(false, false), (false, true), (true, false), (true, true)] {
+        unlanded(dir, 16, 16, seeded, reopened)?;
+    }
+    let (per, landing) = unlanded(dir, 1_000, 8, false, false)?;
+    let (per_large, landing_large) = unlanded(dir, 10_000, 8, false, false)?;
+    held &= super::flat(
+        "S1",
+        "unlanded: a keystroke",
+        "allocations",
+        1_000,
+        per,
+        per_large,
+    );
+    held &= super::flat(
+        "S1",
+        "unlanded: a landing per keystroke",
+        "allocations",
+        1_000,
+        landing,
+        landing_large,
+    );
+    let (let_go, wrong, kept) = unreachable_base(dir, 16)?;
+    println!("unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions");
+    held &= let_go == 1 && wrong == 0 && kept == 16;
     let refused = |n| refusing(dir, n).map_err(invariant);
     let (small, large) = (refused(100)?, refused(1_000)?);
     println!(

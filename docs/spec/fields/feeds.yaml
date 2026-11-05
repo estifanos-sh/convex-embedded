@@ -137,9 +137,8 @@ Delivered:
 
 CapabilityRefused:
   rule: >-
-    A field a feed or snapshot reads under no capability, another caller's or field's, one below the
-    log's floor, or that was collected is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
-    `capabilityForeign`, `capabilityStale`) alone, the other fields of the read answered.
+    A field a feed or snapshot reads under no capability, or another caller's or field's, is refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`,
+    `capabilityForeign`) alone, the other fields of the read answered.
   from: [fields/disclosure.Capability, principles.Typed]
 
 Unrevoked:
@@ -148,14 +147,6 @@ Unrevoked:
     another capability, and stays online, the deployment being reachable; any other feed or snapshot
     failure is the session's.
   from: [CapabilityRefused, principles.Events]
-
-Collected:
-  rule: >-
-    A feed refused `capabilityStale` was collected past the seq its capability names, which the
-    device holds the field at, so the field installs a snapshot at once, whose open shows a
-    capability at any seq: no page is read again for it, and a field no held page discloses, held
-    for its pending records, follows on rather than waiting for a disclosure that never comes.
-  from: [Snapshot, Unrevoked, principles.Events, principles.Cost]
 
 Snapshot:
   rule: >-

@@ -544,15 +544,16 @@ impl Txn<'_> {
         let writes = std::mem::take(&mut batch.field_writes);
         let fresh = batch.fresh_ids.clone();
         let absent = self.fields_absent_before(&writes)?;
+        let held = self.fields_held_before(&writes)?;
         let mut result = self.commit(batch, &options)?;
         if let Some(mut push) = options.push.take() {
-            let authored = self.fields_commit(&fresh, &absent, writes)?;
+            let authored = self.fields_commit(&push.mutation_id, &fresh, &absent, held, writes)?;
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
-            for row in &authored.fields {
+            for (table, row, field) in &authored.named {
                 named
-                    .entry((row.table.as_str(), row.row_id.as_str()))
+                    .entry((table.as_str(), row.as_str()))
                     .or_default()
-                    .push(row.field.clone());
+                    .push(field.clone());
             }
             for image in &mut push.record.after_images {
                 if let crate::push::Image::Value {

@@ -154,15 +154,7 @@ export class RawCheck {
         remove: 0,
         text: "raw ",
       }) as Promise<{ after: string }>;
-      let shown: string | undefined;
-      if (name === "unfollowed") {
-        const answered = await typed.then(
-          () => undefined,
-          (error: unknown) => String(error),
-        );
-        if (answered?.includes("EMBEDDED_FIELD_PENDING") !== true)
-          failures.push(`${name}: the offline write was answered ${String(answered)}`);
-      } else shown = (await typed).after;
+      const shown = (await typed).after;
       const removed = await RawCheck.convex(["run", "raw:remove", JSON.stringify({ id: note })]);
       if (!removed.ok) failures.push(`${name}: the delete failed: ${removed.out}`);
       if (name === "followed" && (await left(fields)) === 0)

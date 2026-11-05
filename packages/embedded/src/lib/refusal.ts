@@ -17,11 +17,7 @@ export type AdmissionCode = (typeof ADMISSION_CODES)[number];
  *
  * @public
  */
-export const CAPABILITY_CODES = [
-  "capabilityMissing",
-  "capabilityForeign",
-  "capabilityStale",
-] as const;
+export const CAPABILITY_CODES = ["capabilityMissing", "capabilityForeign"] as const;
 
 /** Why an `EMBEDDED_INVALID_ARGUMENT` sequenced read refused its capability. @public */
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];

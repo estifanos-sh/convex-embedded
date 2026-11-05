@@ -8,7 +8,7 @@ mod renames;
 
 pub use kinds::Kinds;
 pub use meta::{Cursor, Fed, Follow, Tail, TailRow};
-pub(crate) use meta::{Deferred, Grant, Logged, Meta, Replica};
+pub(crate) use meta::{Deferred, Grant, Logged, Meta, Replica, Typed, Unlanded};
 pub(crate) use renames::Renames;
 
 /// The engine's failure as the store answers it: a write the API refuses, a bound crossed, or a

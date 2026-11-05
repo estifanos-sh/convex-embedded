@@ -93,17 +93,40 @@ impl Fields<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 for (table, row, field, cap, up_to) in grants {
-                    txn.fields_grants(table, row, &[(field.clone(), cap.clone(), *up_to)])?;
+                    txn.fields_opened(table, row, field, cap, *up_to)?;
                 }
                 Ok(())
             })
         })
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub fn unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.fields_unreached(place)))
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub fn landing(&self, push: &crate::push::Push) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.fields_landing(push))
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: how many fields let their unlanded writes run at head.
+    #[must_use]
+    pub fn let_go(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_let_go_count()))
+            .unwrap_or(0)
+    }
+
     /// Drops the capability the deployment no longer takes.
     pub fn ungrant(&self, place: &FieldPlace) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.fields_ungrant(place)))
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.fields_unreached(place)?;
+                txn.fields_ungrant(place)
+            })
+        })
     }
 
     /// The newest counter whose answer the device holds: the one before its oldest queued record.

@@ -9,7 +9,9 @@ use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::Txn;
 use crate::error::StorageError;
-use crate::fields::{engine, Deferred, Fed, Follow, Grant, Logged, Meta, Renames, Tail};
+use crate::fields::{
+    engine, Deferred, Fed, Follow, Grant, Logged, Meta, Renames, Tail, Typed, Unlanded,
+};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
@@ -50,6 +52,7 @@ pub(super) struct Authored {
     pub(super) clock: i64,
     pub(super) minted: i64,
     pub(super) fields: Vec<crate::push::FieldRow>,
+    pub(super) named: Vec<(String, String, String)>,
 }
 
 #[cold]
@@ -247,8 +250,10 @@ impl Txn<'_> {
     /// refuses, which a run waits on while the deployment is reachable.
     pub(super) fn fields_commit(
         &self,
+        mutation_id: &str,
         fresh: &[RowKey],
         absent: &[bool],
+        held: Vec<Option<Value>>,
         writes: Vec<FieldWrite>,
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
@@ -259,7 +264,8 @@ impl Txn<'_> {
         let first = clock;
         let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
         let mut fields = Vec::with_capacity(writes.len());
-        for (write, absent) in writes.into_iter().zip(absent) {
+        let mut named = Vec::with_capacity(writes.len());
+        for ((write, absent), base) in writes.into_iter().zip(absent).zip(held) {
             let FieldWrite { row, field, value } = write;
             let table = row.table;
             let id = row.document_id;
@@ -272,21 +278,31 @@ impl Txn<'_> {
             if value.size() > VALUE_BYTES {
                 return Err(too_large());
             }
-            let mut meta = match self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
-                Some(meta) if meta.landed => meta,
-                Some(_) => return Err(self.fields_wanted(&table, &id, &field)),
-                None => {
-                    let starts = fresh.contains(&RowKey {
+            named.push((table.clone(), id.clone(), field.clone()));
+            let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+            let starts = stored.is_none()
+                && (*absent
+                    || fresh.contains(&RowKey {
                         table: table.clone(),
                         document_id: id.clone(),
-                    }) || *absent;
-                    if !starts {
-                        return Err(self.fields_wanted(&table, &id, &field));
-                    }
-                    Meta {
-                        landed: true,
-                        ..Meta::default()
-                    }
+                    }));
+            let mut meta = match stored {
+                Some(meta) if meta.landed => meta,
+                None if starts => Meta {
+                    landed: true,
+                    ..Meta::default()
+                },
+                stored => {
+                    let typed = (table, id, field);
+                    clock = self.fields_typed(
+                        &typed,
+                        stored,
+                        base,
+                        &value,
+                        (&writer, dot),
+                        (mutation_id, first, clock),
+                    )?;
+                    continue;
                 }
             };
             let kind = self.fields_kind(&table, &field)?;
@@ -318,15 +334,13 @@ impl Txn<'_> {
                 keys.field_own_write(at_place(&identity, &place), &writer, dot, ordinal)?;
                 keys.field_meta_write(at_place(&identity, &place), &meta)
             })?;
-            let mut hasher = Hasher::new(Domain::PLAIN);
-            hasher.value(&value);
             let (table, row_id, field) = place;
             fields.push(crate::push::FieldRow {
                 table,
                 row_id,
                 field,
                 row: bytes,
-                digest: Hex::encode(&hasher.finish()),
+                digest: digest_of(&value),
             });
         }
         replica.next = dot;
@@ -337,7 +351,355 @@ impl Txn<'_> {
             clock: wire(first),
             minted: wire(clock - first),
             fields,
+            named,
         })
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: a write of a field whose log the device does not hold
+    /// stands in the row at once and is kept as a row of a local fold, which holds its value at a
+    /// cost of what it changed, until the log lands. Answers the clock it minted up to.
+    fn fields_typed(
+        &self,
+        place: &FieldPlace,
+        stored: Option<Meta>,
+        base: Option<Value>,
+        value: &Value,
+        dot: (&Writer, u64),
+        (mutation_id, first, clock): (&str, u64, u64),
+    ) -> Result<u64, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let mut meta = stored.unwrap_or_default();
+        let kind = self.fields_kind(&place.0, &place.2)?;
+        let local = local_place(place);
+        let there = at_place(&identity, &local);
+        if meta.unlanded.is_none() {
+            let Some((cap, up_to)) = self.fields_grant(&place.0, &place.1, &place.2)? else {
+                return Ok(clock);
+            };
+            let mut next = 0;
+            if let Some(base) = &base {
+                let deployment = Writer::deployment();
+                let row =
+                    self.fields_local_row(&local, &kind, (&deployment, 1), (&deployment, 1), base)?;
+                self.driver
+                    .keys(&mut |keys| keys.field_row_write(there, 0, &Logged::Held(row.clone())))?;
+                next = 1;
+            }
+            meta.unlanded = Some(Unlanded {
+                base: base.as_ref().map(digest_of),
+                grant: Grant { cap, up_to },
+                next,
+            });
+            self.store().fields.lock().changed.insert(place.clone());
+        }
+        let row = self.fields_local_row(&local, &kind, dot, (dot.0, clock), value)?;
+        let minted = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
+        let Some(unlanded) = meta.unlanded.as_mut() else {
+            return Ok(clock);
+        };
+        let ordinal = unlanded.next;
+        unlanded.next += 1;
+        let typed = Typed {
+            mutation_id: mutation_id.to_owned(),
+            offset: clock - first,
+        };
+        self.driver.keys(&mut |keys| {
+            keys.field_row_write(there, ordinal, &Logged::Held(row.clone()))?;
+            keys.field_typed_write(there, ordinal, &typed)?;
+            keys.field_meta_write(at, &meta)
+        })?;
+        Ok(clock + minted)
+    }
+
+    fn fields_local_row(
+        &self,
+        local: &FieldPlace,
+        kind: &Kind,
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
+        value: &Value,
+    ) -> Result<Row, StorageError> {
+        self.fields_fold(local, kind, &mut |fold| {
+            let frontier = fold.frontier();
+            let ops = fold.write(None, dot, mint, value).map_err(engine)?;
+            Ok(Row {
+                writer: *dot.0,
+                counter: dot.1,
+                stamp: PENDING,
+                frontier,
+                ops,
+            })
+        })
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the frontier whose value is the one the writes were
+    /// made on: the log as far as the grant reaches, or the seed that started the log, which a
+    /// bound later than its own page's reads past. `None` when neither holds it.
+    fn fields_stand(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        base: Option<&str>,
+    ) -> Result<Option<Frontier>, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let Some(base) = base else {
+            return self.fields_fold(place, kind, &mut |fold| Ok(Some(fold.frontier())));
+        };
+        let reached = self.fields_fold(place, kind, &mut |fold| {
+            let value = fold.value(None).map_err(engine)?;
+            Ok((digest_of(&value) == base).then(|| fold.frontier()))
+        })?;
+        if reached.is_some() {
+            return Ok(reached);
+        }
+        let mut first = None;
+        self.driver.keys(&mut |keys| {
+            keys.field_rows(at, &mut |logged| {
+                if first.is_none() {
+                    if let Logged::Settled(row) = logged {
+                        first = Some((row.writer, row.counter));
+                    }
+                }
+                Ok(())
+            })
+        })?;
+        let Some((writer, counter)) = first else {
+            return Ok(None);
+        };
+        if writer != Writer::deployment() {
+            return Ok(None);
+        }
+        let seed = Frontier::new(vec![(writer, counter)]);
+        let seeded = self.fields_fold(place, kind, &mut |fold| {
+            let value = fold.value(Some(&seed)).map_err(engine)?;
+            Ok(digest_of(&value) == base)
+        })?;
+        Ok(seeded.then_some(seed))
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the field's log landed, so each write made before it
+    /// becomes the row it would have been, in its record, on the frontier its value stands on.
+    /// Answers whether they did; otherwise the field is let go and its records run at head.
+    fn fields_compile(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        meta: &mut Meta,
+    ) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let local = local_place(place);
+        let there = at_place(&identity, &local);
+        let Some(unlanded) = meta.unlanded.take() else {
+            return Ok(true);
+        };
+        let Some(stand) = self.fields_stand(place, kind, unlanded.base.as_deref())? else {
+            self.fields_let_go(place)?;
+            return Ok(false);
+        };
+        let writer = self.fields_writer()?.1;
+        let mut rows = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.field_rows(there, &mut |logged| {
+                if let Logged::Held(row) = logged {
+                    rows.push(row);
+                }
+                Ok(())
+            })
+        })?;
+        let typed_from = u64::from(unlanded.base.is_some());
+        let mut shadow = Fold::new(kind.clone());
+        let mut frontier = stand;
+        let mut ordinal = 0;
+        for row in rows {
+            shadow.hold(&row).map_err(engine)?;
+            let at_ordinal = ordinal;
+            ordinal += 1;
+            if at_ordinal < typed_from {
+                continue;
+            }
+            let Some(typed) = self
+                .driver
+                .keys(&mut |keys| keys.field_typed_read(there, at_ordinal))?
+            else {
+                continue;
+            };
+            let Some(mut push) = self.queued_push_held(&typed.mutation_id)? else {
+                continue;
+            };
+            let value = shadow.value(None).map_err(engine)?;
+            let dot = count(push.counter) + 1;
+            let mint = count(push.clock) + typed.offset;
+            let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
+            let authored = self.fields_fold(place, kind, &mut |fold| {
+                let ops = fold
+                    .write(Some(&frontier), (&writer, dot), (&writer, mint), &value)
+                    .map_err(engine)?;
+                Ok(Row {
+                    writer,
+                    counter: dot,
+                    stamp: PENDING,
+                    frontier: frontier.clone(),
+                    ops,
+                })
+            })?;
+            if authored
+                .ops
+                .iter()
+                .map(sequence::fold::Op::minted)
+                .sum::<u64>()
+                != reserved
+            {
+                self.fields_let_go(place)?;
+                return Ok(false);
+            }
+            frontier.raise(writer, dot);
+            let number = meta.next;
+            meta.next += 1;
+            meta.known.raise(writer, dot);
+            self.driver.keys(&mut |keys| {
+                keys.field_row_write(at, number, &Logged::Held(authored.clone()))?;
+                keys.field_own_write(at, &writer, dot, number)
+            })?;
+            push.fields.push(crate::push::FieldRow {
+                table: place.0.clone(),
+                row_id: place.1.clone(),
+                field: place.2.clone(),
+                row: authored.encode(),
+                digest: digest_of(&value),
+            });
+            self.queued_push_held_write(&typed.mutation_id, &push)?;
+        }
+        self.fields_forget_local(&local)?;
+        Ok(true)
+    }
+
+    fn fields_forget_local(&self, local: &FieldPlace) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let there = at_place(&identity, local);
+        let key = self.driver.keys(&mut |keys| {
+            let key = keys
+                .place(crate::keyspace::table::Table::FieldMeta, there)?
+                .into_bytes();
+            keys.field_forget(there)?;
+            Ok(key)
+        })?;
+        self.store().fields.lock().folds.remove(&key);
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: no log reaches the value the writes were made on, so
+    /// the field is no longer followed and its records run at head as plain Convex.
+    pub(crate) fn fields_let_go(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let key = self.driver.keys(&mut |keys| {
+            let key = keys
+                .place(crate::keyspace::table::Table::FieldMeta, at)?
+                .into_bytes();
+            keys.field_forget(at)?;
+            Ok(key)
+        })?;
+        self.store().fields.lock().folds.remove(&key);
+        self.fields_forget_local(&local_place(place))?;
+        self.store()
+            .let_go
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) fn fields_let_go_count(&self) -> u64 {
+        self.store()
+            .let_go
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A capability the deployment does not take, or an `open` that answered none, ends the wait
+    /// of a field's unlanded writes.
+    pub(crate) fn fields_unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let unlanded = self
+            .driver
+            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
+            .is_some_and(|meta| meta.unlanded.is_some());
+        if unlanded {
+            self.fields_let_go(place)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `push` names a field whose log has yet to land: it goes once it has, as a row.
+    pub(crate) fn fields_landing(&self, push: &crate::push::Push) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
+        for image in &push.after_images {
+            let crate::push::Image::Value {
+                table,
+                row_id,
+                collaborative,
+                ..
+            } = image
+            else {
+                continue;
+            };
+            for field in collaborative {
+                if push
+                    .fields
+                    .iter()
+                    .any(|row| &row.field == field && &row.table == table && &row.row_id == row_id)
+                {
+                    continue;
+                }
+                let row = self.fields_row_now(table, row_id)?;
+                let at = Place {
+                    identity: &identity,
+                    table,
+                    row: &row,
+                    field,
+                };
+                let waits = self
+                    .driver
+                    .keys(&mut |keys| keys.field_meta_read(at))?
+                    .is_some_and(|meta| meta.unlanded.is_some());
+                if waits {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// What each write's field holds before the commit, as a fold reads it, for a field the device
+    /// has not landed.
+    pub(super) fn fields_held_before(
+        &self,
+        writes: &[FieldWrite],
+    ) -> Result<Vec<Option<Value>>, StorageError> {
+        let identity = self.fields_identity();
+        writes
+            .iter()
+            .map(|write| {
+                let at = Place {
+                    identity: &identity,
+                    table: &write.row.table,
+                    row: &write.row.document_id,
+                    field: &write.field,
+                };
+                let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+                if stored.is_some_and(|meta| meta.landed || meta.unlanded.is_some()) {
+                    return Ok(None);
+                }
+                let Some(doc) = self.doc_before(&write.row.table, &write.row.document_id)? else {
+                    return Ok(None);
+                };
+                let Some(value) = at_path(&doc, &write.field).cloned() else {
+                    return Ok(None);
+                };
+                let runtime = self.store().runtime(&write.row.table)?;
+                self.lineage(&runtime, &write.field, value).map(Some)
+            })
+            .collect()
     }
 
     /// docs/spec/fields/disclosure.yaml, Absent: each write's row held none of its field before
@@ -529,6 +891,37 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Seeded: an `open`'s bound, which unlanded writes wait on too.
+    pub(crate) fn fields_opened(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+        cap: &str,
+        up_to: i64,
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = Place {
+            identity: &identity,
+            table,
+            row,
+            field,
+        };
+        self.driver.keys(&mut |keys| {
+            if let Some(mut meta) = keys.field_meta_read(at)? {
+                if let Some(unlanded) = meta.unlanded.as_mut() {
+                    unlanded.grant = Grant {
+                        cap: cap.to_owned(),
+                        up_to,
+                    };
+                    keys.field_meta_write(at, &meta)?;
+                }
+            }
+            Ok(())
+        })?;
+        self.fields_grants(table, row, &[(field.to_owned(), cap.to_owned(), up_to)])
+    }
+
     pub(crate) fn fields_ungrant(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         self.driver
@@ -563,9 +956,12 @@ impl Txn<'_> {
         place: &FieldPlace,
         meta: Meta,
     ) -> Result<Follow, StorageError> {
-        let grant = keys
-            .field_grant_read(at_place(identity, place))?
-            .filter(|grant| !grant.cap.is_empty());
+        let grant = match &meta.unlanded {
+            Some(unlanded) => Some(unlanded.grant.clone()),
+            None => keys
+                .field_grant_read(at_place(identity, place))?
+                .filter(|grant| !grant.cap.is_empty()),
+        };
         let (cap, up_to) = grant.map_or((None, None), |grant| (Some(grant.cap), Some(grant.up_to)));
         Ok(Follow {
             table: place.0.clone(),
@@ -689,8 +1085,14 @@ impl Txn<'_> {
         if !stalled {
             meta.cursor = tail.cursor.or(meta.cursor);
         }
-        let grant = self.driver.keys(&mut |keys| keys.field_grant_read(at))?;
-        let current = grant.is_some_and(|grant| Some(grant.up_to) == up_to);
+        let bound = match &meta.unlanded {
+            Some(unlanded) => Some(unlanded.grant.up_to),
+            None => self
+                .driver
+                .keys(&mut |keys| keys.field_grant_read(at))?
+                .map(|grant| grant.up_to),
+        };
+        let current = bound.is_some() && bound == up_to;
         if !meta.landed && !tail.more && current && meta.next == 0 {
             let held = self.doc_before(&place.0, &place.1)?;
             if held.is_some_and(|doc| doc.get(place.2.as_str()).is_some()) {
@@ -702,6 +1104,9 @@ impl Txn<'_> {
         let landing = !meta.landed && !tail.more && current && !stalled;
         if landing {
             meta.landed = true;
+            if !self.fields_compile(place, &kind, &mut meta)? {
+                return Ok((Fed::Applied { moved: false }, committed));
+            }
         }
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
@@ -1534,6 +1939,21 @@ fn replay(fold: &mut Fold, logged: Logged, waiting: &mut Vec<Logged>) -> Result<
         Logged::Spent(..) => Ok(()),
     }
     .map_err(engine)
+}
+
+/// Where a field's unlanded writes sit: a local fold, beside the field's and never its log.
+fn local_place(place: &FieldPlace) -> FieldPlace {
+    (
+        place.0.clone(),
+        place.1.clone(),
+        format!("{}\u{0}", place.2),
+    )
+}
+
+fn digest_of(value: &Value) -> String {
+    let mut hasher = Hasher::new(Domain::PLAIN);
+    hasher.value(value);
+    Hex::encode(&hasher.finish())
 }
 
 fn at_place<'a>(identity: &'a str, place: &'a FieldPlace) -> Place<'a> {

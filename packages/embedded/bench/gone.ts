@@ -44,7 +44,7 @@ interface Counted {
  * note from a hosted client while the device is offline.
  *
  * 1. `unfollowed`: the device never wrote the note, so it holds no log of the field: its offline
- *    write is refused `EMBEDDED_FIELD_PENDING` (docs/spec/fields/log.yaml, Followed), the row is
+ *    write stands (docs/spec/fields/log.yaml, Unlanded), the row is
  *    gone when it returns, and the deployment holds nothing of the field.
  * 2. `pending`: the device's online write made it follow the field; its offline write goes out
  *    after the delete and is refused on the deployment.
@@ -125,15 +125,7 @@ export class GoneCheck {
         text: "gone ",
         mode: name === "restored" ? "shout" : "type",
       }) as Promise<{ after: string }>;
-      let shown: string | undefined;
-      if (name === "unfollowed") {
-        const refused = await typed.then(
-          () => undefined,
-          (error: unknown) => String(error),
-        );
-        if (refused?.includes("EMBEDDED_FIELD_PENDING") !== true)
-          failures.push(`${name}: the offline write was answered ${String(refused)}`);
-      } else shown = (await typed).after;
+      const shown = (await typed).after;
       if (name === "restored") {
         stop();
         await device.close();

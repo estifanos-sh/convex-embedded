@@ -15,7 +15,7 @@ use super::names::Kind;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::fields::{Deferred, Grant, Logged, Meta, Replica};
+use crate::fields::{Deferred, Grant, Logged, Meta, Replica, Typed};
 
 /// Where a field's rows sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -270,6 +270,49 @@ impl Keys<'_> {
             .fixed(&writer.0)
             .fixed(&counter.to_be_bytes());
         self.delete(key);
+        Ok(())
+    }
+
+    pub(crate) fn field_typed_write(
+        &mut self,
+        place: Place<'_>,
+        ordinal: u64,
+        typed: &Typed,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .place(Table::FieldDeferred, place)?
+            .fixed(&ordinal.to_be_bytes());
+        self.write(key, typed.encode());
+        Ok(())
+    }
+
+    pub(crate) fn field_typed_read(
+        &self,
+        place: Place<'_>,
+        ordinal: u64,
+    ) -> Result<Option<Typed>, StorageError> {
+        let key = self
+            .place(Table::FieldDeferred, place)?
+            .fixed(&ordinal.to_be_bytes());
+        self.read(key)?
+            .map(|bytes| {
+                Typed::decode(&bytes).map_err(|refusal| corrupt("a field's typed write", &refusal))
+            })
+            .transpose()
+    }
+
+    /// Everything the store keeps of `place` but its grant.
+    pub(crate) fn field_forget(&mut self, place: Place<'_>) -> Result<(), StorageError> {
+        for space in [
+            Table::FieldMeta,
+            Table::FieldRows,
+            Table::FieldPending,
+            Table::FieldDeferred,
+        ] {
+            let prefix = self.place(space, place)?;
+            let end = prefix.end();
+            self.delete_range(prefix.as_bytes().to_vec(), end);
+        }
         Ok(())
     }
 

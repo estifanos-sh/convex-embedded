@@ -35,6 +35,42 @@ pub(crate) struct Meta {
     pub(crate) cursor: Option<Cursor>,
     pub(crate) known: Frontier,
     pub(crate) landed: bool,
+    pub(crate) unlanded: Option<Unlanded>,
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Unlanded {
+    pub(crate) base: Option<String>,
+    pub(crate) grant: Grant,
+    pub(crate) next: u64,
+}
+
+/// The record one unlanded write stands for, and where its ids start within the record's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Typed {
+    pub(crate) mutation_id: String,
+    pub(crate) offset: u64,
+}
+
+impl Typed {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.str(&self.mutation_id);
+        out.u64(self.offset);
+        out.finish()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let mutation_id = reader.str()?;
+        let offset = reader.u64()?;
+        reader.finish()?;
+        Ok(Self {
+            mutation_id,
+            offset,
+        })
+    }
 }
 
 impl Meta {
@@ -47,6 +83,12 @@ impl Meta {
         });
         write_frontier(&mut out, &self.known);
         out.bool(self.landed);
+        out.option(self.unlanded.as_ref(), &mut |out, unlanded| {
+            out.option(unlanded.base.as_ref(), &mut |out, base| out.str(base));
+            out.str(&unlanded.grant.cap);
+            out.i64(unlanded.grant.up_to);
+            out.u64(unlanded.next);
+        });
         out.finish()
     }
 
@@ -61,12 +103,23 @@ impl Meta {
         })?;
         let known = read_frontier(&mut reader)?;
         let landed = reader.bool()?;
+        let unlanded = reader.option(&mut |reader| {
+            Ok(Unlanded {
+                base: reader.option(&mut Reader::str)?,
+                grant: Grant {
+                    cap: reader.str()?,
+                    up_to: reader.i64()?,
+                },
+                next: reader.u64()?,
+            })
+        })?;
         reader.finish()?;
         Ok(Self {
             next,
             cursor,
             known,
             landed,
+            unlanded,
         })
     }
 }

@@ -360,16 +360,18 @@ impl Feeds {
             FunctionResult::Value(value) => value,
             refused => {
                 if capability_refused(&refused).is_some() {
-                    return Ok(());
+                    return self.unreached(session, &names);
                 }
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &refused));
             }
         };
         let mut answer = Fields::exact(value, "open answer", &["fields"])?;
         let mut grants = Vec::new();
+        let mut unanswered = names;
         for grant in answer.array("fields")? {
             let (name, cap, up_to) = decode_grant(grant)?;
-            if let Some(held) = self.held.get(&name).filter(|_| names.contains(&name)) {
+            unanswered.retain(|asked| asked != &name);
+            if let Some(held) = self.held.get(&name) {
                 grants.push((
                     held.follow.table.clone(),
                     held.follow.row.clone(),
@@ -383,6 +385,24 @@ impl Feeds {
             session
                 .store
                 .write(move |store| Ok(store.fields().grant_all(&grants)?))?;
+        }
+        self.unreached(session, &unanswered)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: an `open` that answered no capability ends the wait of
+    /// the field's unlanded writes.
+    fn unreached(&self, session: &mut Session, names: &[String]) -> RemoteResult<()> {
+        for name in names {
+            if let Some(held) = self.held.get(name) {
+                let place = (
+                    held.follow.table.clone(),
+                    held.follow.row.clone(),
+                    held.follow.field.clone(),
+                );
+                session
+                    .store
+                    .write(move |store| Ok(store.fields().unreached(&place)?))?;
+            }
         }
         Ok(())
     }

@@ -168,6 +168,7 @@ const CHECKS = [
   "relaunch",
   "written",
   "gone",
+  "reconnect",
   "raw",
   "reread",
   "refile",

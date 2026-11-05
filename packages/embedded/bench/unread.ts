@@ -5,7 +5,6 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Lineage } from "../src/component/sequenced/lineage";
 import { EmbeddedError } from "../src/lib/error";
 import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";

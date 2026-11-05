@@ -254,9 +254,9 @@ snapshot of a field whose page does not check.
 - A record names every field it writes; a feed or snapshot answers one field, and the device applies
   an entry only to the field whose feed delivered it.
 - A feed or snapshot read, or a first pin, whose capability the deployment did not mint for the
-  caller and field is refused `capabilityMissing` or `capabilityForeign`, and one minted at a seq
-  the field's log no longer keeps `capabilityStale`: each `EMBEDDED_INVALID_ARGUMENT` carrying its
-  code as `refusal` (`CapabilityCode`), and none lands anything.
+  caller and field is refused `capabilityMissing` or `capabilityForeign`: each
+  `EMBEDDED_INVALID_ARGUMENT` carrying its code as `refusal` (`CapabilityCode`), and none lands
+  anything.
 - A list item's or tree node's `_id` is opaque: an application reads it and writes it back, never
   builds it. An `_id` a write names that the field does not hold is `EMBEDDED_INVALID_ARGUMENT`.
 - An id inside a collaborative value is written into the record as the row's lineage id; each side
@@ -409,7 +409,7 @@ A write past a bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE
 from the one vocabulary both sides share (`AdmissionCode`, `limitExceeded`): `error.refusal` on the
 device and `data.refusal` on the deployment name the same bound for the same write. A capability refusal is
 `EMBEDDED_INVALID_ARGUMENT` with its `refusal` from `CapabilityCode` (`capabilityMissing`,
-`capabilityForeign`, `capabilityStale`). The authoring limits and the refusal each one answers are
+`capabilityForeign`). The authoring limits and the refusal each one answers are
 listed under [Collaborative fields](/features/collaborative-fields#limits).
 
 A function's `ctx.meta` answers as Convex's does, with one difference: the device learns

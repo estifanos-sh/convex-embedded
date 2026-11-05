@@ -1246,7 +1246,7 @@ impl Txn<'_> {
     /// validator declares named by its lineage id: a row filed under its hosted id that another
     /// replica inserted offline by the id that replica minted, any other by the id this replica
     /// holds it under (docs/spec/fields/lineage.yaml, Row).
-    fn lineage(
+    pub(super) fn lineage(
         &self,
         runtime: &TableRuntime,
         field: &str,
