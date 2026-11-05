@@ -22,6 +22,7 @@ import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
 import { FieldAuth } from "./fieldauth";
 import { FieldFinish } from "./fieldfinish";
+import { FieldLoad } from "./fieldload";
 import { FieldReview } from "./fieldreview";
 import type {
   Bounded,
@@ -80,7 +81,7 @@ interface Page {
   }[];
 }
 
-interface Spent {
+export interface Spent {
   runs: number;
   documents: number;
   bytes: number;
@@ -370,6 +371,10 @@ export class FieldLog {
       ["H4: a push's cost at a tail of 500", () => gate.tail()],
       ["authorization: another identity, a forged or stale capability", () => FieldAuth.run(gate)],
       ...FieldFinish.sections(gate),
+      ["load 17: many fields beside an application's jobs", () => new FieldLoad(gate).many()],
+      ["load 18: a fold against a hot row", () => new FieldLoad(gate).hot()],
+      ["load 19: exhaustions by rep against plain", () => new FieldLoad(gate).exhaustions()],
+      ["load 20: job documents per keystroke", () => new FieldLoad(gate).jobs()],
       ...FieldReview.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))

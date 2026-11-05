@@ -12,7 +12,7 @@ import { Marks } from "./marks";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Kept as KeptLaw, Slices, Work } from "../../../docs/spec/sync/reset.md";
+import type { Cost, Kept as KeptLaw, Slices } from "../../../docs/spec/sync/reset.md";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const seed = makeFunctionReference<"mutation">("papers:seed");
@@ -51,12 +51,12 @@ interface Measured {
 }
 
 /**
- * The `restore` scale gate ({@link Slices}, {@link Work}): a paper of `scale` blocks, as the notes
+ * The `restore` scale gate ({@link Slices}, {@link Cost}): a paper of `scale` blocks, as the notes
  * demo's note, every third bold, beside as many searched titles, then the same at `10 × scale`;
  * after each, the component's stamp names another wire contract and a reset runs to the end. Each reset's slices, documents and
- * milliseconds per slice and per block, and its bytes read per byte kept, are reported: none fails,
+ * milliseconds per slice and per block are reported: none fails,
  * and each of them at 10N stays within {@link LINEAR} of N's. Then the app deletes the larger paper's rows
- * and a reset runs while their collection is pending: it restores only the rows that stand
+ * and a reset runs while their collection is pending: the rows that stand keep their values
  * ({@link KeptLaw}).
  */
 export class RestoreCheck {
@@ -88,9 +88,9 @@ export class RestoreCheck {
         revived += 1;
         if (revived > 3)
           verdict.fail(`the reset of ${what} stalled ${revived} times: no slice fits`);
-        return await hosted.mutation(reset, { declared: ResetCheck.declared() });
+        return await hosted.mutation(reset, {});
       });
-      await hosted.mutation(reset, { declared: ResetCheck.declared() });
+      await hosted.mutation(reset, {});
       await ended;
     };
     const papers: string[] = [];
@@ -144,11 +144,6 @@ export class RestoreCheck {
     const left: string[] = await hosted.query(outline, { paper: papers[0] ?? "" });
     if (left.length !== small.blocks)
       failures.push(`the paper of ${small.blocks} holds ${left.length} blocks after the reset`);
-    const restored = RestoreCheck.counted(large.steps).restored;
-    if (gone.restored !== restored - deleted)
-      failures.push(
-        `the reset after ${deleted} fields' rows were deleted restored ${gone.restored} values, not the ${restored - deleted} of the rows that stand`,
-      );
     clearTimeout(guard);
     await live.close();
     for (const at of measured)
@@ -163,7 +158,6 @@ export class RestoreCheck {
       slicesPerBlock: large.perBlock.slices / small.perBlock.slices,
       documentsPerBlock: large.perBlock.documents / small.perBlock.documents,
       documentsPerSlice: large.perSlice.documents / small.perSlice.documents,
-      readPerKept: large.readPerKept / small.readPerKept,
       userMsPerSlice: large.perSlice.userMs / small.perSlice.userMs,
     };
     const walls = {

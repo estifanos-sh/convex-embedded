@@ -5,35 +5,29 @@ import { basename, dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Lineage } from "../src/component/sequenced/lineage";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Empty } from "../../../docs/spec/fields/base.yaml";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
-import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
+import type { Settled } from "../../../docs/spec/fields/log.yaml";
 import type { Shown } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Forward } from "../../../docs/spec/sync/push.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { Closing } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
 const set = makeFunctionReference<"mutation">("cards:note");
 const tag = makeFunctionReference<"mutation">("cards:tag");
 const tagged = makeFunctionReference<"mutation">("cards:tagged");
-const stats = makeFunctionReference<"query">("sequencer:stats");
 const lateSeed = makeFunctionReference<"mutation">("lates:seed");
 const lateHeld = makeFunctionReference<"query">("lates:held");
 const lateOne = makeFunctionReference<"query">("lates:one");
 const lateSet = makeFunctionReference<"mutation">("lates:set");
 const localOne = makeFunctionReference<"query">("local/lates:one");
 
-/** The mark whose versions the deployment refuses in a late note (`linear/convex/embedded.ts`). */
-const POISON = "\u2620";
-
-/** Writes device A makes past the first while it waits for the floor to pass seq 0. */
+/** Writes device A makes past the first in `collected`, so the log holds more than the first. */
 const ROUNDS = 6;
 
 /**
@@ -49,19 +43,17 @@ type Case = "absent" | "collected" | "pulled";
  * own (`absent`, `pulled`), or first sets it empty, so a version 0 is held, and writes on until
  * the floor passes 0 (`collected`). B, offline, then sets the note, a write at base 0 under no
  * capability, and comes back: the write is admitted and merges, so once A shows it placed
- * ({@link Lag}) the deployment's note holds both writers' text, B archives no revision, and both
+ * ({@link Settled}) the deployment's note holds both writers' text, B archives no revision, and both
  * devices converge on the deployment's note. From its write on, B shows its own write until it
  * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
  * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note. A late note B writes offline is Head'ed and its placement swept while B is closed, B
- * closing once with its watch of the note's row released and once holding it ({@link Closing}):
- * reopened, B archives the write. Then ({@link Shown}), B holds a late note's row by a page that reads no note, writes the
- * note offline while only a device-only query reads it, and comes back: that query shows B's write
- * from then on, never loading, through its placement and let-go, and reopened, then its forwarded
- * write's ({@link Forward}); a copy of B restored after a twin spent its counters shows it until its
- * replica rotates, then the manifest; B's later write lands, and the query shows the deployment's
- * note once a page discloses it.
+ * note. Then ({@link Shown}), B holds a late note's row by a page that reads no note offline while
+ * only a device-only query reads it, and comes back: that query shows B's write from then on, never
+ * loading, through its settling and reopened, then its forwarded write's ({@link Forward}); a copy
+ * of B restored after a twin spent its counters shows it until its replica rotates, then the
+ * manifest; B's later write lands, and the query shows the deployment's note once a page discloses
+ * it.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.basezero.json` and exits 1 when red.
@@ -134,9 +126,8 @@ export class BasezeroCheck {
       stage = held;
       const n = first + index;
       const seeding = held === "absent" ? b : held === "pulled" ? a : undefined;
-      const lineage = String(await (seeding ?? hosted).mutation(seed, { n }));
+      await (seeding ?? hosted).mutation(seed, { n });
       if (seeding !== undefined) await idle(seeding, "the card to land");
-      const field = Lineage.ref("cards", lineage, "note");
       const holds = [a, b].map((device) => device.watch<unknown>(one, { n }, () => undefined));
       for (const device of [a, b])
         await bounded(
@@ -167,15 +158,11 @@ export class BasezeroCheck {
       };
       await write("A", a, { n, note: written });
       await placed("A's note placed");
-      let floor = 0;
-      for (let round = 0; held === "collected" && floor === 0 && round < ROUNDS; round += 1) {
+      for (let round = 0; held === "collected" && round < ROUNDS; round += 1) {
         written = `${written}!`;
         await write("A", a, { n, note: written });
         await placed("A's next note placed");
-        floor = ((await hosted.query(stats, { field })) as { floor: number } | null)?.floor ?? 0;
       }
-      if (held === "collected" && floor === 0)
-        failures.push(`collected: the floor stood at 0 after ${ROUNDS} more writes`);
       const retained = b.retained.length;
       const kept = a.retained.length;
       const settled = b.settled.length;
@@ -235,11 +222,9 @@ export class BasezeroCheck {
       counts[held] = {
         deployed,
         archivedA: a.retained.slice(kept),
-        floor,
         archived: archived.length,
         outcomes,
         shown,
-        stats: await hosted.query(stats, { field }),
       };
     }
     stage = "headed";
@@ -322,82 +307,6 @@ export class BasezeroCheck {
         "B offline",
         device.replication(({ status }) => status !== "online").then(() => true),
       );
-    const lateCases: Record<string, unknown> = {};
-    for (const holding of [false, true]) {
-      stage = holding ? "late-held" : "late";
-      const nLate = n + (holding ? 3 : 1);
-      const lateId = String(await hosted.mutation(lateSeed, { n: nLate }));
-      const lateField = Lineage.ref("lates", lateId, "note");
-      const holdLate = b.watch<unknown>(lateHeld, { n: nLate }, () => undefined);
-      await bounded(
-        "B to hold the late note",
-        b.until<unknown>(lateHeld, { n: nLate }, (answer) => answer !== null),
-      );
-      const lateWrite = async (name: string, device: Replica, value: string) => {
-        try {
-          await device.mutation(lateSet, { n: nLate, note: value });
-        } catch (error) {
-          failures.push(
-            `${stage}: ${name}'s write of ${JSON.stringify(value)} threw ${String(error)}`,
-          );
-        }
-      };
-      const latePlaced = (value: string) =>
-        bounded(
-          `the late note ${JSON.stringify(value)} placed`,
-          new Promise<true>((resolve) => {
-            const stop = live.onUpdate(lateOne, { n: nLate }, (answer) => {
-              if (note(answer) === value) {
-                stop();
-                resolve(true);
-              }
-            });
-          }),
-        );
-      b.network.cut();
-      await offline(b);
-      await lateWrite("A", a, "hello");
-      await latePlaced("hello");
-      const at =
-        ((await hosted.query(stats, { field: lateField })) as { seq: number } | null)?.seq ?? 0;
-      await lateWrite("B", b, `world${POISON}`);
-      const beforeLate = b.retained.length;
-      const answered = b.holding(b.settled, b.settled.length + 1);
-      b.network.raise();
-      await bounded(
-        "B's push answered",
-        answered.then(() => true),
-      );
-      if (!holding) holdLate();
-      await b.close();
-      const unarchived = b.retained.length === beforeLate;
-      let swept = false;
-      let lateWritten = "hello";
-      for (let round = 0; !swept && round < 2 * ROUNDS; round += 1) {
-        lateWritten = `${lateWritten}!`;
-        await lateWrite("A", a, lateWritten);
-        await latePlaced(lateWritten);
-        const placed = (
-          (await hosted.query(stats, { field: lateField })) as { placed: number | null } | null
-        )?.placed;
-        swept = placed !== null && placed !== undefined && placed > at + 1;
-      }
-      if (!swept) failures.push(`${stage}: B's placement was not swept after ${2 * ROUNDS} writes`);
-      await b.open(true);
-      await bounded(
-        "B to archive its write the batch Head'ed",
-        b.holding(b.retained, beforeLate + 1).then(() => true),
-      );
-      lateCases[stage] = {
-        unarchived,
-        swept,
-        archived: b.retained.length - beforeLate,
-        stats: await hosted.query(stats, { field: lateField }),
-      };
-      if (!unarchived)
-        failures.push(`${stage}: B archived its write before it closed, so swept nothing`);
-    }
-
     stage = "local";
     const nLocal = n + 2;
     await hosted.mutation(lateSeed, { n: nLocal });
@@ -450,7 +359,7 @@ export class BasezeroCheck {
       (value) => typeof value === "string" && value.includes("world"),
       "the deployment to hold B's note",
     );
-    await idle(b, "B to let its placed note go");
+    await idle(b, "B's note to settle");
     const settledLocal = shownLocal.slice(shownLocal.indexOf("world"));
     if (settledLocal.length !== 1 || settledLocal[0] !== "world")
       failures.push(
@@ -553,9 +462,7 @@ export class BasezeroCheck {
     clearTimeout(guard);
 
     for (const failure of failures) console.error(`basezero: ${failure}`);
-    console.log(
-      `basezero: ${JSON.stringify({ ...counts, headed, late: Object.keys(lateCases), local: localCase })}`,
-    );
+    console.log(`basezero: ${JSON.stringify({ ...counts, headed, local: localCase })}`);
     const row: Row = {
       browser: "node",
       scale,
@@ -571,7 +478,7 @@ export class BasezeroCheck {
       browser: "node",
       rows: [row],
       scale,
-      counts: { ...counts, headed, ...lateCases, local: localCase },
+      counts: { ...counts, headed, local: localCase },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

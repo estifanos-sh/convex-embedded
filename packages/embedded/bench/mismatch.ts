@@ -18,7 +18,7 @@ import type { Mismatch, Waiting } from "../../../docs/spec/sync/replication.yaml
 const seed = makeFunctionReference<"mutation">("refused:seed");
 const rows = makeFunctionReference<"query">("refused:rows");
 const kept = makeFunctionReference<"query">("sequencer:kept");
-const unpin = makeFunctionReference<"mutation">("sequencer:unpin");
+const mark = makeFunctionReference<"mutation">("sequencer:mark");
 const pull = makeFunctionReference<"query">("embedded:pull");
 
 const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
@@ -182,7 +182,7 @@ export class MismatchCheck {
       );
     });
     unwatch();
-    const deployedMutation = await device.mutation(unpin, { replicaId: run }).then(
+    const deployedMutation = await device.mutation(mark, {}).then(
       () => "answered",
       (error: unknown) => code(error),
     );
@@ -215,7 +215,7 @@ export class MismatchCheck {
         await hosted.query(makeFunctionReference<"query">(udfPath), (args as Json[])[0]),
       ),
     );
-    await device.mutation(unpin, { replicaId: run });
+    await device.mutation(mark, {});
     await device.idle();
     const deployed = { ...counts };
     const deployedCode = replicationCode(device.state());

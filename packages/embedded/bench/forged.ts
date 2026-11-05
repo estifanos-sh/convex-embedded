@@ -10,8 +10,6 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../src/contract/wire";
-import { Lineage } from "../src/component/sequenced/lineage";
-import { encodeRecord, type Sealed } from "../src/sequence/op";
 import { Hex } from "../src/lib/digest";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -19,25 +17,14 @@ import { Replica } from "./linear/replica";
 import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type {
-  Based,
-  Bound,
-  Partitioned,
-  Unbound,
-} from "../../../docs/spec/mutations/admission.yaml";
+import type { Bound, Partitioned, Unbound } from "../../../docs/spec/mutations/admission.yaml";
 import type { Refused } from "../../../docs/spec/sync/auth/switch.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
-const edit = makeFunctionReference<"mutation">("notes:edit");
 const flagged = makeFunctionReference<"query">("notes:flagged");
-const text = makeFunctionReference<"query">("notes:text");
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
-const disclose = makeFunctionReference<"query">("sequencer:disclose");
-const removals = makeFunctionReference<"query">("notes:removals");
 
-/** Whole-text rewrites before the forged pushes, so the field holds versions older than its head. */
-const REWRITES = 3;
 /** The device's writes before its tokens are refused, while they are, and after it signs in again. */
 const WRITES = 3;
 /** How long the device's first tokens stay good: the deployment refuses them once they expire. */
@@ -48,17 +35,17 @@ const LIFETIME_MS = 24 * 60 * 60 * 1000;
 interface Answer {
   outcome: string;
   readyThrough: number;
-  follow?: unknown[];
   error?: { code: string; data?: { code?: string; refusal?: string } };
 }
 
 /**
- * The `forged` product check, {@link Bound}, {@link Partitioned} and {@link Based}, as
+ * The `forged` product check, {@link Bound} and {@link Partitioned}, as
  * `bench/SPEC.md` states it, and {@link Refused} and {@link Unbound} on one device: signed in, it
  * writes; its token expires and the deployment refuses each fresh one it is given until the
  * session runs signed out and `onChange` reports it; it writes on, then signs in again. No push
  * leaves it while refused, no record is answered `unbound`, rejected or out of order, and every
- * write lands.
+ * write lands. A row forged against a field's capability or frontier is `--race fields`'s
+ * (`walker/fieldauth.ts`); here a record whose row cannot be decoded stands alone in its call.
  */
 export class ForgedCheck {
   constructor(private readonly setting: Setting) {}
@@ -74,27 +61,16 @@ export class ForgedCheck {
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
-    const wait = async (what: string, done: () => Promise<boolean>): Promise<boolean> => {
-      const deadline = performance.now() + settleMs;
-      while (performance.now() < deadline) {
-        if (await done()) return true;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-      failures.push(`${what} within ${settleMs} ms`);
-      return false;
-    };
     const run = crypto.randomUUID().slice(0, 8);
     const replica = () => Hex.encode(crypto.getRandomValues(new Uint8Array(16)));
     const { epoch } = (await hosted.query(pull, {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
     })) as { epoch: { id: string } | null };
-    const encoder = new TextEncoder();
     interface Entry {
       counter: number;
       functionName: string;
       args: unknown;
-      write?: { ref: string; base: number; cap?: Sealed };
-      read?: { id: string; ref: string; base: number; cap?: { seq: number; cap: string } };
+      fields?: unknown[];
     }
     const partition = async (client: ConvexHttpClient) =>
       (
@@ -109,50 +85,22 @@ export class ForgedCheck {
       entries: Entry[],
       named?: string | null,
     ): Promise<Answer[]> => {
-      const records = entries.map(({ counter, functionName, args, write, read }) => {
-        const record = encodeRecord({
-          counter,
-          clock: 0,
-          since: counter,
-          fields:
-            write === undefined
-              ? []
-              : [
-                  {
-                    field: encoder.encode(write.ref),
-                    base: write.base,
-                    cap: write.cap,
-                    edits: { kind: "resolved", edits: [] },
-                  },
-                ],
-        });
-        return {
-          functionName,
-          args,
-          record: record.slice().buffer,
-          logicalFingerprint: "forged",
-          mutationTime: Date.now(),
-          randomSeed: `${run}-${counter}`,
-          inserts: [],
-          schedules: [],
-          uploads: [],
-          files: [],
-          revisionCheckpoints: [],
-          reads: read === undefined ? [] : [{ table: "notes", rowId: read.id }],
-          bases: [
-            ...(write === undefined ? [] : [{ ref: write.ref, base: write.base }]),
-            ...(read === undefined
-              ? []
-              : [
-                  {
-                    ref: read.ref,
-                    base: read.base,
-                    ...(read.cap === undefined ? {} : { cap: read.cap }),
-                  },
-                ]),
-          ],
-        };
-      });
+      const records = entries.map(({ counter, functionName, args, fields }) => ({
+        functionName,
+        args,
+        counter,
+        clock: 0,
+        minted: 0,
+        fields: fields ?? [],
+        logicalFingerprint: "forged",
+        mutationTime: Date.now(),
+        randomSeed: `${run}-${counter}`,
+        inserts: [],
+        schedules: [],
+        uploads: [],
+        files: [],
+        revisionCheckpoints: [],
+      }));
       const answered = (await client.mutation(push, {
         request: {
           kind: "batch",
@@ -163,8 +111,6 @@ export class ForgedCheck {
           replicaRoot,
           runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
           acked: (entries[0]?.counter ?? 0) - 1,
-          pending: [],
-          pins: [],
           records,
         },
       })) as { answers: Answer[] };
@@ -177,19 +123,10 @@ export class ForgedCheck {
       counter: number,
       functionName: string,
       args: unknown,
-      write?: Entry["write"],
       named?: string | null,
     ): Promise<Answer | undefined> =>
-      (
-        await batch(
-          client,
-          replicaId,
-          replicaRoot,
-          [{ counter, functionName, args, ...(write === undefined ? {} : { write }) }],
-          named,
-        )
-      )[0];
-    const counts = { bound: 0, based: 0, read: 0, refused: 0, unbound: 0 };
+      (await batch(client, replicaId, replicaRoot, [{ counter, functionName, args }], named))[0];
+    const counts = { bound: 0, refused: 0, unbound: 0 };
     const refused = (answer: Answer | undefined, code: string, refusal?: string) => {
       const held =
         answer?.outcome === "rejected" &&
@@ -239,7 +176,6 @@ export class ForgedCheck {
       0,
       "notes:flag",
       { run: `${run}-misnamed` },
-      undefined,
       await partition(alice),
     );
     counts.bound += 1;
@@ -256,7 +192,6 @@ export class ForgedCheck {
       0,
       "notes:flag",
       { run: `${run}-nameless` },
-      undefined,
       null,
     );
     counts.bound += 1;
@@ -292,168 +227,39 @@ export class ForgedCheck {
     if (await raised("rerooted"))
       failures.push("bound: a writer naming another root wrote its row");
 
-    stage = "based";
+    stage = "mixed";
     const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
     if (id === undefined) throw new Error("forged: the seed made no note");
-    const ref = Lineage.ref("notes", id, "plain");
-    const read = async () =>
-      ((await hosted.query(text, { id, plain: true })) as string | null) ?? "";
-    let early: { seq: number; cap: string } | undefined;
-    for (let at = 0; at < REWRITES; at += 1) {
-      const before = Array.from(await read());
-      const next = String.fromCodePoint(0x61 + at).repeat(8);
-      await hosted.mutation(edit, { id, pos: 0, remove: before.length, text: next, plain: true });
-      await wait("a rewrite to land", async () => (await read()) === next);
-      if (at === 0) early = (await hosted.query(disclose, { field: ref })) as typeof early;
-    }
-    const shown = await read();
-    const disclosed = (await hosted.query(disclose, { field: ref })) as {
-      seq: number;
-      cap: string;
-    };
-    const seal = Hex.decode(disclosed.cap);
-    if (disclosed.seq <= 1 || seal === undefined)
-      failures.push(`based: the field's head ${disclosed.seq} holds no older version`);
-    const old = 1;
-    const writer = replica();
-    const typed = { id, pos: 0, remove: 0, text: "X", plain: true };
-    const cases: [string, Sealed | undefined, string][] = [
-      [
-        "an old base under the head's capability",
-        { seq: disclosed.seq, seal: seal ?? new Uint8Array(16) },
-        "capabilityForeign",
-      ],
-      [
-        "an old base under a forged seal",
-        { seq: old, seal: new Uint8Array(16) },
-        "capabilityForeign",
-      ],
-      ["an old base under no capability", undefined, "capabilityMissing"],
-    ];
-    for (const [what, cap, refusal] of cases) {
-      const answer = await send(hosted, writer, writer, counts.based, "notes:edit", typed, {
-        ref,
-        base: old,
-        ...(cap === undefined ? {} : { cap }),
-      });
-      counts.based += 1;
-      if (!refused(answer, "EMBEDDED_INVALID_ARGUMENT", refusal))
-        failures.push(`based: ${what} was answered ${JSON.stringify(answer)}`);
-      if ((await read()) !== shown) failures.push(`based: ${what} wrote the text`);
-    }
-    const admitted = await send(hosted, writer, writer, counts.based, "notes:edit", typed, {
-      ref,
-      base: disclosed.seq,
-      cap: { seq: disclosed.seq, seal: seal ?? new Uint8Array(16) },
-    });
-    if (admitted === undefined || admitted.outcome === "rejected")
-      failures.push(
-        `based: the head's base under its capability was answered ${JSON.stringify(admitted)}`,
-      );
-    await wait("the admitted write to land", async () => (await read()).startsWith("X"));
     const segment = replica();
     const mixed = await batch(hosted, segment, segment, [
       { counter: 0, functionName: "notes:flag", args: { run: `${run}-s0` } },
       {
         counter: 1,
         functionName: "notes:edit",
-        args: typed,
-        write: { ref, base: old },
+        args: { id, pos: 0, remove: 0, text: "X", plain: true },
+        fields: [
+          {
+            table: "notes",
+            rowId: id,
+            field: "plain",
+            row: new Uint8Array(4).buffer,
+            digest: "forged",
+          },
+        ],
       },
       { counter: 2, functionName: "notes:flag", args: { run: `${run}-s2` } },
     ]);
-    const outcomes = mixed.map(({ outcome }) => outcome).join(",");
     if (
       mixed.length !== 3 ||
-      !refused(mixed[1], "EMBEDDED_INVALID_ARGUMENT", "capabilityMissing") ||
+      !refused(mixed[1], "EMBEDDED_INVALID_ARGUMENT") ||
       mixed[0]?.outcome === "rejected" ||
       mixed[2]?.outcome === "rejected"
     )
-      failures.push(`based: one call of three records, the second forged, answered ${outcomes}`);
-    counts.based += 1;
+      failures.push(
+        `mixed: one call of three records, the second forged, answered ${JSON.stringify(mixed)}`,
+      );
     if (!(await raised("s0")) || !(await raised("s2")))
-      failures.push("based: the records beside a forged one wrote no row");
-
-    stage = "read";
-    const reader = replica();
-    const reads: [string, { seq: number; cap: string } | undefined, string][] = [
-      ["an old read-only base under no capability", undefined, "capabilityMissing"],
-      [
-        "an old read-only base under the head's capability",
-        { seq: disclosed.seq, cap: disclosed.cap },
-        "capabilityForeign",
-      ],
-      [
-        "an old read-only base under a forged seal",
-        { seq: old, cap: Hex.encode(new Uint8Array(16)) },
-        "capabilityForeign",
-      ],
-    ];
-    for (const [what, cap, refusal] of reads) {
-      const mark = `r${counts.read}`;
-      const answer = (
-        await batch(hosted, reader, reader, [
-          {
-            counter: counts.read,
-            functionName: "notes:flag",
-            args: { run: `${run}-${mark}` },
-            read: { id, ref, base: old, ...(cap === undefined ? {} : { cap }) },
-          },
-        ])
-      )[0];
-      counts.read += 1;
-      if (!refused(answer, "EMBEDDED_INVALID_ARGUMENT", refusal))
-        failures.push(`read: ${what} was answered ${JSON.stringify(answer)}`);
-      if (await raised(mark)) failures.push(`read: ${what} ran its handler`);
-    }
-    const twice = (
-      await batch(hosted, reader, reader, [
-        {
-          counter: counts.read,
-          functionName: "notes:flag",
-          args: { run: `${run}-honest` },
-          ...(early === undefined ? {} : { read: { id, ref, base: early.seq, cap: early } }),
-        },
-      ])
-    )[0];
-    if (early === undefined || early.seq >= disclosed.seq || twice?.outcome === "rejected")
-      failures.push(
-        `read: a read at ${early?.seq} under its own capability, the head since at ${disclosed.seq}, was answered ${JSON.stringify(twice)}`,
-      );
-    await wait("the honest read's record to run", () => raised("honest"));
-
-    stage = "zero";
-    const kept = await read();
-    const removed = ((await hosted.query(removals, { run })) as string[]).length;
-    const zero = await send(
-      hosted,
-      writer,
-      writer,
-      counts.based,
-      "notes:edit",
-      { id, pos: 0, remove: Array.from(kept).length, text: "Y", plain: true },
-      { ref, base: 0 },
-    );
-    if (zero === undefined || zero.outcome === "rejected")
-      failures.push(
-        `zero: a base-0 write under no capability was answered ${JSON.stringify(zero)}`,
-      );
-    if ((zero?.follow?.length ?? 0) > 0)
-      failures.push(`zero: its answer handed a capability ${JSON.stringify(zero?.follow)}`);
-    await wait(
-      "the base-0 write to land",
-      async () => Array.from(await read()).length === Array.from(kept).length + 1,
-    );
-    const landed = await read();
-    if (landed.replace("Y", "") !== kept)
-      failures.push(
-        `zero: the text ${JSON.stringify(landed)} lost what it held, ${JSON.stringify(kept)}`,
-      );
-    const taken = ((await hosted.query(removals, { run })) as string[]).slice(removed);
-    if (taken.length > 0)
-      failures.push(
-        `zero: its run read the field it was never shown, removing ${JSON.stringify(taken)}`,
-      );
+      failures.push("mixed: the records beside a forged one wrote no row");
 
     stage = "refused";
     const device = await this.refused(run, url, stores, settleMs, raised, failures);
@@ -465,7 +271,7 @@ export class ForgedCheck {
       subject: "embedded",
       workload: "forged",
       phase: "once",
-      ops: counts.bound + counts.based + counts.read + 9 + 3 * WRITES,
+      ops: counts.bound + 9 + 3 * WRITES,
       ms: ended - started,
       io: undefined,
       memory: { process: Footprint.read() },
@@ -479,7 +285,7 @@ export class ForgedCheck {
         failures,
         root: "not exposed by the product",
         lost: 0,
-        intended: { heads: 0, rejected: counts.bound + counts.based + counts.read },
+        intended: { heads: 0, rejected: counts.bound + 1 },
         happened: { heads: 0, rejected: counts.refused + counts.unbound },
         device,
         cascade: { count: 0, records: 0, fraction: 0 },

@@ -77,6 +77,7 @@ export const embeddedManifest = {
     control: { kind: "query", placement: "remote", visibility: "public" },
     grant: { kind: "mutation", placement: "remote", visibility: "public" },
     hold: { kind: "mutation", placement: "remote", visibility: "public" },
+    jobs: { kind: "query", placement: "remote", visibility: "public" },
     kick: { kind: "mutation", placement: "remote", visibility: "public" },
     kind: { kind: "query", placement: "remote", visibility: "public" },
     late: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -86,8 +87,10 @@ export const embeddedManifest = {
     owner: { kind: "mutation", placement: "remote", visibility: "public" },
     probe: { kind: "mutation", placement: "remote", visibility: "public" },
     probed: { kind: "query", placement: "remote", visibility: "public" },
+    ran: { kind: "mutation", placement: "remote", visibility: "public" },
     release: { kind: "mutation", placement: "remote", visibility: "public" },
     row: { kind: "query", placement: "remote", visibility: "public" },
+    stamp: { kind: "mutation", placement: "remote", visibility: "public" },
   },
   folders: {
     list: { kind: "query", placement: "replicated", visibility: "public" },
@@ -246,6 +249,7 @@ export const embeddedManifest = {
     wait: { kind: "action", placement: "remote", visibility: "public" },
   },
   sequencer: {
+    kept: { kind: "query", placement: "remote", visibility: "public" },
     lineages: { kind: "query", placement: "remote", visibility: "public" },
     mark: { kind: "mutation", placement: "remote", visibility: "public" },
     reset: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -357,7 +361,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "30cf7206ab5d5ccb3824e67a3db493884caa9a7f55efafa17f0fccdb0ead2f1d";
+export const moduleGraphHash = "cb453073797e7a3f64ac853375dc50e4231c71f2735733a803e5e04ccac2f59b";
 
 export const schemaHash = "c5aa9cf99522795bd805d38d62f1bc5620273c4ca6163fc7d5e74bcd87de9df6";
 

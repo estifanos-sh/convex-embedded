@@ -13,9 +13,7 @@ import { ResetCheck } from "./reset";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
 import { Scores } from "./scores";
-import { Versions } from "./versions";
 import type { Counts, Ties } from "../../../docs/spec/search/hosted.yaml";
-import type { One as OneRule } from "../../../docs/spec/search/versions.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const list = makeFunctionReference<"query">("titles:list");
@@ -118,7 +116,7 @@ export interface Setting {
  * at random places, concurrently, each an edit every 30–90 ms (about 16 a second, as fast as a
  * typist), and the device sends a push Convex rolled back again. Once every device's titles
  * equal the deployment's, each device runs a set of searches from its store alone (offline), and
- * the deployment runs them over the titles' search versions ({@link Counts}): a
+ * the deployment runs them over the titles' rendered rows ({@link Counts}): a
  * device's ranking reads the index its field store keeps as the text moves, the deployment's
  * Convex's own index of the versions. Every device holds every title, so both rank over the same
  * rows. The searches include a group of 40 equal titles whose versions the writer rewrote in an
@@ -444,7 +442,6 @@ export class SearchCheck {
     });
     const converged = performance.now();
     stage = "rest";
-    const removed = new Set(writes.removed);
     const titles = new Map<string, string>();
     for (const of of [run, `${run}x`, `${run}y`, `${run}t`, `${run}b`])
       for (const { id, title } of (await hosted.query(ids, { run: of })) as {
@@ -452,7 +449,6 @@ export class SearchCheck {
         title: string;
       }[])
         titles.set(id, title);
-    const rest = await new Versions(live).rest(titles, [...titles.keys(), ...removed]);
     await live.close();
     const rested = performance.now();
     stage = "search";
@@ -469,7 +465,7 @@ export class SearchCheck {
     ];
     const expected: string[] = [];
     for (const asked of queries) expected.push(JSON.stringify(await hosted.query(search, asked)));
-    // The same searches by a mutation, which reads the versions on a stale view.
+    // The same searches by a mutation.
     const mutated: string[] = [];
     for (const asked of queries) mutated.push(JSON.stringify(await hosted.mutation(found, asked)));
     const scores = new Scores(
@@ -546,15 +542,6 @@ export class SearchCheck {
       ...(writes.errors.length === 0
         ? []
         : [`the writer's writes failed ${writes.errors.length} times`]),
-      ...(rest.wrong === 0
-        ? []
-        : [`${rest.wrong} of ${rest.live} live titles do not hold exactly their one version`]),
-      ...(rest.leaked === 0 ? [] : [`${rest.leaked} deleted titles still hold a version`]),
-      ...(rest.leakedMarks === 0
-        ? []
-        : [`${rest.leakedMarks} marks held past the versions at rest`]),
-      ...(rest.leakedVersions === 0 ? [] : [`${rest.leakedVersions} versions held past one a row`]),
-      ...(rest.duties === 0 ? [] : [`${rest.duties} settlements still owed at rest`]),
       ...(matches === 0 ? ["no search matched a title on the deployment"] : []),
       ...(unmutated.length === 0
         ? []
@@ -594,7 +581,6 @@ export class SearchCheck {
         searched: writes.searched,
         errors: writes.errors.slice(0, 3),
       },
-      versions: rest,
     };
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.search.json`;

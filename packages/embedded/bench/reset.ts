@@ -10,8 +10,6 @@ import { ConvexError } from "convex/values";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { record, text } from "../src/lib/record";
-import { Kinds as KindOf } from "../src/server/kinds";
-import schema from "./linear/convex/schema";
 import { Footprint } from "./linear/footprint";
 import type { Row as Measured } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -24,15 +22,10 @@ import type {
   Begin,
   Cleared,
   Cost,
-  Declared,
   Ended,
   Ids,
   Loading,
-  Planned,
-  Restored,
   Slices,
-  Undeclared,
-  Unplaced,
 } from "../../../docs/spec/sync/reset.md";
 import type { Owed, Watch } from "../../../docs/spec/sync/pages.yaml";
 
@@ -48,15 +41,12 @@ const titleSeed = makeFunctionReference<"mutation">("titles:seed");
 const titleSearch = makeFunctionReference<"query">("titles:search");
 const titleIds = makeFunctionReference<"query">("titles:ids");
 const blocks = makeFunctionReference<"mutation">("resets:blocks");
-const put = makeFunctionReference<"mutation">("resets:put");
 const rejected = makeFunctionReference<"query">("resets:rejected");
 const append = makeFunctionReference<"mutation">("resets:append");
-const remove = makeFunctionReference<"mutation">("resets:remove");
 const touch = makeFunctionReference<"mutation">("resets:touch");
 const items = makeFunctionReference<"query">("resets:items");
 const sizes = makeFunctionReference<"query">("resets:sizes");
 const keptBy = makeFunctionReference<"query">("sequencer:kept");
-const reset = makeFunctionReference<"mutation">("sequencer:reset");
 
 const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
 /** The rows of every kind a device writes and the check compares. */
@@ -209,8 +199,7 @@ class Reads {
 }
 
 /**
- * The `reset` product check: {@link Begin}, {@link Slices}, {@link Restored}, {@link Planned},
- * {@link Declared}, {@link Undeclared}, {@link Unplaced}, {@link Ids}, {@link Ended}, {@link Cleared},
+ * The `reset` product check: {@link Begin}, {@link Slices}, {@link Ids}, {@link Ended}, {@link Cleared},
  * Principles 3, 4, 5 and 8. A device writes rows of every kind (a text, a count, a set, a map, a list and a tree,
  * and a searched title), the deployment writes bulk texts past what one slice of the reset reads,
  * and then the component's stamp names another wire contract (`convex import` of the `contracts`
@@ -243,11 +232,7 @@ class Reads {
  *
  * Between them, `survivor`: a device offline across a reset writes on a list item read before it;
  * the write replays on the restored list, whose ids were minted again, and is kept as one rejected
- * revision. After them, `declared`: a second `reset` call while the reset runs declares a field the
- * first did not, and the field is restored. Last, `schema`: a release dropping the count and making
- * the set a count keeps both unplaced, a row deleted then has its unplaced value collected with its
- * fields, and a later one declaring both places the count's kept value and the set as a write made
- * since left it.
+ * revision.
  */
 export class ResetCheck {
   constructor(private readonly setting: Setting) {}
@@ -482,34 +467,10 @@ export class ResetCheck {
     phase = "rotation";
     const rotationSince = Date.now() / 1000;
     const rotated = ResetCheck.current(live);
-    // The long list takes several slices to place: once its head stands beside what keeps it, the
-    // reset is placing it, and a release that rotates the contract again lands then.
-    const midway = new Promise<boolean>((resolve) => {
-      let open = true;
-      const end = (seen: boolean) => {
-        if (!open) return;
-        open = false;
-        stop();
-        resolve(seen);
-      };
-      const stop = live.onUpdate(keptBy, { field: refs[0] ?? "" }, (tables: string[]) => {
-        if (tables.includes("heads") && tables.includes("kept")) end(true);
-      });
-      void rotated.then(() => end(false));
-    });
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const rotator = device("rotator");
     await rotator.open(true);
-    const landedMidway = await midway;
-    if (landedMidway) {
-      await ResetCheck.stamp({
-        wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: true,
-        restoring: FOREIGN,
-      });
-      // The stamp reads `resetting` from the import on, so the watch's first answer is not current.
-      await ResetCheck.current(live);
-    }
+    await rotated;
     await rotator.idle();
     await rotator.destroy();
     const rotationRows = (await hosted.query(rows, { run })) as Kinds[];
@@ -656,77 +617,6 @@ export class ResetCheck {
     diagnose = () => "";
     await deployed.destroy();
 
-    phase = "declared";
-    const declaredRun = `${run}:declared`;
-    await hosted.mutation(seed, { run: declaredRun, n: 5, text: WORD });
-    const declaredBefore = (await hosted.query(sizes, { run: declaredRun })) as Sized[];
-    const declaredDone = ResetCheck.current(live, () =>
-      hosted.mutation(reset, { declared: ResetCheck.declared() }),
-    );
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-    const firstCall = await hosted.mutation(reset, {
-      declared: ResetCheck.declared().filter(
-        (field) => field.table !== "kinds" || field.field !== "count",
-      ),
-    });
-    const secondCall = await hosted.mutation(reset, { declared: ResetCheck.declared() });
-    await declaredDone;
-    const declaredAfter = (await hosted.query(sizes, { run: declaredRun })) as Sized[];
-    const declaredKept = (await hosted.query(keptBy, {
-      field: Lineage.ref("kinds", declaredBefore[0]?.id ?? "", "count"),
-    })) as string[];
-
-    phase = "schema";
-    const schemaRun = `${run}:schema`;
-    for (let n = 0; n < 2; n += 1)
-      await hosted.mutation(seed, { run: schemaRun, n: n + 1, text: `${WORD} ${n}` });
-    const goneRun = `${run}:gone`;
-    await hosted.mutation(seed, { run: goneRun, n: 1, text: WORD });
-    const goneId = ((await hosted.query(sizes, { run: goneRun })) as Sized[])[0]?.id ?? "";
-    const goneRef = Lineage.ref("kinds", goneId, "count");
-    const schemaBefore = (await hosted.query(sizes, { run: schemaRun })) as Sized[];
-    const schemaSince = Date.now() / 1000;
-    const dropping = ResetCheck.declared().flatMap((field) => {
-      if (field.table !== "kinds") return [field];
-      if (field.field === "count") return [];
-      return [field.field === "set" ? { ...field, kind: { kind: "count" } } : field];
-    });
-    const schemaDone = ResetCheck.current(live, () =>
-      hosted.mutation(reset, { declared: dropping }),
-    );
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-    await hosted.mutation(reset, { declared: dropping });
-    await schemaDone;
-    const schemaAfter = (await hosted.query(sizes, { run: schemaRun })) as Sized[];
-    const schemaRefs = schemaBefore.flatMap(({ id }) =>
-      ["count", "set"].map((name) => Lineage.ref("kinds", id, name)),
-    );
-    const keptOf = async (): Promise<string[][]> =>
-      (await Promise.all(schemaRefs.map((field) => hosted.query(keptBy, { field })))) as string[][];
-    const schemaKept = await keptOf();
-    phase = "schema gone";
-    const goneKept = (await hosted.query(keptBy, { field: goneRef })) as string[];
-    const goneCollected = new Promise<void>((resolve) => {
-      const stop = live.onUpdate(keptBy, { field: goneRef }, (tables: string[]) => {
-        if (tables.includes("kept")) return;
-        stop();
-        resolve();
-      });
-    });
-    await hosted.mutation(remove, { run: goneRun, n: 0 });
-    await goneCollected;
-    const schemaSlices = await ResetCheck.slices(marks, schemaSince, hosted);
-    phase = "schema again";
-    const SET = [7, 8];
-    await hosted.mutation(put, { run: schemaRun, n: 0, set: SET });
-    const againDone = ResetCheck.current(live, () =>
-      hosted.mutation(reset, { declared: ResetCheck.declared() }),
-    );
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
-    await hosted.mutation(reset, { declared: ResetCheck.declared() });
-    await againDone;
-    const againAfter = (await hosted.query(sizes, { run: schemaRun })) as Sized[];
-    const againKept = await keptOf();
     await live.close();
     clearTimeout(guard);
 
@@ -754,14 +644,14 @@ export class ResetCheck {
       `the device read its identity ${detectSent.identities} times and began ${detectSent.resets} resets after ${detectLate} late refusals and ${failed(detected)} failed slices, not once each, once more for the late ones and a reset for each failed slice`,
     );
     check(detected.length >= 2, `the reset ran in ${detected.length} slices, not several`);
-    const overspent = [detected, rotationSlices, schemaSlices, heldSlices].flatMap((slices) =>
+    const overspent = [detected, rotationSlices, heldSlices].flatMap((slices) =>
       ResetCheck.overspent(slices),
     );
     check(
       overspent.length === 0,
       `${overspent.length} reset steps spent past what they were admitted on: ${JSON.stringify(overspent.slice(0, 8))}`,
     );
-    const phases = [detected, rotationSlices, schemaSlices, heldSlices];
+    const phases = [detected, rotationSlices, heldSlices];
     const reread = phases.flatMap((slices) => ResetCheck.reread(slices));
     check(
       reread.length === 0,
@@ -796,7 +686,7 @@ export class ResetCheck {
     check(keptAfter.length === 0, `after the reset ${keptAfter.length} values stayed kept`);
     check(
       same(rotationRows, edited) && same(rotationSized, sizedBefore) && rotationKept.length === 0,
-      `after a rotation ${landedMidway ? "landing mid-restore" : "landing after the restore"} the rows read ${JSON.stringify(rotationRows)} and ${rotationKept.length} values stayed kept`,
+      `after a rotation the rows read ${JSON.stringify(rotationRows)} and ${rotationKept.length} values stayed kept`,
     );
     check(
       restoredItems.length === 2 &&
@@ -849,41 +739,6 @@ export class ResetCheck {
       standingRows.length === 1 && standingRows[0]?.text === WORD,
       `the standing device's write made during the reset left ${JSON.stringify(standingRows)}`,
     );
-    check(
-      firstCall === "stale" &&
-        secondCall === "resetting" &&
-        same(declaredAfter, declaredBefore) &&
-        !declaredKept.includes("kept"),
-      `two reset calls answering ${String(firstCall)} and ${String(secondCall)}, the first not declaring the count, left ${JSON.stringify(declaredAfter)}, before ${JSON.stringify(declaredBefore)}, the count's tables ${JSON.stringify(declaredKept)}`,
-    );
-    check(
-      schemaAfter.length === 2 &&
-        schemaAfter.every(
-          (row, at) =>
-            row.count === 0 &&
-            row.set.length === 0 &&
-            row.text === schemaBefore[at]?.text &&
-            same(row.nested, schemaBefore[at]?.nested),
-        ) &&
-        schemaBefore.every((row) => row.count > 0 && row.set.length === 1) &&
-        schemaKept.every((tables) => tables.includes("kept")),
-      `a release dropping the count and making the set a count left ${JSON.stringify(schemaAfter)}, before ${JSON.stringify(schemaBefore)}, its fields' tables ${JSON.stringify(schemaKept)}: not both kept unplaced`,
-    );
-    check(
-      goneKept.includes("kept"),
-      `a row whose count a release kept unplaced held its field in ${JSON.stringify(goneKept)}, not kept`,
-    );
-    check(
-      againAfter.length === 2 &&
-        againAfter.every(
-          (row, at) =>
-            row.count === schemaBefore[at]?.count &&
-            same(row.set, at === 0 ? SET : schemaBefore[at]?.set),
-        ) &&
-        againKept.every((tables) => !tables.includes("kept")),
-      `a later release declaring both, after a write made the first set ${JSON.stringify(SET)}, left ${JSON.stringify(againAfter)}, before ${JSON.stringify(schemaBefore)}, the fields' tables ${JSON.stringify(againKept)}`,
-    );
-
     const total = (slices: readonly Slice[]) =>
       slices.reduce(
         (sum, slice) => ({
@@ -936,7 +791,6 @@ export class ResetCheck {
         placed: detected.map((slice) => ResetCheck.placed(slice)),
       },
       rotation: {
-        midway: landedMidway,
         slices: rotationSlices,
         total: total(rotationSlices),
         kinds: ResetCheck.kinds(rotationSlices),
@@ -947,18 +801,6 @@ export class ResetCheck {
         restored: restoredItems,
         rejected: survivorRejected,
         replayed: replayedItems,
-      },
-      declared: { calls: [firstCall, secondCall], before: declaredBefore, after: declaredAfter },
-      schema: {
-        before: schemaBefore,
-        after: schemaAfter,
-        kept: schemaKept,
-        gone: goneKept,
-        again: againAfter,
-        slices: schemaSlices,
-        total: total(schemaSlices),
-        kinds: ResetCheck.kinds(schemaSlices),
-        placed: schemaSlices.map((slice) => ResetCheck.placed(slice)),
       },
       held: {
         sent: { identities: heldSent.identities, resets: heldSent.resets },
@@ -982,10 +824,7 @@ export class ResetCheck {
   }
 
   /** Replaces the component's stamp, as an operator's `convex import` of its table does. */
-  static async stamp(
-    this: void,
-    stamp: { wire: string; resetting: boolean; restoring?: string },
-  ): Promise<void> {
+  static async stamp(this: void, stamp: { wire: string; resetting: boolean }): Promise<void> {
     const { EMBEDDED_BENCH_PROJECT: project, EMBEDDED_BENCH_CONVEX: convex } = process.env;
     if (project === undefined || convex === undefined)
       throw new Error("the reset check needs EMBEDDED_BENCH_PROJECT and EMBEDDED_BENCH_CONVEX");
@@ -1010,18 +849,6 @@ export class ResetCheck {
       cwd: project,
       env: process.env,
     });
-  }
-
-  /** Each collaborative field the bench app's schema declares, as its reset call hands them. */
-  static declared(this: void): { table: string; field: string; kind: unknown }[] {
-    const { storeSchema } = schema.analysis;
-    return storeSchema.tables.flatMap((table) =>
-      (table.mergeFields ?? []).map((field) => ({
-        table: table.name,
-        field: field.field,
-        kind: KindOf.of(field),
-      })),
-    );
   }
 
   /** The code of a refusal, or what else was thrown. */

@@ -179,6 +179,35 @@ export const collected = query({
     (await ctx.runQuery(components.embedded.fields.control, { field })) === null,
 });
 
+export const ran = mutation({
+  args: { run: v.string(), n: v.number(), at: v.number() },
+  handler: async (ctx, { run, n, at }) => {
+    await ctx.db.insert("controlRows", { run, n, body: String(Date.now() - at) });
+    return null;
+  },
+});
+
+/** A job an application schedules: what it reads of its own delay stands in `controlRows`. */
+export const stamp = mutation({
+  args: { run: v.string(), n: v.number(), at: v.number() },
+  handler: async (ctx, args) => {
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">("fieldlog:ran"), args);
+    return null;
+  },
+});
+
+/** The job documents Convex holds, and their bytes. */
+export const jobs = query({
+  args: {},
+  handler: async (ctx) => {
+    const held = await ctx.db.system.query("_scheduled_functions").order("desc").take(8_000);
+    return {
+      count: held.length,
+      bytes: held.reduce((sum, job) => sum + JSON.stringify(job).length, 0),
+    };
+  },
+});
+
 export const experimental_reuseContext = true;
 
 export const grant = mutation({

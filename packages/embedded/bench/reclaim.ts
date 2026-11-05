@@ -28,10 +28,9 @@ const MARKS = 0x4e00;
 /** What the device's socket carried while it was watched. */
 export interface Wire {
   /**
-   * The replica and root of each push batch it sent, in order, and whether it carried records and
-   * pins.
+   * The replica and root of each push batch it sent, in order, and how many records it carried.
    */
-  batches: { replicaId: string; replicaRoot: string; records: number; pins: number }[];
+  batches: { replicaId: string; replicaRoot: string; records: number }[];
   /** The replicas whose removal it asked for. */
   removed: string[];
   /** How the deployment answered the records of its batches, by outcome. */
@@ -52,7 +51,7 @@ export interface Wire {
  *
  * The deployment answers the restored records at the twin's counters `reclaimed` (or `acked`, once
  * the twin's receipts retired), and the device takes a fresh replica (its batches carry another
- * id, with records and pins) and asks the deployment to remove the one it left. It passes when the
+ * id, with records) and asks the deployment to remove the one it left. It passes when the
  * deployment's text holds every keystroke before the copy and every one of the twin once, every
  * restored keystroke is in it once or else in a rejected revision the device archived (the
  * after-image it showed for that keystroke), every archived revision is one of those after-images,
@@ -196,8 +195,8 @@ export class ReclaimCheck {
     if (taken === undefined) failures.push("the device pushed under no other replica");
     else {
       if (taken.records === 0) failures.push("the fresh replica pushed no record");
-      if (!after.some((batch) => batch.replicaId === taken.replicaId && batch.pins > 0))
-        failures.push("the fresh replica pinned nothing");
+      if (!after.some((batch) => batch.replicaId === taken.replicaId && batch.records > 0))
+        failures.push("the fresh replica pushed nothing");
     }
     const roots = new Set(wire.batches.map((batch) => batch.replicaRoot));
     if (roots.size !== 1) failures.push(`the device's batches named ${roots.size} replica roots`);
@@ -300,7 +299,7 @@ export class ReclaimCheck {
         await copyFile(join(dirname(source), entry), join(dirname(target), entry));
   }
 
-  /** A frame the device sent: a push batch's replica, records and pins, or a replica's removal. */
+  /** A frame the device sent: a push batch's replica and records, or a replica's removal. */
   static sent(wire: Wire, message: string): void {
     const parsed = ReclaimCheck.parse(message);
     if (parsed?.type !== "Mutation") return;
@@ -312,7 +311,6 @@ export class ReclaimCheck {
             replicaId?: string;
             replicaRoot?: string;
             records?: unknown[];
-            pins?: unknown[];
           };
         }
       | undefined;
@@ -323,7 +321,6 @@ export class ReclaimCheck {
         replicaId: sent.replicaId,
         replicaRoot: sent.replicaRoot ?? "",
         records: sent.records?.length ?? 0,
-        pins: sent.pins?.length ?? 0,
       });
     else if (sent.kind === "remove") wire.removed.push(sent.replicaId);
   }

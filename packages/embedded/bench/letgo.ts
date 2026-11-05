@@ -4,29 +4,27 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Lineage } from "../src/component/sequenced/lineage";
 import { BasezeroCheck } from "./basezero";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Follow } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Followed } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
-const stats = makeFunctionReference<"query">("sequencer:stats");
 const one = makeFunctionReference<"query">("cards:one");
 
 /** How the device came back to settle its insert. */
 type Case = "session" | "reopen" | "rotated";
 
 /**
- * The `letgo` product check: {@link Follow} for a field of a row the device inserted offline. A
+ * The `letgo` product check: {@link Followed} for a field of a row the device inserted offline. A
  * Node device cuts its network, inserts a card with a note, and comes back, in the same session
  * (`session`), after closing and reopening its store (`reopen`), or as a copy of itself restored
  * after a twin spent its counter, so its replica rotates and it holds the field before the insert
- * settles under the fresh replica (`rotated`): the insert settles to a hosted id, the note's record
- * merges, and no page discloses the field, so the device lets it go and the deployment holds no
- * pin of it. It writes `PREFIX.backend.SCALE.letgo.json` and exits 1 when red.
+ * settles under the fresh replica (`rotated`): the insert settles to a hosted id, the note's row
+ * lands, and the deployment and the reopened device read one note. It writes
+ * `PREFIX.backend.SCALE.letgo.json` and exits 1 when red.
  */
 export class LetgoCheck {
   constructor(private readonly setting: Setting) {}
@@ -42,7 +40,7 @@ export class LetgoCheck {
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
-    const pins: Record<Case, unknown> = {
+    const notes: Record<Case, unknown> = {
       session: undefined,
       reopen: undefined,
       rotated: undefined,
@@ -73,7 +71,7 @@ export class LetgoCheck {
         device.network.cut();
         await device.replication(({ status }) => status !== "online");
       }
-      const lineage = String(await device.mutation(seed, { n, note: "hello" }));
+      await device.mutation(seed, { n, note: "hello" });
       stage = `${held}: settle`;
       if (held !== "session") {
         await device.close();
@@ -91,20 +89,15 @@ export class LetgoCheck {
         failures.push(
           `${held}: not idle within ${settleMs} ms: ${device.fault ?? JSON.stringify(device.state())}`,
         );
-      if ((await hosted.query(one, { n })) === null)
-        failures.push(`${held}: the deployment holds no card of the insert`);
-      const field = Lineage.ref("cards", lineage, "note");
-      const read = async () =>
-        ((await hosted.query(stats, { field })) as { pin: number | null } | null)?.pin;
-      const deadline = performance.now() + settleMs;
-      let pin = await read();
-      while (pin !== null && performance.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        pin = await read();
-      }
-      pins[held] = pin;
-      if (pin !== null)
-        failures.push(`${held}: the deployment holds pin ${String(pin)} of the let-go field`);
+      const deployed = (await hosted.query(one, { n })) as { note: string | null } | null;
+      notes[held] = deployed?.note;
+      if (deployed?.note !== "hello")
+        failures.push(`${held}: the deployment holds ${JSON.stringify(deployed)} of the note`);
+      await device.close();
+      await device.open(false);
+      const local = (await device.query(one, { n })) as { note: string | null } | null;
+      if (local?.note !== "hello")
+        failures.push(`${held}: the reopened device reads ${JSON.stringify(local)} of the note`);
       await device.destroy();
     }
     clearTimeout(guard);
@@ -123,7 +116,7 @@ export class LetgoCheck {
       browser: "node",
       rows: [row],
       scale,
-      counts: { pins },
+      counts: { notes },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

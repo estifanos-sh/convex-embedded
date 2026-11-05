@@ -4,16 +4,12 @@
 
 Raw:
   rule: >-
-    A replicated table's hosted schema declares each collaborative field's column
-    `v.optional(v.union())`, which no value satisfies: a write that sets the column without the
-    replicated functions (a plain or internal mutation, a scheduled one, the dashboard, `convex
-    import`) is refused by Convex's own schema check, in Convex's text, writing nothing, while a
-    replicated write never sets it, for the field lives in the component (fields/hosted.yaml,
-    Write). A deploy whose rows still hold a value there, written before this rule, is refused by
-    the same check, naming the row, until a plain write clears it; no read ever showed that value.
-    A schema declared with `schemaValidation: false` turns the check off for every column alike, as
-    in Convex.
-  from: [principles.Convex, principles.OnePath, principles.NoLoss, errors/codes.Argument]
+    A replicated table's hosted schema declares each collaborative field's column as its rendered
+    value (fields/log.yaml, Rendered): a write that sets the column without the replicated functions
+    (a plain or internal mutation, a scheduled one, the dashboard, `convex import`) is a plain Convex
+    write, checked by Convex's own schema, and the field adopts it at its next read at a push or a
+    settle (fields/log.yaml, Adopted). A device following the field receives it through its feed.
+  from: [principles.Convex, principles.OnePath, principles.NoLoss, fields/log.Rendered]
   checked: [raw]
 
 Elsewhere:

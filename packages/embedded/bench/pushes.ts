@@ -4,26 +4,20 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Lineage } from "../src/component/sequenced/lineage";
 import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import { Marks } from "./marks";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import type { Capability } from "../../../docs/spec/fields/disclosure.yaml";
-import type { Carried, Disclosed, Written } from "../../../docs/spec/fields/pins.yaml";
-import type { Seeded } from "../../../docs/spec/fields/log.yaml";
+import type { Followed, Seeded } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
 const list = makeFunctionReference<"query">("notes:list");
 const type = makeFunctionReference<"mutation">("notes:type");
-const stats = makeFunctionReference<"query">("sequencer:stats");
 
 const PAGE = 50;
-/** The collaborative columns `notes:list` reads of each note it returns ({@link Capability}). */
-const DISCLOSED = ["body"] as const;
 
 type Page = { page: { _id: string }[]; isDone: boolean; continueCursor: string };
 type Push = { at: number; written: number; ms: number };
@@ -39,12 +33,11 @@ type Session = {
 };
 
 /**
- * The `pushes` product check: `scale` notes, half typed into, so half the bodies a page discloses
- * stand at seq 0 ({@link Disclosed}). Device `rest` pages every note, goes idle and types once: its
- * pushes before the keystroke write one first pin for each field its pages disclose past seq 0,
- * counted off the deployment's fields, and none for the rest ({@link Written}). Device `backlog` types as its last page lands: the keystroke's call writes
- * no more than `rest`'s ({@link Carried}), and the term `rest`'s keystroke wakes starts its batch
- * with no listing of its own ({@link Seeded}). Counted off the function log.
+ * The `pushes` product check: `scale` notes, half typed into. Device `rest` pages every note, goes
+ * idle and types once: its pushes before the keystroke write nothing, for a page's field is not
+ * followed until it is written ({@link Followed}). Device `backlog` types as its last page lands:
+ * the keystroke's call writes no more than `rest`'s, and the field's first settle starts from the
+ * row's rendered value ({@link Seeded}). Counted off the function log.
  */
 export class PushesCheck {
   constructor(private readonly setting: Setting) {}
@@ -73,16 +66,6 @@ export class PushesCheck {
     const typed = ids.slice(0, Math.ceil(ids.length / 2));
     for (let from = 0; from < typed.length; from += 100)
       await hosted.mutation(typeAll, { ids: typed.slice(from, from + 100), text: "x" });
-    const seqs = await Promise.all(
-      ids.flatMap((id) =>
-        DISCLOSED.map(
-          async (column) =>
-            record(await hosted.query(stats, { field: Lineage.ref("notes", id, column) }))?.seq,
-        ),
-      ),
-    );
-    const pinned = seqs.filter((seq) => typeof seq === "number" && seq > 0).length;
-    if (pinned === 0) failures.push("seed: no field the pages disclose stands past seq 0");
     const sessions: Record<string, Session> = {};
     for (const [index, name] of (["rest", "backlog"] as const).entries()) {
       const device = new Replica(join(stores, `pushes-${run}`, `${name}.db`), url);
@@ -143,8 +126,6 @@ export class PushesCheck {
         const name = String(event.identifier);
         sequencer[name] = (sequencer[name] ?? 0) + 1;
       }
-      const placed = runs.findIndex((event) => event.identifier === "sequencer:sequence");
-      const listed = runs.slice(0, placed).filter((event) => event.identifier === "jobs:queued");
       const before = pushes.filter((push) => push.at < asked);
       const edit = pushes.filter((push) => push.at >= asked && push.at <= settled).at(-1);
       sessions[name] = {
@@ -159,16 +140,12 @@ export class PushesCheck {
       };
       if (name === "rest") {
         const idle = before.reduce((sum, push) => sum + push.written, 0);
-        if (idle !== pinned)
+        if (idle !== 0)
           failures.push(
-            `rest: ${before.length} pushes wrote ${idle} documents before the device wrote anything, not the ${pinned} first pins of the disclosed fields past seq 0`,
+            `rest: ${before.length} pushes wrote ${idle} documents before the device wrote anything`,
           );
       }
       if (edit === undefined) failures.push(`${name}: no push answered the keystroke`);
-      if (name === "rest" && (placed < 0 || listed.length > 0))
-        failures.push(
-          `rest: the keystroke's batch ran after ${listed.length} listings of its term: ${JSON.stringify(sequencer)}`,
-        );
     }
     clearTimeout(guard);
     const rest = sessions.rest?.edit.written ?? 0;
@@ -192,17 +169,13 @@ export class PushesCheck {
       browser: "node",
       rows: [row],
       scale,
-      pinned,
       counts: sessions,
       check: { pass: failures.length === 0, failures },
     };
     const at = `${out}.backend.${scale}.pushes.json`;
     mkdirSync(dirname(at), { recursive: true });
     writeFileSync(at, JSON.stringify(report, null, 2));
-    console.log(
-      `check pushes: ${JSON.stringify({ pinned, ...sessions })}`,
-      JSON.stringify(failures),
-    );
+    console.log(`check pushes: ${JSON.stringify(sessions)}`, JSON.stringify(failures));
     process.exit(failures.length === 0 ? 0 : 1);
   }
 

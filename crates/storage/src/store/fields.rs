@@ -421,17 +421,44 @@ impl Txn<'_> {
         stored: &[u8],
         fields: &[String],
     ) -> Result<(), StorageError> {
+        let mut unheld = Vec::new();
+        Self::fields_unheld(runtime, id, stored, fields, &mut unheld)?;
+        self.fields_refuse(runtime.def.name.as_str(), &unheld)
+    }
+
+    /// Adds to `unheld` each of `fields` that `stored` holds no value of. A scan's visitor calls
+    /// this and refuses once the scan ends, for a visitor holds the driver and cannot read again.
+    pub(super) fn fields_unheld(
+        runtime: &super::documents::TableRuntime,
+        id: &str,
+        stored: &[u8],
+        fields: &[String],
+        unheld: &mut Vec<(String, String)>,
+    ) -> Result<(), StorageError> {
         if fields.is_empty() {
             return Ok(());
         }
-        let table = runtime.def.name.as_str();
         let roots: Vec<&str> = fields
             .iter()
             .map(|field| field.split('.').next().unwrap_or(field))
             .collect();
         let (picked, _) = runtime.layout.data.pick(stored, &roots)?;
         for field in fields {
-            if at_path(&picked, field).is_none() && self.fields_stripped(table, id, field)? {
+            if at_path(&picked, field).is_none() {
+                unheld.push((id.to_owned(), field.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses the first of `unheld` a page stripped (docs/spec/fields/disclosure.yaml, Absent).
+    pub(super) fn fields_refuse(
+        &self,
+        table: &str,
+        unheld: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        for (id, field) in unheld {
+            if self.fields_stripped(table, id, field)? {
                 self.fields_met();
                 return Err(self.fields_wanted(table, id, field));
             }

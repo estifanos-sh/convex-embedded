@@ -1,14 +1,13 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import { ConvexClient, ConvexHttpClient } from "convex/browser";
+import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { ResetCheck } from "./reset";
-import { Versions } from "./versions";
-import type { Versions as VersionsRule } from "../../../docs/spec/search/versions.yaml";
+import type { Rendered } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const ids = makeFunctionReference<"query">("titles:ids");
@@ -28,30 +27,15 @@ const RACE = 50;
 const CUTS = 50;
 
 /**
- * The `search-hosted` scale gate ({@link VersionsRule}): one title typed `scale`
- * keystrokes by hosted writes of `titles:edit`, each a placement at its head that writes the
- * title's version and settles the one before. Typed a word on and off again, the text stays one
- * size, so what grows with `scale` is history alone. At rest the title holds one version, equal
- * to the text, and one mark: marks are bounded by versions in flight, never by history. The
- * documents each placement writes are read from the function log by table (`run.ts`).
- *
- * Each keystroke is followed by the same keystroke into a note's plain text, a collaborative text
- * no search index names (`notes:edit`), so the function log holds a placement without versions,
- * interleaved with the searched one, to tell their costs apart at each scale. Once typed, a search
+ * The `search-hosted` scale gate ({@link Rendered}): one title typed `scale` keystrokes by hosted
+ * writes of `titles:edit`, each rendering the title's row. Typed a word on and off again, the text
+ * stays one size, so what grows with `scale` is history alone; the documents each write touches are
+ * read from the function log (`run.ts`). Each keystroke is followed by the same keystroke into a
+ * note's plain text, a collaborative text no search index names (`notes:edit`). Once typed, a search
  * finds the title (`titles:search`, documents read at `scale` edits of its row); then `scale` more
- * titles are seeded one a mutation and searched (documents read at `scale` rows).
- *
- * Then G1's interleaving is forced (`search-review4.md`): each round moves the title out of its
- * filter and back and types into it, four mutations sent at once, so filter writes and placements
- * of the row race; every one that commits inside another's snapshot conflicts on the head or the
- * row and runs again, so no mark is committed with another in its gap, which `run.ts` counts from
- * the backend's log (`search marks`). The title still rests with one version and one mark.
- *
- * Last, `CUTS` titles are each moved (a filter write, its settlement owed to its `retire` job) and,
- * sent at once, typed into and deleted by one mutation (`titles:cut`): its placement settles the
- * filter write's version, so the delete owes no settlement of its own; were it owed, it would take
- * the version below the filter write's, which that write's own `retire` takes, and the two jobs
- * would meet on it. Every cut title rests with no version, mark or settlement.
+ * titles are seeded one a mutation and searched (documents read at `scale` rows). Each round then
+ * moves the title out of its filter and back and types into it, four mutations sent at once; last,
+ * `CUTS` titles are each moved and, at once, typed into and deleted in one transaction. None fails.
  */
 export class SearchHostedCheck {
   constructor(private readonly setting: { url: string; scale: number; out: string | undefined }) {}
@@ -107,19 +91,8 @@ export class SearchHostedCheck {
     for (let n = 0; n < scale; n += 1)
       await hosted.mutation(seed, { run: many, n, title: `gamma ${n}` });
     const rows = (await hosted.query(search, { run: many, query: "gamma" })) as unknown[];
-    const [now] = (await hosted.query(ids, { run })) as { id: string; title: string }[];
-    const live = new ConvexClient(url);
-    const rest = await new Versions(live).rest(new Map([[row.id, now?.title ?? ""]]), [
-      row.id,
-      ...cutIds,
-    ]);
-    await live.close();
     const rested = performance.now();
     const failures = [
-      ...(rest.wrong === 0 ? [] : [`the title holds no exact version: ${rest.sample}`]),
-      ...(rest.leakedMarks === 0 ? [] : [`${rest.marks} marks held at rest for ${rest.live} row`]),
-      ...(rest.leakedVersions === 0 ? [] : [`${rest.leakedVersions} versions held past one`]),
-      ...(rest.duties === 0 ? [] : [`${rest.duties} settlements owed at rest`]),
       ...(edited.length === 1 ? [] : [`the typed title's search answered ${edited.length} rows`]),
       ...(raced.length === 0 ? [] : [`${raced.length} raced writes failed: ${raced[0]}`]),
       ...(rows.length === 25 ? [] : [`the seeded titles' search answered ${rows.length} rows`]),
@@ -145,7 +118,6 @@ export class SearchHostedCheck {
         keystrokes: scale,
         raced: RACE * 4,
         cut: { titles: cutIds.length, moved },
-        versions: rest,
       },
     };
     if (out !== undefined) {

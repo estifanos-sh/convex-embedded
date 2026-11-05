@@ -1,6 +1,6 @@
 use super::documents::TableRuntime;
 use super::{Built, StorageError, Txn};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::data::Sink;
 use crate::keyspace::search::{
@@ -164,19 +164,25 @@ impl Txn<'_> {
         let runtime = self.store().runtime(table)?;
         let identity = self.identity_key.read();
         let data = &runtime.layout.data;
+        let mut stripped = BTreeSet::new();
+        for (id, _) in rows {
+            for field in fields {
+                if self.fields_stripped(table, id, field)? {
+                    self.fields_met();
+                    if read == Some(id.as_str()) {
+                        return Err(self.fields_wanted(table, id, field));
+                    }
+                    stripped.insert(id.as_str());
+                    break;
+                }
+            }
+        }
         let mut out = Vec::with_capacity(rows.len());
         self.documents_run(&runtime, &identity, &mut |documents| {
             documents.found(rows, &mut |found, at, bytes| {
-                let id = found.id(&found.hits[at]);
-                for field in fields {
-                    if self.fields_stripped(table, id, field)? {
-                        self.fields_met();
-                        if read == Some(id) {
-                            return Err(self.fields_wanted(table, id, field));
-                        }
-                        out.push(Built::Pending);
-                        return Ok(true);
-                    }
+                if stripped.contains(found.id(&found.hits[at])) {
+                    out.push(Built::Pending);
+                    return Ok(true);
                 }
                 let (mut picked, _) = data.pick(bytes, &[root])?;
                 out.push(picked.remove(root).map_or(Built::Absent, Built::Held));

@@ -48,192 +48,41 @@ refused.
 ## Slices
 
 The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
-cleared table holds a row and no value is kept to place but those unplaced, finding the rest by the
-same read, with no cursor but a plan one slice hands the next (Planned). One slice runs at a time: the slice
-scheduled last is named by its stamp's row and a count (Job), and a slice no longer named, scheduled under a
-stamp since written again (an operator's import), ends having done nothing, so no two slices run
-together and none waits on another's conflict.
+cleared table holds a row, finding the rest by the same read, with no cursor. One slice runs at a
+time: the slice scheduled last is named by its stamp's row and a count (Job), and a slice no longer
+named, scheduled under a stamp since written again (an operator's import), ends having done nothing,
+so no two slices run together and none waits on another's conflict.
 
 ## Cleared
 
-It clears, detached markers first, each with its field's head and the value kept for it, whose row
-is gone, then heads, each head's value kept as it goes (Kept) and the rows read to render it deleted
-with it, so no later step reads them again, every table a contract shaped: the
-detached markers, the sequenced fields' heads, the plans placing kept values (Planned), rendered
-values and starts, floors, sweeps, what refused handles left owed, snapshot holds, pins, queue and its names, records, placements, log pages,
-versions, standing tracks, fold cursors and spaces, id index, retirement entries and pages; each
-writer's admission, receipts and ancestry; uploads;
-every pass's marker; and the joins.
+It clears every table a contract shaped: the fields' control documents, fences, rendered digests,
+roots, list and key indexes, id ranges, nodes, pages and logs; each writer's admission, receipts and
+ancestry; uploads; every pass's marker; and the joins. Rows of the application stand with the values
+rendered in them (fields/log.yaml, Rendered).
 
 ## Kept
 
-It keeps each row's lineage (`insertions`, `mints`, `minters`, `rendered`'s lineage rows), the
-revisions, the deployment's secret, the epochs begun (`epochs`, Epoch) and the
-driver's row; and, in the slice deleting a field's head, the value the head renders (`kept`), as a
-hosted read renders it in Convex JSON, read through the release's own reader (Reader), for every field
-started whose row's deletion is not collecting it, beside the clock its hosted writer reached: one
-started and never written renders each container its kind declares empty, which a field never started
-does not, so it is started again.
-A field whose kept value a restore was placing when a newer release's reset met it keeps that value,
-placed again from its start; one whose value an earlier reset kept unplaced keeps what it holds now,
-which its writes since made, in its place.
-
-## Reader
-
-A release keeps its reader: one that changes how texts, ropes or `kept` rows are laid out still reads
-the previous release's layout, so the slice keeping a head reads what the release before wrote, and a
-restore what an older release kept.
-
-## Frozen
-
-The `kept` rows are the hand-off between releases: a header (`part` 0) naming the field's `fieldRef`,
-table, row and name, the value's UTF-8 bytes, its hosted writer's clock, and for a value no write
-places the restore that refused it (its contract and reset) with the code and message (Unplaced), then the value's Convex JSON
-in parts of at most a quarter of a document's bytes in UTF-16 units, none ending inside a surrogate
-pair.
-
-## Declared
-
-Every `reset` call writes on the stamp each collaborative field its release's schema declares, with
-its kind and whether a search index names it, and each slice reads them there: a restore plans each
-value by the fields declared when its plan is made, never by the kind or search the cleared head held,
-so a release landing while the reset runs restores every value it has not planned by its own schema.
-
-## Undeclared
-
-A kept value whose table or field the release does not declare, or whose shape the declared kind does
-not hold (a text and a rich text, a set and a count, are each the other's mismatch), is unplaced
-`EMBEDDED_INVALID_ARGUMENT` (Unplaced): every member of a value's map a kind does not declare is a
-plain member, which it holds as written. Convex refuses a schema the stored documents fail, so a value
-its release's schema does not hold is kept, refused, never cast or cut.
-
-## Restored
-
-Once no cleared table holds a row, the slices plan each kept value (Planned) and place its writes in
-order by its hosted writer (fields/hosted.yaml, Write), the first starting the field under its
-lineage's `fieldRef` at its row, of the kind the release declares and searched where it says so
-(Declared), in its own placement: its head, first version and rendered copy written once, at the
-write's seq, and no empty version before them (storage/component/versions.md, First). A value its
-kind's empty one holds whole plans no write, and its field starts empty at seq 0 as a hosted write
-starts a field with no head. Each is deleted once its last write is placed: a value of one write in the
-slice placing it, by the rows its plan read, which a slice handing the plan on hands with it. The stamp
-names the contract restoring, so a release landing while it does clears and keeps again what an older
-one restored.
-
-## Planned
-
-A value's plan is its edits on the field's empty value as its hosted writer authors them, each id
-minted on past the clock kept with it in the order a write of the value on an empty field mints them
-(fields/ids.yaml, Counter): a text's scalars and then its marks; a list's items in one placement and
-then each item's members; a tree's nodes by parent in pre-order and then their members; a set's
-members; a map's plain members and then its declared ones. Each edit names the ids it stands on, so a
-write reads nothing of the field and costs what it places. The edits are packed in order into writes,
-each holding what its log row (runtime/limits/fields.yaml, Logged), `recordCommands` and `arrayItems` (runtime/limits/fields.yaml, Items) hold as it is
-spelled and, past its first scalar, item or edit, what its work holds (Work), a text's insert or a
-placement split where a write's room ends, so no write is refused; each
-write counts beside its edits what its leaves add to its field's pages (each leaf as its page packs it
-and its share of the item naming that page; an item placed as an empty one of its kind writes, beside
-its plain members) and what it adds to a composite's rendered copy (each item as an empty one of its
-kind holding its plain members renders, with its `_id`; a nested cell with its key), and the levels
-of the keys its leaves take (a text's leaf at its insert's first scalar and each 256th clock, a mark's
-two leaves, a set's member, each item and each member it names or its kind declares, and each
-directory entry a placement files: its sibling list's, its run's and each container of each item); the
-plan is held (`plans`) until its last write is placed, but for a plan of one write, which the slice
-making it places, holding no row. A value is planned once: a slice that cannot hold its plan's
-writes, or place its one, hands them to the next slice, which holds them first.
-
-## Unplaced
-
-A value whose shape the release does not hold (Undeclared), that is past `documentBytes` (read from
-its header, before its parts are) or another bound of a value (runtime/limits/fields.yaml, Fits),
-holding an edit no write holds alone, or whose plan's writes pass what a slice that has written
-nothing may write, is refused before any write, so its field holds nothing of it: it stays kept whole, its header naming the
-restore (its contract and reset), the code (`EMBEDDED_INVALID_ARGUMENT`, `EMBEDDED_INADMISSIBLE`) and
-message, and no slice of that restore places it again. A later reset keeps in its place what the
-field then holds, or plans it again under its release's schema when the field holds nothing, and the
-field's row's deletion collects it.
+It keeps each row's lineage, the revisions, the deployment's secret, the epochs begun (`epochs`,
+Epoch) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
+it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
+(fields/log.yaml, Adopted).
 
 ## Ids
 
-Each row's `_id` stands, but a list item's or tree node's `_id` is minted again: an id is the writer
-and clock of the record that placed it (fields/ids.yaml, Counter), and a restore mints its hosted
-writer's ids past every clock that writer reached before the reset, so no restored item takes an
-`_id` read before it. A device's write naming an item by an `_id` read before the reset, offline
-across it and replayed from its outbox, finds no item in the restored value (fields/kinds.yaml,
-Opaque), is refused, and ends a rejected revision with its code kept on its device
-(mutations/revisions.yaml, Archive, Origin): never lost, and never placed on another item.
+Each row's `_id` stands, but a list item's or tree node's `_id` is minted again: the row that adopts
+the rendered value mints under the deployment's writer, past every clock it reached before the reset
+(fields/log.yaml, Adopted), so no item takes an `_id` read before it. A device's write naming an item
+by an `_id` read before the reset, offline across it and replayed from its outbox, finds no item in
+the value (fields/kinds.yaml, Opaque), is refused, and ends a rejected revision with its code kept on
+its device (mutations/revisions.yaml, Archive, Origin): never lost, and never placed on another item.
 
 ## Cost
 
-Every step of a slice starts only while the slice holds back, past the writes of `Meter.STEP`, the reset's row and the slice's (Job) it reads to end the slice, and what an earlier step owes, and under the line at
-which Convex warns of a transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of
-each), what a count read before it says it spends, never what a step before it spent, each row
-a write deletes, patches or replaces read again as Convex reads it: a delete the row it read, and no byte written (convex-backend `Transaction::delete_inner` reads the document whole); a keep its field's rendered copy, which its head counts (storage/component/heads.md, Head: `shown`, a
-rich text's every row), each of its rows again as the keep deletes it, its admission, the header and parts its Convex JSON writes (at most six
-bytes for each byte of a text's copy, a composite's copy itself) and the value kept for it before;
-a plan the kept value's parts, which its header counts, and its refusal; a drop each kept row,
-twice where no slice handed it the rows its plan read; an empty field's start its head, version, rendered
-root, empty pages and ids, each at most a page (`BUDGET`) beside the names its header holds, and,
-for the slice's first start of a field, empty or by its first write, the secret row as read before it, once, written when none is yet; a plan's writes, once made, the rows that hold them; a write every row its field's version reaches, which its head counts
-(`stored`), each read, every bucket of its ids probed at each level, and written again, the rendered
-copy it writes read back (its changes once), three times
-its changes (its log row, pages and plan's row each carry them), what its leaves add to its pages
-past them and what it adds to a composite's rendered copy, as its plan counts them (Planned), a page
-every `BUDGET` bytes of that and a row more in each tree and each level of its ids, in each tree a
-row for each level the keys its leaves take reach (`Digest.level`) and a row for each level past the
-first a key takes, the nodes each of
-its splices adds to the rendered copy and reads on its path, and each node it rewrites or takes out
-read again, which no count says before the write, so at most the rendered copy its head counts
-(`shown`) once more, its admission, floor and ancestry,
-its head and version each at most its head and what its leaves add (a field its first write starts reads no row of
-its own, no admission, track, mark or version: none stands for a field the reset cleared, and writes its head and rendered root once each, at most a page beside its header's names and what its leaves add), its log row, rendered start, its plan's
-row when one holds it, read again as it goes, and its retirement entries, and for a searched text a nested call's load (`Meter.CALL`) with the
-version it replaces and the one it writes, each at most the kept value; a searched text's marks, each
-a whole document read and deleted, beside their range, and owed until the call retiring their
-versions runs: each version a whole document read and deleted, and the call's load once a call,
-one call a table for every field the slice takes marks of, which the slice runs before it ends or
-when a step it would admit finds the slice short of what is owed. Each step holds back too what is read before the next step's
-count is: its loop's next row and the one Convex's stream reads past it, and two rows a count is
-read from, each a whole document. A slice's first keep runs whatever it costs,
-the deletion of its searched text's versions before it moving the slice only when one was left,
-so a merged value past the line (runtime/limits/fields.yaml, Fits) is kept, as is the value of a
-head written before its rows were counted; any other step that a slice which has moved nothing
-cannot hold back ends that slice failed, and the reset reads `stalled` (Identity): no slice that
-moved nothing schedules the next. Every write fits a fresh slice: the largest field a restore writes
-and one write stay under the line, which the reset check measures. Each kind of step reports, once
-a slice, what its steps were admitted on beside what they spent, which the reset check holds, and no step runs again smaller. A delete step takes, of the rows its table's read reaches, as many as
-the slice holds by the metrics its last step read and those rows, so the slice reads its metrics
-once a run of rows, never once a row, and deletes every row it read but the one past them: each row it
-deletes is read once by the step and once by Convex's delete, and no later slice reads it again.
-
-## Work
-
-A slice's steps take on work counted before each starts, never timed: a keep the bytes of the value
-its head counts and each row of it the keep deletes, a plan the bytes of the kept value, an empty field's start, and a write its changes,
-what its plan counts its leaves and rendered copy to add, each at a rate of Convex's own execution
-the reset check fitted over the check's slices, beside a value's, a start's or a write's own, a write
-starting its field at a rate of its own; a nested call, a searched write's or a versions step's,
-at a rate of its own, since its run is the slice's execution; and every other step each document it
-writes, so no step the slice takes is free. A slice that has moved starts no step past
-Convex's warning line on its 1 s execution limit (Cost) over six: the check's slices ran up to three
-times their fitted work on a loaded or fresh backend, and a cloud deployment's ran past 1 s on half of
-it, so twice again. A plan's write holds no more than that line takes beside a write's own and a
-nested call's, but for its first scalar, item or edit no write splits, which the deployment placed in
-one mutation when it was written. A slice none has run in runs its first step whatever it takes, a
-write of one document as Convex runs one. The `restore` check holds a reset of a note of N blocks and searched
-titles and one of 10N to the same slices, documents and execution per block, and no slice past the
-line.
-
-## Moved
-
-A slice whose handle names no function is refused `EMBEDDED_DEFINITION`, writing nothing: the reset
-reads `stalled` and the device's next `reset` schedules a slice with its own handles; no slice reruns
-itself.
-
-## Unsearched
-
-An app no longer searching a collaborative text hands no handle: slices delete the marks and leave
-the versions in `embeddedSearch_<table>`, unread by any index, for the application to delete.
+Every step of a slice starts only while the slice holds back, past the writes of `Meter.STEP`, the
+reset's row and the slice's (Job) it reads to end the slice, under the line at which Convex warns of a
+transaction near any of its limits (`FUNCTION_LIMIT_WARNING_RATIO`, 80% of each), each row a delete
+takes read again as Convex reads it (convex-backend `Transaction::delete_inner` reads the document
+whole). So a slice's cost is what it deletes, and a reset's is the state it clears.
 
 ## Job
 
@@ -373,11 +222,8 @@ The background passes (batches, floors, sweeps, detached and page passes) wait f
 
 ## Ended
 
-At the end the stamp is current, every collaborative field the release declares holds the value it
-rendered before the reset under its lineage's `fieldRef`, its log the hosted records placing it, but
-one whose value is unplaced, which holds nothing and keeps that value (Unplaced); a field never
-started is its kind's empty value at seq 0 with no head (fields/disclosure.yaml); every plain column
-is unchanged and every revision kept.
+At the end the stamp is current, every collaborative field reads the value rendered in its row, its
+log empty until its next write (Kept); every plain column is unchanged and every revision kept.
 
 ## Replayed
 

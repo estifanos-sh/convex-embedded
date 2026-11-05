@@ -37,7 +37,6 @@ interface Counted {
   collected: boolean;
   archived: string[];
   shown: unknown;
-  stale: number;
   sent: number;
   ms: number;
 }
@@ -84,26 +83,18 @@ export class RawCheck {
     const run = crypto.randomUUID().slice(0, 8);
     const [id] = (await hosted.mutation(seed, { run, count: 1 })) as [GenericId<"notes">];
     await hosted.mutation(edit, { id, pos: 0, remove: 0, text: "kept" });
-    const refused = await RawCheck.convex([
+    const patched = await RawCheck.convex([
       "run",
       "raw:patch",
-      JSON.stringify({ id, run: "raw", body: "raw" }),
+      JSON.stringify({ id, run, body: "raw" }),
     ]);
-    if (refused.ok) failures.push("patch: the rich text column was written");
-    else if (!refused.out.includes("does not match the schema"))
-      failures.push(`patch: refused, but not by the schema: ${refused.out}`);
-    const stored: unknown = JSON.parse(
-      (await RawCheck.convex(["run", "raw:row", JSON.stringify({ id })])).out,
-    );
-    if (
-      typeof stored !== "object" ||
-      stored === null ||
-      Reflect.get(stored, "run") !== run ||
-      "body" in stored
-    )
-      failures.push(`patch: the row changed: ${JSON.stringify(stored)}`);
+    if (!patched.ok) failures.push(`patch: the rich text column was refused: ${patched.out}`);
     const text = ((await hosted.query(get, { id })) as Shape | null)?.text;
-    if (text !== "kept") failures.push(`patch: the note reads ${JSON.stringify(text)}`);
+    if (text !== "raw") failures.push(`patch: the note reads ${JSON.stringify(text)}`);
+    await hosted.mutation(edit, { id, pos: 3, remove: 0, text: " after" });
+    const adopted = ((await hosted.query(get, { id })) as Shape | null)?.text;
+    if (adopted !== "raw after")
+      failures.push(`patch: the next replicated write read ${JSON.stringify(adopted)}`);
     const plain = await RawCheck.convex([
       "run",
       "raw:patch",
@@ -125,25 +116,21 @@ export class RawCheck {
       run: `${run}-valued`,
       body: { text: "imported", marks: [] },
     });
-    if (valued.ok) failures.push("import: a note holding a rich text was imported");
-    if ((await count(`${run}-valued`)) !== 0) failures.push("import: the refused note was stored");
+    if (!valued.ok) failures.push(`import: a note holding a rich text was refused: ${valued.out}`);
+    if ((await count(`${run}-valued`)) !== 1) failures.push("import: the note was not stored");
     const bare = await imported("bare", { run: `${run}-bare` });
     if (!bare.ok) failures.push(`import: a note of plain fields was refused: ${bare.out}`);
     if ((await count(`${run}-bare`)) !== 1) failures.push("import: the plain note was not stored");
 
     const cases: Record<string, Counted> = {};
-    for (const name of ["unpinned", "pinned"] as const) {
+    for (const name of ["unfollowed", "followed"] as const) {
       stage = name;
       const at = crypto.randomUUID().slice(0, 8);
       let back = false;
-      let stale = 0;
       let sent = 0;
       const taps = {
         sent: () => {
           if (back) sent += 1;
-        },
-        received: (message: string) => {
-          if (back) stale += message.split("capabilityStale").length - 1;
         },
       };
       const device = new Replica(join(stores, `raw-${at}`, "store.db"), url, { taps });
@@ -156,21 +143,29 @@ export class RawCheck {
           if (answer !== null) resolve();
         });
       });
-      if (name === "pinned") {
+      if (name === "followed") {
         await device.mutation(edit, { id: note, pos: 0, remove: 0, text: "online " });
         await device.idle();
       }
       await device.online(false);
-      const { after: shown } = (await device.mutation(edit, {
+      const typed = device.mutation(edit, {
         id: note,
         pos: 0,
         remove: 0,
         text: "raw ",
-      })) as { after: string };
+      }) as Promise<{ after: string }>;
+      let shown: string | undefined;
+      if (name === "unfollowed") {
+        const answered = await typed.then(
+          () => undefined,
+          (error: unknown) => String(error),
+        );
+        if (answered?.includes("EMBEDDED_FIELD_PENDING") !== true)
+          failures.push(`${name}: the offline write was answered ${String(answered)}`);
+      } else shown = (await typed).after;
       const removed = await RawCheck.convex(["run", "raw:remove", JSON.stringify({ id: note })]);
       if (!removed.ok) failures.push(`${name}: the delete failed: ${removed.out}`);
-      const before = await left(fields);
-      if (before === 0)
+      if (name === "followed" && (await left(fields)) === 0)
         failures.push(`${name}: the fields were collected before the device came back`);
       const from = performance.now();
       back = true;
@@ -187,13 +182,13 @@ export class RawCheck {
       await device.close();
       await device.open(false);
       const archived = (await device.query(archive, { id: note })) as string[];
-      if (!archived.includes(shown))
+      if (shown !== undefined && !archived.includes(shown))
         failures.push(
           `${name}: the offline write ${JSON.stringify(shown)} is not archived rejected (${JSON.stringify(archived)})`,
         );
       const local = await device.query(get, { id: note });
       if (local !== null) failures.push(`${name}: the device still shows the deleted note`);
-      cases[name] = { idle, collected, archived, shown: local, stale, sent, ms };
+      cases[name] = { idle, collected, archived, shown: local, sent, ms };
       await device.destroy();
     }
     const ended = performance.now();
@@ -218,7 +213,7 @@ export class RawCheck {
         failures,
         root: "not exposed by the product",
         lost: 0,
-        intended: { heads: 0, rejected: Object.keys(cases).length },
+        intended: { heads: 0, rejected: Object.keys(cases).length - 1 },
         happened: {
           heads: 0,
           rejected: Object.values(cases).filter(({ archived }) => archived.length > 0).length,
@@ -230,7 +225,7 @@ export class RawCheck {
           valuesMatch: shown === null,
         })),
       },
-      refused: { patch: refused.out, import: valued.out },
+      answered: { patch: patched.out, import: valued.out },
       raw: cases,
     };
     for (const failure of failures) console.error(`raw: ${failure}`);

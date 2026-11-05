@@ -7,12 +7,10 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Lineage } from "../src/component/sequenced/lineage";
 import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
-import { SweepCheck } from "./sweep";
 import { GoneCheck } from "./gone";
 import { RawCheck } from "./raw";
 import { FilesCheck } from "./files";
@@ -48,7 +46,6 @@ import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
 import { PartsCheck } from "./parts";
 import { ForgedCheck } from "./forged";
-import { PinsCheck } from "./pins";
 import { ActionsCheck } from "./actions";
 import { ReclaimCheck } from "./reclaim";
 import { PostedCheck } from "./posted";
@@ -109,7 +106,6 @@ import type {
 } from "../../../docs/spec/sync/pages.yaml";
 import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
-import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { Admitted } from "../../../docs/spec/mutations/replay.yaml";
@@ -142,15 +138,14 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   (`heavy`), so a few records spend a push's read budget.
  * - `install`: three devices, the first reopening its store every 25 keystrokes under lag. A
  *   reopened store follows each field under the newest capability it held, so no feed of it is
- *   refused `capabilityStale` after a reopen (docs/spec/fields/feeds.yaml, Durable).
+ *   refused `capabilityStale` after a reopen.
  * - `fields`: one device types into two notes in turn while a second types into the first.
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
  *   timed from its return until every device agrees. In every check a device that settles
  *   counts no mutation in flight (`connectionState().inflightMutations`).
- * - `drain-text`: `drain` on the notes' plain text: the field's floor passes the returning device's
- *   base while it is away (its pins released), so its records stand on the oldest version the
- *   field keeps, where every one of them is an intended Head.
+ * - `drain-text`: `drain` on the notes' plain text: whole-text rewrites land while the returning
+ *   device is away, and its rows merge beside them.
  * - `late`: one device whose store first opens with no deployment URL: it inserts its note and
  *   types into it offline, then starts replicating, and every keystroke reaches the deployment.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
@@ -233,9 +228,6 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   holds nothing back, and a reopened page's first answer does (`idle.ts`).
  * - `actions`: the deployment's actions a device runs on its session: answered, a `ConvexError`,
  *   refused offline, lost with the socket and never sent again (`actions.ts`).
- * - `pins`: {@link PinRefused}: a first pin refused for its capability holds nothing and
- *   one taken holds the floor until released, and a cleared device's retired replica releases its
- *   pins (`pins.ts`).
  * - `forged`: forged pushes refused before their run, writing nothing (`forged.ts`).
  * - `basezero`: {@link Empty}: a device's offline first write of an optional field another device
  *   set since, its version 0 never held or collected, merges (`basezero.ts`).
@@ -444,7 +436,7 @@ const SPECS: Record<string, Spec> = {
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
   failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
-  // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `forged.ts`, `actions.ts`, `parts.ts`,
+  // Each its own devices and rows (`search.ts`, `files.ts`, `forged.ts`, `actions.ts`, `parts.ts`,
   // `nested.ts`, `unread.ts`, `signin.ts`, `refs.ts`, `spread.ts`, `reads.ts`, `stored.ts`, `idle.ts`,
   // `held.ts`, `paged.ts`, `open.ts`, `gone.ts`, `raw.ts`, `reread.ts`, `refile.ts`, `stale.ts`, `swapped.ts`, `unions.ts`): the rest of this file never
   // reads them.
@@ -453,7 +445,6 @@ const SPECS: Record<string, Spec> = {
   batched: { devices: 0, notes: 0, into: one },
   ties: { devices: 0, notes: 0, into: one },
   files: { devices: 3, notes: 0, into: one },
-  pins: { devices: 1, notes: 0, into: one },
   forged: { devices: 0, notes: 0, into: one },
   actions: { devices: 1, notes: 0, into: one },
   parts: { devices: 1, notes: 0, into: one },
@@ -513,7 +504,6 @@ const SPECS: Record<string, Spec> = {
   cold: { devices: 1, notes: 0, into: one },
   relaunch: { devices: 1, notes: 0, into: one },
   written: { devices: 1, notes: 0, into: one },
-  sweep: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
@@ -562,14 +552,12 @@ const list = makeFunctionReference<"query">("notes:list");
 const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
-const stats = makeFunctionReference<"query">("sequencer:stats");
 const removals = makeFunctionReference<"query">("notes:removals");
 const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
 const kindsBound = makeFunctionReference<"mutation">("kinds:bound");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 const kindsNotes = makeFunctionReference<"query">("kinds:notes");
-const unpin = makeFunctionReference<"mutation">("sequencer:unpin");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;
@@ -725,8 +713,6 @@ if (workload === "search") {
   else await check.device(Number(role), env.EMBEDDED_CHECKS_RUN!);
 } else if (workload === "actions") {
   await new ActionsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "pins") {
-  await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "forged") {
   await new ForgedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "nested") {
@@ -915,8 +901,6 @@ if (workload === "search") {
   await new PushesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "inserts") {
   await new InsertsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "sweep") {
-  await new SweepCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "gone") {
   await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "raw") {
@@ -930,7 +914,7 @@ async function device(index: number): Promise<void> {
   process.on("disconnect", () => process.exit(1));
   const run = env.EMBEDDED_CHECKS_RUN!;
   const into = spec!.into(index);
-  /** The device's replica id, read off the calls it sends: `drain-text` releases its pins. */
+  /** The device's replica id, read off the calls it sends. */
   let replicaId: string | undefined;
   const at = join(stores, `checks-${run}-d${index}`);
   /** The capability refusals received once the device reopened its store. */
@@ -1081,10 +1065,6 @@ async function device(index: number): Promise<void> {
     const promotions: Promotion[] = [];
     const stranded: number[] = [];
     let reopened = 0;
-    // drain-text's returning device's first record names ids the floor's version no longer holds,
-    // and each later one stands on its own Head'ed predecessors, whose ids the deployment minted:
-    // every one Heads.
-    const heading = spec!.plain === true && index === returning;
     const rate = 5 + pick(300) / 100;
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));
     let due = startedAt;
@@ -1167,9 +1147,9 @@ async function device(index: number): Promise<void> {
               : "type";
       if (!back) born.push([record, arrived]);
       if (mode === "shout") shouted.push(record);
-      if (mode === "shout" || heading) heads.push(record);
+      if (mode === "shout") heads.push(record);
       if (mode === "fail") failed.push(record);
-      if (mode === "shout" || mode === "fail" || heading) intended.add(record);
+      if (mode === "shout" || mode === "fail") intended.add(record);
       typed.push(
         replica
           .mutation(edit, {
@@ -1520,26 +1500,11 @@ async function parent(): Promise<void> {
   stage.at = "open";
   await all("ready");
   const extra: Record<string, unknown> = {};
-  let offline: Extract<Report, { done: "offline" }>[] = [];
   if (spec!.drain) {
     send({ go: "offline" }, [returning]);
-    offline = await all("offline", [returning]);
+    await all("offline", [returning]);
   }
-  // drain-text's returning device must stand on a base the field collects while it is away: its
-  // pins are released, as a reclaim of its writer releases them, and each of these writes
-  // rewrites the whole text, so its batch's delta outweighs the text and writes a new base of the
-  // copy, which keeps two; each lands in a batch of its own (the next waits until the deployment
-  // shows it).
-  /** drain-text: the field's head when the returning device left, and whether its floor passed it. */
-  const notedField = spec!.plain === true ? Lineage.ref("notes", hostedIds[0] ?? "", "plain") : "";
-  const fieldStats = async () =>
-    (await hosted.query(stats, { field: notedField })) as { seq: number; floor: number } | null;
-  const away = spec!.plain === true ? ((await fieldStats())?.seq ?? 0) : 0;
   if (spec!.plain === true) {
-    for (const { replicaId } of offline) {
-      if (replicaId === undefined) throw new Error("drain-text: the returning device sent no call");
-      await hosted.mutation(unpin, { replicaId });
-    }
     for (let at = 0; at < 3; at += 1) {
       const id = hostedIds[0]!;
       const before = Array.from(((await hosted.query(text, { id, ...on })) as string) ?? "").length;
@@ -1591,16 +1556,6 @@ async function parent(): Promise<void> {
       ms: quantiles(promotions.map((promotion) => promotion.ms)),
       errors: [...new Set(unpromoted.map((promotion) => promotion.error))].slice(0, 3),
     };
-  if (spec!.plain === true) {
-    // The witness the check exists for: the field's floor passed the base the returning device
-    // left at, while it was away. Its records then merge or Head on the oldest version kept.
-    stage.at = "collect";
-    await until<{ seq: number; floor: number } | null>(
-      stats,
-      { field: notedField },
-      (held) => (held?.floor ?? 0) > away,
-    );
-  }
   if (spec!.drain || spec!.late) {
     stage.at = "drain";
     started = now();
@@ -1842,8 +1797,6 @@ async function parent(): Promise<void> {
     ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
     // A check whose devices committed nothing checked nothing.
     ...(records === 0 ? ["the devices committed no write"] : []),
-    // The returning device's records stand on a base below the field's floor, which passed it
-    // while the device was away: a run where it never did checked nothing of that.
     ...(outcomes.fail.merge + outcomes.fail.head === 0
       ? []
       : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),

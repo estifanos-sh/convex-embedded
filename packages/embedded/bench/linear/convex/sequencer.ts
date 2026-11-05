@@ -13,6 +13,18 @@ export const lineages = queryGeneric({
 // evaluates no module (the embedded server and its engine); the module keeps no state.
 export const experimental_reuseContext = true;
 
+/** The component tables that still hold `field`: its control document is the last its pass deletes. */
+export const kept = queryGeneric({
+  args: { field: v.string() },
+  handler: async (ctx, { field }) => {
+    const [control, digest] = await Promise.all([
+      ctx.runQuery(components.embedded.fields.control, { field }),
+      ctx.runQuery(components.embedded.fields.digest, { field }),
+    ]);
+    return [...(control === null ? [] : ["control"]), ...(digest === null ? [] : ["rendered"])];
+  },
+});
+
 /** Writes nothing: a call the `reset` check waits to see in the function log, after every slice's. */
 export const mark = mutationGeneric({
   args: {},
