@@ -1101,10 +1101,10 @@ impl History {
             match self.random.below(100) {
                 roll if roll < authors => self.author(device),
                 roll if roll < pushes => self.begin(device),
-                58..72 => self.commit(),
-                72..86 => {
-                    let slice = 1 + self.random.index(4);
-                    self.settle(slice);
+                // docs/spec/fields/log.yaml, Control
+                58..72 => {
+                    self.commit();
+                    self.settle(self.log.len() - self.settled);
                 }
                 _ => self.learn(device),
             }
@@ -3133,6 +3133,67 @@ fn restood() -> Result<(), Fail> {
     Ok(())
 }
 
+/// docs/spec/fields/conflicts.yaml, Reflowed
+fn swept() -> Result<bool, Fail> {
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let kind = schema();
+    let writers = [
+        Writer::replica("fold swept a"),
+        Writer::replica("fold swept b"),
+        Writer::replica("fold swept c"),
+    ];
+    let builder = Writer::replica("fold swept builder");
+    let placed = scripted(&kind, &[], (builder, 1, 1), None, &|root: &mut Object| {
+        let empty = || object(&[("children", Value::Array(Vec::new()))]);
+        root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
+    })?;
+    let mut fold = Fold::new(kind);
+    fold.apply(&placed).map_err(fail)?;
+    let tree = ids(fold.value(None).map_err(fail)?.get("nodes"));
+    let [x, y, z] = tree[..] else {
+        return Err("three nodes".into());
+    };
+    let frontier = fold.frontier();
+    let moves = [(1, x, 0, Some(y)), (0, y, 1, Some(x)), (2, z, 2, None)];
+    for (writer, id, at, to) in moves {
+        let edit = Edit {
+            path: vec![key("nodes")],
+            change: Change::Move {
+                from: None,
+                at,
+                to,
+                rank: 0,
+                id,
+            },
+        };
+        fold.author(
+            Some(&frontier),
+            (&writers[writer], 1),
+            (&writers[writer], 1000),
+            &[edit],
+        )
+        .map_err(fail)?;
+    }
+    let before = fold.work;
+    for (writer, stamp) in [(1, 6), (2, 7), (0, 5)] {
+        fold.settle(&writers[writer], 1, stamp).map_err(fail)?;
+    }
+    let (mut stood, mut children) = (Vec::new(), HashMap::new());
+    nodes(
+        fold.value(None).map_err(fail)?.get("nodes"),
+        None,
+        &mut stood,
+        &mut children,
+    );
+    let parent = |id: Id| stood.iter().find(|node| node.0 == id).map(|node| node.1);
+    let agreed = fold.audit() && parent(x) == Some(None) && parent(y) == Some(Some(x));
+    println!(
+        "{}",
+        json!({ "swept": "a cycle settled out of stamp order", "redone": fold.work.redone - before.redone, "climbed": fold.work.climbed - before.climbed, "agreed": agreed })
+    );
+    Ok(agreed)
+}
+
 /// docs/spec/fields/kinds.yaml, Unwritten
 fn cleared(out: Option<&String>) -> Result<bool, Fail> {
     let writer = Writer::replica("fold cleared cell");
@@ -3317,6 +3378,101 @@ fn heldout() -> Result<bool, Fail> {
     Ok(knows && ordered)
 }
 
+/// docs/spec/fields/merge.yaml, Withheld
+fn woken() -> Result<bool, Fail> {
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let (w, s) = (
+        Writer::replica("fold woken w"),
+        Writer::replica("fold woken s"),
+    );
+    let cell = |name: &str, at: f64| Edit {
+        path: vec![key("meta"), key(name)],
+        change: Change::Cell {
+            value: Value::Float64(at),
+        },
+    };
+    let row = |scratch: &mut Fold, counter: u64, edits: &[Edit]| {
+        let frontier = scratch.frontier();
+        let ops = scratch
+            .author(Some(&frontier), (&w, counter), (&w, counter * 1000), edits)
+            .map_err(fail)?;
+        scratch.settle(&w, counter, counter).map_err(fail)?;
+        Ok::<Row, Fail>(Row {
+            writer: w,
+            counter,
+            stamp: counter,
+            frontier,
+            ops,
+        })
+    };
+    let mut scratch = Fold::new(schema());
+    let w1 = row(
+        &mut scratch,
+        1,
+        &[Edit {
+            path: vec![key("items")],
+            change: Change::Place {
+                parent: None,
+                rank: 0,
+                values: vec![Value::Object(Object::new())],
+            },
+        }],
+    )?;
+    let item = ids(scratch.value(None).map_err(fail)?.get("items"))
+        .first()
+        .copied()
+        .ok_or("an item")?;
+    let w2 = row(
+        &mut scratch,
+        2,
+        &[Edit {
+            path: vec![key("items"), Step::Item(item), key("n")],
+            change: Change::Count { delta: 2 },
+        }],
+    )?;
+    let w3 = row(&mut scratch, 3, &[cell("c", 3.0)])?;
+    let mut head = Fold::new(schema());
+    head.hold(&w1).map_err(fail)?;
+    head.hold(&w2).map_err(fail)?;
+    let frontier = head.frontier();
+    let liked = Edit {
+        path: vec![key("likes")],
+        change: Change::Count { delta: 1 },
+    };
+    head.author(Some(&frontier), (&s, 1), (&s, 1000), &[liked])
+        .map_err(fail)?;
+    head.hold(&w3).map_err(fail)?;
+    head.spend(&w, 1).map_err(fail)?;
+    head.replace(&w, 1, None).map_err(fail)?;
+    let state = |head: &Fold| (head.pending(&w, 3), head.holds(&w, 3));
+    let withheld = state(&head);
+    head.settle(&s, 1, 4).map_err(fail)?;
+    let answered = state(&head);
+    let agreed = withheld == (true, false) && answered == (true, true);
+    println!(
+        "{}",
+        json!({ "woken": "a withheld row once what held it out is answered", "withheld": [withheld.0, withheld.1], "answered": [answered.0, answered.1], "agreed": agreed })
+    );
+
+    let mut head = Fold::new(schema());
+    for held in [&w1, &w2, &w3] {
+        head.hold(held).map_err(fail)?;
+    }
+    head.spend(&w, 1).map_err(fail)?;
+    head.replace(&w, 1, None).map_err(fail)?;
+    head.remove(&w, 2).map_err(fail)?;
+    let removed = state(&head);
+    let refused = head.apply(&w2).is_err();
+    head.spend(&w, 2).map_err(fail)?;
+    let spent = state(&head);
+    let ordered = removed == (true, false) && refused && spent == (true, true);
+    println!(
+        "{}",
+        json!({ "woken": "a withheld row waits on its removed blocker's apply or spend", "removed": [removed.0, removed.1], "refused": refused, "spent": [spent.0, spent.1], "agreed": ordered })
+    );
+    Ok(agreed && ordered)
+}
+
 /// docs/spec/fields/kinds.yaml, Commands
 fn crowded() -> bool {
     let writer = Writer::replica("fold crowded");
@@ -3452,6 +3608,66 @@ fn nested() -> bool {
         json!({ "nested": DEPTH, "text": TEXT, "rendered": rendered, "agreed": agreed })
     );
     agreed
+}
+
+/// docs/spec/runtime/limits/fields.yaml, Depth
+fn deepest() -> Result<bool, Fail> {
+    const LEVELS: usize = 31;
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let writer = Writer::replica("fold deepest");
+    let placed = scripted(
+        &schema(),
+        &[],
+        (writer, 1, 1),
+        None,
+        &|root: &mut Object| {
+            let empty = || object(&[("children", Value::Array(Vec::new()))]);
+            root.insert(
+                "nodes",
+                Value::Array((0..=LEVELS).map(|_| empty()).collect()),
+            );
+        },
+    )?;
+    let mut fold = Fold::new(schema());
+    fold.apply(&placed).map_err(fail)?;
+    let tree = ids(fold.value(None).map_err(fail)?.get("nodes"));
+    let hop = |fold: &mut Fold, counter: u64, id: Id, to: Id| {
+        let frontier = fold.frontier();
+        fold.author(
+            Some(&frontier),
+            (&writer, counter),
+            (&writer, counter * 1000),
+            &[Edit {
+                path: vec![key("nodes")],
+                change: Change::Move {
+                    from: None,
+                    at: 1,
+                    to: Some(to),
+                    rank: 0,
+                    id,
+                },
+            }],
+        )
+    };
+    let mut counter = 1;
+    for pair in tree.windows(2).take(LEVELS - 1) {
+        counter += 1;
+        hop(&mut fold, counter, pair[1], pair[0]).map_err(fail)?;
+        fold.settle(&writer, counter, counter).map_err(fail)?;
+    }
+    let before = fold.value(None).map_err(fail)?.encode();
+    let refused = matches!(
+        hop(&mut fold, counter + 1, tree[LEVELS], tree[LEVELS - 1]),
+        Err(sequence::Error::Limit(_))
+    );
+    let kept =
+        fold.value(None).map_err(fail)?.encode() == before && !fold.holds(&writer, counter + 1);
+    let agreed = refused && kept;
+    println!(
+        "{}",
+        json!({ "deepest": LEVELS, "refused": refused, "kept": kept, "agreed": agreed })
+    );
+    Ok(agreed)
 }
 
 /// docs/spec/fields/merge.yaml, Seed
@@ -3960,10 +4176,13 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= retirings()?;
     agreed &= cleared(None)?;
     agreed &= cycled()?;
+    agreed &= swept()?;
     restood()?;
     agreed &= crowded();
     agreed &= heldout()?;
+    agreed &= woken()?;
     agreed &= nested();
+    agreed &= deepest()?;
     agreed &= tombstone()?;
     for writers in writers {
         let writers: usize = writers.parse()?;

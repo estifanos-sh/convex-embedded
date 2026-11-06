@@ -1017,10 +1017,12 @@ fn unheld(dir: &Path, written: &str) -> Result<bool, Failed> {
     seen.hold(&own).map_err(sequence_error)?;
     let theirs = committed(&mut seen, (&other, 1), 1, written, 1)?;
     let mut deployment = Fold::new(Kind::Text);
-    deployment.spend(&own.writer, own.counter);
+    deployment
+        .spend(&own.writer, own.counter)
+        .map_err(sequence_error)?;
     let refused = deployment.apply(&theirs).is_err();
     if refused {
-        deployment.spend(&other, 1);
+        deployment.spend(&other, 1).map_err(sequence_error)?;
     }
     let Value::String(want) = deployment.value(None).map_err(sequence_error)? else {
         return Err(invariant("the model renders no text".to_owned()));
@@ -1517,7 +1519,9 @@ fn spent(dir: &Path) -> Result<bool, Failed> {
         frontier: Frontier::new(Vec::new()),
         ops: Vec::new(),
     };
-    model.spend(&other, 1);
+    model
+        .spend(&other, 1)
+        .map_err(|_| invariant("spend".to_owned()))?;
     let frontier = model.frontier();
     let ops = model
         .write(

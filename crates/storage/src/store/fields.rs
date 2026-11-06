@@ -1289,10 +1289,7 @@ impl Txn<'_> {
                 match logged {
                     Logged::Settled(row) => fold.apply(row),
                     Logged::Held(row) => fold.restore(row),
-                    Logged::Spent(writer, counter) => {
-                        fold.spend(writer, *counter);
-                        Ok(())
-                    }
+                    Logged::Spent(writer, counter) => fold.spend(writer, *counter),
                 }
                 .map_err(engine)
             })?;
@@ -1391,8 +1388,7 @@ impl Txn<'_> {
             self.fields_fold(place, kind, &mut |fold| {
                 if refused {
                     fold.replace(&writer, counter, None).map_err(engine)?;
-                    fold.spend(&writer, counter);
-                    return Ok(());
+                    return fold.spend(&writer, counter).map_err(engine);
                 }
                 if !same {
                     fold.replace(&writer, counter, Some(row)).map_err(engine)?;
@@ -2175,10 +2171,7 @@ impl Txn<'_> {
 fn replay(fold: &mut Fold, logged: Logged, waiting: &mut Vec<Logged>) -> Result<(), StorageError> {
     let held = match &logged {
         Logged::Settled(row) | Logged::Held(row) => row,
-        Logged::Spent(writer, counter) => {
-            fold.spend(writer, *counter);
-            return Ok(());
-        }
+        Logged::Spent(writer, counter) => return fold.spend(writer, *counter).map_err(engine),
     };
     if !fold.ready(held) {
         waiting.push(logged);

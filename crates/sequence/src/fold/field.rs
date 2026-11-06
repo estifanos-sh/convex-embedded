@@ -15,7 +15,7 @@ use crate::v2::Mint;
 use crate::values::Values;
 
 use super::keyed::{Count, Entry, Map, Register, Set};
-use super::list::{List, Move};
+use super::list::{List, Move, Overlay};
 use super::row::{Form, Frontier, Op, Row, Side};
 use super::rows::{Lens, Rows, Scope, Seen, NONE, PENDING};
 use super::text::Lifted as Marks;
@@ -320,8 +320,9 @@ impl Fold {
                 (Err(error), Some(_)) => return Err(error),
             }
         };
+        let mut jobs = BTreeSet::new();
         if removable == Some(false) {
-            self.rows.answer(&row.frontier);
+            self.answer(&row.frontier, &mut jobs);
         } else {
             self.order += 1;
             self.enter(
@@ -337,9 +338,9 @@ impl Fold {
             );
         }
         if at.is_some() {
-            self.wake((slot, row.counter))?;
+            self.waiters((slot, row.counter), false, &mut jobs);
         }
-        Ok(())
+        self.rejoin(&mut jobs)
     }
 
     fn fold(
@@ -474,6 +475,22 @@ impl Fold {
         self.rejoin(&mut jobs)
     }
 
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn answer(&mut self, frontier: &Frontier, jobs: &mut BTreeSet<Standing>) {
+        for (writer, through) in frontier.entries() {
+            let Some(slot) = self.rows.known(writer) else {
+                continue;
+            };
+            let answered = self.rows.answered(writer);
+            if answered < *through {
+                for out in self.out.range((slot, answered + 1)..=(slot, *through)) {
+                    self.waiters(*out, false, jobs);
+                }
+            }
+        }
+        self.rows.answer(frontier);
+    }
+
     fn rejoin(&mut self, jobs: &mut BTreeSet<Standing>) -> Result<(), Error> {
         while let Some(key) = jobs.pop_first() {
             let dot = (key.1, key.2);
@@ -579,6 +596,7 @@ impl Fold {
         self.rows.metas[at as usize].pending = true;
         let (seen, lens) = self.position(frontier, at);
         let mut ops: Vec<Op> = Vec::with_capacity(edits.len());
+        let mut refused = None;
         for edit in edits {
             let resolved = self
                 .resolve(edit, (&seen, lens), minter, &mut clock)
@@ -589,14 +607,18 @@ impl Fold {
                     ops.push(op);
                 }
                 Err(error) => {
-                    for (undo, op) in ops.iter().enumerate().rev() {
-                        self.unput(op, at, ordinal(undo));
-                    }
-                    self.unposition(lens, at);
-                    self.forget(at);
-                    return Err(error);
+                    refused = Some(error);
+                    break;
                 }
             }
+        }
+        if let Some(error) = refused.or_else(|| self.nests(&ops).err()) {
+            for (undo, op) in ops.iter().enumerate().rev() {
+                self.unput(op, at, ordinal(undo));
+            }
+            self.unposition(lens, at);
+            self.forget(at);
+            return Err(error);
         }
         self.unposition(lens, at);
         self.rows.metas[at as usize].sum = Self::sum(&ops);
@@ -735,7 +757,8 @@ impl Fold {
         let Some(held) = self.leave(dot) else {
             return Err(Error::mismatch("a row settled that is not pending"));
         };
-        self.rows.answer(&held.frontier);
+        let mut jobs = BTreeSet::new();
+        self.answer(&held.frontier, &mut jobs);
         for (index, op) in held.ops.iter().enumerate() {
             if let (
                 Form::Delete { first, last } | Form::Mark { first, last, .. },
@@ -746,16 +769,15 @@ impl Fold {
             }
         }
         self.rows.metas[at as usize].pending = false;
-        if self.rows.metas[at as usize].stamp == stamp {
-            return Ok(());
+        if self.rows.metas[at as usize].stamp != stamp {
+            let mut lifted = Vec::new();
+            for op in &held.ops {
+                self.lift(op, at, stamp, &mut lifted);
+            }
+            self.rows.metas[at as usize].stamp = stamp;
+            self.land(at, lifted);
         }
-        let mut lifted = Vec::new();
-        for op in &held.ops {
-            self.lift(op, at, stamp, &mut lifted);
-        }
-        self.rows.metas[at as usize].stamp = stamp;
-        self.land(at, lifted);
-        Ok(())
+        self.rejoin(&mut jobs)
     }
 
     /// docs/spec/fields/merge.yaml, Pending
@@ -1339,6 +1361,76 @@ impl Fold {
             return Err(Self::deep());
         }
         Ok(value)
+    }
+
+    /// docs/spec/runtime/limits/fields.yaml, Depth
+    fn nests(&mut self, ops: &[Op]) -> Result<(), Error> {
+        for op in ops {
+            let items: Vec<Id> = match &op.form {
+                Form::Place { first, values, .. } => {
+                    (0u32..).zip(values).map(|(at, _)| first.add(at)).collect()
+                }
+                Form::Move { item, .. } => vec![*item],
+                _ => continue,
+            };
+            if !matches!(Kind::at(&self.kind, &op.path), Some(Kind::Tree(_)))
+                || !matches!(self.containers.get(&op.path), Some(Container::List(_)))
+            {
+                continue;
+            }
+            let base = self.nesting(&op.path);
+            let Self {
+                kind,
+                rows,
+                containers,
+                work,
+                ..
+            } = self;
+            let Some(Kind::Tree(each)) = Kind::at(kind, &op.path) else {
+                continue;
+            };
+            let Some(Container::List(list)) = containers.get(&op.path) else {
+                continue;
+            };
+            let mut render = Render {
+                rows,
+                containers,
+                seen: &Seen::all(),
+                work,
+            };
+            for item in items {
+                let level = base + 2 * list.level(&item, render.work);
+                let mut path = op.path.clone();
+                let value = render.item(
+                    list,
+                    each,
+                    (&Overlay::default(), &mut FxHashMap::default()),
+                    &mut path,
+                    item,
+                    level.saturating_sub(1),
+                )?;
+                if level + value.nesting() > Limits::VALUE_NESTING {
+                    return Err(Self::deep());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/runtime/limits/fields.yaml, Depth
+    fn nesting(&mut self, path: &[Step]) -> usize {
+        let mut nesting = 1;
+        for (at, step) in path.iter().enumerate() {
+            nesting += 1;
+            if let (Step::Item(id), Some(Container::List(list))) =
+                (step, self.containers.get(&path[..at]))
+            {
+                if list.tree {
+                    nesting += 2 * list.level(id, &mut self.work);
+                }
+            }
+        }
+        nesting
     }
 
     #[cold]
@@ -2130,7 +2222,7 @@ impl Render<'_> {
         &mut self,
         list: &List,
         each: &Kind,
-        overlay: &super::list::Overlay,
+        overlay: &Overlay,
         memo: &mut FxHashMap<Id, bool>,
         path: &mut Path,
         parent: Option<&Id>,
@@ -2154,32 +2246,42 @@ impl Render<'_> {
         );
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            if matches!(each, Kind::Value) {
-                out.push(
-                    list.items
-                        .get(&id)
-                        .and_then(|item| item.value.clone())
-                        .unwrap_or(Value::Null),
-                );
-                continue;
-            }
-            path.push(Step::Item(id));
-            let value = self.container(each, path, depth + 1);
-            path.pop();
-            let mut value = value?.0.unwrap_or(Value::Null);
-            let children = if list.tree {
-                Some(self.items(list, each, overlay, memo, path, Some(&id), depth + 2)?)
-            } else {
-                None
-            };
-            if let Value::Object(fields) = &mut value {
-                fields.insert("_id", Value::String(id.text()));
-                if let Some(children) = children {
-                    fields.insert("children", children);
-                }
-            }
-            out.push(value);
+            out.push(self.item(list, each, (overlay, memo), path, id, depth)?);
         }
         Ok(Value::Array(out))
+    }
+
+    fn item(
+        &mut self,
+        list: &List,
+        each: &Kind,
+        (overlay, memo): (&Overlay, &mut FxHashMap<Id, bool>),
+        path: &mut Path,
+        id: Id,
+        depth: usize,
+    ) -> Result<Value, Error> {
+        if matches!(each, Kind::Value) {
+            return Ok(list
+                .items
+                .get(&id)
+                .and_then(|item| item.value.clone())
+                .unwrap_or(Value::Null));
+        }
+        path.push(Step::Item(id));
+        let value = self.container(each, path, depth + 1);
+        path.pop();
+        let mut value = value?.0.unwrap_or(Value::Null);
+        let children = if list.tree {
+            Some(self.items(list, each, overlay, memo, path, Some(&id), depth + 2)?)
+        } else {
+            None
+        };
+        if let Value::Object(fields) = &mut value {
+            fields.insert("_id", Value::String(id.text()));
+            if let Some(children) = children {
+                fields.insert("children", children);
+            }
+        }
+        Ok(value)
     }
 }

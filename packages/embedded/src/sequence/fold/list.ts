@@ -20,6 +20,7 @@ import {
 import { look, type Move, type Overlay, type Place, Stance } from "./stance";
 import type { Work } from "./work";
 import type { Filter, Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Origins,
   Placements,
@@ -38,13 +39,15 @@ interface Placement {
 type Time = readonly [number, number, number];
 
 interface Sweep {
-  readonly event: number;
+  readonly at: number;
+  readonly found: boolean;
   readonly end: number;
   readonly from: Id | undefined;
 }
 
 const compareSweep = (a: Sweep, b: Sweep): number =>
-  a.event - b.event ||
+  a.at - b.at ||
+  Number(a.found) - Number(b.found) ||
   a.end - b.end ||
   (a.from === undefined
     ? b.from === undefined
@@ -643,11 +646,8 @@ export class List {
     }
     const [old, fresh] = [was?.parent, now?.parent];
     if (old === undefined ? fresh === undefined : old.equals(fresh)) return;
-    for (const parent of [old, fresh]) {
-      if (parent === undefined) continue;
-      const event = this.#nextEvent(rows, parent, [from, end], work);
-      if (event !== undefined) push(sweeps, { event, end, from: parent });
-    }
+    for (const parent of [old, fresh])
+      if (parent !== undefined) push(sweeps, { at: from, found: false, end, from: parent });
   }
 
   /** {@link Reflowed} */
@@ -660,7 +660,7 @@ export class List {
   ): void {
     const sweeps: Sweep[] = [];
     for (let event = start; event < stop; event++)
-      push(sweeps, { event, end: event, from: undefined });
+      push(sweeps, { at: event, found: true, end: event, from: undefined });
     const gone = leaving === undefined ? undefined : this.#moves[leaving];
     if (leaving !== undefined && gone !== undefined && !gone.skipped) {
       this.#flip(rows, leaving, true);
@@ -675,30 +675,34 @@ export class List {
     }
     let last: number | undefined;
     for (let sweep = pop(sweeps); sweep !== undefined; sweep = pop(sweeps)) {
-      if (last !== sweep.event) {
-        last = sweep.event;
+      if (!sweep.found) {
+        const at = this.#nextEvent(rows, sweep.from, [sweep.at, sweep.end], work);
+        if (at !== undefined) push(sweeps, { ...sweep, at, found: true });
+        continue;
+      }
+      if (last !== sweep.at) {
+        last = sweep.at;
         work.redone += 1;
-        const held = this.#moves[sweep.event];
+        const held = this.#moves[sweep.at];
         if (held !== undefined) {
           const time: Time = [held.row, held.index, held.key.clock];
           const skipped = this.#closes(rows, held.item, held.parent, time, work);
           if (skipped !== held.skipped) {
             const prior = this.#stood(rows, held.item, time, work);
             const placed = { parent: held.parent, key: held.key };
-            this.#flip(rows, sweep.event, skipped);
+            this.#flip(rows, sweep.at, skipped);
             held.prior = prior;
             this.#moved(
               rows,
               held.item,
-              [sweep.event + 1, skipped ? placed : prior, skipped ? prior : placed],
+              [sweep.at + 1, skipped ? placed : prior, skipped ? prior : placed],
               [sweeps, dirty],
               work,
             );
           }
         }
       }
-      const event = this.#nextEvent(rows, sweep.from, [sweep.event + 1, sweep.end], work);
-      if (event !== undefined) push(sweeps, { ...sweep, event });
+      if (sweep.at + 1 < sweep.end) push(sweeps, { ...sweep, at: sweep.at + 1, found: false });
     }
   }
 
@@ -706,10 +710,10 @@ export class List {
   #flip(rows: Rows, at: number, skipped: boolean): void {
     const held = this.#moves[at];
     if (held === undefined) return;
-    held.skipped = skipped;
     const item = this.items.get(held.item.key)?.[1];
     const placement = item?.placements.find((placed) => placed.key.equals(held.key));
     if (item === undefined || placement === undefined) return;
+    held.skipped = skipped;
     placement.skipped = skipped;
     if (skipped) item.shown = item.shown.filter((shown) => !shown.key.equals(held.key));
     else item.shown.splice(seated(item.shown, rows, timed(placement)), 0, placement);
@@ -901,6 +905,17 @@ export class List {
   }
 
   /** {@link Filter} */
+  /** {@link Depth} */
+  level(item: Id, work: Work): number {
+    let level = 0;
+    for (let at = this.#current.get(item.key)?.parent; at !== undefined;) {
+      work.climbed += 1;
+      level += 1;
+      at = this.#current.get(at.key)?.parent;
+    }
+    return level;
+  }
+
   overlay(rows: Rows, seen: Seen, work: Work): Overlay {
     const overlay: Overlay = new Map();
     if (seen.whole) return overlay;

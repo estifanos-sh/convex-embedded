@@ -39,6 +39,7 @@ import type {
   Withheld,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
+import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Diff as DiffLaw, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 type Container =
@@ -273,7 +274,8 @@ export class Fold {
       removable && this.#blocked(slot, row.counter, row.frontier)
         ? undefined
         : this.#fold(row.writer, row.counter, row.stamp, row.frontier, row.ops, removable);
-    if (!removable) this.#rows.answer(row.frontier);
+    const jobs = new Jobs();
+    if (!removable) this.#answer(row.frontier, jobs);
     if (removable) {
       this.#order += 1;
       this.#enter({
@@ -287,7 +289,8 @@ export class Fold {
         at,
       });
     }
-    if (at !== undefined) this.#wake(slot, row.counter);
+    if (at !== undefined) this.#waiters(slot, row.counter, false, jobs);
+    this.#rejoin(jobs);
   }
 
   #fold(
@@ -431,6 +434,19 @@ export class Fold {
     this.#rejoin(jobs);
   }
 
+  /** {@link Withheld} */
+  #answer(frontier: Frontier, jobs: Jobs): void {
+    for (const [writer, through] of frontier.entries) {
+      const slot = this.#rows.known(writer);
+      if (slot === undefined) continue;
+      for (const out of this.#out.get(slot)?.from(this.#rows.answered(writer) + 1) ?? []) {
+        if (out > through) break;
+        this.#waiters(slot, out, false, jobs);
+      }
+    }
+    this.#rows.answer(frontier);
+  }
+
   #rejoin(jobs: Jobs): void {
     for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
       const held = this.#held.get(dot(job.slot, job.counter));
@@ -527,22 +543,22 @@ export class Fold {
     const [seen, lens] = this.#position(frontier, at);
     const ops: Op[] = [];
     const mint = { clock };
-    for (const edit of edits) {
-      let op: Op;
-      try {
-        op = this.#resolve(edit, [seen, lens], minter, mint);
+    try {
+      for (const edit of edits) {
+        const op = this.#resolve(edit, [seen, lens], minter, mint);
         this.#check(op);
-      } catch (error) {
-        for (let undo = ops.length - 1; undo >= 0; undo--) {
-          const done = ops[undo];
-          if (done !== undefined) this.#unput(done, at, undo);
-        }
-        this.#unposition(lens, at);
-        this.#forget(at);
-        throw error;
+        this.#put(op, seen, at, ops.length, true);
+        ops.push(op);
       }
-      this.#put(op, seen, at, ops.length, true);
-      ops.push(op);
+      this.#nests(ops);
+    } catch (error) {
+      for (let undo = ops.length - 1; undo >= 0; undo--) {
+        const done = ops[undo];
+        if (done !== undefined) this.#unput(done, at, undo);
+      }
+      this.#unposition(lens, at);
+      this.#forget(at);
+      throw error;
     }
     this.#unposition(lens, at);
     const meta = this.#rows.meta(at);
@@ -636,7 +652,8 @@ export class Fold {
     const meta = this.#rows.meta(at);
     const held = this.#leave(meta.writer, counter);
     if (held === undefined) return mismatch("a row settled that is not pending");
-    this.#rows.answer(held.frontier);
+    const jobs = new Jobs();
+    this.#answer(held.frontier, jobs);
     for (const [index, op] of held.ops.entries()) {
       const form = op.form;
       const container = this.#containers.get(slot(op.path))?.container;
@@ -644,12 +661,14 @@ export class Fold {
         container.text.settled(form.first, form.last, [at, index], this.work);
     }
     meta.pending = false;
-    if (meta.stamp === stamp) return;
-    const landing: (() => void)[] = [];
-    const listed = new Set<string>();
-    for (const op of held.ops) this.#lift(op, at, stamp, landing, listed);
-    this.#rows.restamp(at, stamp);
-    for (const land of landing) land();
+    if (meta.stamp !== stamp) {
+      const landing: (() => void)[] = [];
+      const listed = new Set<string>();
+      for (const op of held.ops) this.#lift(op, at, stamp, landing, listed);
+      this.#rows.restamp(at, stamp);
+      for (const land of landing) land();
+    }
+    this.#rejoin(jobs);
   }
 
   /** {@link Pending} */
@@ -1019,6 +1038,47 @@ export class Fold {
         mismatch("a row removed under a row still held");
     }
     this.#forget(at);
+  }
+
+  /** {@link Depth} */
+  #nests(ops: readonly Op[]): void {
+    for (const op of ops) {
+      const { form } = op;
+      const items =
+        form.kind === "place"
+          ? form.values.map((_, at) => form.first.add(at))
+          : form.kind === "move"
+            ? [form.item]
+            : [];
+      const kind = Schema.at(this.kind, op.path);
+      const held = this.#containers.get(slot(op.path))?.container;
+      if (items.length === 0 || kind?.kind !== "tree" || held?.kind !== "list") continue;
+      const base = this.#nesting(op.path);
+      for (const item of items) {
+        const level = base + 2 * held.list.level(item, this.work);
+        const value = this.#item(
+          Seen.all(),
+          [held.list, kind.item],
+          [new Map(), new Map()],
+          [...op.path],
+          item,
+          Math.max(level - 1, 0),
+        );
+        if (level + nesting(value) > LIMITS.valueNesting) deep();
+      }
+    }
+  }
+
+  /** {@link Depth} */
+  #nesting(path: Path): number {
+    let depth = 1;
+    for (const [at, step] of path.entries()) {
+      depth += 1;
+      const held = this.#containers.get(slot(path.slice(0, at)))?.container;
+      if ("item" in step && held?.kind === "list" && held.list.tree)
+        depth += 2 * held.list.level(step.item, this.work);
+    }
+    return depth;
   }
 
   /** {@link Filter} */
@@ -1664,31 +1724,31 @@ export class Fold {
       ids.push(item);
       return true;
     });
-    const out: Value[] = [];
-    for (const id of ids) {
-      if (each.kind === "value") {
-        out.push(list.items.get(id.key)?.[1].value ?? null);
-        continue;
-      }
-      path.push({ item: id });
-      const [rendered] = this.#render(seen, each, path, depth + 1);
-      path.pop();
-      const value = rendered ?? null;
-      const children = list.tree
-        ? this.#items(seen, [list, each], overlay, memo, path, id, depth + 2)
-        : undefined;
-      const fields = Values.object(value);
-      if (fields === undefined) {
-        out.push(value);
-        continue;
-      }
-      const object: { [key: string]: Value } = {};
-      for (const [key, field] of Object.entries(fields))
-        if (field !== undefined) object[key] = field;
-      object._id = id.text;
-      if (children !== undefined) object.children = children;
-      out.push(object);
-    }
-    return out;
+    return ids.map((id) => this.#item(seen, [list, each], [overlay, memo], path, id, depth));
+  }
+
+  #item(
+    seen: Seen,
+    [list, each]: readonly [List, Kind],
+    [overlay, memo]: readonly [Overlay, Map<string, boolean>],
+    path: Step[],
+    id: Id,
+    depth: number,
+  ): Value {
+    if (each.kind === "value") return list.items.get(id.key)?.[1].value ?? null;
+    path.push({ item: id });
+    const [rendered] = this.#render(seen, each, path, depth + 1);
+    path.pop();
+    const value = rendered ?? null;
+    const children = list.tree
+      ? this.#items(seen, [list, each], overlay, memo, path, id, depth + 2)
+      : undefined;
+    const fields = Values.object(value);
+    if (fields === undefined) return value;
+    const object: { [key: string]: Value } = {};
+    for (const [key, field] of Object.entries(fields)) if (field !== undefined) object[key] = field;
+    object._id = id.text;
+    if (children !== undefined) object.children = children;
+    return object;
   }
 }

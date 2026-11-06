@@ -15,6 +15,14 @@ Counter:
   rule: A record whose counter or clock would pass 2^53 − 1 is `limitExceeded`.
   from: [principles.OnePath]
 
+Depth:
+  rule: >-
+    A write that leaves a tree's node nested past Convex's 64 levels of value nesting, the tree's
+    place in the field and each node's object and `children` array counted (31 levels for a tree
+    at a document's top key), is `limitExceeded` and lands nothing, checked on authoring against
+    the whole fold, the deployment's head in its compile, so no committed tree renders past it.
+  from: [Fits, principles.OnePath, principles.Convex]
+
 Logged:
   rule: >-
     A record's write of a field is one row of its batch's log page, one Convex document: its entry

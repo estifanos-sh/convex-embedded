@@ -36,7 +36,8 @@ type Time = (u32, u32, u64);
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 struct Sweep {
-    event: usize,
+    at: usize,
+    found: bool,
     end: usize,
     from: Option<Id>,
 }
@@ -859,13 +860,12 @@ impl List {
             return;
         }
         for parent in [old, new].into_iter().flatten() {
-            if let Some(event) = self.next_event(rows, Some(parent), (from, end), work) {
-                sweeps.push(Reverse(Sweep {
-                    event,
-                    end,
-                    from: Some(parent),
-                }));
-            }
+            sweeps.push(Reverse(Sweep {
+                at: from,
+                found: false,
+                end,
+                from: Some(parent),
+            }));
         }
     }
 
@@ -881,7 +881,8 @@ impl List {
         let mut sweeps = BinaryHeap::new();
         for event in fresh {
             sweeps.push(Reverse(Sweep {
-                event,
+                at: event,
+                found: true,
                 end: event,
                 from: None,
             }));
@@ -902,17 +903,27 @@ impl List {
         }
         let mut last = None;
         while let Some(Reverse(sweep)) = sweeps.pop() {
-            if last != Some(sweep.event) {
-                last = Some(sweep.event);
+            if !sweep.found {
+                if let Some(at) = self.next_event(rows, sweep.from, (sweep.at, sweep.end), work) {
+                    sweeps.push(Reverse(Sweep {
+                        at,
+                        found: true,
+                        ..sweep
+                    }));
+                }
+                continue;
+            }
+            if last != Some(sweep.at) {
+                last = Some(sweep.at);
                 work.redone += 1;
-                let held = self.moves[sweep.event].clone();
+                let held = self.moves[sweep.at].clone();
                 let time = (held.row, held.index, held.key.clock);
                 let skipped = self.closes(rows, &held.item, held.parent.as_ref(), time, work);
                 if skipped != held.skipped {
                     let prior = self.stood(rows, &held.item, Some(time), work);
                     let placed = Some((held.parent, held.key));
-                    self.flip(rows, sweep.event, skipped);
-                    self.moves[sweep.event].prior = prior;
+                    self.flip(rows, sweep.at, skipped);
+                    self.moves[sweep.at].prior = prior;
                     let (was, now) = if skipped {
                         (placed, prior)
                     } else {
@@ -921,25 +932,25 @@ impl List {
                     self.changed(
                         rows,
                         &held.item,
-                        (sweep.event + 1, was, now),
+                        (sweep.at + 1, was, now),
                         (&mut sweeps, dirty),
                         work,
                     );
                 }
             }
-            if let Some(event) =
-                self.next_event(rows, sweep.from, (sweep.event + 1, sweep.end), work)
-            {
-                sweeps.push(Reverse(Sweep { event, ..sweep }));
+            if sweep.at + 1 < sweep.end {
+                sweeps.push(Reverse(Sweep {
+                    at: sweep.at + 1,
+                    found: false,
+                    ..sweep
+                }));
             }
         }
     }
 
     /// docs/spec/fields/conflicts.yaml, Reflowed
     fn flip(&mut self, rows: &Rows, at: usize, skipped: bool) {
-        let held = &mut self.moves[at];
-        held.skipped = skipped;
-        let (item, key) = (held.item, held.key);
+        let (item, key) = (self.moves[at].item, self.moves[at].key);
         let Some(held) = self.items.get_mut(&item) else {
             return;
         };
@@ -950,6 +961,7 @@ impl List {
         else {
             return;
         };
+        self.moves[at].skipped = skipped;
         placement.skipped = skipped;
         let placement = *placement;
         if skipped {
@@ -1224,6 +1236,18 @@ impl List {
     }
 
     /// docs/spec/fields/merge.yaml, Filter
+    /// docs/spec/runtime/limits/fields.yaml, Depth
+    pub(super) fn level(&self, item: &Id, work: &mut Work) -> usize {
+        let mut level = 0;
+        let mut at = self.current.get(item).and_then(|place| place.0);
+        while let Some(node) = at {
+            work.climbed += 1;
+            level += 1;
+            at = self.current.get(&node).and_then(|place| place.0);
+        }
+        level
+    }
+
     pub(super) fn overlay(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Overlay {
         let mut overlay = Overlay::default();
         if seen.whole() {
