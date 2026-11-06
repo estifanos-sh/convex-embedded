@@ -208,15 +208,27 @@ impl Op {
     }
 
     pub fn mints(&self, each: &mut dyn FnMut(Id)) {
+        if let Some((first, last)) = self.run() {
+            for clock in first.clock..=last.clock {
+                each(Id {
+                    writer: first.writer,
+                    clock,
+                });
+            }
+        }
+    }
+
+    /// The first and last ids this op mints: docs/spec/fields/ids.yaml, Counter.
+    #[must_use]
+    pub fn run(&self) -> Option<(Id, Id)> {
         let (first, len) = match &self.form {
             Form::Insert { first, text, .. } => (first, text.chars().count()),
             Form::Place { first, values, .. } => (first, values.len()),
             Form::Move { key, .. } => (key, 1),
-            _ => return,
+            _ => return None,
         };
-        for offset in 0..u32::try_from(len).unwrap_or(u32::MAX) {
-            each(first.add(offset));
-        }
+        let last = u32::try_from(len).ok()?.checked_sub(1)?;
+        Some((*first, first.add(last)))
     }
 
     pub fn names(&self, each: &mut dyn FnMut(Id, bool)) {

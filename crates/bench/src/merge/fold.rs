@@ -149,7 +149,7 @@ const TREE: usize = 4;
 /// The nesting the widened sweep writes, so concurrent moves carry trees past the bound.
 const DEEP: usize = 6;
 
-/// Two levels of headroom over `Fold::TOP`, for the Positioned law's exact fold.
+/// The Positioned law's exact fold, with no headroom over `Fold::TOP`.
 const WIDE: usize = 0;
 
 fn levels(value: Option<&Value>, level: usize, out: &mut HashMap<Id, (usize, usize)>) -> usize {
@@ -1106,6 +1106,7 @@ struct Committed {
     bytes: Rc<[u8]>,
     root: Option<Root>,
     applied: Option<bool>,
+    head: bool,
 }
 
 #[derive(Default)]
@@ -1139,6 +1140,7 @@ struct Tally {
     deep: u64,
     shallow: u64,
     unread: u64,
+    flipped: u64,
 }
 
 #[expect(
@@ -1159,6 +1161,8 @@ struct History {
     purged: bool,
     floor: Frontier,
     committed: Frontier,
+    shown: Frontier,
+    rendered: HashMap<(Writer, u64), usize>,
     items: usize,
     index: HashMap<(Writer, u64), usize>,
     unheld: HashSet<(Writer, u64)>,
@@ -1263,6 +1267,8 @@ impl History {
             purged,
             floor: Frontier::default(),
             committed: Frontier::default(),
+            shown: Frontier::default(),
+            rendered: HashMap::new(),
             items: 0,
             index: HashMap::new(),
             unheld: HashSet::new(),
@@ -1381,15 +1387,14 @@ impl History {
         let views: Vec<Frontier> = latest.into_values().map(|(_, frontier)| frontier).collect();
         let met = Frontier::meet(&views);
         let mut start: BTreeMap<Writer, u64> = met.entries().iter().copied().collect();
-        let flying = || self.flight.iter().flat_map(|(_, built)| built);
-        for entry in self.log[self.settled..].iter().chain(flying()) {
+        for entry in &self.log[self.settled..] {
             if let Some(counter) = start.get_mut(&entry.row.writer) {
                 *counter = (*counter).min(entry.row.counter - 1);
             }
         }
         let start = Frontier::new(start.into_iter().filter(|(_, at)| *at > 0).collect());
         let mut rows: HashMap<Writer, BTreeMap<u64, &Frontier>> = HashMap::new();
-        for entry in self.log.iter().chain(flying()) {
+        for entry in &self.log {
             if entry.applied != Some(false) {
                 rows.entry(entry.row.writer)
                     .or_default()
@@ -1863,6 +1868,7 @@ impl History {
                         bytes: Rc::clone(&own.bytes),
                         root: Some(Root::Deep),
                         applied: None,
+                        head: true,
                     });
                     continue;
                 }
@@ -1885,6 +1891,7 @@ impl History {
                     bytes,
                     root: None,
                     applied: None,
+                    head: true,
                 });
                 continue;
             }
@@ -1970,6 +1977,7 @@ impl History {
                 bytes,
                 root,
                 applied: None,
+                head: false,
             });
         }
         for entry in built.iter().rev() {
@@ -2081,12 +2089,21 @@ impl History {
         let (at, mut built) = self
             .flight
             .swap_remove(self.random.index(self.flight.len()));
+        if !built
+            .iter()
+            .all(|entry| entry.root.is_some() || self.covers(&entry.row))
+        {
+            self.devices[at].pushed -= built.len();
+            self.devices[at].busy = false;
+            self.begin(at);
+            return;
+        }
         for entry in &mut built {
             self.stamp += 1;
             entry.row.stamp = self.stamp;
         }
-        self.reply(at, &built);
-        for entry in built {
+        let mut committed = Vec::with_capacity(built.len());
+        for mut entry in built {
             if entry.root.is_none() {
                 let joined = &mut self.devices[at].joined;
                 let mut join = joined
@@ -2123,11 +2140,79 @@ impl History {
                 self.tally.unheld += 1;
                 self.unheld.insert((entry.row.writer, entry.row.counter));
             }
+            if entry.root.is_none() && (entry.head || self.random.below(2) == 0) {
+                self.render(&mut entry);
+            }
             self.index
                 .insert((entry.row.writer, entry.row.counter), self.log.len());
+            committed.push(entry.clone());
             self.log.push(entry);
         }
+        self.reply(at, &committed);
         self.devices[at].busy = false;
+    }
+
+    /// docs/spec/fields/log.yaml, Dead
+    fn covers(&self, row: &Row) -> bool {
+        !(self.seeded || self.floors)
+            || self
+                .floor
+                .entries()
+                .iter()
+                .all(|(held, counter)| *held == row.writer || row.frontier.get(held) >= *counter)
+    }
+
+    /// docs/spec/fields/log.yaml, Judged
+    fn render(&mut self, entry: &mut Committed) {
+        let row = &entry.row;
+        let minted = usize::try_from(row.ops.iter().map(Op::minted).sum::<u64>()).unwrap_or(0);
+        let shown = self.items + self.rendered.values().sum::<usize>();
+        let mut view = self.view();
+        view.raise(row.writer, row.counter);
+        let root = if shown + minted > self.bound {
+            Some(Root::Bound)
+        } else {
+            self.judged(&view).then_some(Root::Render)
+        };
+        if let Some(root) = root {
+            entry.root = Some(root);
+            if self.folds.all[0].holds(&row.writer, row.counter)
+                && !self.folds.remove(0, &row.writer, row.counter)
+            {
+                self.fail("a refused render would not leave the head's fold".to_owned());
+            }
+            return;
+        }
+        self.rendered.insert((row.writer, row.counter), minted);
+        self.shown.raise(row.writer, row.counter);
+    }
+
+    fn view(&self) -> Frontier {
+        let mut view = self.committed.clone();
+        for (writer, counter) in self.shown.entries() {
+            view.raise(*writer, *counter);
+        }
+        view
+    }
+
+    /// docs/spec/fields/log.yaml, Judged
+    fn judged(&mut self, view: &Frontier) -> bool {
+        let fold = &mut self.folds.all[0];
+        let before = fold.work;
+        let read = fold.value(Some(view));
+        let past = match read {
+            Ok(_) => false,
+            Err(sequence::Error::Limit(_)) => {
+                measured(fold, Some(view), read, &mut self.folds.oracle);
+                true
+            }
+            Err(error) => {
+                self.fail(format!("a render failed apart from its depth: {error:?}"));
+                false
+            }
+        };
+        self.folds.all[0].work = before;
+        past
     }
 
     /// docs/spec/fields/merge.yaml, Answered
@@ -2350,67 +2435,107 @@ impl History {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Settled
     fn settle(&mut self, slice: usize) {
         let end = (self.settled + slice).min(self.log.len());
-        for at in self.settled..end {
-            let row = self.log[at].row.clone();
-            let minted = row.ops.iter().map(Op::minted).sum::<u64>();
-            let fits = self.items + usize::try_from(minted).unwrap_or(0) <= self.bound;
-            if self.log[at].root.is_none() && !fits {
-                self.log[at].root = Some(Root::Bound);
+        let mut limit = end - self.settled;
+        let mut decided = self.settled;
+        let mut items = self.items + self.rendered.values().sum::<usize>();
+        while self.settled < end {
+            let to = (self.settled + limit.max(1)).min(end);
+            for at in decided..to {
+                let row = &self.log[at].row;
+                let minted = row.ops.iter().map(Op::minted).sum::<u64>();
+                let open = self.log[at].root.is_none() && self.shown.get(&row.writer) < row.counter;
+                if open && items + usize::try_from(minted).unwrap_or(0) > self.bound {
+                    self.log[at].root = Some(Root::Bound);
+                } else if open && self.random.below(100) == 0 {
+                    self.log[at].root = Some(Root::Halve);
+                } else if self.log[at].root.is_none()
+                    && !self.rendered.contains_key(&(row.writer, row.counter))
+                {
+                    items += usize::try_from(minted).unwrap_or(0);
+                }
             }
-            if self.log[at].root.is_none() && self.random.below(100) == 0 {
-                self.log[at].root = Some(Root::Halve);
+            decided = decided.max(to);
+            if self.deepens(self.settled, to) {
+                if to - self.settled > 1 {
+                    limit = (to - self.settled) / 2;
+                    continue;
+                }
+                let row = &self.log[self.settled].row;
+                if self.shown.get(&row.writer) >= row.counter {
+                    self.fail(format!(
+                        "a shown row {} fails its settle's render",
+                        row.counter
+                    ));
+                } else {
+                    self.log[self.settled].root = Some(Root::Render);
+                    self.tally.flipped += 1;
+                }
             }
-            if self.log[at].root.is_none()
-                && treed(&row)
-                && self.folds.all[0].holds(&row.writer, row.counter)
-                && self.renders(Some(&row)).is_err()
-            {
-                self.log[at].root = Some(Root::Render);
+            for at in self.settled..to {
+                self.fold(at);
             }
-            let before = self.folds.all[0].work;
-            let applied = self.finish(at, &row);
-            plus(
-                &mut self.tally.settle,
-                &less(&self.folds.all[0].work, &before),
-            );
-            self.tally.settled += 1;
-            self.log[at].applied = Some(applied);
-            self.committed.raise(row.writer, row.counter);
-            if applied && treed(&row) && self.renders(None).is_err() {
+            if self.deepens(to, to) {
                 self.fail(format!(
-                    "a settle of {} commits a render past its depth",
-                    row.counter
+                    "a settle through {} commits a render past its depth",
+                    self.log[to - 1].row.counter
                 ));
             }
-            if applied {
-                self.items += usize::try_from(minted).unwrap_or(0);
-                self.tally.rows += 1;
-                self.tally.ops += row.ops.len() as u64;
-            }
-            if applied && self.unheld.contains(&(row.writer, row.counter)) {
-                self.fail(format!(
-                    "{}/{} applied though refused a hold",
-                    self.index[&(row.writer, row.counter)],
-                    row.counter
-                ));
-            }
+            self.settled = to;
+            limit = limit.max(1) * 2;
         }
-        self.settled = end;
     }
 
     /// docs/spec/fields/log.yaml, Judged
-    fn renders(&mut self, row: Option<&Row>) -> Result<(), sequence::Error> {
-        let mut committed = self.committed.clone();
-        if let Some(row) = row {
-            committed.raise(row.writer, row.counter);
+    fn deepens(&mut self, from: usize, to: usize) -> bool {
+        let mut view = self.view();
+        let mut out: Vec<(Writer, u64)> = Vec::new();
+        let mut treed_any = from == to;
+        for entry in &self.log[from..to] {
+            let row = &entry.row;
+            let names = |(writer, counter): &(Writer, u64)| {
+                *writer != row.writer && row.frontier.get(writer) >= *counter
+            };
+            if entry.root.is_some()
+                || !self.folds.all[0].holds(&row.writer, row.counter)
+                || out.iter().any(names)
+            {
+                out.push((row.writer, row.counter));
+                continue;
+            }
+            treed_any |= treed(row);
+            view.raise(row.writer, row.counter);
         }
-        let fold = &mut self.folds.all[0];
-        let before = fold.work;
-        let read = fold.value(Some(&committed));
-        fold.work = before;
-        read.map(|_| ())
+        treed_any && self.judged(&view)
+    }
+
+    fn fold(&mut self, at: usize) {
+        let row = self.log[at].row.clone();
+        self.rendered.remove(&(row.writer, row.counter));
+        let minted = row.ops.iter().map(Op::minted).sum::<u64>();
+        let before = self.folds.all[0].work;
+        let applied = self.finish(at, &row);
+        plus(
+            &mut self.tally.settle,
+            &less(&self.folds.all[0].work, &before),
+        );
+        self.tally.settled += 1;
+        self.log[at].applied = Some(applied);
+        self.committed.raise(row.writer, row.counter);
+        if applied {
+            self.items += usize::try_from(minted).unwrap_or(0);
+            self.tally.rows += 1;
+            self.tally.ops += row.ops.len() as u64;
+        }
+        if applied && self.unheld.contains(&(row.writer, row.counter)) {
+            self.fail(format!(
+                "{}/{} applied though refused a hold",
+                self.index[&(row.writer, row.counter)],
+                row.counter
+            ));
+        }
     }
 
     fn finish(&mut self, at: usize, row: &Row) -> bool {
@@ -3040,6 +3165,7 @@ impl History {
             "bound": roots(Root::Bound),
             "halve": roots(Root::Halve),
             "render": roots(Root::Render),
+            "flipped": self.tally.flipped,
         });
         let closure = self.order(&logged).is_some_and(|order| {
             let mut fold = Fold::new(schema(), Fold::TOP);

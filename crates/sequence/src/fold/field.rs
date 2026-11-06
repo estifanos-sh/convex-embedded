@@ -269,18 +269,23 @@ impl Fold {
             .collect();
         out.sort_unstable();
         let mut jobs = BTreeSet::new();
+        let mut failed = None;
         for (_, dot) in out {
             if self.held.get(&dot).is_some_and(|held| held.at.is_none()) {
-                self.rehold(dot, &mut jobs)?;
+                if let Err(error) = self.rehold(dot, &mut jobs) {
+                    failed.get_or_insert(error);
+                }
             }
         }
         while let Some(key) = jobs.pop_first() {
             let dot = (key.1, key.2);
             if self.held.get(&dot).is_some_and(|held| held.at.is_none()) {
-                self.rehold(dot, &mut jobs)?;
+                if let Err(error) = self.rehold(dot, &mut jobs) {
+                    failed.get_or_insert(error);
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn sum(ops: &[Op]) -> u64 {
@@ -536,9 +541,12 @@ impl Fold {
         jobs: &mut BTreeSet<Standing>,
         refusing: bool,
     ) -> Result<(), Error> {
+        let mut failed = None;
         while let Some(key) = jobs.pop_first() {
             let dot = (key.1, key.2);
-            self.rehold(dot, jobs)?;
+            if let Err(error) = self.rehold(dot, jobs) {
+                failed.get_or_insert(error);
+            }
             let writer = *self.rows.named(dot.0);
             if !self.out.contains(&dot) || dot.1 <= self.rows.answered(&writer) {
                 continue;
@@ -551,11 +559,11 @@ impl Fold {
             if gone {
                 self.rows.spend(&writer, dot.1);
                 self.waiters(dot, false, jobs);
-            } else {
-                self.hold_out(dot)?;
+            } else if let Err(error) = self.hold_out(dot) {
+                failed.get_or_insert(error);
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
@@ -576,10 +584,13 @@ impl Fold {
                 }
             }
         }
+        let mut failed = None;
         for key in taken.iter().rev() {
-            self.take((key.1, key.2))?;
+            if let Err(error) = self.take((key.1, key.2)) {
+                failed.get_or_insert(error);
+            }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// docs/spec/fields/merge.yaml, Ready
@@ -862,19 +873,21 @@ impl Fold {
             return;
         };
         for op in &held.ops {
-            op.mints(&mut |id| {
-                for (_, by, on, ..) in self
-                    .named
-                    .range((id, 0, 0, 0, false)..=(id, u32::MAX, u64::MAX, u32::MAX, true))
-                {
-                    if (*by, *on) != (slot, counter) {
-                        if let Some(standing) = self.standing((*by, *on)) {
-                            jobs.insert(standing);
-                        }
+            for (_, by, on, ..) in self.naming(op) {
+                if (*by, *on) != (slot, counter) {
+                    if let Some(standing) = self.standing((*by, *on)) {
+                        jobs.insert(standing);
                     }
                 }
-            });
+            }
         }
+    }
+
+    fn naming(&self, op: &Op) -> impl Iterator<Item = &(Id, u32, u64, u32, bool)> {
+        op.run().into_iter().flat_map(|(first, last)| {
+            self.named
+                .range((first, 0, 0, 0, false)..=(last, u32::MAX, u64::MAX, u32::MAX, true))
+        })
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
@@ -919,8 +932,11 @@ impl Fold {
             }
         }
         let mut jobs = self.closure(first);
+        let mut failed = None;
         for key in jobs.iter().rev() {
-            self.take((key.1, key.2))?;
+            if let Err(error) = self.take((key.1, key.2)) {
+                failed.get_or_insert(error);
+            }
         }
         let dropped = self.leave(replaced);
         let stamp = dropped.as_ref().map_or(PENDING, |held| held.stamp);
@@ -939,7 +955,10 @@ impl Fold {
             ),
             None => self.waiters(replaced, false, &mut jobs),
         }
-        self.rejoin_refusing(&mut jobs, refusing)
+        if let Err(error) = self.rejoin_refusing(&mut jobs, refusing) {
+            failed.get_or_insert(error);
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
@@ -948,10 +967,9 @@ impl Fold {
         let mut walked = first;
         loop {
             let mut found = BTreeSet::new();
-            self.work.walked += self
-                .held
-                .get(&(walked.1, walked.2))
-                .map_or(0, |held| 1 + held.ops.iter().map(Op::minted).sum::<u64>());
+            self.work.walked += self.held.get(&(walked.1, walked.2)).map_or(0, |held| {
+                1 + held.ops.iter().filter(|op| op.run().is_some()).count() as u64
+            });
             self.dependents((walked.1, walked.2), &mut found);
             jobs.extend(found.into_iter().filter(|key| {
                 self.held
@@ -1059,25 +1077,20 @@ impl Fold {
             else {
                 continue;
             };
-            op.mints(&mut |id| {
-                for (_, by, on, index, seated) in self
-                    .named
-                    .range((id, 0, 0, 0, false)..=(id, u32::MAX, u64::MAX, u32::MAX, true))
-                {
-                    if !*seated {
-                        continue;
-                    }
-                    if let Some(standing) = self.standing((*by, *on)) {
-                        if self
-                            .held
-                            .get(&(*by, *on))
-                            .is_some_and(|held| held.at.is_some())
-                        {
-                            seats.insert((standing.0, standing.1, standing.2, *index));
-                        }
+            for (_, by, on, index, seated) in self.naming(op) {
+                if !*seated {
+                    continue;
+                }
+                if let Some(standing) = self.standing((*by, *on)) {
+                    if self
+                        .held
+                        .get(&(*by, *on))
+                        .is_some_and(|held| held.at.is_some())
+                    {
+                        seats.insert((standing.0, standing.1, standing.2, *index));
                     }
                 }
-            });
+            }
         }
         Some((seats, closure))
     }
@@ -1305,12 +1318,15 @@ impl Fold {
         self.waiters(dot, false, jobs);
         let mut found = BTreeSet::new();
         self.dependents(dot, &mut found);
+        let mut failed = None;
         for key in found {
             if jobs.insert(key) {
-                self.take((key.1, key.2))?;
+                if let Err(error) = self.take((key.1, key.2)) {
+                    failed.get_or_insert(error);
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// docs/spec/fields/merge.yaml, Withheld

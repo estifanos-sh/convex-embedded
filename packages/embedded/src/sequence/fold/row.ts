@@ -14,6 +14,7 @@ import type {
   Row as RowLaw,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Counter } from "../../../../../docs/spec/fields/ids.yaml";
 
 /** {@link Origins} */
 export type Side = "left" | "right";
@@ -164,6 +165,13 @@ export class Ops {
   }
 
   static mints(op: Op, each: (id: Id) => void): void {
+    const run = Ops.run(op);
+    if (run === undefined) return;
+    for (let offset = 0; offset <= run[1].clock - run[0].clock; offset++) each(run[0].add(offset));
+  }
+
+  /** The first and last ids `op` mints: {@link Counter}. */
+  static run(op: Op): readonly [Id, Id] | undefined {
     const form = op.form;
     const first =
       form.kind === "move"
@@ -171,9 +179,8 @@ export class Ops {
         : form.kind === "insert" || form.kind === "place"
           ? form.first
           : undefined;
-    if (first === undefined) return;
     const length = Ops.minted(op);
-    for (let offset = 0; offset < length; offset++) each(first.add(offset));
+    return first === undefined || length === 0 ? undefined : [first, first.add(length - 1)];
   }
 
   static names(op: Op, each: (id: Id, seated: boolean) => void): void {

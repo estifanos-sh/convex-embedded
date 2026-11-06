@@ -320,15 +320,20 @@ Settled:
 
 Judged:
   rule: >-
-    A settle judges depth on the render it commits, the rows settled through the row it folds, not
-    on the head's whole fold: a row's compile met rows not yet settled, and a move among them that
-    flattened a tree can still flip, leaving the row's own move nested past Depth. A row whose fold
-    carries that render past Depth fails it as any Convex limit does and flips refused, its later
-    namers spent over or flipped in their turn, so the move that deepens is refused, never the
-    committed render, and the head at rest renders within Depth. A view between settles, or a
-    device's fold of rows read out of writer order or holding its own pending rows, can still
-    render past it until the rows it lacks arrive; its read is then `limitExceeded`.
-  from: [Settled, runtime/limits/fields.Depth, principles.NoLoss]
+    Depth is judged on a render the deployment commits, never on the head's whole fold: a rendering
+    push renders its row over what is shown, the root's state with every row a push or a Head
+    rendered above it, and is refused whole as `limitExceeded` when that passes Depth, so what is
+    shown always renders within it. A settle judges once per slice, at its end, on what is shown
+    with the slice's rows, not row by row, so a slice whose later row flattens what an earlier one
+    deepened commits both. A slice whose render passes Depth fails as any Convex limit does and
+    narrows, and a fold of one row that still fails flips that row, its later namers spent over or
+    flipped in their turn. A shown row never fails there, so where a rendering push B is shown
+    before a deferred A settles, A is judged with B and refused, though it fit alone; where both
+    defer, the later to settle is refused. The head's flag decides, so every device agrees, and the
+    head at rest renders within Depth. A view between settles, or a device's fold of rows read out
+    of writer order or holding its own pending rows, can still render past it until the rows it
+    lacks arrive; its read is then `limitExceeded`.
+  from: [Settled, Rendered, Deferred, Unshown, runtime/limits/fields.Depth, principles.NoLoss]
 
 Unshown:
   rule: >-

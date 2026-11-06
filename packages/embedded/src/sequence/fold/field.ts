@@ -169,10 +169,21 @@ const knowers = (a: Knower | undefined, b: Knower | undefined): number =>
 const counters = (a: number | undefined, b: number | undefined): number => (a ?? 0) - (b ?? 0);
 
 interface Naming {
+  readonly id: Id;
   readonly by: string;
   readonly index: number;
   readonly seated: boolean;
 }
+
+const namings = (a: Naming | undefined, b: Naming | undefined): number => {
+  if (a === undefined || b === undefined) return a === b ? 0 : a === undefined ? -1 : 1;
+  return (
+    Id.compare(a.id, b.id) ||
+    (a.by < b.by ? -1 : a.by > b.by ? 1 : 0) ||
+    a.index - b.index ||
+    Number(a.seated) - Number(b.seated)
+  );
+};
 
 /** {@link FoldLaw} */
 export class Fold {
@@ -180,7 +191,7 @@ export class Fold {
   readonly #containers = new Map<string, Held>();
   readonly #held = new Map<string, Holding>();
   readonly #pending = new Map<number, Sorted<number>>();
-  readonly #named = new Map<string, Map<string, Naming>>();
+  readonly #named = new Sorted<Naming>(namings);
   readonly #knowers = new Map<number, Sorted<Knower>>();
   readonly #out = new Map<number, Sorted<number>>();
   readonly #reach = new Map<number, string[]>();
@@ -280,13 +291,24 @@ export class Fold {
       .filter((held) => held.at === undefined)
       .sort((a, b) => a.order - b.order);
     const jobs = new Jobs();
+    const failed: unknown[] = [];
     for (const held of out)
       if (this.#held.get(dot(held.slot, held.counter)) === held && held.at === undefined)
-        this.#rehold(held, jobs);
+        try {
+          this.#rehold(held, jobs);
+        } catch (error) {
+          failed.push(error);
+        }
     for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
       const held = this.#held.get(dot(job.slot, job.counter));
-      if (held?.at === undefined && held !== undefined) this.#rehold(held, jobs);
+      if (held?.at === undefined && held !== undefined)
+        try {
+          this.#rehold(held, jobs);
+        } catch (error) {
+          failed.push(error);
+        }
     }
+    if (failed.length > 0) throw failed[0];
   }
 
   #admit(row: Row, admit: Admit): void {
@@ -384,25 +406,13 @@ export class Fold {
   #enroll(slot: number, counter: number, ops: readonly Op[]): void {
     const by = dot(slot, counter);
     for (const [index, op] of ops.entries())
-      Ops.names(op, (id, seated) => {
-        let named = this.#named.get(id.key);
-        if (named === undefined) {
-          named = new Map();
-          this.#named.set(id.key, named);
-        }
-        named.set(`${by}:${index}:${seated}`, { by, index, seated });
-      });
+      Ops.names(op, (id, seated) => this.#named.add({ id, by, index, seated }));
   }
 
   #disenroll(slot: number, counter: number, ops: readonly Op[]): void {
     const by = dot(slot, counter);
     for (const [index, op] of ops.entries())
-      Ops.names(op, (id, seated) => {
-        const named = this.#named.get(id.key);
-        if (named === undefined) return;
-        named.delete(`${by}:${index}:${seated}`);
-        if (named.size === 0) this.#named.delete(id.key);
-      });
+      Ops.names(op, (id, seated) => this.#named.delete({ id, by, index, seated }));
   }
 
   #enter(held: Holding): void {
@@ -498,10 +508,15 @@ export class Fold {
 
   /** {@link Unheld}: `refusing`, a row left out naming what is gone is spent rather than holding out what stands behind it. */
   #rejoin(jobs: Jobs, refusing = false): void {
+    const failed: unknown[] = [];
     for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
       const held = this.#held.get(dot(job.slot, job.counter));
       if (held === undefined) continue;
-      this.#rehold(held, jobs);
+      try {
+        this.#rehold(held, jobs);
+      } catch (error) {
+        failed.push(error);
+      }
       const writer = this.#rows.named(job.slot);
       if (
         held.at !== undefined ||
@@ -512,8 +527,14 @@ export class Fold {
       if (refusing && !this.#blocked(held.slot, held.counter, held.frontier)) {
         this.#rows.spend(writer, held.counter);
         this.#waiters(held.slot, held.counter, false, jobs);
-      } else this.#holdOut(held);
+      } else
+        try {
+          this.#holdOut(held);
+        } catch (error) {
+          failed.push(error);
+        }
     }
+    if (failed.length > 0) throw failed[0];
   }
 
   /** {@link Withheld} */
@@ -531,7 +552,14 @@ export class Fold {
         queue.push(found);
       }
     }
-    for (const job of [...taken.ascending].reverse()) this.#take(job);
+    const failed: unknown[] = [];
+    for (const job of [...taken.ascending].reverse())
+      try {
+        this.#take(job);
+      } catch (error) {
+        failed.push(error);
+      }
+    if (failed.length > 0) throw failed[0];
   }
 
   /** {@link Ready} */
@@ -742,14 +770,21 @@ export class Fold {
   /** {@link Dependents} */
   #dependents(replaced: Holding, jobs: Jobs): void {
     const own = dot(replaced.slot, replaced.counter);
-    const whole = (id: Id): void => {
-      for (const { by } of this.#named.get(id.key)?.values() ?? []) {
+    for (const op of replaced.ops)
+      for (const { by } of this.#naming(op)) {
         if (by === own) continue;
         const standing = this.#held.get(by);
         if (standing !== undefined) jobs.add(standing);
       }
-    };
-    for (const op of replaced.ops) Ops.mints(op, whole);
+  }
+
+  *#naming(op: Op): Generator<Naming> {
+    const run = Ops.run(op);
+    if (run === undefined) return;
+    for (const naming of this.#named.from({ id: run[0], by: "", index: -1, seated: false })) {
+      if (Id.compare(naming.id, run[1]) > 0) return;
+      yield naming;
+    }
   }
 
   /** {@link Replaced} */
@@ -778,7 +813,13 @@ export class Fold {
       }
     }
     const jobs = this.#closure(first);
-    for (const job of [...jobs.ascending].reverse()) this.#take(job);
+    const failed: unknown[] = [];
+    for (const job of [...jobs.ascending].reverse())
+      try {
+        this.#take(job);
+      } catch (error) {
+        failed.push(error);
+      }
     this.#leave(slotted, counter);
     if (row === undefined) this.#waiters(slotted, counter, false, jobs);
     else
@@ -792,7 +833,12 @@ export class Fold {
         ops: row.ops,
         at: undefined,
       });
-    this.#rejoin(jobs, refusing);
+    try {
+      this.#rejoin(jobs, refusing);
+    } catch (error) {
+      failed.push(error);
+    }
+    if (failed.length > 0) throw failed[0];
   }
 
   /** {@link Dependents} */
@@ -803,7 +849,8 @@ export class Fold {
     while (walked !== undefined) {
       const reached = this.#held.get(dot(walked.slot, walked.counter));
       if (reached !== undefined) {
-        this.work.walked += 1 + reached.ops.reduce((minted, op) => minted + Ops.minted(op), 0);
+        this.work.walked +=
+          1 + reached.ops.reduce((runs, op) => runs + (Ops.run(op) === undefined ? 0 : 1), 0);
         const found = new Jobs();
         this.#dependents(reached, found);
         for (const job of found.ascending)
@@ -864,13 +911,11 @@ export class Fold {
       const [held, index] = next;
       const op = held.ops[index];
       if (op === undefined) continue;
-      Ops.mints(op, (id) => {
-        for (const naming of this.#named.get(id.key)?.values() ?? []) {
-          if (!naming.seated) continue;
-          const standing = this.#held.get(naming.by);
-          if (standing?.at !== undefined) seat(standing, naming.index);
-        }
-      });
+      for (const naming of this.#naming(op)) {
+        if (!naming.seated) continue;
+        const standing = this.#held.get(naming.by);
+        if (standing?.at !== undefined) seat(standing, naming.index);
+      }
     }
     return {
       seats: [...seats.values()].sort(
@@ -999,11 +1044,17 @@ export class Fold {
     this.#waiters(held.slot, held.counter, false, jobs);
     const found = new Jobs();
     this.#dependents(held, found);
+    const failed: unknown[] = [];
     for (const job of found.ascending) {
       if (jobs.has(job)) continue;
-      this.#take(job);
       jobs.add(job);
+      try {
+        this.#take(job);
+      } catch (error) {
+        failed.push(error);
+      }
     }
+    if (failed.length > 0) throw failed[0];
   }
 
   /** {@link Withheld} */

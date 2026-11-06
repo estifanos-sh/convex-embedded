@@ -26,12 +26,10 @@ export type Lifted = (readonly [number, string, Entry[]])[];
 
 export type Cover = readonly [number, number];
 
-type Covering = readonly [number, number, number];
-
 /** {@link Replaced} */
 interface Range {
-  readonly put: number;
   readonly nodes: Set<number>;
+  readonly covered: number[];
 }
 
 export type Holds = (row: number, index: number) => readonly [Frontier, Form] | undefined;
@@ -39,10 +37,9 @@ export type Holds = (row: number, index: number) => readonly [Frontier, Form] | 
 const stands = (frontier: Frontier, [by, index]: Cover, [row, at]: Cover, rows: Rows): boolean =>
   by === row ? index > at : rows.names(frontier, by, row);
 
-const compareCover = (a: Covering, b: Covering): number =>
-  a[0] !== b[0] ? a[0] - b[0] : a[1] !== b[1] ? a[1] - b[1] : a[2] - b[2];
+const compareCover = (a: Cover, b: Cover): number => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]);
 
-const seat = (covers: readonly Covering[], dot: Covering): readonly [number, boolean] => {
+const seat = (covers: readonly Cover[], dot: Cover): readonly [number, boolean] => {
   let [low, high] = [0, covers.length];
   while (low < high) {
     const middle = (low + high) >>> 1;
@@ -61,9 +58,8 @@ export class Text {
   readonly #deleters = new Map<number, number[]>();
   readonly #marks = new Map<number, Map<string, Register>>();
   readonly #touched = new Map<number, [number, number][]>();
-  readonly #covers = new Map<number, Covering[]>();
+  readonly #covers = new Map<number, Cover[]>();
   readonly #ranges = new Map<string, Range>();
-  #puts = 0;
   readonly #shifts: Shifts[] = [];
 
   /** {@link Seed} */
@@ -163,14 +159,30 @@ export class Text {
     else spans.push([node, length]);
   }
 
-  #live([row, index, put]: Covering): boolean {
-    return this.#ranges.get(`${row}:${index}`)?.put === put;
+  #open(dot: Cover): void {
+    this.#close(dot);
+    this.#ranges.set(`${dot[0]}:${dot[1]}`, { nodes: new Set(), covered: [] });
   }
 
-  #open([row, index]: Cover): number {
-    this.#puts += 1;
-    this.#ranges.set(`${row}:${index}`, { put: this.#puts, nodes: new Set() });
-    return this.#puts;
+  /** {@link Pending} */
+  #close(dot: Cover): Range | undefined {
+    const key = `${dot[0]}:${dot[1]}`;
+    const range = this.#ranges.get(key);
+    if (range === undefined) return undefined;
+    this.#ranges.delete(key);
+    for (const node of range.covered) {
+      const covers = this.#covers.get(node);
+      if (covers === undefined) continue;
+      const [at, found] = seat(covers, dot);
+      if (!found) continue;
+      covers.splice(at, 1);
+      if (covers.length === 0) this.#covers.delete(node);
+    }
+    return range;
+  }
+
+  #enlist(node: number, covers: readonly Cover[]): void {
+    for (const [row, index] of covers) this.#ranges.get(`${row}:${index}`)?.covered.push(node);
   }
 
   #own(node: number, [row, index]: Cover): void {
@@ -181,23 +193,27 @@ export class Text {
     this.#ranges.get(`${row}:${index}`)?.nodes.delete(node);
   }
 
-  #cover(node: number, cover: Covering): void {
-    const held = this.#covers.get(node);
-    const covers = held === undefined ? [] : held.filter((covering) => this.#live(covering));
+  #cover(node: number, cover: Cover): void {
+    let covers = this.#covers.get(node);
+    if (covers === undefined) {
+      covers = [];
+      this.#covers.set(node, covers);
+    }
     const [at, found] = seat(covers, cover);
-    if (!found) covers.splice(at, 0, cover);
-    this.#covers.set(node, covers);
+    if (found) return;
+    covers.splice(at, 0, cover);
+    this.#enlist(node, [cover]);
   }
 
-  #covering(node: number): Covering[] {
-    return (this.#covers.get(node) ?? []).filter((cover) => this.#live(cover));
+  #covering(node: number): Cover[] {
+    return [...(this.#covers.get(node) ?? [])];
   }
 
-  #shared(before: number, after: number): Covering[] {
+  #shared(before: number, after: number): Cover[] {
     const [left, right] = [this.#covers.get(before), this.#covers.get(after)];
     return left === undefined || right === undefined
       ? []
-      : left.filter((cover) => this.#live(cover) && seat(right, cover)[1]);
+      : left.filter((cover) => seat(right, cover)[1]);
   }
 
   #spread(start: number, length: number, work: Work): void {
@@ -205,7 +221,10 @@ export class Text {
     const [before, after] = this.pos.neighbours(start, length, work);
     const shared = this.#shared(before, after);
     if (shared.length === 0) return;
-    for (let node = start; node < start + length; node++) this.#covers.set(node, [...shared]);
+    for (let node = start; node < start + length; node++) {
+      this.#covers.set(node, [...shared]);
+      this.#enlist(node, shared);
+    }
   }
 
   #refreshed(rows: Rows, at: number, seen: Seen, node: number, work: Work): void {
@@ -261,16 +280,16 @@ export class Text {
     for (const [at, lens] of scope.lenses.entries())
       if (!lens.seen.knows(scope.rows, row))
         this.#shifted(at).set(this.pos, [start, scalars.length], false, scope.work);
-    const dots = this.#covers.get(start);
-    if (dots !== undefined)
+    const dots = this.#covering(start);
+    if (dots.length > 0)
       for (let node = start; node < start + scalars.length; node++)
-        this.#spanned(node, [...dots], minter, holds, scope);
+        this.#spanned(node, dots, minter, holds, scope);
   }
 
   /** {@link Dependents} */
   #spanned(
     node: number,
-    covers: readonly Covering[],
+    covers: readonly Cover[],
     minter: Cover,
     holds: Holds,
     scope: Scope,
@@ -321,10 +340,13 @@ export class Text {
     const [before, after] = this.pos.neighbours(start, length, scope.work);
     const shared = this.#shared(before, after);
     for (let node = start; node < start + length; node++) {
-      for (const cover of this.#covering(node))
-        if (!seat(shared, cover)[1]) this.#left(node, [cover[0], cover[1]], holds, scope.rows);
+      for (const cover of this.#covers.get(node) ?? [])
+        if (!seat(shared, cover)[1]) this.#left(node, cover, holds, scope.rows);
       this.#covers.delete(node);
-      if (shared.length > 0) this.#covers.set(node, [...shared]);
+      if (shared.length > 0) {
+        this.#covers.set(node, [...shared]);
+        this.#enlist(node, shared);
+      }
       this.#spanned(node, shared, minter, holds, scope);
       if (this.#deleters.has(node)) this.pos.show(node, false, scope.work);
       this.#refresh(node, scope);
@@ -376,10 +398,7 @@ export class Text {
       ) &&
       !(this.#covers.get(node) ?? []).some(
         (cover) =>
-          cover[0] === by &&
-          cover[1] < index &&
-          this.#live(cover) &&
-          holds(cover[0], cover[1])?.[1].kind === "delete",
+          cover[0] === by && cover[1] < index && holds(cover[0], cover[1])?.[1].kind === "delete",
       );
     const marked = this.#marks.get(node)?.get(form.key)?.holds(rows, by, index) === true;
     if (visible && !marked) {
@@ -420,7 +439,7 @@ export class Text {
       this.pos.unlink(node, work);
       this.#deleters.delete(node);
       this.#marks.delete(node);
-      for (const [row, index] of this.#covering(node)) this.#disown(node, [row, index]);
+      for (const cover of this.#covers.get(node) ?? []) this.#disown(node, cover);
       this.#covers.delete(node);
     }
     return true;
@@ -441,9 +460,9 @@ export class Text {
     holds: Holds,
     scope: Scope,
   ): void {
-    const put = this.#open([row, index]);
+    this.#open([row, index]);
     for (const node of this.range(first, last, scope.work)) {
-      if (pending) this.#cover(node, [row, index, put]);
+      if (pending) this.#cover(node, [row, index]);
       if (!seen.knows(scope.rows, this.pos.node(node).row)) continue;
       this.#strike(node, [row, index], scope);
       this.#remarks(node, [row, index], holds, scope.rows);
@@ -451,11 +470,8 @@ export class Text {
   }
 
   #take(dot: Cover): number[] {
-    const key = `${dot[0]}:${dot[1]}`;
-    const range = this.#ranges.get(key);
-    if (range === undefined) return [];
-    this.#ranges.delete(key);
-    return [...range.nodes].sort((a, b) => a - b);
+    const range = this.#close(dot);
+    return range === undefined ? [] : [...range.nodes].sort((a, b) => a - b);
   }
 
   undelete([row, index]: readonly [number, number], holds: Holds, scope: Scope): void {
@@ -484,9 +500,9 @@ export class Text {
     scope: Scope,
   ): void {
     const { rows, work } = scope;
-    const put = this.#open([row, index]);
+    this.#open([row, index]);
     for (const node of this.range(first, last, work)) {
-      if (pending) this.#cover(node, [row, index, put]);
+      if (pending) this.#cover(node, [row, index]);
       if (!this.#visible(rows, seen, node)) continue;
       this.#own(node, [row, index]);
       let held = this.#marks.get(node);
@@ -517,8 +533,8 @@ export class Text {
   }
 
   /** {@link Pending} */
-  settled([row, index]: Cover): void {
-    this.#ranges.delete(`${row}:${index}`);
+  settled(dot: Cover): void {
+    this.#close(dot);
   }
 
   lift(rows: Rows, row: number, first: Id, last: Id, work: Work): Lifted {
@@ -621,11 +637,6 @@ export class Text {
   /** {@link Purged} */
   purge(covered: Covered): void {
     for (const row of this.#touched.keys()) if (covered(row)) this.#touched.delete(row);
-    for (const [node, covers] of this.#covers) {
-      const kept = covers.filter((cover) => this.#live(cover));
-      if (kept.length === 0) this.#covers.delete(node);
-      else this.#covers.set(node, kept);
-    }
     for (const [node, deleters] of this.#deleters) {
       const kept = deleters.find(covered);
       if (kept !== undefined)
