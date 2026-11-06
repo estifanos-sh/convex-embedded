@@ -60,12 +60,8 @@ export interface Spec extends TurboModule {
   ): Promise<void>;
   exportBlob(handle: number, key: string, op: number, size: number): Promise<UnsafeObject | null>;
   close(handle: number): Promise<void>;
-  /**
-   * Keeps the process running until `endLease(lease)`, or until the system takes the time back,
-   * answering the lease; 0 where the system needs none (Android).
-   */
-  lease(): number;
-  endLease(lease: number): void;
+  /** A store's fence settled; iOS's background time ends with the last open store's. */
+  fenced(): void;
   /** The process's memory now and at its peak, for the diagnostics' reports. */
   memory(): UnsafeObject;
   /** Diagnostics build: stops every socket handing the core a frame until `resume`. */

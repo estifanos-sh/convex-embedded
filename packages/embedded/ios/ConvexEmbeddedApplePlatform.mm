@@ -5,7 +5,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -32,15 +31,37 @@ std::string text(NSString *value) {
   return utf8 == nullptr ? std::string() : std::string(utf8);
 }
 
-/// The background tasks the system has not ended, and what guards them: the system ends one on
-/// the main thread, JavaScript's release on its own.
-struct Leases {
-  std::mutex mutex;
-  std::set<UIBackgroundTaskIdentifier> held;
+/// docs/spec/storage/durability.md, Edges. The lock is recursive: the system may call the
+/// expiration handler inside `begin`.
+struct Leases : std::enable_shared_from_this<Leases> {
+  std::recursive_mutex mutex;
+  size_t open = 0;
+  size_t pending = 0;
+  UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
 
-  void end(UIBackgroundTaskIdentifier task) {
-    std::lock_guard<std::mutex> guard(mutex);
-    if (held.erase(task) > 0) [[UIApplication sharedApplication] endBackgroundTask:task];
+  void begin() {
+    std::lock_guard<std::recursive_mutex> guard(mutex);
+    if (open == 0 || task != UIBackgroundTaskInvalid) return;
+    pending = open;
+    std::shared_ptr<Leases> self = shared_from_this();
+    __block UIBackgroundTaskIdentifier id = UIBackgroundTaskInvalid;
+    id = [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{
+      self->end(id);
+    }];
+    task = id;
+  }
+
+  void settle() {
+    std::lock_guard<std::recursive_mutex> guard(mutex);
+    if (task != UIBackgroundTaskInvalid && pending > 0 && --pending == 0) end(task);
+  }
+
+  void end(UIBackgroundTaskIdentifier id) {
+    std::lock_guard<std::recursive_mutex> guard(mutex);
+    if (id == UIBackgroundTaskInvalid || id != task) return;
+    task = UIBackgroundTaskInvalid;
+    pending = 0;
+    [[UIApplication sharedApplication] endBackgroundTask:id];
   }
 };
 
@@ -49,7 +70,16 @@ struct Leases {
 class ApplePlatform final : public Platform {
  public:
   explicit ApplePlatform(NSObject *(^blobs)(void))
-      : swift_([[ConvexEmbeddedApple alloc] initWithBlobs:blobs]) {}
+      : swift_([[ConvexEmbeddedApple alloc] initWithBlobs:blobs]) {
+    std::shared_ptr<Leases> leases = leases_;
+    background_ = [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidEnterBackgroundNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *) { leases->begin(); }];
+  }
+
+  ~ApplePlatform() override { [[NSNotificationCenter defaultCenter] removeObserver:background_]; }
 
   std::string resolve(const std::string &path) override {
     NSError *error = nil;
@@ -70,21 +100,19 @@ class ApplePlatform final : public Platform {
     if (![swift_ opened:handle error:&error]) {
       throw std::runtime_error(text(error.localizedDescription));
     }
+    std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
+    ++leases_->open;
   }
 
-  void closing(uint64_t handle) override { [swift_ closing:handle]; }
-
-  uint64_t lease() override {
-    std::shared_ptr<Leases> leases = leases_;
-    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
-    std::lock_guard<std::mutex> guard(leases->mutex);
-    task = [[UIApplication sharedApplication]
-        beginBackgroundTaskWithExpirationHandler:^{ leases->end(task); }];
-    if (task != UIBackgroundTaskInvalid) leases->held.insert(task);
-    return task;
+  void closing(uint64_t handle) override {
+    {
+      std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
+      if (leases_->open > 0) --leases_->open;
+    }
+    [swift_ closing:handle];
   }
 
-  void release(uint64_t lease) override { leases_->end(static_cast<UIBackgroundTaskIdentifier>(lease)); }
+  void fenced() override { leases_->settle(); }
 
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &headers,
                   Done opened) override {
@@ -231,6 +259,7 @@ class ApplePlatform final : public Platform {
  private:
   ConvexEmbeddedApple *swift_;
   std::shared_ptr<Leases> leases_ = std::make_shared<Leases>();
+  id background_;
 };
 
 }  // namespace

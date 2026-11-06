@@ -83,11 +83,8 @@ class Platform {
   virtual void opened(uint64_t handle) = 0;
   /// The store `handle` closes: its downloads, sockets and files go, before the library closes it.
   virtual void closing(uint64_t handle) = 0;
-  /// Keeps the process running until `release`, or until the system takes the time back; 0 where
-  /// the system needs none.
-  virtual uint64_t lease() = 0;
-  /// Ends `lease`, which the system may have ended already.
-  virtual void release(uint64_t lease) = 0;
+  /// A store's fence settled; iOS's background time ends with the last open store's.
+  virtual void fenced() = 0;
 
   virtual void socketOpen(uint64_t handle, uint32_t id, const std::string &url,
                           const Headers &headers, Done opened) = 0;
