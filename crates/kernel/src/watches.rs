@@ -309,7 +309,8 @@ impl Watches {
 
     /// The run `run` of `watch` ended with `outcome`, `None` when the identity it reads as is not
     /// admitted: what it read reaches it from now on, and what it answers is published unless it
-    /// is what the watch last published.
+    /// is what the watch last published, or the watch holds its last answer and the commits it owes
+    /// while the run loads (docs/spec/queries/watches.yaml, Holds).
     pub(crate) fn ran(
         &mut self,
         watch: Watch,
@@ -325,7 +326,7 @@ impl Watches {
         {
             return;
         }
-        let (shown, reads, kept, landing) = match outcome {
+        let (shown, reads, kept) = match outcome {
             Some((done, value, reads)) => {
                 let kept = match &done {
                     Done::Returned(bytes) if self.loading(watch) => Some(Kept {
@@ -336,20 +337,13 @@ impl Watches {
                     }),
                     _ => None,
                 };
-                let landing = hosted::landing(&done, &reads);
                 (
                     self.evaluated(watch, Some((done, value, &reads)), lens),
                     reads.set,
                     kept,
-                    landing,
                 )
             }
-            None => (
-                self.evaluated(watch, None, lens),
-                ReadSet::empty(),
-                None,
-                false,
-            ),
+            None => (self.evaluated(watch, None, lens), ReadSet::empty(), None),
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
@@ -367,12 +361,10 @@ impl Watches {
             let left = std::mem::replace(&mut entry.reads, reads);
             self.unshow(&left);
         }
-        let publication = if landing && self.holds(watch, &shown) {
-            None
-        } else {
-            self.publication(watch, signed(self.version), shown)
-        };
-        outbox.answer(watch, publication);
+        if !self.holds(watch, &shown) {
+            let publication = self.publication(watch, signed(self.version), shown);
+            outbox.answer(watch, publication);
+        }
         self.report(outbox);
     }
 

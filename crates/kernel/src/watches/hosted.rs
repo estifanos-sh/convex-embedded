@@ -1883,16 +1883,6 @@ fn pending(answer: &binding::CoreAnswer) -> bool {
     }
 }
 
-/// Whether a run threw `EMBEDDED_FIELD_PENDING`, or returned after catching it.
-pub(super) fn landing(done: &Done, reads: &Reads) -> bool {
-    match done {
-        Done::Threw(failure) | Done::Failed(failure) => {
-            failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING")
-        }
-        Done::Returned(_) => reads.unreached,
-    }
-}
-
 fn answer_of(done: Done) -> binding::CoreAnswer {
     match done {
         Done::Returned(value) => binding::CoreAnswer::Returned { value },
