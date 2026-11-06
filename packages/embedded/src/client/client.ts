@@ -56,7 +56,7 @@ import { UnsavedWarning } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
-import type { Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Protocol } from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
@@ -475,21 +475,22 @@ export class EmbeddedClient implements QuerySource {
     optimisticUpdate: OptimisticUpdate<Record<string, Value>> | undefined,
     handedOff: () => void,
   ): Promise<unknown> {
-    const runner = await this.writer();
+    const runner = this.writer() ?? (await this.runner());
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(arg);
     return await this.record("mutation", name, checked, async (live) => {
-      if (!(await runner.hosted(name))) {
-        return runner.mutation(target, checked, { parent: live.id });
-      }
+      const answered = runner.mutation(target, checked, { parent: live.id });
+      answered.catch(() => undefined);
+      if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true)
+        return await answered;
       handedOff();
       const lift =
         optimisticUpdate === undefined
           ? undefined
           : this.queries.apply(optimisticUpdate, arg ?? {});
       try {
-        return await runner.mutation(target, checked);
+        return await answered;
       } finally {
         lift?.();
       }
@@ -711,7 +712,14 @@ export class EmbeddedClient implements QuerySource {
    */
   reset(): Promise<void> {
     if (this.resetPromise !== undefined) return this.resetPromise;
-    const erasing = this.erase();
+    const { runner } = this.settings;
+    const erasing =
+      runner?.reset !== undefined &&
+      !this.ended &&
+      this.reviving === undefined &&
+      this.state.get().local.status === "ready"
+        ? runner.reset()
+        : this.erase();
     this.resetPromise = erasing.finally(() => {
       this.resetPromise = undefined;
     });
@@ -835,7 +843,6 @@ export class EmbeddedClient implements QuerySource {
       // Subscribed before the open: the runtime reports a state once, as it moves, so a frame it
       // reports while it opens would otherwise never reach this client.
       await runner.open?.();
-      await this.reinstall(runner);
       return {
         close: async () => {
           stop();
@@ -931,15 +938,14 @@ export class EmbeddedClient implements QuerySource {
     return runner;
   }
 
-  /** {@link Suspended} */
-  private async writer(): Promise<Runner> {
-    try {
-      return await this.runner();
-    } catch (error) {
-      if (StoreHeldError.decode(error) === undefined || this.settings.runner === undefined)
-        throw error;
-      return this.settings.runner;
-    }
+  /** {@link Stranded} */
+  private writer(): Runner | undefined {
+    this.ensureNotClosed();
+    const { runner } = this.settings;
+    if (runner === undefined) return undefined;
+    if (!this.opened) this.start().catch(() => undefined);
+    else if (runner.held === true) this.revive();
+    return runner;
   }
 
   private ensureNotClosed(): void {
@@ -980,6 +986,11 @@ export class EmbeddedClient implements QuerySource {
           };
     this.installed = { source };
     this.reporting = undefined;
+    const { runner } = this.settings;
+    if (runner !== undefined) {
+      this.installing = this.hand(runner, source);
+      return;
+    }
     if (!this.opened) return;
     const installed = this.installing
       .catch(() => undefined)

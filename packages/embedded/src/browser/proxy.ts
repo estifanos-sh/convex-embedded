@@ -18,6 +18,7 @@ import {
 } from "./coordinator/protocol";
 import { Peer } from "./coordinator/peer";
 import { runtimeScope, type BundleIdentity } from "../worker/identity";
+import type { Functions } from "../client/described";
 import { Opfs } from "./opfs";
 import { Program } from "./program";
 import type { EmbeddedWorker, RuntimeIdentity, WorkerResponse } from "../worker/protocol";
@@ -31,6 +32,7 @@ import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
+  functions: Functions;
   remote?: ConvexEmbeddedRemoteOptions;
 }
 
@@ -163,6 +165,10 @@ export class WorkerRunner extends PortRunner<Link> {
     if (init.remote !== undefined) this.listeners.set("offline", network);
   }
 
+  hosted(name: string): boolean {
+    return this.init.functions.hosted(name);
+  }
+
   /**
    * Opens the first generation, resolving once its init is answered. The storage id
    * is read only here, so a client that never opens touches no origin storage; a generation that
@@ -177,12 +183,19 @@ export class WorkerRunner extends PortRunner<Link> {
         queueMicrotask(() => this.listeners.get("offline")?.());
       }
     }
-    this.runtime = this.init.bundle.runtime(browserStorageId());
     this.error = undefined;
     this.ending = false;
-    new Opfs().persist();
-    this.link = this.spawn();
-    await this.link.ready;
+    let link: Link;
+    try {
+      this.runtime = this.init.bundle.runtime(browserStorageId());
+      new Opfs().persist();
+      link = this.spawn();
+    } catch (error) {
+      this.abandon(asError(error));
+      throw error;
+    }
+    this.link = link;
+    await link.ready;
   }
 
   /**
@@ -190,22 +203,16 @@ export class WorkerRunner extends PortRunner<Link> {
    * and reopens it while every tab's worker waits for the new term. Without one (the open failed)
    * the page deletes the files itself, and the next `open` starts fresh.
    */
-  async reset(): Promise<void> {
-    const link = this.link;
-    const live =
-      link !== undefined &&
-      link.ended === undefined &&
-      this.error === undefined &&
-      (await link.ready.then(
-        () => true,
-        () => false,
-      ));
-    if (live) {
-      await this.request(link, { op: "reset" });
-      return;
-    }
+  reset(): Promise<void> {
+    const link = this.serving;
+    if (link !== undefined && this.error === undefined)
+      return this.request(link, { op: "reset" }).then(() => undefined);
+    return this.erase(this.nextId);
+  }
+
+  private async erase(before: number): Promise<void> {
     await this.end();
-    this.abandon(new EmbeddedClosedError());
+    this.abandon(new EmbeddedClosedError(), before);
     await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }
 
@@ -401,6 +408,7 @@ export class WorkerRunner extends PortRunner<Link> {
           storageOwner,
           ...(compiling === undefined ? {} : { compiling: true }),
         });
+        this.sent(link);
         link.posted.resolve();
         if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
         const localConfigured = await answered;

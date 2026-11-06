@@ -81,9 +81,11 @@ Stranded:
     A write whose own page ends before its answer is Convex's unsent mutation (principles.Convex):
     what reached a worker that runs it commits, what did not is gone with the page, no tab holding
     it, and the page warns of it first as Convex's `unsavedChangesWarning` does, counted from its
-    call to its answer. A page asks its worker who runs a function once per name, so after a name's
-    first write a write posts in its call's own task, as Convex's sends on an open socket. No other
-    write is lost by a page's end.
+    call to its answer. Who runs a function is its build's to say, so a page holds it, and a write
+    awaits nothing before it posts: it reaches the page's worker in its call's own task, behind what
+    the page queued before it (its open, reset and token source), or, while no worker can take it,
+    is held for the next, as Convex's client puts a mutation on its socket's queue in the call. No
+    other write is lost by a page's end.
   from: [Suspended, principles.Convex, principles.NoLoss]
   checked: [failover, carried]
 

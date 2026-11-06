@@ -21,5 +21,6 @@ declare module "virtual:convex-embedded/identity" {
     moduleGraphHash: string;
     schemaHash: string;
   };
+  export const embeddedFunctions: import("./bundler").EmbeddedFunctionManifest;
   export const embeddedShell: string | null;
 }

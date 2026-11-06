@@ -7,6 +7,7 @@ import type { FunctionReference } from "./functions";
 import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
+import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 
 export interface RunOptions {
   /** The call may name an internal function: it is the runtime's own. */
@@ -47,9 +48,10 @@ export interface Runner {
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
   /**
    * Whether the function `name` is the deployment's alone, which the core runs on the replication
-   * session: a mutation of it lays its optimistic update over the queries until it returns.
+   * session: a mutation of it lays its optimistic update over the queries until it returns
+   * ({@link Stranded}). `undefined` while the runner has yet to load the application it serves.
    */
-  hosted(name: string): Promise<boolean>;
+  hosted(name: string): boolean | undefined;
   query(
     ref: FunctionReference,
     args?: Record<string, unknown>,
@@ -120,7 +122,10 @@ type Paths<T, P extends string = ""> = {
  */
 export type RunnerPath = Paths<
   Required<
-    Omit<Runner, "identity" | "local" | "trace" | "changes" | "connection" | "close" | "watch"> & {
+    Omit<
+      Runner,
+      "identity" | "local" | "hosted" | "trace" | "changes" | "connection" | "close" | "watch"
+    > & {
       identity: Pick<Runner["identity"], "read">;
     }
   >
@@ -147,7 +152,6 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
   "flush",
-  "hosted",
   "mutation",
   "query",
 ]);

@@ -55,9 +55,14 @@ class Looped extends PortRunner {
     super();
   }
 
+  hosted(): boolean {
+    return false;
+  }
+
   async open(): Promise<void> {
     const link: Link = {
       ready: Promise.resolve(),
+      sent: true,
       runnerId: "page",
       port: {
         postMessage: (request) => {

@@ -3,7 +3,6 @@ import type { CallRequest } from "../storage/call";
 import type { Placed, RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
-import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
 import {
@@ -171,9 +170,8 @@ export class CoreRunner implements Runner {
     return this.store.identity;
   }
 
-  /** Whether `name` is not the device's: the deployment runs it, or the core refuses it (`Handlers::absent`). */
-  async hosted(name: string): Promise<boolean> {
-    return !name.startsWith(LOCAL_FUNCTION_PREFIX) && !this.core.functions.has(name);
+  hosted(name: string): boolean {
+    return this.core.functions.hosted(name);
   }
 
   /** The request a call of `ref` is: its arguments' encoding, and what the store must stand as. */

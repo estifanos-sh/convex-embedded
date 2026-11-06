@@ -1,9 +1,10 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { RuntimeSchema } from "../schema/runtime";
-import type { Bundle } from "./bundle";
+import type { Bundle, EmbeddedFunctionManifest } from "./bundle";
 import type { Packed } from "./packer";
 import { VirtualId } from "./id";
 import type { Trusted } from "../../../../docs/spec/runtime/pack/signing.yaml";
+import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
@@ -110,8 +111,9 @@ ${named}
   }
 
   /**
-   * The identity module: the hashes the runtime checks its store and artifact against, and the
-   * app shell's service worker the browser client registers (`null` where the build emits none).
+   * The identity module: the hashes the runtime checks its store and artifact against, the
+   * device's functions ({@link Stranded}), and the app shell's service worker the browser client
+   * registers (`null` where the build emits none).
    */
   identity(shell: string | null = null): string {
     const schemaHash = RuntimeSchema.join(this.bundle.project.analysis.storeSchema).hash;
@@ -120,10 +122,18 @@ ${named}
         "Embedded identity requires a generated runtime storage schema hash",
       );
     }
+    const replicated: EmbeddedFunctionManifest = {};
+    for (const [moduleId, registrations] of Object.entries(this.bundle.manifest)) {
+      const placed = Object.entries(registrations).filter(
+        ([, { placement }]) => placement === "replicated",
+      );
+      if (placed.length > 0) replicated[moduleId] = Object.fromEntries(placed);
+    }
     return `export const embeddedIdentity = ${JSON.stringify({
       moduleGraphHash: this.bundle.moduleGraphHash,
       schemaHash,
     })};
+export const embeddedFunctions = ${JSON.stringify(replicated)};
 export const embeddedShell = ${JSON.stringify(shell)};
 `;
   }

@@ -64,7 +64,13 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    */
   async open(): Promise<void> {
     this.ensureOpen();
-    const application = await (this.application ??= this.load());
+    let application: Application;
+    try {
+      application = await (this.application ??= this.load());
+    } catch (error) {
+      this.abandon(asError(error));
+      throw error;
+    }
     this.runtime = { identity: application.identity.runtime(this.init.path), application };
     this.error = undefined;
     await Promise.all(this.leaving);
@@ -78,25 +84,22 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    * fresh store serves; without one (the open failed or never ran) a thread of its own deletes it,
    * and the next `open` starts fresh.
    */
-  async reset(): Promise<void> {
-    const link = this.link;
-    const live =
-      link !== undefined &&
-      link.ended === undefined &&
-      this.error === undefined &&
-      (await link.ready.then(
-        () => true,
-        () => false,
-      ));
-    if (live) {
-      await this.request(link, { op: "reset" });
-      return;
-    }
+  reset(): Promise<void> {
+    const link = this.serving;
+    if (link !== undefined && this.error === undefined)
+      return this.request(link, { op: "reset" }).then(() => undefined);
+    return this.erase(this.nextId);
+  }
+
+  private async erase(before: number): Promise<void> {
     await this.end();
+    this.abandon(new EmbeddedClosedError(), before);
     const deleting = this.spawn(false);
-    this.link = deleting;
-    await this.request(deleting, { op: "reset" });
-    await this.end();
+    try {
+      await this.request(deleting, { op: "reset" });
+    } finally {
+      await this.end(deleting);
+    }
   }
 
   /** Idempotent: every call answers what the one close did. */
@@ -119,10 +122,9 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    * and rejects with the failure either one names. A thread let go of earlier is waited for too:
    * its store's owner lease lasts until it exits.
    */
-  private async end(): Promise<void> {
+  private async end(link = this.link): Promise<void> {
     for (const watch of this.watches.values()) watch.stopped = true;
     this.watches.clear();
-    const link = this.link;
     if (!link) {
       await Promise.all(this.leaving);
       return;
@@ -146,6 +148,10 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     this.dispose(link, new EmbeddedClosedError());
   }
 
+  hosted(name: string): boolean | undefined {
+    return this.runtime?.application.functions.hosted(name);
+  }
+
   /** A thread over the store; `init` opens it at once, where a reset's thread only deletes it. */
   private spawn(init: boolean): ThreadLink {
     if (this.runtime === undefined)
@@ -160,7 +166,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     const runnerId = randomId("runner");
     const exited = Promise.withResolvers<void>();
     const onMessage = (message: WorkerResponse) => {
-      if (this.link === link) this.receive(link, message);
+      if (this.link === link || !init) this.receive(link, message);
     };
     const onError = (error: unknown) => {
       if (this.link !== link) return;
@@ -224,7 +230,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
-    this.reinstate(link, true);
+    this.sent(link, true);
     return link;
   }
 

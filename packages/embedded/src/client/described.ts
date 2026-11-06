@@ -1,5 +1,6 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
 import { record } from "../lib/record";
+import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { functionName } from "./service";
 
@@ -29,6 +30,31 @@ export class Functions {
   /** Whether the pack registers the function `name` calls. */
   has(name: string): boolean {
     return this.placements.has(Functions.named(name));
+  }
+
+  /** Whether `name` is not the device's: the deployment runs it, or the core refuses it (`Handlers::absent`). */
+  hosted(name: string): boolean {
+    return !name.startsWith(LOCAL_FUNCTION_PREFIX) && !this.has(name);
+  }
+
+  /** The functions a build's manifest places on the device, named as its pack registers them. */
+  static decode(manifest: unknown): Functions | undefined {
+    const modules = record(manifest);
+    if (modules === undefined) return undefined;
+    const described: unknown[] = [];
+    for (const [moduleId, exported] of Object.entries(modules)) {
+      const registrations = record(exported);
+      if (registrations === undefined) return undefined;
+      for (const [name, registration] of Object.entries(registrations)) {
+        const fields = record(registration);
+        if (fields?.placement !== "replicated") continue;
+        described.push({
+          kind: fields.kind,
+          name: name === "default" ? moduleId : `${moduleId}:${name}`,
+        });
+      }
+    }
+    return new Functions(described);
   }
 
   /** Where the pack runs the function `name`, as the core's registry places it, if it registers it. */

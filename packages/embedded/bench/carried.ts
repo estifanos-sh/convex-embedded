@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { Page } from "playwright";
@@ -80,6 +80,15 @@ interface Left {
   readonly lost: number;
   readonly twice: number;
 }
+
+const LEFTS: readonly (readonly [number, Left["role"], boolean])[] = [
+  [20, "follower", false],
+  [20, "leader", false],
+  [20, "follower", true],
+  [200, "follower", true],
+  [20, "leader", true],
+  [200, "leader", true],
+];
 
 /** {@link Depart} {@link Suspended} {@link Stranded} */
 export class CarriedCheck {
@@ -181,7 +190,7 @@ export class CarriedCheck {
   }
 
   private async left(n: number, role: "leader" | "follower", warm: boolean): Promise<Left> {
-    const { url, stores, settleMs } = this.setting;
+    const { url, stores } = this.setting;
     const run = crypto.randomUUID().slice(0, 8);
     const device = new BrowserReplica(
       this.browser,
@@ -205,9 +214,10 @@ export class CarriedCheck {
           Promise.allSettled(globalThis.written?.posted ?? []).then(() => undefined),
         );
       }
-      const warned = await this.post(ending, run, 0, n);
+      const landing = this.landed(run, n);
+      const warned = await this.post(ending, run, 0, n, true);
       await device.drop(ending);
-      await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
+      await landing;
       const rows: unknown = await new ConvexHttpClient(url).query(window, { run, lo: 0, hi: n });
       const seen = Array.from({ length: n }, () => 0);
       for (const row of Array.isArray(rows) ? rows : []) {
@@ -227,12 +237,34 @@ export class CarriedCheck {
     }
   }
 
-  private async post(page: Page, run: string, from: number, to: number): Promise<boolean> {
+  /** Resolves once the deployment holds every one of the run's `n` writes, or at the guard. */
+  private landed(run: string, n: number): Promise<void> {
+    const live = new ConvexClient(this.setting.url);
+    return new Promise<void>((resolve) => {
+      const guard = setTimeout(resolve, this.setting.settleMs);
+      live.onUpdate(window, { run, lo: 0, hi: n }, (rows: unknown) => {
+        const held = new Set<unknown>();
+        for (const row of Array.isArray(rows) ? rows : []) held.add(Object(row).n);
+        if (held.size < n) return;
+        clearTimeout(guard);
+        resolve();
+      });
+    }).finally(() => live.close());
+  }
+
+  /** A page hearing `beforeunload` suspends until an interaction, so only a `leaving` one hears it. */
+  private async post(
+    page: Page,
+    run: string,
+    from: number,
+    to: number,
+    leaving = false,
+  ): Promise<boolean> {
     const args = [];
     for (let at = from; at < to; at += 1)
       args.push(JSON.stringify(convexToJson({ run, count: 1, bytes: 8, from: at })));
     return await page.evaluate(
-      ([name, each]) => {
+      ([name, each, leaves]) => {
         for (const held of each) {
           const posted = tab.mutation(name, held).then(
             () => {
@@ -244,11 +276,12 @@ export class CarriedCheck {
           );
           globalThis.written?.posted.push(posted);
         }
+        if (!leaves) return false;
         const leaving = new Event("beforeunload", { cancelable: true });
         dispatchEvent(leaving);
         return leaving.defaultPrevented;
       },
-      ["watch:seed", args] as const,
+      ["watch:seed", args, leaving] as const,
     );
   }
 
@@ -260,22 +293,23 @@ export class CarriedCheck {
       guardMs,
     );
     const started = performance.now();
+    const lefts: Left[] = [];
+    for (const [n, role, warm] of LEFTS) {
+      const left = await this.left(n, role, warm);
+      console.error(`carried: left ${JSON.stringify(left)}`);
+      lefts.push(left);
+    }
     const trials = [await this.trial(20), await this.trial(200)];
-    const lefts = [
-      await this.left(20, "follower", false),
-      await this.left(20, "leader", false),
-      await this.left(20, "follower", true),
-      await this.left(200, "follower", true),
-      await this.left(20, "leader", true),
-      await this.left(200, "leader", true),
-    ];
     clearTimeout(guard);
     const failures: string[] = [];
     for (const left of lefts) {
-      console.error(`carried: left ${JSON.stringify(left)}`);
       if (!left.warned) failures.push(`${left.role} page let ${left.n} writes go with no warning`);
       if (left.twice > 0)
         failures.push(`of ${left.n}: ${left.twice} writes of a closed ${left.role} applied twice`);
+      if (!left.warm && left.role === "follower" && left.lost > 0)
+        failures.push(
+          `${left.role} page lost ${left.lost} of its ${left.n} first writes of a name`,
+        );
     }
     for (const trial of trials) {
       console.error(`carried: ${JSON.stringify(trial)}`);

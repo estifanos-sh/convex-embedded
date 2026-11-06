@@ -3,6 +3,7 @@ import { packaged } from "../lib/packaged";
 import { record, text } from "../lib/record";
 import { stampLocal } from "../local/internal";
 import { Carried } from "./carried";
+import { Functions } from "../client/described";
 import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +18,7 @@ type LocalModuleMap = Record<string, () => Promise<unknown>>;
 export class Application {
   constructor(
     readonly bundle: ThreadBundle,
+    readonly functions: Functions,
     readonly storeSchema: () => Promise<StoreSchema>,
     private readonly localModules?: LocalModuleMap,
   ) {}
@@ -43,6 +45,7 @@ export class Application {
     }
     return new Application(
       await placed(decoded.bundle),
+      decoded.functions,
       () => Application.layout(exports, url),
       decoded.localModules,
     );
@@ -69,16 +72,29 @@ export class Application {
   private static decode(
     input: unknown,
     url: string,
-  ): { bundle: Omit<ThreadBundle, "root" | "icu">; localModules: LocalModuleMap } | undefined {
+  ):
+    | {
+        bundle: Omit<ThreadBundle, "root" | "icu">;
+        functions: Functions;
+        localModules: LocalModuleMap;
+      }
+    | undefined {
     const exports = record(input);
     const moduleGraphHash = text(exports?.moduleGraphHash);
     const schemaHash = text(exports?.schemaHash);
     const key = text(exports?.packKey);
+    const functions = Functions.decode(exports?.embeddedManifest);
     const localModules = decodeLocalModules(exports?.localModules, url);
-    if (moduleGraphHash === undefined || schemaHash === undefined || localModules === undefined)
+    if (
+      moduleGraphHash === undefined ||
+      schemaHash === undefined ||
+      functions === undefined ||
+      localModules === undefined
+    )
       return undefined;
     return {
       bundle: { moduleGraphHash, schemaHash, ...(key === undefined ? {} : { key }) },
+      functions,
       localModules,
     };
   }

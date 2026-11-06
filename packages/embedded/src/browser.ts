@@ -1,5 +1,10 @@
-import { embeddedIdentity, embeddedShell } from "virtual:convex-embedded/identity";
+import {
+  embeddedFunctions,
+  embeddedIdentity,
+  embeddedShell,
+} from "virtual:convex-embedded/identity";
 import { BundleIdentity } from "./worker/identity";
+import { Functions } from "./client/described";
 import { EmbeddedDefinitionError } from "./lib/error";
 import { BrowserClient, type ConvexEmbeddedClientOptions } from "./browser/client";
 import { Shell } from "./browser/shell";
@@ -35,12 +40,13 @@ export class ConvexEmbeddedClient extends BrowserClient {
    */
   constructor(url?: string, options: ConvexEmbeddedClientOptions = {}) {
     const bundle = BundleIdentity.decode(embeddedIdentity);
-    if (bundle === undefined) {
+    const functions = Functions.decode(embeddedFunctions);
+    if (bundle === undefined || functions === undefined) {
       throw new EmbeddedDefinitionError(
         "ConvexEmbeddedClient received a malformed bundle identity.",
       );
     }
-    super(url, options, bundle);
+    super(url, options, bundle, functions);
     const shell = new Shell(embeddedShell);
     // The shell's install precaches every file the build wrote, the device pack's among them, so
     // it waits for the local runtime's open to settle rather than contend with it for the network.

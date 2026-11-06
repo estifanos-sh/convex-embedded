@@ -9,6 +9,7 @@ import type {
 } from "../../src/browser/coordinator/protocol";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
 import { EmbeddedClient } from "../../src/client/client";
+import { Functions } from "../../src/client/described";
 import { IndeterminateMutationError, StoreHeldError } from "../../src/lib/error";
 import type { Attach } from "../../src/storage/binding";
 import { BundleIdentity } from "../../src/worker/identity";
@@ -22,6 +23,7 @@ import type {
 } from "../../../../docs/spec/runtime/tabs.yaml";
 
 const BUNDLE = new BundleIdentity("m", "s");
+const FUNCTIONS = new Functions([{ kind: "mutation", name: "notes:add" }]);
 const ADD = makeFunctionReference<"mutation", { write: string }, string>("notes:add");
 
 class Tasks {
@@ -306,7 +308,6 @@ class Core {
       },
       runner: {
         local: { ready: Promise.resolve(), configured: false },
-        hosted: async () => false,
         mutation: (_: string, args: { write: string }, options: Record<string, unknown>) =>
           this.mutation(args.write, options),
       },
@@ -532,7 +533,7 @@ class Tab {
     this.owner = `page:${name}`;
     if (stalled) world.locks.stall("client", this.owner);
     world.spawning = this;
-    this.runner = new WorkerRunner({ bundle: BUNDLE });
+    this.runner = new WorkerRunner({ bundle: BUNDLE, functions: FUNCTIONS });
     const { channels } = world;
     const { owner } = this;
     const global: BrowserGlobal = {
@@ -652,6 +653,12 @@ class World {
 
   constructor() {
     Reflect.set(globalThis, "Worker", workers(this));
+    Object.defineProperty(navigator, "storage", {
+      configurable: true,
+      value: {
+        getDirectory: async () => ({ removeEntry: async () => this.disk.receipts.clear() }),
+      },
+    });
   }
 
   async tab(name: string): Promise<Tab> {
@@ -1027,6 +1034,8 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       leader.die();
       await world.tasks.quiet();
       void page.client.close().catch(() => undefined);
+      await world.tasks.quiet();
+      await world.tab("c");
       const counted = await world.tally();
       return { ...counted, lost: 0, indeterminate: 0 };
     },
@@ -1044,6 +1053,8 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       await world.tasks.quiet();
       world.disk.held = 1;
       leader.die();
+      await world.tasks.quiet();
+      await world.tab("c");
       const counted = await world.tally();
       return { ...counted, lost: 0, indeterminate: 0 };
     },
@@ -1223,10 +1234,6 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
 export class CarryCost {
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 20;
-    Object.defineProperty(navigator, "storage", {
-      configurable: true,
-      value: { getDirectory: async () => ({ removeEntry: async () => undefined }) },
-    });
     const lines: string[] = [];
     let held = true;
     for (const [name, scenario] of SCENARIOS) {

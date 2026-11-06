@@ -1,6 +1,7 @@
 import type { BaseConvexClientOptions } from "convex/browser";
 
 import { EmbeddedClient } from "../client/client";
+import type { Functions } from "../client/described";
 import type { BundleIdentity } from "../worker/identity";
 import { WorkerRunner } from "./proxy";
 
@@ -25,12 +26,13 @@ export class BrowserClient extends EmbeddedClient {
     url: string | undefined,
     options: ConvexEmbeddedClientOptions,
     bundle: BundleIdentity,
+    functions: Functions,
   ) {
     const remote = url === undefined ? undefined : { url };
     super({
       convex: options,
       hosted: remote,
-      runner: new WorkerRunner({ bundle, remote }),
+      runner: new WorkerRunner({ bundle, functions, remote }),
     });
   }
 }

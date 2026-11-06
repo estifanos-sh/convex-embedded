@@ -22,7 +22,7 @@ import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
-import type { Receipt, Stranded, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Receipt, Stranded, Suspended, Tokens } from "../../../../docs/spec/runtime/tabs.yaml";
 import { randomId } from "../lib/random";
 import {
   deserializeError,
@@ -43,6 +43,8 @@ export interface Port {
 export interface Link {
   /** What ended the generation, once it is disposed. */
   ended?: Error;
+  /** Its init is posted: a frame posted from now runs behind it. */
+  sent?: boolean;
   ready: Promise<void>;
   readonly runnerId: string;
   readonly port: Port;
@@ -105,8 +107,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * The token source the page set last, none for a clear, which answers the worker's token
    * requests and which a worker that replaces the one it told is told; unset before the first.
    */
-  private installed: { source: AuthSource | undefined } | undefined;
-  private readonly hosting = new Map<string, boolean>();
+  private installed: { source: AuthSource | undefined; taken: boolean } | undefined;
+  /** What `identity.set` awaits while no worker can take its source: the next init's answer. */
+  private reinstalled: PromiseWithResolvers<void> | undefined;
 
   /**
    * One port call, answered by the worker's runner. The frame around the result crossed the
@@ -125,11 +128,14 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   readonly identity: Runner["identity"] = {
     read: () => this.invoke("identity.read", []),
-    set: async (source) => {
-      this.installed = { source };
-      const link = this.current();
-      await link.ready;
-      await this.request(link, { fresh: true, op: "install", source: source !== undefined });
+    set: (source) => {
+      this.ensureOpen();
+      this.installed = { source, taken: false };
+      const link = this.serving;
+      const waiting = Promise.withResolvers<void>();
+      if (link === undefined) this.park(waiting);
+      else this.post(this.installation(link, true, waiting));
+      return waiting.promise;
     },
   };
 
@@ -137,26 +143,20 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.invoke("flush", []);
   }
 
-  /** {@link Stranded} */
-  async hosted(name: string): Promise<boolean> {
-    const known = this.hosting.get(name);
-    if (known !== undefined) return known;
-    const hosted = (await this.keep({ args: [name], op: "call", path: "hosted" })) === true;
-    this.hosting.set(name, hosted);
-    return hosted;
-  }
+  abstract hosted(name: string): boolean | undefined;
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
     return this.invoke("query", [functionName(ref), args, {}]);
   }
 
-  async mutation(
+  /** {@link Stranded} */
+  mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     _options: RunMutationOptions = {},
   ): Promise<unknown> {
     const mutationId = `${this.client}:${this.nextId}`;
-    return await this.keep(
+    return this.keep(
       { args: [functionName(ref), args, { mutationId }], op: "call", path: "mutation" },
       mutationId,
     );
@@ -164,8 +164,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   /** {@link Suspended} */
   private keep(frame: Frame, mutationId?: string): Promise<unknown> {
-    const link = this.keeping ? undefined : this.current();
     return new Promise((resolve, reject) => {
+      this.ensureOpen();
+      if (this.error !== undefined && !this.carries(this.error)) throw this.error;
+      const link = this.link?.ended === undefined ? this.link : undefined;
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
       const pending: PendingRequest = {
         kept: true,
@@ -177,19 +179,15 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         resolve,
       };
       this.pending.set(request.id, pending);
-      void link?.ready.then(
-        () => {
-          if (pending.link === link && !pending.posted && link.ended === undefined)
-            this.post(pending);
-        },
-        () => undefined,
-      );
+      if (link !== undefined && link === this.serving) this.post(pending);
     });
   }
 
-  private get keeping(): boolean {
-    this.ensureOpen();
-    return this.link === undefined && !this.ending && this.carries(this.error);
+  protected get serving(): L | undefined {
+    const link = this.link;
+    return link?.sent === true && link.ended === undefined && this.state === "active"
+      ? link
+      : undefined;
   }
 
   action(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
@@ -395,24 +393,12 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   /** {@link Suspended} */
   protected handed(link: L, fresh: boolean): Held[] {
+    this.adopt(link);
     const held: Held[] = [];
-    if (this.installed !== undefined) {
-      const request: WorkerRequest = {
-        fresh,
-        id: this.nextId++,
-        op: "install",
-        source: this.installed.source !== undefined,
-      };
-      this.pending.set(request.id, {
-        kept: false,
-        link,
-        mutationId: undefined,
-        posted: true,
-        reject: () => undefined,
-        request,
-        resolve: () => undefined,
-      });
-      held.push({ request, sent: false });
+    const install = this.reinstall(link, fresh);
+    if (install !== undefined) {
+      install.posted = true;
+      held.push({ request: install.request, sent: false });
     }
     for (const pending of this.pending.values()) {
       if (pending.link !== link || !pending.kept) continue;
@@ -422,15 +408,81 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return held;
   }
 
+  /** The init is posted: the install an init did not carry (`fresh` given), then all queued. */
+  protected sent(link: L, fresh?: boolean): void {
+    if (fresh !== undefined) {
+      this.adopt(link);
+      const install = this.reinstall(link, fresh);
+      if (install !== undefined) this.post(install);
+    }
+    link.sent = true;
+    for (const pending of this.pending.values())
+      if (pending.link === link && !pending.posted) this.post(pending);
+  }
+
+  /** {@link Tokens} */
+  private reinstall(link: L, fresh: boolean): PendingRequest | undefined {
+    if (this.installed === undefined) return undefined;
+    const waiting = this.reinstalled ?? Promise.withResolvers<void>();
+    this.reinstalled = undefined;
+    return this.installation(link, fresh || !this.installed.taken, waiting);
+  }
+
+  private installation(
+    link: L,
+    fresh: boolean,
+    waiting: PromiseWithResolvers<void>,
+  ): PendingRequest {
+    const installed = this.installed;
+    const request: WorkerRequest = {
+      fresh,
+      id: this.nextId++,
+      op: "install",
+      source: installed?.source !== undefined,
+    };
+    const pending: PendingRequest = {
+      kept: false,
+      link,
+      mutationId: undefined,
+      posted: false,
+      reject: (error: unknown) => {
+        if (!this.ending && this.state !== "closed" && this.carries(asError(error)))
+          this.park(waiting);
+        else waiting.reject(error);
+      },
+      request,
+      resolve: () => {
+        if (installed !== undefined) installed.taken = true;
+        waiting.resolve();
+      },
+    };
+    this.pending.set(request.id, pending);
+    return pending;
+  }
+
+  private park(waiting: PromiseWithResolvers<void>): void {
+    const parked = this.reinstalled;
+    if (parked === undefined) this.reinstalled = waiting;
+    else parked.promise.then(waiting.resolve, waiting.reject);
+  }
+
   forgo(): void {
     this.ending = true;
     this.abandon(new EmbeddedClosedError());
   }
 
-  protected abandon(error: Error): void {
+  /** Settles every request no worker holds, asked before `before` when it is given. */
+  protected abandon(error: Error, before = Number.POSITIVE_INFINITY): void {
     for (const pending of this.pending.values())
-      if (pending.link === undefined || pending.link.ended !== undefined)
+      if (
+        pending.request.id < before &&
+        (pending.link === undefined || pending.link.ended !== undefined)
+      )
         this.reject(pending, error);
+    if (before === Number.POSITIVE_INFINITY) {
+      this.reinstalled?.reject(error);
+      this.reinstalled = undefined;
+    }
   }
 
   /** The runner whose page's provider holds the replication session, if any does. */
@@ -522,20 +574,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
     watch.lastValue = value;
     callSafely(() => watch.callback(value, info));
-  }
-
-  /**
-   * Hands a new generation of the worker the source this page set, which the one it replaces
-   * knew: `fresh` when this page's provider held the replication session there.
-   */
-  protected reinstate(link: L, fresh: boolean): void {
-    const installed = this.installed;
-    if (installed === undefined) return;
-    void link.ready
-      .then(() =>
-        this.request(link, { fresh, op: "install", source: installed.source !== undefined }),
-      )
-      .catch(() => undefined);
   }
 
   /**

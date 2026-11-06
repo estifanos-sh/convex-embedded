@@ -2,8 +2,9 @@ import { embeddedSchema, localModules, pack } from "virtual:convex-embedded";
 
 import { join } from "node:path";
 
-import { embeddedIdentity } from "virtual:convex-embedded/identity";
+import { embeddedFunctions, embeddedIdentity } from "virtual:convex-embedded/identity";
 
+import { Functions } from "../../src/client/described";
 import { packaged } from "../../src/lib/packaged";
 import { Application } from "../../src/node/application";
 
@@ -19,6 +20,8 @@ export function benchApplication(): Application {
   if (data === undefined)
     throw new Error("the bench needs dist/icu/icu.dat: node tools/build.ts icu");
   const dir = join(data, "../../../bench/linear/convex/embedded.generated.pack");
+  const functions = Functions.decode(embeddedFunctions);
+  if (functions === undefined) throw new Error("the bench application has no function manifest");
   return new Application(
     {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
@@ -26,6 +29,7 @@ export function benchApplication(): Application {
       icu: data,
       root: join(dir, pack.root),
     },
+    functions,
     () => Promise.resolve(runtimeStoreSchema),
     localModules,
   );
