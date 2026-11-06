@@ -1278,7 +1278,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["device rich feed", bench, ["scale", "rich", stores]],
     ["search scale", bench, ["scale", "search", stores]],
     ["index order", bench, ["scale", "order", stores]],
-    ["nested field reads", bench, ["scale", "dotted", stores]],
     ["kinds scale", bench, ["scale", "engine"]],
     ["kinds g21", bench, ["scale", "g21"]],
     ["kinds record bytes", bench, ["scale", "ids"]],

@@ -825,7 +825,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let mut roots: Vec<(&str, Vec<&str>, bool)> = Vec::new();
         for field in &def.merge_fields {
-            let key = field.field.split('.').next().unwrap_or_default();
+            let key = field.field.as_str();
             match roots.binary_search_by(|(root, _, _)| (*root).cmp(key)) {
                 Ok(at) => {
                     roots[at].1.push(&field.field);
@@ -1023,10 +1023,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     .filter_map(|item| item.as_str().map(str::to_owned))
                     .collect()
             });
-        let root = fields
-            .first()
-            .and_then(|field| field.split('.').next())
-            .unwrap_or_default();
+        let root = fields.first().map_or("", String::as_str);
         let builds = self
             .env
             .store

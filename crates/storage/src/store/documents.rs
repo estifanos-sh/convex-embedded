@@ -485,7 +485,7 @@ impl Txn<'_> {
             id,
             super::dirty::Reader::Store,
         )?;
-        crate::data::Data::set(&mut fields, set);
+        fields.extend(set);
         fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
         fields.insert(
             "_creationTime".to_owned(),
@@ -553,14 +553,7 @@ impl Txn<'_> {
             .def
             .merge_fields
             .iter()
-            .filter(|field| {
-                keys.is_empty()
-                    || field
-                        .field
-                        .split('.')
-                        .next()
-                        .is_some_and(|root| keys.iter().any(|key| key == root))
-            })
+            .filter(|field| keys.is_empty() || keys.contains(&field.field))
             .cloned()
             .collect();
         let (shape, rows) =

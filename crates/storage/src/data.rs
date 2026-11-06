@@ -214,13 +214,9 @@ impl Data {
         bytes: &[u8],
         set: &[(String, Value)],
     ) -> Result<usize, StorageError> {
-        let roots = if set.iter().any(|(name, _)| name.contains('.')) {
-            Self::rooted(&mut self.shape.fields(bytes).map_err(refused)?, set)?
-        } else {
-            Vec::new()
-        };
-        let mut encoded: Vec<(&str, Vec<u8>)> = Self::spliced(set, &roots)
-            .map(|(name, value)| (name, value.encode()))
+        let mut encoded: Vec<(&str, Vec<u8>)> = set
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.encode()))
             .collect();
         encoded.sort_unstable_by(|left, right| left.0.cmp(right.0));
         let encoded: Vec<(&str, &[u8])> = encoded
@@ -229,43 +225,6 @@ impl Data {
             .collect();
         rows.push(self.shape.names(), id, creation_time, bytes, &encoded)
             .map_err(refused)
-    }
-
-    /// The top-level fields of the row whose fields are `stored` that the dotted paths of `set`
-    /// fall under, each as the row holds it with those paths set; a shape names top-level fields
-    /// only.
-    fn rooted<'f>(
-        stored: &mut dyn Iterator<Item = (&'f str, &'f [u8])>,
-        set: &[(String, Value)],
-    ) -> Result<Vec<(String, Value)>, StorageError> {
-        let nested: Vec<&(String, Value)> =
-            set.iter().filter(|(name, _)| name.contains('.')).collect();
-        if nested.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut fields = Fields::new();
-        let mut heads: Vec<&str> = nested.iter().map(|(name, _)| Self::head(name)).collect();
-        heads.sort_unstable();
-        for (name, value) in stored {
-            if heads.binary_search(&name).is_ok() {
-                fields.insert(name, Value::decode(value).map_err(refused)?);
-            }
-        }
-        Self::set(&mut fields, nested.into_iter().cloned().collect());
-        Ok(fields
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value))
-            .collect())
-    }
-
-    fn spliced<'s>(
-        set: &'s [(String, Value)],
-        roots: &'s [(String, Value)],
-    ) -> impl Iterator<Item = (&'s str, &'s Value)> {
-        set.iter()
-            .filter(|(name, _)| !name.contains('.'))
-            .chain(roots)
-            .map(|(name, value)| (name.as_str(), value))
     }
 
     /// The document a row stored as `bytes` holds, with each of `set` in place of its own value
@@ -279,8 +238,10 @@ impl Data {
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
         let stored = self.shape.fields(bytes).map_err(refused)?;
-        let roots = Self::rooted(&mut stored.clone(), set)?;
-        let set: Vec<(&str, &Value)> = Self::spliced(set, &roots).collect();
+        let set: Vec<(&str, &Value)> = set
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
         Self::object_of(stored, self.shape.names().len(), id, creation_time, &set)
     }
 
@@ -292,8 +253,10 @@ impl Data {
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
         let fields = Entries::new(document).map_err(refused)?;
-        let roots = Self::rooted(&mut fields.clone(), set)?;
-        let set: Vec<(&str, &Value)> = Self::spliced(set, &roots).collect();
+        let set: Vec<(&str, &Value)> = set
+            .iter()
+            .map(|(name, value)| (name.as_str(), value))
+            .collect();
         let width = fields.size_hint().1.unwrap_or_default();
         Self::object_of(fields, width, id, creation_time, &set)
     }
@@ -565,50 +528,6 @@ impl Data {
             Value::Object(fields) => Ok(fields),
             _ => Err(not_object()),
         }
-    }
-
-    /// Removes the value at a dotted `path` of `fields`.
-    pub(crate) fn remove(fields: &mut Fields, path: &str) {
-        match path.split_once('.') {
-            None => {
-                fields.remove(path);
-            }
-            Some((head, rest)) => {
-                if let Some(Value::Object(child)) = fields.get_mut(head) {
-                    Self::remove(child, rest);
-                }
-            }
-        }
-    }
-
-    /// Sets the value at each dotted path of `values` in `fields`, making each object on the way,
-    /// a later value of one path winning. One merge per object level, so setting `k` paths costs
-    /// the object's fields once plus `k log k`, never their product.
-    pub(crate) fn set(fields: &mut Fields, values: Vec<(String, Value)>) {
-        let mut top: Vec<(String, Value)> = Vec::with_capacity(values.len());
-        let mut nested: Vec<(String, String, Value)> = Vec::new();
-        for (path, value) in values {
-            match path.split_once('.') {
-                None => top.push((path, value)),
-                Some((head, rest)) => nested.push((head.to_owned(), rest.to_owned(), value)),
-            }
-        }
-        // Stable, so a later path under one head stays later.
-        nested.sort_by(|left, right| left.0.cmp(&right.0));
-        let mut nested = nested.into_iter().peekable();
-        while let Some((head, rest, value)) = nested.next() {
-            let mut under = vec![(rest, value)];
-            while let Some((_, rest, value)) = nested.next_if(|next| next.0 == head) {
-                under.push((rest, value));
-            }
-            let mut child = match fields.get_mut(&head) {
-                Some(Value::Object(child)) => std::mem::take(child),
-                _ => Fields::new(),
-            };
-            Self::set(&mut child, under);
-            top.push((head, Value::Object(child)));
-        }
-        fields.extend(top);
     }
 
     /// `value` with every pending commit timestamp resolved to `timestamp`.

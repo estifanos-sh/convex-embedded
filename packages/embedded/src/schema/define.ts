@@ -727,6 +727,9 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
   return Object.entries(validator.fields).flatMap(([field, child]) => {
     const meta = fieldMeta.decode(child);
     if (meta === undefined) return [];
+    if (field.includes(".")) {
+      throw new EmbeddedDefinitionError(`collaborative field ${field} cannot contain a dot`);
+    }
     if (meta.merge.kind === "doc") assertEmptyDocument(field, meta.merge.projection);
     const optional = child.isOptional === "optional";
     return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];

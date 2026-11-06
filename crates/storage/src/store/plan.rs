@@ -42,8 +42,7 @@ impl Rendering {
         read.sort_unstable();
         read.dedup();
         let reads = |field: &crate::types::MergeFieldDef| {
-            let root = field.field.split('.').next().unwrap_or(&field.field);
-            read.binary_search_by(|held| held.as_str().cmp(root))
+            read.binary_search_by(|held| held.as_str().cmp(&field.field))
                 .is_ok()
         };
         let filtered: Vec<_> = table
@@ -619,7 +618,7 @@ impl Txn<'_> {
             }
             let fields = if filtered {
                 let (mut fields, _) = data.pick(&bytes, &read)?;
-                Data::set(&mut fields, given);
+                fields.extend(given);
                 Some(fields)
             } else {
                 None

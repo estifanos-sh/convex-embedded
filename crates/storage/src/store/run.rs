@@ -759,8 +759,8 @@ impl Txn<'_> {
     }
 
     /// The plain fields of the row a write of `id` stands on, its creation time, and its size as
-    /// Convex counts the document: the run's staged row, or the stored one with each
-    /// collaborative field held inside a plain value rendered; `None` when neither holds it.
+    /// Convex counts the document: the run's staged row or the stored one; `None` when neither
+    /// holds it.
     fn run_current<'r>(
         &self,
         run: &'r Run,
@@ -778,18 +778,7 @@ impl Txn<'_> {
         let Some(doc) = self.documents(runtime, |documents| documents.read(id))? else {
             return Ok(None);
         };
-        let mut fields = runtime.layout.data.decode(doc.data())?;
-        let nested: Vec<MergeFieldDef> = runtime
-            .def
-            .merge_fields
-            .iter()
-            .filter(|field| field.field.contains('.'))
-            .cloned()
-            .collect();
-        if !nested.is_empty() {
-            let set = self.run_rendered(&runtime.def, &nested, id, super::dirty::Reader::Caller)?;
-            Data::set(&mut fields, set);
-        }
+        let fields = runtime.layout.data.decode(doc.data())?;
         Ok(Some((Cow::Owned(fields), doc.creation_time())))
     }
 
@@ -1009,7 +998,7 @@ impl Txn<'_> {
         if let Some(merge) = def
             .merge_fields
             .iter()
-            .find(|merge| !merge.field.contains('.') && !replaced.contains_key(&merge.field))
+            .find(|merge| !replaced.contains_key(&merge.field))
         {
             return Err(refused(format!(
                 "replace names every collaborative field; {}.{} is missing",
@@ -1371,13 +1360,7 @@ impl Txn<'_> {
         }
         if row.fresh {
             for field in &runtime.def.merge_fields {
-                // A collaborative value nested in a plain one stays in it, copied.
-                let value = if field.field.contains('.') {
-                    at_path(&write.data, &field.field).cloned()
-                } else {
-                    write.data.remove(&field.field)
-                };
-                if let Some(value) = value {
+                if let Some(value) = write.data.remove(&field.field) {
                     built.batch.field_writes.push(FieldWrite {
                         row: at(),
                         field: field.field.clone(),
@@ -1518,7 +1501,7 @@ fn collaborative(
 /// Refuses an inserted row's initial value of a collaborative field its kind cannot start from.
 fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> {
     for (meta, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-        let Some(initial) = at_path(fields, &meta.field) else {
+        let Some(initial) = fields.get(&meta.field) else {
             continue;
         };
         let wrong = match meta.kind {

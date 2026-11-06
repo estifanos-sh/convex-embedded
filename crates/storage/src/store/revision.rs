@@ -465,7 +465,7 @@ impl Txn<'_> {
                     .cloned()
                     .collect();
                 let set = self.rendered(&def, &left, local_id, super::dirty::Reader::Store)?;
-                crate::data::Data::set(fields, set);
+                fields.extend(set);
             }
             row.insert("value".to_owned(), value);
         }

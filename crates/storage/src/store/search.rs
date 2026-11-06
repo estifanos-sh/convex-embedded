@@ -187,7 +187,7 @@ impl Txn<'_> {
                     return Ok(true);
                 };
                 let (mut picked, _) = data.pick(bytes, &[root])?;
-                crate::data::Data::set(&mut picked, set);
+                picked.extend(set);
                 out.push(picked.remove(root).map_or(Built::Absent, Built::Held));
                 Ok(true)
             })?;

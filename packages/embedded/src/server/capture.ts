@@ -415,7 +415,7 @@ export class Capture implements HostedWriter, Reader {
       const key = memberKey(table, row._id);
       const materialized: GenericDocument = { ...row, ...this.overlays.get(key) };
       for (const [field, value] of this.ledger.written(table, row._id))
-        assignFieldPath(materialized, field, value);
+        assignField(materialized, field, value);
       if (this.writes === undefined) {
         if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
         this.captured.set(key, {
@@ -552,7 +552,7 @@ export class Capture implements HostedWriter, Reader {
         narrower || outlined.length > 0 ? { ...record(row.fields) } : record(row.fields);
       for (const field of row.mergeFields) {
         if (fields !== undefined && (!disclosed.has(field) || outlined.includes(field)))
-          assignFieldPath(fields, field, DELETE_FIELD);
+          assignField(fields, field, DELETE_FIELD);
       }
       const opened = [...(row.opened ?? []), ...(other?.opened ?? [])];
       return [
@@ -683,13 +683,6 @@ export class Capture implements HostedWriter, Reader {
     for (const field of declared.keys()) {
       const named = Object.hasOwn(value, field) && value[field] !== undefined;
       if (!named && !whole) continue;
-      if (field.includes(".")) {
-        if (!named) continue;
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `${table}.${field} is written by its own path.`,
-        );
-      }
       if (!named)
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
@@ -703,7 +696,7 @@ export class Capture implements HostedWriter, Reader {
     const fields = this.installation.mergeFields.get(table);
     if (!fields || fields.size === 0) return value;
     const plain: T = { ...value };
-    for (const field of fields.keys()) assignFieldPath(plain, field, DELETE_FIELD);
+    for (const field of fields.keys()) assignField(plain, field, DELETE_FIELD);
     return plain;
   }
 
@@ -756,30 +749,15 @@ function bounded(row: Record<string, unknown>, id: number): void {
   if (oversized !== undefined) throw inadmissible("limitExceeded", oversized);
 }
 
-function assignFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {
-  const parts = path.split(".");
-  const last = parts.pop();
-  if (!last) return;
-  // Path segments are document keys: each is read and written as an own property, so `__proto__`
-  // names data rather than the prototype.
-  const own = (target: Record<string, unknown>, key: string, entry: unknown) =>
-    Object.defineProperty(target, key, {
-      value: entry,
+function assignField(value: Record<string, unknown>, field: string, written: unknown): void {
+  if (written === DELETE_FIELD) delete value[field];
+  else
+    Object.defineProperty(value, field, {
+      value: written,
       writable: true,
       enumerable: true,
       configurable: true,
     });
-  // Each object on the path is copied before it changes: the handler may hold the one it read.
-  let current: Record<string, unknown> = value;
-  for (const part of parts) {
-    const child = Object.hasOwn(current, part) ? record(current[part]) : undefined;
-    if (written === DELETE_FIELD && child === undefined) return;
-    const next = { ...child };
-    own(current, part, next);
-    current = next;
-  }
-  if (written === DELETE_FIELD) delete current[last];
-  else own(current, last, written);
 }
 
 function projectWireDoc<T extends Record<string, unknown>>(

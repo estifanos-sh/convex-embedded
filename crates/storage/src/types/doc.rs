@@ -847,7 +847,10 @@ impl TableDef {
         }
         let mut merge_fields = FxHashSet::default();
         for field in &self.merge_fields {
-            if field.field.is_empty() || !merge_fields.insert(field.field.as_str()) {
+            if field.field.is_empty()
+                || field.field.contains('.')
+                || !merge_fields.insert(field.field.as_str())
+            {
                 return Err(StorageError::Unsatisfiable(format!(
                     "invalid or duplicate merge field definition {}.{}",
                     self.name, field.field

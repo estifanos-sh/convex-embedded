@@ -46,7 +46,7 @@ import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import { Disclosure, root, type Unread } from "../schema/disclosure";
+import { Disclosure, type Unread } from "../schema/disclosure";
 import type { MergeFields } from "./define";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
@@ -420,7 +420,7 @@ class QueryRun {
     const id = validator.fields._id;
     if (id?.kind === "id")
       for (const field of fields.get(id.tableName)?.keys() ?? [])
-        if (Object.hasOwn(validator.fields, root(field))) into.add(memberKey(id.tableName, field));
+        if (Object.hasOwn(validator.fields, field)) into.add(memberKey(id.tableName, field));
     for (const field of Object.values(validator.fields)) QueryRun.#declare(field, fields, into);
     return into;
   }

@@ -671,12 +671,11 @@ impl Feeds {
             let optional = merges
                 .iter()
                 .filter(|merge| {
-                    let root = merge.field.split('.').next();
                     !self.held.contains_key(merge.reference.as_str())
                         && def
                             .merge_fields
                             .iter()
-                            .filter(|field| field.field.split('.').next() == root)
+                            .filter(|field| field.field == merge.field)
                             .all(|field| field.optional)
                 })
                 .collect::<Vec<_>>();

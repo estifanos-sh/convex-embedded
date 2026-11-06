@@ -158,7 +158,7 @@ fn durable_doc_data(table: &TableDef, data: value::Value) -> value::Value {
         return data;
     };
     for field in &table.merge_fields {
-        crate::data::Data::remove(&mut fields, &field.field);
+        fields.remove(&field.field);
     }
     value::Value::Object(fields)
 }
