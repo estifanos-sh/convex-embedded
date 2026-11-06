@@ -33,16 +33,20 @@ std::string text(NSString *value) {
 }
 
 /// docs/spec/storage/durability.md, Edges. The lock is recursive: the system may call the
-/// expiration handler inside `begin`.
+/// expiration handler inside `begin`. A cycle runs from a background notification to the next
+/// active one: AppState emits no second `background` between them, so none would report its fence.
 struct Leases : std::enable_shared_from_this<Leases> {
   std::recursive_mutex mutex;
   std::set<uint64_t> open;
   std::set<uint64_t> waiting;
   uint64_t cycle = 0;
+  bool background = false;
   UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
 
   void begin() {
     std::lock_guard<std::recursive_mutex> guard(mutex);
+    if (background) return;
+    background = true;
     ++cycle;
     waiting = open;
     if (waiting.empty()) {
@@ -56,6 +60,11 @@ struct Leases : std::enable_shared_from_this<Leases> {
       self->end(id);
     }];
     task = id;
+  }
+
+  void foreground() {
+    std::lock_guard<std::recursive_mutex> guard(mutex);
+    background = false;
   }
 
   void settle(uint64_t handle, uint64_t reported) {
@@ -88,9 +97,17 @@ class ApplePlatform final : public Platform {
                     object:nil
                      queue:nil
                 usingBlock:^(NSNotification *) { leases->begin(); }];
+    active_ = [[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidBecomeActiveNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *) { leases->foreground(); }];
   }
 
-  ~ApplePlatform() override { [[NSNotificationCenter defaultCenter] removeObserver:background_]; }
+  ~ApplePlatform() override {
+    [[NSNotificationCenter defaultCenter] removeObserver:background_];
+    [[NSNotificationCenter defaultCenter] removeObserver:active_];
+  }
 
   std::string resolve(const std::string &path) override {
     NSError *error = nil;
@@ -277,6 +294,7 @@ class ApplePlatform final : public Platform {
   ConvexEmbeddedApple *swift_;
   std::shared_ptr<Leases> leases_ = std::make_shared<Leases>();
   id background_;
+  id active_;
 };
 
 }  // namespace
