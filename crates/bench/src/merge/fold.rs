@@ -2954,7 +2954,7 @@ fn cycled() -> Result<bool, Fail> {
         let empty = || object(&[("children", Value::Array(Vec::new()))]);
         root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
     };
-    let mut rounds = Vec::new();
+    let mut rounds: Vec<f64> = Vec::new();
     for moves in [100u64, 1000] {
         let placed = scripted(&kind, &[], (other, 1, 1), None, &node)?;
         let mut theirs = Fold::new(kind.clone());
@@ -3042,6 +3042,93 @@ fn cycled() -> Result<bool, Fail> {
         rounds.push(climbed);
     }
     Ok(rounds[1] <= 3.0 * rounds[0].max(1.0))
+}
+
+/// docs/spec/fields/conflicts.yaml, Reflowed
+fn restood() -> Result<(), Fail> {
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let kind = schema();
+    let (mover, other, late) = (
+        Writer::replica("fold restood mover"),
+        Writer::replica("fold restood other"),
+        Writer::replica("fold restood late"),
+    );
+    let step = |fold: &mut Fold, (writer, counter, stamp): (Writer, u64, u64), edit: Edit| {
+        let frontier = fold.frontier();
+        let ops = fold
+            .author(
+                Some(&frontier),
+                (&writer, counter),
+                (&writer, counter * 1000),
+                &[edit],
+            )
+            .map_err(fail)?;
+        fold.settle(&writer, counter, stamp).map_err(fail)?;
+        Ok::<Row, Fail>(Row {
+            writer,
+            counter,
+            stamp,
+            frontier,
+            ops,
+        })
+    };
+    let node = |root: &mut Object| {
+        let empty = || object(&[("children", Value::Array(Vec::new()))]);
+        root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
+    };
+    let moved = |from: Option<Id>, at: u32, to: Option<Id>, rank: u32, id: Id| Edit {
+        path: vec![key("nodes")],
+        change: Change::Move {
+            from,
+            at,
+            to,
+            rank,
+            id,
+        },
+    };
+    let mut rounds: Vec<f64> = Vec::new();
+    for moves in [100u64, 1000] {
+        let placed = scripted(&kind, &[], (other, 1, 1), None, &node)?;
+        let mut theirs = Fold::new(kind.clone());
+        theirs.apply(&placed).map_err(fail)?;
+        let tree = ids(theirs.value(None).map_err(fail)?.get("nodes"));
+        let (a, b, d) = (tree[0], tree[1], tree[2]);
+        let nested = step(&mut theirs, (other, 2, 2), moved(None, 1, Some(a), 0, b))?;
+        let shifted = step(
+            &mut theirs,
+            (late, 1, 10 * (moves / 2) + 5),
+            moved(None, 1, Some(a), 1, d),
+        )?;
+        let mut mine = Fold::new(kind.clone());
+        mine.apply(&placed).map_err(fail)?;
+        let mut head = Fold::new(kind.clone());
+        for row in [&placed, &nested] {
+            head.apply(row).map_err(fail)?;
+        }
+        for counter in 1..=moves {
+            let from = if counter == 1 { None } else { Some(b) };
+            let row = step(
+                &mut mine,
+                (mover, counter, 10 * (counter + 1)),
+                moved(from, 0, Some(b), 0, a),
+            )?;
+            head.apply(&row).map_err(fail)?;
+        }
+        let before = head.work;
+        head.apply(&shifted).map_err(fail)?;
+        let climbed = head.work.climbed - before.climbed;
+        let redone = head.work.redone - before.redone;
+        println!(
+            "{}",
+            json!({ "restood": moves, "climbed": climbed, "redone": redone, "per": (climbed as f64 / moves as f64 * 100.0).round() / 100.0 })
+        );
+        rounds.push(climbed as f64 / moves as f64);
+    }
+    println!(
+        "{}",
+        json!({ "restood": "a late move under a node moved k times", "grown": rounds[1] > 3.0 * rounds[0].max(1.0) })
+    );
+    Ok(())
 }
 
 /// docs/spec/fields/kinds.yaml, Unwritten
@@ -3871,6 +3958,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= retirings()?;
     agreed &= cleared(None)?;
     agreed &= cycled()?;
+    restood()?;
     agreed &= crowded();
     agreed &= heldout()?;
     agreed &= nested();
