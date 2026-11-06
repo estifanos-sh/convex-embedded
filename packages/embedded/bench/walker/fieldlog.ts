@@ -65,7 +65,7 @@ interface Answer {
   readonly outcome: string;
   readonly readyThrough: number;
   readonly stamp?: number;
-  readonly error?: { readonly code?: string; readonly refusal?: string };
+  readonly error?: { readonly code?: string; readonly refusal?: string; readonly reason?: string };
   readonly fields?: readonly {
     readonly field: string;
     readonly row?: ArrayBuffer;
@@ -90,7 +90,28 @@ export interface Spent {
   occ: number;
   seconds: number;
   conflicted: Set<string>;
+  arguments: number;
+  results: number;
+  largest: number;
+  threw: number;
 }
+
+const crossed = (event: Record<string, unknown>): { sizes: number[][]; threw: number } => {
+  const sizes: number[][] = [];
+  let threw = 0;
+  for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
+    const messages: unknown =
+      typeof line === "object" && line !== null ? Reflect.get(line, "messages") : undefined;
+    if (!Array.isArray(messages) || messages.length < 5) continue;
+    const head = String(messages[0]);
+    if (!head.includes("embedded-bench-call") && !head.includes("embedded-bench-run")) continue;
+    const args = Number(messages[3]);
+    const result = Number(messages[4]);
+    if (result < 0) threw += 1;
+    sizes.push([args, Math.max(0, result)]);
+  }
+  return { sizes, threw };
+};
 
 const name = (event: Record<string, unknown>): string => {
   const { componentPath, identifier } = event;
@@ -457,7 +478,18 @@ export class FieldLog {
         occ: 0,
         seconds: 0,
         conflicted: new Set<string>(),
+        arguments: 0,
+        results: 0,
+        largest: 0,
+        threw: 0,
       };
+      const { sizes, threw } = crossed(event);
+      for (const [args = 0, result = 0] of sizes) {
+        held.arguments += args;
+        held.results += result;
+        held.largest = Math.max(held.largest, args, result);
+      }
+      held.threw += threw;
       held.runs += 1;
       held.documents += number(usage.databaseReadDocuments);
       held.bytes += number(usage.databaseReadBytes);

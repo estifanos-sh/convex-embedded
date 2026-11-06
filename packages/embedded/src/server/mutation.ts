@@ -18,6 +18,7 @@ import type {
 
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
+import { Tail, type Tailed } from "../component/sequenced/tail";
 import { currentRuntime } from "../contract/wire";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
@@ -51,6 +52,7 @@ import { type Verdict, Writes } from "./writes";
 import type {
   Adopted,
   Deferred,
+  Delta,
   Fence,
   Rendered,
   Written,
@@ -324,7 +326,7 @@ export class Mutation {
         rendering,
         fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
         bump: capture.fenced(),
-        tails: run.source?.tails ?? [],
+        tails: Mutation.#handed(run.source?.tails ?? [], verdicts, replay.replicaId),
       },
     );
     const digests = new Map<string, string>();
@@ -346,7 +348,7 @@ export class Mutation {
       written: rendering
         ? [...capture.ledger.rows()].map(({ table, id }) => ({ table, rowId: id }))
         : [],
-      tails: tails.map(({ field, tail }) => {
+      tails: Mutation.#fresh(run.source?.fresh, tails).map(({ field, tail }) => {
         const digest = digests.get(field);
         return { field, tail: digest === undefined ? tail : { ...tail, digest } };
       }),
@@ -355,6 +357,34 @@ export class Mutation {
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
     };
+  }
+
+  /** {@link Delta}: a field's whole tail where the record compiles it, else what its write reads. */
+  static #handed(
+    this: void,
+    tails: readonly { field: string; tail: Tailed }[],
+    verdicts: readonly Verdict[],
+    replicaId: string,
+  ): { field: string; tail: Tailed }[] {
+    const compiled = new Set(
+      verdicts.flatMap(({ ref, verdict }) => (verdict === "head" ? [ref] : [])),
+    );
+    const writer = Writer.replica(replicaId).hex;
+    return tails.map(({ field, tail }) => ({
+      field,
+      tail: compiled.has(field) ? tail : Tail.slim(tail, writer),
+    }));
+  }
+
+  /** {@link Delta}: what this record added to the tails its push handed it. */
+  static #fresh(
+    this: void,
+    viewed: ReadonlyMap<string, Tailed> | undefined,
+    pushed: readonly { field: string; tail: Tailed }[],
+  ): { field: string; tail: Tailed }[] {
+    const out = new Map(viewed);
+    for (const { field, tail } of pushed) out.set(field, Tail.merge(out.get(field), tail));
+    return [...out].map(([field, tail]) => ({ field, tail }));
   }
 
   /** {@link Deferred} */

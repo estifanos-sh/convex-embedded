@@ -39,6 +39,7 @@ import type {
   Collected,
   Control,
   Dead,
+  Delta,
   Faithful,
   Feed,
   Fence,
@@ -74,7 +75,7 @@ const writeValidator = v.object({
   rendered: v.optional(v.array(cutValidator)),
 });
 
-/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead} */
+/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta} */
 export const view = query({
   args: {
     field: v.string(),
@@ -119,7 +120,7 @@ export const view = query({
       rest: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
     ) => ({
       ...base,
-      tail: held.tail.wire,
+      tail: held.tail.delta,
       cuts,
       unstated: rest.unstated === true,
       below: rest.below === true,
@@ -146,7 +147,7 @@ export const view = query({
   },
 });
 
-/** {@link Admitted}, {@link Fence} */
+/** {@link Admitted}, {@link Fence}, {@link Delta} */
 export const push = mutation({
   args: {
     writer: v.bytes(),
@@ -292,7 +293,7 @@ export const push = mutation({
       stamp: now,
       rendered,
       unlogged,
-      tails: [...tails].map(([field, tail]) => ({ field, tail: tail.wire })),
+      tails: [...tails].map(([field, tail]) => ({ field, tail: tail.delta })),
     };
   },
 });
@@ -394,7 +395,7 @@ export const seed = mutation({
   },
 });
 
-/** {@link Adopted}, {@link Snapshot} */
+/** {@link Adopted}, {@link Snapshot}, {@link Delta} */
 export const adopt = mutation({
   args: {
     field: v.string(),
@@ -411,7 +412,7 @@ export const adopt = mutation({
     const writing = new Writing(ctx.db, stamp(ctx.meta.getSnapshotTs()));
     const held = Tail.decode(tail);
     await writing.adopt({ field, owner, kind, started: false }, value, digest, held);
-    return held.wire;
+    return held.delta;
   },
 });
 

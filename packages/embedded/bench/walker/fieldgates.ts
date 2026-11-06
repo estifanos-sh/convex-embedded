@@ -8,7 +8,7 @@ import { Minted } from "../../src/lib/minted";
 import { Frontier as Seen, Row } from "../../src/sequence/fold/row";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
-import { Author, FieldLog } from "./fieldlog";
+import { Author, FieldLog, type Spent } from "./fieldlog";
 import type {
   Adopted,
   Listed,
@@ -30,6 +30,7 @@ const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const outside = makeFunctionReference<"mutation">("fieldlog:outside");
 
 const CELL = 400_000;
+const BACKLOG = 256;
 
 const print = (line: string): void => {
   process.stdout.write(`${line}\n`);
@@ -58,6 +59,8 @@ export class FieldGates {
       ],
       ["honest: three records of one writer, the middle rejected", () => gates.honest()],
       ["lists: 8 and 32 list records in one push past as many stored", () => gates.lists()],
+      ["carry: 8 and 32 list records in one push past 256 stored", () => gates.carry()],
+      ["ceiling: 400 KB cells past a held backlog until a push refuses", () => gates.ceiling()],
     ];
   }
 
@@ -397,6 +400,98 @@ export class FieldGates {
     const ratio = (each.get(32) ?? 0) / (each.get(8) ?? 1);
     print(`  documents a record at 32 over 8: ${ratio.toFixed(2)}x`);
     gate.check(ratio <= 1.5, `lists: documents a record at 32 are ${ratio.toFixed(2)}x 8's`);
+  }
+
+  static #crossed(label: string, count: number, pushed: Spent | undefined): number {
+    const runs = pushed?.runs ?? 0;
+    const each = ((pushed?.arguments ?? 0) + (pushed?.results ?? 0)) / count;
+    print(
+      `  ${label}: ${runs} pushes; a record ${((pushed?.documents ?? 0) / count).toFixed(1)} documents, ${((pushed?.bytes ?? 0) / count / 1024).toFixed(1)} KB read, ${((pushed?.arguments ?? 0) / count / 1024).toFixed(1)} KB of nested arguments and ${((pushed?.results ?? 0) / count / 1024).toFixed(1)} KB of results; a push ${((pushed?.bytes ?? 0) / Math.max(1, runs) / 1024).toFixed(0)} KB read; the longest crossing ${((pushed?.largest ?? 0) / 1024).toFixed(1)} KB`,
+    );
+    return each;
+  }
+
+  /** {@link Tail}: what a list record carries through its push's nested calls past a deep backlog. */
+  async carry(): Promise<void> {
+    const { gate } = this;
+    const each = new Map<number, number>();
+    for (const count of [8, 32]) {
+      const { id, make } = await this.#nested(`carry-${count}`);
+      const a = await make();
+      const c = await make();
+      const grown = () => a.put(FieldGates.#grown(a, a.counter));
+      for (let at = 0; at < BACKLOG; at += 64) await a.send(Array.from({ length: 64 }, grown));
+      await gate.idle();
+      const spent = await gate.spent(async () => {
+        const answers = await a.send(Array.from({ length: count }, grown));
+        gate.check(
+          answers.every(({ outcome }) => outcome === "merge"),
+          `carry: ${count} answered ${answers.map(({ outcome }) => outcome).join(", ")}`,
+        );
+      });
+      each.set(
+        count,
+        FieldGates.#crossed(
+          `${count} records past ${BACKLOG} stored`,
+          count,
+          spent.get("embedded:push"),
+        ),
+      );
+      await this.#same(id, [a, c], `carry ${count}`);
+    }
+    const ratio = (each.get(32) ?? 0) / (each.get(8) ?? 1);
+    print(`  nested bytes a record at 32 over 8: ${ratio.toFixed(2)}x`);
+    gate.check(ratio <= 1.5, `carry: nested bytes a record at 32 are ${ratio.toFixed(2)}x 8's`);
+  }
+
+  /** {@link Tail}: unsettled 400 KB cells pile up until a push refuses typed, never untyped. */
+  async ceiling(): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#nested("ceiling");
+    const a = await make();
+    await a.send([a.put(FieldGates.#grown(a, 0))]);
+    await gate.idle();
+    await a.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    let held = 0;
+    for (let push = 0; push < 12; push += 1) {
+      const records = Array.from({ length: 4 }, (_, at) =>
+        a.put(FieldGates.#grown(a, a.counter, String.fromCharCode(0x41 + at).repeat(CELL))),
+      );
+      let answered = "";
+      const spent = await gate.spent(async () => {
+        try {
+          const answers = await a.send(records);
+          answered = answers
+            .map(({ outcome, error }) =>
+              error === undefined
+                ? outcome
+                : `${outcome} ${error.code}/${error.refusal} (${error.reason})`,
+            )
+            .join(", ");
+        } catch (error) {
+          answered = `threw ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`;
+        }
+      });
+      const pushed = spent.get("embedded:push");
+      print(
+        `  ${held} cells held (${((held * CELL) / 1048576).toFixed(1)} MiB): ${answered}; the longest crossing ${((pushed?.largest ?? 0) / 1048576).toFixed(2)} MiB, ${pushed?.threw ?? 0} nested calls threw, ${((pushed?.bytes ?? 0) / 1048576).toFixed(2)} MiB read`,
+      );
+      gate.check(
+        !answered.startsWith("threw") && !answered.includes("EMBEDDED_REJECTED"),
+        `ceiling: past ${held} cells a push answered ${answered}`,
+      );
+      held += answered.split(", ").filter((outcome) => outcome === "merge").length;
+      if (!answered.split(", ").every((outcome) => outcome === "merge")) break;
+    }
+    await gate.hosted.mutation(release, {
+      job,
+      table: "kinds",
+      rowId: id,
+      field: "nested",
+      ref: a.ref,
+    });
+    await gate.idle();
   }
 
   /** {@link Frontier} */

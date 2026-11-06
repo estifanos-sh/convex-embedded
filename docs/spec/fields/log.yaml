@@ -89,9 +89,19 @@ Tail:
     each row is read at most once off the transaction and once in it. A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries each list slot's stored rows past its seed as the
-    push first read them, which a push never writes, so a record reads a list's seed and the push
-    reads those rows once. The tail is dropped when the push ends.
+    push first read them, which a push never writes, so the push reads those rows once, and a call
+    reads a slot's seed once however many times it opens the field. The tail is dropped when the
+    push ends.
   from: [Snapshot, Unshown, Forced, Listed, principles.Cost]
+
+Delta:
+  rule: >-
+    A call handed a tail answers only what it added to it: the rows it read or logged that the tail
+    lacked or held flipped, the list slots it read, and the tail's bounds and digest, which only
+    rise. The caller merges that into the tail it holds, a record's run answers its push the merge
+    of its calls' answers, so a row crosses down into each call that folds it and up once, from the
+    call that read or logged it.
+  from: [Tail, principles.Cost]
 
 Forced:
   rule: >-

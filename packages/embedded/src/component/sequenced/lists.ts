@@ -32,7 +32,7 @@ const UNHELD = new Set([
   "sequence: a frontier or stamp below its snapshot's floor",
 ]);
 
-interface Stored {
+export interface Stored {
   readonly bytes: Uint8Array | undefined;
   readonly parts: readonly Doc<"fieldSeeds">[];
   readonly tail: readonly Carried[];

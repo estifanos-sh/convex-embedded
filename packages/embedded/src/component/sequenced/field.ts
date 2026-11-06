@@ -84,7 +84,7 @@ export class Field {
     readonly tail: Tail,
     readonly entered: boolean,
   ) {
-    this.lists = { held: new Map(), carried: tail.lists };
+    this.lists = { held: tail.seeds, carried: tail.lists };
   }
 
   /** {@link TailLaw} */

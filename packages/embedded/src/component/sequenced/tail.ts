@@ -4,7 +4,8 @@ import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
 import { View } from "./view";
-import type { Adopted, Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Stored } from "./lists";
+import type { Adopted, Delta, Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
 
 const listedValidator = v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });
 export type Listed = Infer<typeof listedValidator>;
@@ -26,10 +27,15 @@ export const tailValidator = v.object({
 });
 export type Tailed = Infer<typeof tailValidator>;
 
+const at = ({ ts, seq }: { readonly ts: bigint; readonly seq: number }): string => `${ts}:${seq}`;
+
 /** {@link TailLaw} */
 export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
   readonly lists: Map<string, readonly Listed[]>;
+  readonly seeds = new Map<string, Promise<Stored>>();
+  readonly #given = new Map<string, boolean>();
+  readonly #listed: ReadonlySet<string>;
   readonly #covered: View;
   readonly #fixed: View;
   readonly #shown: View;
@@ -44,11 +50,15 @@ export class Tail {
     lists: Iterable<readonly [string, readonly Listed[]]> = [],
   ) {
     this.lists = new Map(lists);
+    this.#listed = new Set(this.lists.keys());
     this.#covered = covered;
     this.#fixed = fixed;
     this.#shown = shown;
     this.#digest = digest;
-    for (const logged of rows) this.#hold(logged);
+    for (const logged of rows) {
+      this.#hold(logged);
+      this.#given.set(at(logged), logged.refused);
+    }
   }
 
   #hold(logged: Logged): void {
@@ -92,6 +102,46 @@ export class Tail {
         ...(refused ? { refused: true as const } : {}),
       })),
       lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
+    };
+  }
+
+  /** {@link Delta}: what this call added to the tail it was handed. */
+  get delta(): Tailed {
+    const { rows, lists, ...views } = this.wire;
+    return {
+      ...views,
+      rows: rows.filter((held) => this.#given.get(at(held)) !== (held.refused === true)),
+      lists: lists?.filter(({ slot }) => !this.#listed.has(slot)) ?? [],
+    };
+  }
+
+  /** {@link Delta}: `held` with what a call it was handed to added. */
+  static merge(this: void, held: Tailed | undefined, delta: Tailed): Tailed {
+    if (held === undefined) return delta;
+    const rows = new Map(held.rows.map((row) => [at(row), row]));
+    for (const row of delta.rows) rows.set(at(row), row);
+    const lists = new Map((held.lists ?? []).map((listed) => [listed.slot, listed]));
+    for (const listed of delta.lists ?? []) lists.set(listed.slot, listed);
+    return {
+      ...delta,
+      ...(delta.digest === undefined && held.digest !== undefined ? { digest: held.digest } : {}),
+      rows: [...rows.values()],
+      lists: [...lists.values()],
+    };
+  }
+
+  /** {@link Delta}: the bounds, digest and `writer`'s last row a write that does not compile reads. */
+  static slim(this: void, held: Tailed, writer: string): Tailed {
+    const { covered, fixed, shown, digest, rows } = held;
+    const last = [...rows]
+      .sort((a, b) => -Log.order(a, b))
+      .find(({ row }) => Row.decode(Bytes.of(row)).writer.hex === writer);
+    return {
+      covered,
+      fixed,
+      shown,
+      ...(digest === undefined ? {} : { digest }),
+      rows: last === undefined ? [] : [last],
     };
   }
 

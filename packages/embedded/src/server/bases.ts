@@ -13,7 +13,7 @@ import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
 import { type Cut, Cuts } from "../component/sequenced/cut";
-import type { Tailed } from "../component/sequenced/tail";
+import { Tail, type Tailed } from "../component/sequenced/tail";
 import { Lineage } from "../component/sequenced/lineage";
 import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
@@ -23,6 +23,7 @@ import type { Installation } from "./installation";
 import { Settle } from "./settle";
 import type {
   Adopted,
+  Delta,
   Faithful,
   Rendered,
   Reads,
@@ -68,6 +69,7 @@ export class Bases {
   readonly #written: ReadonlySet<string>;
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   readonly #tails: Map<string, Tailed>;
+  readonly #fresh = new Map<string, Tailed>();
   #entered: boolean;
   readonly #joined: boolean;
   #unmetered = Meter.UNREAD;
@@ -139,6 +141,18 @@ export class Bases {
   /** {@link TailLaw} */
   get tails(): { field: string; tail: Tailed }[] {
     return [...this.#tails].map(([field, tail]) => ({ field, tail }));
+  }
+
+  /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
+  get fresh(): ReadonlyMap<string, Tailed> {
+    return this.#fresh;
+  }
+
+  #take(ref: string, delta: Tailed): Tailed {
+    this.#fresh.set(ref, Tail.merge(this.#fresh.get(ref), delta));
+    const held = Tail.merge(this.#tails.get(ref), delta);
+    this.#tails.set(ref, held);
+    return held;
   }
 
   get fields(): readonly RecordField[] {
@@ -242,7 +256,7 @@ export class Bases {
         ...(tail === undefined ? {} : { tail }),
       }),
     );
-    this.#tails.set(ref, view.tail);
+    this.#take(ref, view.tail);
     return view.rendered ?? [];
   }
 
@@ -284,6 +298,7 @@ export class Bases {
     else this.#kept(view);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
+    const viewed = this.#take(ref, view.tail);
     const digest = hashValue(Domain.PLAIN, value ?? null);
     if (digest !== (view.digest ?? NOTHING) && value !== undefined) {
       const adopted = await this.ctx.runMutation(component.fields.adopt, {
@@ -292,16 +307,16 @@ export class Bases {
         kind,
         value: await this.lineage(table, field, value, ref),
         digest,
-        tail: view.tail,
+        tail: viewed,
       });
       this.#adopted.push({ table, rowId, field, ref });
       view = await this.ctx.runQuery(component.fields.view, {
         ...args,
-        tail: adopted,
+        tail: this.#take(ref, adopted),
         entered: true,
       });
+      this.#take(ref, view.tail);
     }
-    this.#tails.set(ref, view.tail);
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
     const moved = Cuts.apply(value, view.cuts);

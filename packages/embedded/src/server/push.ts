@@ -9,7 +9,7 @@ import {
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import { Lineage } from "../component/sequenced/lineage";
-import type { Tailed } from "../component/sequenced/tail";
+import { Tail, type Tailed } from "../component/sequenced/tail";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, currentRuntime } from "../contract/wire";
@@ -39,7 +39,7 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
-import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Delta, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
@@ -156,7 +156,7 @@ export class Push {
     });
   }
 
-  /** {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed} */
+  /** {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed}, {@link Delta} */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { manifest } = this.installation;
     if (
@@ -308,7 +308,7 @@ export class Push {
         lineages.hand(known, numbers);
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
         for (const { field, tail } of read) {
-          tails.set(field, tail);
+          tails.set(field, Tail.merge(tails.get(field), tail));
           if (!named.has(field)) unnamed.add(field);
         }
         for (const field of moved) woken.add(field);
