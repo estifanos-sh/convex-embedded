@@ -482,7 +482,7 @@ const controlled = (ctx: { db: Parameters<typeof Field.open>[0] }, field: string
     .withIndex("by_field", (q) => q.eq("field", field))
     .unique();
 
-/** {@link Slice}, {@link Idle}, {@link Adopted} */
+/** {@link Slice}, {@link Control}, {@link Idle}, {@link Adopted} */
 export const fold = mutation({
   args: { field: v.string(), kind: v.any(), seen: v.string(), limit: v.optional(v.number()) },
   returns: v.object({
@@ -502,7 +502,8 @@ export const fold = mutation({
     if (shown !== seen) return { cuts: [], more: false, term: held.term, moved: true as const };
     const slice = await Log.slice(ctx.db, field, opened.past, snapshot, limit);
     if (slice.length === 0) {
-      if (opened.burying && (await opened.bury(ctx.db))) {
+      if (opened.burying) {
+        await opened.bury(ctx.db);
         const term = held.term + 1;
         await ctx.db.replace("fieldControl", held._id, cleared(held, term));
         return { cuts: [], more: true, term };
@@ -518,12 +519,11 @@ export const fold = mutation({
     }
     const last = slice[slice.length - 1];
     const past = last === undefined ? opened.past : { ts: last.ts, seq: last.seq };
-    const pending =
-      (await Log.more(ctx.db, field, past, snapshot)) || (await Log.pending(ctx.db, field, past));
-    const cuts = await opened.fold(ctx.db, slice, !pending);
+    const whole = !(await Log.more(ctx.db, field, past, snapshot));
+    const cuts = await opened.fold(ctx.db, slice, whole);
     const term = held.term + 1;
     await ctx.db.replace("fieldControl", held._id, cleared(held, term));
-    return { cuts, more: opened.burying || pending, term };
+    return { cuts, more: true, term };
   },
 });
 

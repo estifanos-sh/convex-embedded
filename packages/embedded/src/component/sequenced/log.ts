@@ -8,6 +8,7 @@ import type {
   Cursor,
   Feed,
   Idle,
+  Listed,
   Settled,
   Slice,
   Stated,
@@ -122,7 +123,7 @@ export class Log {
     );
   }
 
-  /** {@link Slice} */
+  /** {@link Slice}, {@link Listed} */
   static async more(
     this: void,
     db: QueryCtx["db"],

@@ -26,6 +26,8 @@ import { Installation } from "./installation";
 import { Lineages } from "./lineage";
 import { Transport } from "./transport";
 import type {
+  Adopted,
+  Control,
   Exit,
   Seeded,
   Settled,
@@ -91,6 +93,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /** {@link Exit} */
   readonly driving: RegisteredQuery<"internal", { ref: string }, Promise<Driving>>;
 
+  /** {@link Adopted}, {@link Control} */
   readonly fold: RegisteredMutation<"internal", Named, Promise<{ more: boolean; term: number }>>;
 
   /** {@link Exit}, {@link Wedged} */
@@ -159,7 +162,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
                 }),
             digest: seen,
           });
-          folded = await fold();
+          folded = { ...(await fold()), more: true };
         }
         const { cuts, more, term } = folded;
         await this.#render(ctx, table, id, row, field, ref, cuts);

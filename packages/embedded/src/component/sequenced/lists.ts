@@ -70,7 +70,7 @@ export class Lists {
   /**
    * {@link Listed}: the fold a settle renders, its slice stored, and the seed moved to the longest
    * prefix of the rows past it that `floor` covers and every later row names, when the slice ends
-   * the log; the floor it raised to, if it moved.
+   * what its snapshot holds of the log; the floor it raised to, if it moved.
    */
   static async settle(
     this: void,
