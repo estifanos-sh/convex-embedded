@@ -35,9 +35,14 @@ Complete:
   rule: >-
     A store answer given before the deployment's copy arrived is not complete and pins nothing,
     but for one not done over a copy of its page the store retains, as a reopened store holds: its
-    rows are that copy's. A page its partition never held, as one signed into, pins only once its
-    copy lands, since the store's rows past its cursor are other pages' with this page's missing.
-  from: [Pin, queries/watches.Online]
+    rows are that copy's. Offline, a page with no copy of its own reads the copy of any page of its
+    query and arguments the store retains from the same start, whatever `endCursor`, `numItems` or
+    `id` it was held under (a half the hook split, a page from before a reload), so reloaded pages
+    pin along the ends of the pages the store retains, never at an end no copy holds. A page its
+    partition never held, as one signed into, pins only once its copy lands, since the store's rows
+    past its cursor are other pages' with this page's missing.
+  from: [Pin, Halves, queries/watches.Online]
+  checked: [watch]
 
 Unpinned:
   rule: >-

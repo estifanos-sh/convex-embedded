@@ -79,6 +79,32 @@ impl Keys<'_> {
         Self::result_decode(key, parts)
     }
 
+    /// The keys of the retained results whose key starts with `prefix`, each once, in key order.
+    pub(crate) fn results_prefixed(
+        &mut self,
+        identity: &str,
+        prefix: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let from = self
+            .scoped(Table::Results, identity)?
+            .fixed(prefix.as_bytes());
+        let mut keys: Vec<String> = Vec::new();
+        self.range(
+            from,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let key = format!("{prefix}{}", fields.text()?);
+                if keys.last() != Some(&key) {
+                    keys.push(key);
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(keys)
+    }
+
     /// One part of the result at `key` as the store holds it.
     pub(crate) fn result_part_stored(
         &mut self,

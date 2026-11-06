@@ -18,6 +18,10 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_since(key, known))
     }
 
+    pub fn prefixed(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.result_prefixed(prefix))
+    }
+
     pub fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.result_delete(key)))
     }

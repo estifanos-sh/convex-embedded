@@ -7,7 +7,12 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Halves, Position, Unnamed } from "../../../docs/spec/queries/pagination.yaml";
+import type {
+  Complete,
+  Halves,
+  Position,
+  Unnamed,
+} from "../../../docs/spec/queries/pagination.yaml";
 import type { Refused, Unheld } from "../../../docs/spec/queries/watches.yaml";
 import type { Cost } from "../../../docs/spec/sync/pages.yaml";
 
@@ -22,7 +27,12 @@ const BODY = 200;
 /** The rows of the page the `split` step splits, as `usePaginatedQuery` splits a page. */
 const SPLIT = 10;
 
-type Page = { page: { n: number }[]; isDone: boolean; continueCursor: string };
+type Page = {
+  page: { n: number }[];
+  isDone: boolean;
+  continueCursor: string;
+  splitCursor?: string | null;
+};
 
 type Json = Record<string, unknown>;
 
@@ -47,6 +57,12 @@ type Json = Record<string, unknown>;
  * the page before it or the deployment's page to that `endCursor` (`SPLIT - 1` rows, its
  * `continueCursor` the `endCursor`), or loading; never a page that is neither, nor the page before
  * once the deployment's showed.
+ *
+ * Then `reload` ({@link Complete}): the device holds a list's first two pages as
+ * `usePaginatedQuery` does, splits the first at its `splitCursor` and lets it go, and reopens its
+ * store offline, its socket down, where the hook asks the first page again and the second at the
+ * first's `continueCursor`. The device then deletes two rows of the first page and inserts three
+ * above it: after each, the two pages answer a gapless in-order prefix of the rows, no row in both.
  */
 export class WatchCheck {
   constructor(private readonly setting: Setting) {}
@@ -239,7 +255,76 @@ export class WatchCheck {
     await device.until<Page>(paged, half, (answer) => ns(answer) === after);
     await device.idle();
     halved();
+
+    const cut = `${run}:reload`;
+    await hosted.mutation(seed, { run: cut, count: 3 * SPLIT, bytes: BODY });
+    const page = (paginationOpts: Record<string, string | number | null>) => ({
+      run: cut,
+      paginationOpts: { numItems: SPLIT, id: 1, ...paginationOpts },
+    });
+    const opening = page({ cursor: null });
+    const open = device.watch(paged, opening, () => {});
+    const opened = await device.until<Page>(
+      paged,
+      opening,
+      (answer) => answer.page.length === SPLIT && !answer.isDone,
+    );
+    const next = page({ cursor: opened.continueCursor });
+    device.watch(paged, next, () => {});
+    await device.until<Page>(paged, next, (answer) => answer.page.length === SPLIT);
+    const at = opened.splitCursor;
+    if (typeof at === "string") {
+      for (const half of [
+        page({ cursor: null, endCursor: at }),
+        page({ cursor: at, endCursor: opened.continueCursor }),
+      ]) {
+        device.watch(paged, half, () => {});
+        await device.until<Page>(paged, half, (answer) => answer.page.length > 0);
+      }
+    }
+    open();
+    await device.idle();
     await device.close();
+
+    const reopened = new Replica(join(stores, `watch-${run}.db`), url);
+    await reopened.open(true);
+    await reopened.online(false);
+    const head = page({ cursor: null });
+    reopened.watch(paged, head, () => {});
+    const top = await reopened.until<Page>(paged, head, (answer) => answer.page.length > 0);
+    const second = page({ cursor: top.continueCursor });
+    reopened.watch(paged, second, () => {});
+    await reopened.until<Page>(paged, second, (answer) => answer.page.length > 0);
+    const expected = Array.from({ length: 3 * SPLIT }, (_, n) => n);
+    const tiles: string[] = [];
+    const reloadFailures: string[] = [];
+    const tiled = async (wrote: string, shown: (rows: number[]) => boolean): Promise<void> => {
+      const one = await reopened.until<Page>(paged, head, (answer) =>
+        shown(answer.page.map((row) => row.n)),
+      );
+      const two = await reopened.until<Page>(paged, second, () => true);
+      const rows = [...one.page, ...two.page].map((row) => row.n);
+      const prefix = expected.slice(0, rows.length);
+      tiles.push(
+        `${wrote}: [${one.page.map((row) => row.n).join(",")}] [${two.page.map((row) => row.n).join(",")}]`,
+      );
+      if (two.page.length === 0 || rows.join(",") !== prefix.join(","))
+        reloadFailures.push(
+          `after ${wrote} offline, the reloaded pages answered [${one.page.map((row) => row.n).join(",")}] and [${two.page.map((row) => row.n).join(",")}], not a prefix of [${expected.join(",")}]`,
+        );
+    };
+    for (const n of [1, 2]) {
+      await reopened.mutation(drop, { run: cut, n });
+      expected.splice(expected.indexOf(n), 1);
+    }
+    await tiled(
+      "deleting two rows of the first page",
+      (rows) => !rows.includes(1) && !rows.includes(2),
+    );
+    await reopened.mutation(seed, { run: cut, count: 3, bytes: BODY, from: -3 });
+    expected.unshift(-3, -2, -1);
+    await tiled("inserting three rows above it", (rows) => rows.includes(-3));
+    await reopened.close();
     clearTimeout(guard);
     const failures = [
       ...(landingsFailed === 1 ? [] : [`the bench failed ${landingsFailed} landings, not 1`]),
@@ -267,6 +352,8 @@ export class WatchCheck {
             `a split half answered its page before the delete ${splitStale} times after the deployment's`,
           ]),
       ...(deployed ? [] : ["a split half never answered the deployment's page"]),
+      ...(typeof at === "string" ? [] : ["the reloaded list's first page answered no splitCursor"]),
+      ...reloadFailures,
     ];
     const report = {
       browser: "node",
@@ -288,6 +375,7 @@ export class WatchCheck {
         strays: splitStrays,
         shown,
       },
+      reload: { split: typeof at === "string", tiles },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

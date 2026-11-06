@@ -20,6 +20,9 @@ use super::retained::{Edits, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
 use super::Watches;
 
+/// The leading hex digits of a result's key, which every page of its query from one start shares.
+const SPAN: usize = 32;
+
 /// What the core reads a watch's answer with: the application's functions, the identity
 /// partition the store stands in, and the hashes a result is keyed under.
 pub(crate) struct Lens<'a> {
@@ -686,14 +689,21 @@ impl Watches {
             .cursor
             .as_ref()
             .map_or(Value::Null, |cursor| cursor.boundary.clone());
+        let mut spanned = formed.args.clone();
+        unpaged(&mut spanned);
         let mut keyed = Object::new();
         keyed.insert("functionPath", Value::String(entry.request.name.clone()));
-        keyed.insert("args", formed.args.clone());
+        keyed.insert("args", spanned);
         keyed.insert("start", start);
         keyed.insert("identity", Value::String(lens.partition.to_owned()));
         keyed.insert("schemaHash", Value::String(lens.hashes.0.to_owned()));
         keyed.insert("moduleGraphHash", Value::String(lens.hashes.1.to_owned()));
-        let key = value::Hex::encode(&Domain::VALUE.hash(&Value::Object(keyed).encode()));
+        let mut key =
+            value::Hex::encode(&Domain::VALUE.hash(&Value::Object(keyed.clone()).encode()));
+        key.truncate(SPAN);
+        keyed.insert("args", formed.args.clone());
+        let whole = value::Hex::encode(&Domain::VALUE.hash(&Value::Object(keyed).encode()));
+        key.push_str(whole.get(SPAN..).unwrap_or_default());
         let whole =
             (entry.view.ends.is_empty() && entry.view.end.is_none()) || formed.end.is_some();
         let subscription = RemoteSubscription {
@@ -1235,6 +1245,7 @@ impl Watches {
             });
         }
         let key = self.scoping(watch, lens);
+        let online = self.online();
         let current = key.as_deref().is_some_and(|key| self.current(key));
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
@@ -1242,7 +1253,8 @@ impl Watches {
         let Some(key) = key else {
             return Ok(Served::run(entry.view.described.is_some()));
         };
-        let kept = retained(&self.store, &mut entry.view, &key)?;
+        let kept = retained(&self.store, &mut entry.view, &key)?
+            || (!online && spanned(&self.store, &mut entry.view, &key)?);
         if !current || !kept {
             return Ok(Served {
                 pins: kept,
@@ -1391,13 +1403,6 @@ impl Watches {
         if !matches!(fields.get("continueCursor"), Some(Value::String(_))) {
             return None;
         }
-        // docs/spec/queries/pagination.yaml, Cursors
-        if let Some(Value::String(split)) = fields.get("splitCursor") {
-            let split = ended_at(split, read).map_or(Value::Null, |position| {
-                Value::String(Cursor::at(&read.scope, position).encode())
-            });
-            fields.insert("splitCursor", split);
-        }
         // A copy whose end row was deleted or moved is still its page
         // (docs/spec/queries/pagination.yaml, Position). An end re-anchored at another page's pin
         // formed the subscription at that pin instead.
@@ -1414,6 +1419,20 @@ impl Watches {
                 && Cursor::decode(&read.continue_cursor).as_ref() == Some(end))
             .then_some(end)
         });
+        // docs/spec/queries/pagination.yaml, Cursors
+        if let Some(Value::String(split)) = fields.get("splitCursor") {
+            let inside = asked.is_none_or(|end| ends_at(&fields, read, end));
+            let split = ended_at(split, read).filter(|_| inside);
+            if split.is_none()
+                && fields.get("pageStatus").and_then(Value::as_str) == Some("SplitRequired")
+            {
+                return None;
+            }
+            let split = split.map_or(Value::Null, |position| {
+                Value::String(Cursor::at(&read.scope, position).encode())
+            });
+            fields.insert("splitCursor", split);
+        }
         if let Some(end) = asked {
             fields.insert("isDone", Value::Boolean(end.is_end()));
             fields.insert(
@@ -1718,6 +1737,18 @@ fn ended_at(ended: &str, read: &Paged) -> Option<cursor::Position> {
     Some(read.fields.iter().cloned().zip(values).collect())
 }
 
+/// Whether the copy `fields` ends at the pinned `end`, so its split falls inside the page.
+fn ends_at(fields: &Object, read: &Paged, end: &Cursor) -> bool {
+    if end.is_end() {
+        return fields.get("isDone") == Some(&Value::Boolean(true));
+    }
+    fields
+        .get("continueCursor")
+        .and_then(Value::as_str)
+        .and_then(|ended| ended_at(ended, read))
+        .is_some_and(|position| same(&Cursor::at(&read.scope, position), end, "_creationTime"))
+}
+
 /// Whether two cursors stand at one place, ignoring the field `ignored`.
 fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     if left.scope != right.scope {
@@ -1883,6 +1914,42 @@ fn retained(
         reading: None,
     });
     Ok(true)
+}
+
+/// docs/spec/queries/pagination.yaml, Complete
+fn spanned(
+    store: &storage::EmbeddedStore,
+    view: &mut View,
+    key: &str,
+) -> Result<bool, StorageError> {
+    if view.cursor.is_err() || view.end.is_some() || !view.ends.is_empty() {
+        return Ok(false);
+    }
+    let Some(span) = key.get(..SPAN) else {
+        return Ok(false);
+    };
+    for other in store.result().prefixed(span)? {
+        if other != key && retained(store, view, &other)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Takes from each pagination options `value` holds what names a page, not where it starts.
+fn unpaged(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(unpaged),
+        Value::Object(fields) => {
+            if let Some(Value::Float64(_)) = fields.get("numItems") {
+                for name in ["cursor", "endCursor", "numItems", "id"] {
+                    fields.remove(name);
+                }
+            }
+            fields.values_mut().for_each(unpaged);
+        }
+        _ => {}
+    }
 }
 
 /// Whether a collaborative field the run read holds a record the deployment has not placed back.

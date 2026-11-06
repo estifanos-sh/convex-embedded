@@ -23,6 +23,12 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.result_since(&identity, key, known))
     }
 
+    pub(super) fn result_prefixed(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.results_prefixed(&identity, prefix))
+    }
+
     /// Writes one part of a result, the one `entry.position` names; whether it changed.
     /// A part whose stored record has the same digest is unchanged, and is not read at all. The
     /// rows the part it replaces kept are let go of either way (docs/spec/queries/pagination.yaml,
