@@ -207,7 +207,7 @@ impl Op {
         }
     }
 
-    pub(super) fn mints(&self, each: &mut dyn FnMut(Id)) {
+    pub fn mints(&self, each: &mut dyn FnMut(Id)) {
         let (first, len) = match &self.form {
             Form::Insert { first, text, .. } => (first, text.chars().count()),
             Form::Place { first, values, .. } => (first, values.len()),
@@ -219,7 +219,7 @@ impl Op {
         }
     }
 
-    pub(super) fn names(&self, each: &mut dyn FnMut(Id, bool)) {
+    pub fn names(&self, each: &mut dyn FnMut(Id, bool)) {
         for step in &self.path {
             if let Step::Item(item) = step {
                 each(*item, false);

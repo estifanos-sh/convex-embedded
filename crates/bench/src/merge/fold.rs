@@ -882,9 +882,25 @@ struct Device {
 
 impl Device {
     /// docs/spec/fields/merge.yaml, Replaced
-    fn rebase(&mut self, counter: u64) {
-        for own in self.own.iter_mut().filter(|own| own.counter > counter) {
-            own.rebased = true;
+    fn rebase(&mut self, counter: u64, replaced: &[Op]) {
+        let mut minted = HashSet::new();
+        for op in replaced {
+            op.mints(&mut |id| {
+                minted.insert(id);
+            });
+        }
+        let stands = |op: &Op| {
+            let mut named = false;
+            op.names(&mut |id, _| named |= minted.contains(&id));
+            named
+                || replaced
+                    .iter()
+                    .any(|was| was.path.starts_with(&op.path) || op.path.starts_with(&was.path))
+        };
+        for own in &mut self.own {
+            if own.counter > counter && !own.answered && own.ops.iter().any(stands) {
+                own.rebased = true;
+            }
         }
     }
 
@@ -1522,9 +1538,9 @@ impl History {
             self.tally.halved += 1;
         }
         let writer = device.writer;
-        let stamp = self.stamp + 1;
         let mut built: Vec<Committed> = Vec::new();
         for offset in 0..take {
+            let stamp = self.stamp + 1 + offset as u64;
             let own = &self.devices[at].own[self.devices[at].pushed + offset];
             let (counter, clock) = (own.counter, own.clock);
             let named = own.frontier.clone();
@@ -1732,12 +1748,15 @@ impl History {
         if self.flight.is_empty() {
             return;
         }
-        let (at, built) = self
+        let (at, mut built) = self
             .flight
             .swap_remove(self.random.index(self.flight.len()));
+        for entry in &mut built {
+            self.stamp += 1;
+            entry.row.stamp = self.stamp;
+        }
         self.reply(at, &built);
         for entry in built {
-            self.stamp = self.stamp.max(entry.row.stamp);
             if entry.root.is_none() {
                 let joined = &mut self.devices[at].joined;
                 let mut join = joined
@@ -1863,12 +1882,14 @@ impl History {
                 if !self.folds.replace(at + 1, &writer, counter, None) {
                     self.fail(format!("device {at} could not drop its refused {counter}"));
                 }
-                self.devices[at].rebase(counter);
+                let replaced = self.devices[at].own[index].ops.clone();
+                self.devices[at].rebase(counter, &replaced);
             }
             self.tally.replaced += 1;
             return;
         }
         self.devices[at].own[index].answered = true;
+        self.devices[at].own[index].rebased = false;
         let own = &self.devices[at].own[index];
         let same = *own.bytes == *entry.bytes && own.frontier == entry.row.frontier;
         if same && self.folds.all[at + 1].holds(&writer, counter) {
@@ -1888,7 +1909,9 @@ impl History {
         if !self.folds.replace(at + 1, &writer, counter, Some(&row)) {
             self.fail(format!("device {at} could not replace {counter}"));
         }
-        self.devices[at].rebase(counter);
+        let mut replaced = self.devices[at].own[index].ops.clone();
+        replaced.extend_from_slice(&entry.row.ops);
+        self.devices[at].rebase(counter, &replaced);
         self.tally.replaced += 1;
         let own = &mut self.devices[at].own[index];
         own.ops.clone_from(&entry.row.ops);
@@ -2037,6 +2060,7 @@ impl History {
             if pending && !self.folds.replace(0, &writer, counter, None) {
                 self.fail(format!("the head could not refuse {counter}"));
             }
+            self.unhold(at + 1);
             return false;
         }
         if pending && self.folds.all[0].holds(&writer, counter) {
@@ -2058,6 +2082,21 @@ impl History {
                     self.fail("a fold could not spend a counter".to_owned());
                 }
                 false
+            }
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Unheld
+    fn unhold(&mut self, from: usize) {
+        for at in from..self.log.len() {
+            let (writer, counter) = (self.log[at].row.writer, self.log[at].row.counter);
+            let head = &self.folds.all[0];
+            if head.pending(&writer, counter)
+                && !head.holds(&writer, counter)
+                && !head.withheld(&writer, counter)
+                && !self.folds.spend(0, &writer, counter)
+            {
+                self.fail("a fold could not spend a counter".to_owned());
             }
         }
     }
@@ -3807,7 +3846,15 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                     let mut history = History::new(seed, steps, writers, false, false);
                     history.grouped = true;
                     history.cycles = seed.is_multiple_of(2);
+                    history.seeded = seed.is_multiple_of(3);
                     history.run(steps);
+                    if history.seeded {
+                        let mut plain = History::new(seed, steps, writers, false, false);
+                        plain.grouped = true;
+                        plain.cycles = history.cycles;
+                        plain.run(steps);
+                        twinned(&mut plain, &mut history, writers);
+                    }
                     history.checks(10);
                     agreed &= history.tally.failures.is_empty();
                     failed.extend(

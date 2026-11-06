@@ -1894,6 +1894,17 @@ impl Fold {
         })
     }
 
+    /// docs/spec/fields/merge.yaml, Withheld
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn withheld(&self, writer: &Writer, counter: u64) -> bool {
+        self.rows.known(writer).is_some_and(|slot| {
+            self.held.get(&(slot, counter)).is_some_and(|held| {
+                held.at.is_none() && self.blocked((slot, counter), &held.frontier)
+            })
+        })
+    }
+
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn shape(&mut self) -> Vec<u8> {
