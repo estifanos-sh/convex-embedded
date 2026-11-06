@@ -783,7 +783,7 @@ fn replayed(dir: &Path, dependent: bool) -> Result<bool, Failed> {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let (other, third) = (Writer([7; sequence::WRITER]), Writer([9; sequence::WRITER]));
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     let theirs = committed(&mut model, (&other, 1), 1, "Q", 1)?;
     device.feed(vec![(&theirs, false)])?;
     let shown = device.body()?.unwrap_or_default();
@@ -802,7 +802,7 @@ fn replayed(dir: &Path, dependent: bool) -> Result<bool, Failed> {
             ops: own.ops,
         }
     } else {
-        let mut head = Fold::new(Kind::Text);
+        let mut head = Fold::new(Kind::Text, Fold::TOP);
         head.apply(&theirs).map_err(sequence_error)?;
         committed(&mut head, (&own.writer, own.counter), 1 << 40, "Qh", 2)?
     };
@@ -902,7 +902,7 @@ fn blind_set(dir: &Path) -> Result<bool, Failed> {
         device.store.run().finish(RunFinish::Threw)?;
     }
     let (rows, records) = device.queued_rows()?;
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     let other = Writer([7; sequence::WRITER]);
     committed(&mut model, (&other, 1), 1, "old", 1)?;
     for row in &rows {
@@ -1005,7 +1005,7 @@ fn ordered(dir: &Path, how: Arrives, head: bool) -> Result<bool, Failed> {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let committed = if head {
-        let mut model = Fold::new(Kind::Text);
+        let mut model = Fold::new(Kind::Text, Fold::TOP);
         let ops = model
             .write(
                 None,
@@ -1024,7 +1024,7 @@ fn ordered(dir: &Path, how: Arrives, head: bool) -> Result<bool, Failed> {
     } else {
         stamped(&own, 1)
     };
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     model
         .apply(&committed)
         .map_err(|_| invariant("model own".to_owned()))?;
@@ -1128,7 +1128,7 @@ fn known(dir: &Path, split: bool) -> Result<bool, Failed> {
         return Err(invariant("a write carried no row".to_owned()));
     };
     let (other, third) = (Writer([7; sequence::WRITER]), Writer([9; sequence::WRITER]));
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     let theirs = committed(&mut model, (&other, 1), 1, "Q", 1)?;
     let head = committed(&mut model, (&one.writer, one.counter), 1 << 40, "Qa", 2)?;
     let on = committed(&mut model, (&third, 1), 1, "QaR", 3)?;
@@ -1177,10 +1177,10 @@ fn unheld(dir: &Path, written: &str) -> Result<bool, Failed> {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let other = Writer([7; sequence::WRITER]);
-    let mut seen = Fold::new(Kind::Text);
+    let mut seen = Fold::new(Kind::Text, Fold::TOP);
     seen.hold(&own).map_err(sequence_error)?;
     let theirs = committed(&mut seen, (&other, 1), 1, written, 1)?;
-    let mut deployment = Fold::new(Kind::Text);
+    let mut deployment = Fold::new(Kind::Text, Fold::TOP);
     deployment
         .spend(&own.writer, own.counter)
         .map_err(sequence_error)?;
@@ -1236,7 +1236,7 @@ fn written(dir: &Path, how: Arrives, later: usize) -> Result<bool, Failed> {
         rows.push(row);
         sent.push(record);
     }
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     model
         .apply(&base)
         .map_err(|_| invariant("base".to_owned()))?;
@@ -1387,7 +1387,7 @@ fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed
 fn unlanded_log(body: &str) -> Result<(Fold, Row, Row), Failed> {
     let deployment = Writer::deployment();
     let other = Writer::replica(&"b".repeat(32));
-    let mut log = Fold::new(Kind::Text);
+    let mut log = Fold::new(Kind::Text, Fold::TOP);
     let empty = log.frontier();
     let ops = log
         .write(
@@ -1672,7 +1672,7 @@ fn spent(dir: &Path) -> Result<bool, Failed> {
     let base = stamped(&base, 1);
     device.feed(vec![(&base, false)])?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     model
         .apply(&base)
         .map_err(|_| invariant("base".to_owned()))?;
@@ -1725,7 +1725,7 @@ fn parked(dir: &Path) -> Result<bool, Failed> {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     let theirs = committed(&mut model, (&other, 1), 1, "Q", 1)?;
     let head = committed(&mut model, (&one.writer, one.counter), 1 << 40, "Qa", 2)?;
     device.carried(&first, &head, &[&theirs])?;
@@ -1762,7 +1762,7 @@ fn behind(dir: &Path) -> Result<bool, Failed> {
     device.write(Some("abd"))?;
     let live = device.body()?;
     let mut device = device.reopen()?;
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     model.apply(&base).map_err(sequence_error)?;
     let other = committed(&mut model, (&Writer([9; sequence::WRITER]), 1), 1, "Za", 2)?;
     device.feed(vec![(&other, false)])?;
@@ -1900,7 +1900,7 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, &format!("fold-deep-{label}"), OUTLINES, OUTLINE)?;
     let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(kind);
+    let mut model = Fold::new(kind, Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -2028,7 +2028,7 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
 fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-pushed", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -2093,7 +2093,7 @@ fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
 fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-foreign", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -2145,7 +2145,7 @@ fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
 fn deep_shared(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-shared", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -2202,7 +2202,7 @@ fn deep_shared(dir: &Path) -> Result<bool, Failed> {
 fn deep_headed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-headed", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -2233,7 +2233,7 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
                 _ => None,
             }))
     };
-    let mut theirs = Fold::new(Kind::Text);
+    let mut theirs = Fold::new(Kind::Text, Fold::TOP);
     let typed = committed(&mut theirs, (&other, 1), 1, "x", 1)?;
     let tail = Tail {
         rows: vec![TailRow {
@@ -2319,7 +2319,7 @@ fn rotated(dir: &Path) -> Result<bool, Failed> {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     device.feed(vec![(&base, false)])?;
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     model.apply(&base).map_err(sequence_error)?;
     let other = Writer([7; sequence::WRITER]);
     let theirs = committed(&mut model, (&other, 1), 1, "abcZ", 2)?;
@@ -2421,7 +2421,7 @@ fn unspent(dir: &Path) -> Result<bool, Failed> {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Text);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
     model
         .spend(&own.writer, own.counter)
         .map_err(sequence_error)?;

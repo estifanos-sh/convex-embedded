@@ -218,7 +218,7 @@ impl Txn<'_> {
             fold
         } else {
             let (_, reader) = self.fields_writer()?;
-            let mut fold = Fold::new(kind.clone());
+            let mut fold = Fold::new(kind.clone(), Fold::TOP);
             let (mut waiting, mut held) = (Parked::default(), Parked::default());
             self.driver.keys(&mut |keys| {
                 keys.field_rows(at, &mut |logged| match logged {
@@ -548,7 +548,7 @@ impl Txn<'_> {
                 .as_ref()
                 .is_some_and(|base| *base != empty_base),
         );
-        let mut shadow = Fold::new(kind.clone());
+        let mut shadow = Fold::new(kind.clone(), Fold::TOP);
         let mut frontier = stand;
         for (ordinal, row) in (0_u64..).zip(rows) {
             shadow.hold(&row).map_err(engine)?;
@@ -667,7 +667,7 @@ impl Txn<'_> {
         }
         let kind = self.fields_kind(&place.0, &place.2)?;
         let runtime = self.store().runtime(&place.0)?;
-        let mut shadow = Fold::new(kind);
+        let mut shadow = Fold::new(kind, Fold::TOP);
         for (ordinal, row) in (0_u64..).zip(rows) {
             shadow.hold(&row).map_err(engine)?;
             let Some(typed) = self
@@ -2606,13 +2606,15 @@ fn local_place(place: &FieldPlace) -> FieldPlace {
 
 /// What a field's fold renders with no rows.
 fn empty(kind: &Kind) -> Result<Value, StorageError> {
-    Fold::new(kind.clone()).value(None).map_err(engine)
+    Fold::new(kind.clone(), Fold::TOP)
+        .value(None)
+        .map_err(engine)
 }
 
 /// docs/spec/fields/log.yaml, Seeded: whether taking the empty value to `value` writes a row.
 fn seeds(kind: &Kind, value: &Value) -> Result<bool, StorageError> {
     let deployment = Writer::deployment();
-    let ops = Fold::new(kind.clone())
+    let ops = Fold::new(kind.clone(), Fold::TOP)
         .write(None, (&deployment, 1), (&deployment, 1), value)
         .map_err(engine)?;
     Ok(!ops.is_empty())

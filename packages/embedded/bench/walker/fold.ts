@@ -155,7 +155,7 @@ export class FoldReplay {
     const trace = JSON.parse(readFileSync(path, "utf8")) as Trace;
     const writers = trace.writers.map((text) => new Writer(bytes(text)));
     const rows = trace.rows.map((text) => Row.decode(bytes(text)));
-    const folds = Array.from({ length: trace.folds }, () => new Fold(SCHEMA));
+    const folds = Array.from({ length: trace.folds }, () => new Fold(SCHEMA, Fold.TOP));
     const writer = (at: unknown): Writer =>
       writers[number(at)] ?? new Writer(new Uint8Array(writers[0]?.bytes.length ?? 0));
     const frontier = (held: unknown): Frontier | undefined =>
@@ -180,8 +180,8 @@ export class FoldReplay {
           const seeded = done(() => {
             folds[at] =
               typeof event[2] === "string"
-                ? Fold.decode(SCHEMA, bytes(event[2]))
-                : new Fold(SCHEMA);
+                ? Fold.decode(SCHEMA, Fold.TOP, bytes(event[2]))
+                : new Fold(SCHEMA, Fold.TOP);
           });
           lines.push(`renew ${seeded}`);
           break;

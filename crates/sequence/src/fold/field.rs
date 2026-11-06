@@ -115,6 +115,7 @@ struct Held {
 /// docs/spec/fields/merge.yaml, Fold
 pub struct Fold {
     kind: Kind,
+    level: usize,
     rows: Rows,
     containers: BTreeMap<Path, Container>,
     held: BTreeMap<Dot, Held>,
@@ -139,10 +140,15 @@ fn ordinal(at: usize) -> u32 {
 }
 
 impl Fold {
+    /// docs/spec/runtime/limits/fields.yaml, Depth: the level of a value at a document's top key,
+    /// under its object at level 1.
+    pub const TOP: usize = 2;
+
     #[must_use]
-    pub fn new(kind: Kind) -> Self {
+    pub fn new(kind: Kind, level: usize) -> Self {
         Self {
             kind,
+            level,
             rows: Rows::default(),
             containers: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -184,7 +190,7 @@ impl Fold {
         Ok(out.finish())
     }
 
-    pub fn decode(kind: Kind, bytes: &[u8]) -> Result<Self, Error> {
+    pub fn decode(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let mut ids = Writers::default();
         let rows = Rows::decode(&mut reader, &mut ids)?;
@@ -209,7 +215,7 @@ impl Fold {
         Ok(Self {
             rows,
             containers,
-            ..Self::new(kind)
+            ..Self::new(kind, level)
         })
     }
 
@@ -1526,10 +1532,10 @@ impl Fold {
             work: &mut self.work,
         };
         let value = render
-            .container(&self.kind, &mut Vec::new(), 0)?
+            .container(&self.kind, &mut Vec::new(), self.level.saturating_sub(1))?
             .0
             .unwrap_or(Value::Null);
-        if value.nesting() > Limits::VALUE_NESTING {
+        if self.level.saturating_sub(1) + value.nesting() > Limits::DOCUMENT_NESTING {
             return Err(Self::deep());
         }
         Ok(value)
@@ -1581,7 +1587,7 @@ impl Fold {
                     item,
                     level.saturating_sub(1),
                 )?;
-                if level + value.nesting() > Limits::VALUE_NESTING {
+                if level + value.nesting() > Limits::DOCUMENT_NESTING {
                     return Err(Self::deep());
                 }
             }
@@ -1591,7 +1597,7 @@ impl Fold {
 
     /// docs/spec/runtime/limits/fields.yaml, Depth
     fn nesting(&mut self, path: &[Step]) -> usize {
-        let mut nesting = 1;
+        let mut nesting = self.level;
         for (at, step) in path.iter().enumerate() {
             nesting += 1;
             if let (Step::Item(id), Some(Container::List(list))) =
@@ -1609,8 +1615,8 @@ impl Fold {
     #[inline(never)]
     fn deep() -> Error {
         Error::limit(format!(
-            "a collaborative value nested past {} levels",
-            Limits::VALUE_NESTING
+            "a collaborative value nested past {} levels of its document",
+            Limits::DOCUMENT_NESTING
         ))
     }
 
@@ -2294,7 +2300,7 @@ impl Render<'_> {
         path: &mut Path,
         depth: usize,
     ) -> Result<(Option<Value>, bool), Error> {
-        if depth > Limits::VALUE_NESTING {
+        if depth > Limits::DOCUMENT_NESTING {
             return Err(Fold::deep());
         }
         let containers = self.containers;
@@ -2400,7 +2406,7 @@ impl Render<'_> {
         parent: Option<&Id>,
         depth: usize,
     ) -> Result<Value, Error> {
-        if depth > Limits::VALUE_NESTING {
+        if depth > Limits::DOCUMENT_NESTING {
             return Err(Fold::deep());
         }
         let mut ids = Vec::new();

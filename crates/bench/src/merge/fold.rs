@@ -138,6 +138,48 @@ fn nodes(
     }
 }
 
+/// How deep a history nests `nodes` in the view it writes, so its merges seldom reach
+/// docs/spec/runtime/limits/fields.yaml, Depth, which `deepest` holds instead.
+const TREE: usize = 2;
+
+fn levels(value: Option<&Value>, level: usize, out: &mut HashMap<Id, (usize, usize)>) -> usize {
+    let mut spans = 0;
+    for node in value.and_then(Value::as_array).unwrap_or_default() {
+        let Some(id) = node.get("_id").and_then(Value::as_str).and_then(Id::parse) else {
+            continue;
+        };
+        let span = 1 + levels(node.get("children"), level + 1, out);
+        out.insert(id, (level, span));
+        spans = spans.max(span);
+    }
+    spans
+}
+
+fn under(view: &Value, held: &[(Id, Option<Id>)], span: usize) -> Vec<Id> {
+    let mut at = HashMap::new();
+    levels(view.get("nodes"), 1, &mut at);
+    held.iter()
+        .map(|(id, _)| *id)
+        .filter(|id| at.get(id).is_some_and(|(level, _)| level + span <= TREE))
+        .collect()
+}
+
+fn spanned(node: &Value) -> usize {
+    let children = node.get("children").and_then(Value::as_array);
+    1 + children
+        .unwrap_or_default()
+        .iter()
+        .map(spanned)
+        .max()
+        .unwrap_or(0)
+}
+
+fn span(view: &Value, id: &Id) -> usize {
+    let mut at = HashMap::new();
+    levels(view.get("nodes"), 1, &mut at);
+    at.get(id).map_or(1, |(_, span)| *span)
+}
+
 #[expect(clippy::too_many_lines, reason = "one generator per field")]
 fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
     let path = vec![key(field)];
@@ -241,12 +283,15 @@ fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
             let mut held = Vec::new();
             let mut children = HashMap::new();
             nodes(view.get("nodes"), None, &mut held, &mut children);
-            let parent = |random: &mut Random| match random.index(held.len() + 1) {
-                0 => None,
-                at => Some(held[at - 1].0),
+            let parent = |random: &mut Random, span: usize| {
+                let nests = under(view, &held, span);
+                match random.index(nests.len() + 1) {
+                    0 => None,
+                    at => Some(nests[at - 1]),
+                }
             };
             if roll < 40 || held.is_empty() {
-                let under = parent(random);
+                let under = parent(random, 1);
                 let count = children.get(&under).copied().unwrap_or(0);
                 Change::Place {
                     parent: under,
@@ -263,7 +308,7 @@ fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
                         id,
                     }
                 } else {
-                    let to = parent(random);
+                    let to = parent(random, span(view, &id));
                     let count = children.get(&to).copied().unwrap_or(0);
                     let room = if to == from { count } else { count + 1 };
                     Change::Move {
@@ -409,7 +454,11 @@ fn rewritten(random: &mut Random, view: &Value) -> Value {
                     let mut fresh = Object::with_capacity(1);
                     fresh.insert("children", Value::Array(Vec::new()));
                     if random.below(2) == 0 && items.len() > 1 {
-                        let moved = items.remove(random.index(items.len()));
+                        let moved = random.index(items.len());
+                        if 1 + spanned(&items[moved]) > TREE {
+                            continue;
+                        }
+                        let moved = items.remove(moved);
                         let to = random.index(items.len());
                         if let Some(Value::Array(children)) = items[to].get_mut("children") {
                             children.push(moved);
@@ -506,9 +555,10 @@ fn moved(random: &mut Random, view: &Value) -> Vec<Edit> {
                 id,
             }
         } else {
-            let to = match random.index(held.len() + 1) {
+            let nests = under(view, &held, span(view, &id));
+            let to = match random.index(nests.len() + 1) {
                 0 => None,
-                at => Some(held[at - 1].0),
+                at => Some(nests[at - 1]),
             };
             let count = children.get(&to).copied().unwrap_or(0);
             Change::Move {
@@ -829,8 +879,8 @@ impl Folds {
     fn renew(&mut self, fold: usize, bytes: Option<&[u8]>) -> bool {
         self.record(&|_| json!(["renew", fold, bytes.map(hex)]));
         match bytes.map_or_else(
-            || Ok(Fold::new(schema())),
-            |bytes| Fold::decode(schema(), bytes),
+            || Ok(Fold::new(schema(), Fold::TOP)),
+            |bytes| Fold::decode(schema(), Fold::TOP, bytes),
         ) {
             Ok(renewed) => {
                 self.all[fold] = renewed;
@@ -1127,7 +1177,9 @@ impl History {
         Self {
             random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             folds: Folds {
-                all: (0..=writers).map(|_| Fold::new(schema())).collect(),
+                all: (0..=writers)
+                    .map(|_| Fold::new(schema(), Fold::TOP))
+                    .collect(),
                 trace: traced.then(Trace::default),
                 seats: Seats::default(),
                 seated: !purged,
@@ -1303,7 +1355,7 @@ impl History {
             self.fail("a row above the seed's floor does not name it".to_owned());
         }
         let builder = self.devices.len() + 1;
-        self.folds.all.push(Fold::new(schema()));
+        self.folds.all.push(Fold::new(schema(), Fold::TOP));
         let ground = self.ground.clone();
         let mut built = Vec::new();
         for from in [ground.as_deref(), None] {
@@ -1569,7 +1621,7 @@ impl History {
 
     /// docs/spec/fields/merge.yaml, Ready
     fn exact(&self, frontier: &Frontier, built: &[Committed]) -> Option<Fold> {
-        let mut fold = Fold::new(schema());
+        let mut fold = Fold::new(schema(), Fold::TOP);
         let known = |row: &Row| row.counter <= frontier.get(&row.writer);
         let mut queue = Vec::new();
         for (at, entry) in self.log.iter().enumerate() {
@@ -2025,7 +2077,7 @@ impl History {
         }
         let device = &self.devices[at];
         let writer = device.writer;
-        let mut fold = Fold::new(schema());
+        let mut fold = Fold::new(schema(), Fold::TOP);
         let (mut failed, mut stale) = (false, false);
         for (index, entry) in self.log[..device.learned].iter().enumerate() {
             if device.waiting.contains(&index) {
@@ -2466,7 +2518,7 @@ impl History {
             queue.sort_by_key(|at| std::cmp::Reverse(rows[*at].counter));
         }
         let index = self.folds.all.len();
-        let mut fold = Fold::new(schema());
+        let mut fold = Fold::new(schema(), Fold::TOP);
         let pending = Writer::replica("fold pending");
         let edits = written(&mut self.random, &Value::Null);
         let authored = fold
@@ -2623,7 +2675,7 @@ impl History {
                 self.fail("the applied rows have no causal order".to_owned());
                 continue;
             };
-            let mut fold = Fold::new(schema());
+            let mut fold = Fold::new(schema(), Fold::TOP);
             let errors = order
                 .iter()
                 .filter(|at| {
@@ -2695,7 +2747,7 @@ impl History {
             "halve": roots(Root::Halve),
         });
         let closure = self.order(&logged).is_some_and(|order| {
-            let mut fold = Fold::new(schema());
+            let mut fold = Fold::new(schema(), Fold::TOP);
             let mut cascaded: Vec<(Writer, u64)> = order
                 .iter()
                 .filter(|at| {
@@ -2884,7 +2936,7 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
     };
     let mut folds = Folds {
         all: (0..standings.len() * 2)
-            .map(|_| Fold::new(schema()))
+            .map(|_| Fold::new(schema(), Fold::TOP))
             .collect(),
         trace: out.map(|_| Trace::default()),
         seats: Seats::default(),
@@ -2895,7 +2947,7 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
     let mut agreed = true;
     for (at, standing) in standings.iter().enumerate() {
         let (device, fresh) = (at * 2, at * 2 + 1);
-        let mut origin = Fold::new(schema());
+        let mut origin = Fold::new(schema(), Fold::TOP);
         let ops = origin
             .author(
                 None,
@@ -2913,7 +2965,7 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
         };
         let row =
             |changes: &[Change], counter: u64, clock: u64, on: &[&Row]| -> Result<Row, Fail> {
-                let mut view = Fold::new(schema());
+                let mut view = Fold::new(schema(), Fold::TOP);
                 view.apply(&base).map_err(|error| format!("{error:?}"))?;
                 for held in on {
                     view.hold(held).map_err(|error| format!("{error:?}"))?;
@@ -2988,7 +3040,7 @@ fn scripted(
     change: &dyn Fn(&mut Object),
 ) -> Result<Row, Fail> {
     let (writer, counter, stamp) = dot;
-    let mut fold = Fold::new(kind.clone());
+    let mut fold = Fold::new(kind.clone(), Fold::TOP);
     for row in known {
         fold.apply(row).map_err(|error| format!("{error:?}"))?;
     }
@@ -3053,7 +3105,7 @@ fn readings() -> Result<bool, Fail> {
             None,
             &body("abXY"),
         )?;
-        let mut deployment = Fold::new(schema());
+        let mut deployment = Fold::new(schema(), Fold::TOP);
         for row in [&base, &committed, &theirs] {
             deployment
                 .apply(row)
@@ -3063,7 +3115,7 @@ fn readings() -> Result<bool, Fail> {
             .value(None)
             .map_err(|error| format!("{error:?}"))?;
         for order in [[device, other], [other, device]] {
-            let mut fold = Fold::new(schema());
+            let mut fold = Fold::new(schema(), Fold::TOP);
             fold.apply(&base).map_err(|error| format!("{error:?}"))?;
             fold.hold(&held).map_err(|error| format!("{error:?}"))?;
             let mut log: VecDeque<&Row> = order
@@ -3153,7 +3205,7 @@ fn cycled() -> Result<bool, Fail> {
     let mut rounds: Vec<f64> = Vec::new();
     for moves in [100u64, 1000] {
         let placed = scripted(&kind, &[], (other, 1, 1), None, &node)?;
-        let mut theirs = Fold::new(kind.clone());
+        let mut theirs = Fold::new(kind.clone(), Fold::TOP);
         theirs.apply(&placed).map_err(fail)?;
         let tree = ids(theirs.value(None).map_err(fail)?.get("nodes"));
         let (a, b, d) = (tree[0], tree[1], tree[2]);
@@ -3172,9 +3224,9 @@ fn cycled() -> Result<bool, Fail> {
                 },
             },
         )?;
-        let mut mine = Fold::new(kind.clone());
+        let mut mine = Fold::new(kind.clone(), Fold::TOP);
         mine.apply(&placed).map_err(fail)?;
-        let mut head = Fold::new(kind.clone());
+        let mut head = Fold::new(kind.clone(), Fold::TOP);
         for row in [&placed, &nested] {
             head.apply(row).map_err(fail)?;
         }
@@ -3285,7 +3337,7 @@ fn restood() -> Result<(), Fail> {
     let mut rounds: Vec<f64> = Vec::new();
     for moves in [100u64, 1000] {
         let placed = scripted(&kind, &[], (other, 1, 1), None, &node)?;
-        let mut theirs = Fold::new(kind.clone());
+        let mut theirs = Fold::new(kind.clone(), Fold::TOP);
         theirs.apply(&placed).map_err(fail)?;
         let tree = ids(theirs.value(None).map_err(fail)?.get("nodes"));
         let (a, b, d) = (tree[0], tree[1], tree[2]);
@@ -3295,9 +3347,9 @@ fn restood() -> Result<(), Fail> {
             (late, 1, 10 * (moves / 2) + 5),
             hop(None, 1, Some(a), 1, d),
         )?;
-        let mut mine = Fold::new(kind.clone());
+        let mut mine = Fold::new(kind.clone(), Fold::TOP);
         mine.apply(&placed).map_err(fail)?;
-        let mut head = Fold::new(kind.clone());
+        let mut head = Fold::new(kind.clone(), Fold::TOP);
         for row in [&placed, &nested] {
             head.apply(row).map_err(fail)?;
         }
@@ -3343,7 +3395,7 @@ fn swept() -> Result<bool, Fail> {
         let empty = || object(&[("children", Value::Array(Vec::new()))]);
         root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
     })?;
-    let mut fold = Fold::new(kind);
+    let mut fold = Fold::new(kind, Fold::TOP);
     fold.apply(&placed).map_err(fail)?;
     let tree = ids(fold.value(None).map_err(fail)?.get("nodes"));
     let [x, y, z] = tree[..] else {
@@ -3394,7 +3446,7 @@ fn swept() -> Result<bool, Fail> {
 fn cleared(out: Option<&String>) -> Result<bool, Fail> {
     let writer = Writer::replica("fold cleared cell");
     let mut folds = Folds {
-        all: vec![Fold::new(schema())],
+        all: vec![Fold::new(schema(), Fold::TOP)],
         trace: out.map(|_| Trace::default()),
         seats: Seats::default(),
         seated: false,
@@ -3457,7 +3509,7 @@ fn enclosed(out: Option<&String>) -> Result<bool, Fail> {
             change,
         }]
     };
-    let mut scratch = Fold::new(schema());
+    let mut scratch = Fold::new(schema(), Fold::TOP);
     let row = |scratch: &mut Fold, (writer, counter, stamp): (Writer, u64, u64), change: Change| {
         let frontier = scratch.frontier();
         let ops = scratch
@@ -3480,7 +3532,7 @@ fn enclosed(out: Option<&String>) -> Result<bool, Fail> {
     let base = row(&mut scratch, (other, 1, 1), typed(0, "abcd"))?;
     let carried = row(&mut scratch, (gone, 1, 2), typed(2, "Z"))?;
     let mut folds = Folds {
-        all: (0..3).map(|_| Fold::new(schema())).collect(),
+        all: (0..3).map(|_| Fold::new(schema(), Fold::TOP)).collect(),
         trace: out.map(|_| Trace::default()),
         seats: Seats::default(),
         seated: false,
@@ -3634,7 +3686,7 @@ fn heldout() -> Result<bool, Fail> {
         Ok(applied)
     };
     let fresh = |rows: &[&Row], spent: &Row| -> Result<Value, Fail> {
-        let mut fold = Fold::new(schema());
+        let mut fold = Fold::new(schema(), Fold::TOP);
         fold.spend(&spent.writer, spent.counter).map_err(fail)?;
         for row in rows {
             if fold.apply(row).is_err() {
@@ -3644,13 +3696,13 @@ fn heldout() -> Result<bool, Fail> {
         fold.value(None).map_err(fail)
     };
 
-    let mut scratch = Fold::new(schema());
+    let mut scratch = Fold::new(schema(), Fold::TOP);
     let w1 = row(&mut scratch, w, 1, std::slice::from_ref(&place))?;
     let placed = count(item(&mut scratch)?);
     let o1 = row(&mut scratch, o, 1, &[placed])?;
     let w2 = row(&mut scratch, w, 2, &[cell("c", 2.0)])?;
     let w3 = row(&mut scratch, w, 3, &[cell("c", 3.0)])?;
-    let mut head = Fold::new(schema());
+    let mut head = Fold::new(schema(), Fold::TOP);
     for held in [&w1, &o1, &w2] {
         head.hold(held).map_err(fail)?;
     }
@@ -3669,13 +3721,13 @@ fn heldout() -> Result<bool, Fail> {
         json!({ "heldout": "a row knowing a held-out row", "knower": [knower.0, knower.1], "returned": [returned.0, returned.1], "refused": refused, "applied": applied, "equal": equal, "agreed": knows })
     );
 
-    let mut scratch = Fold::new(schema());
+    let mut scratch = Fold::new(schema(), Fold::TOP);
     let w1 = row(&mut scratch, w, 1, std::slice::from_ref(&place))?;
     let placed = count(item(&mut scratch)?);
     let w2 = row(&mut scratch, w, 2, &[placed])?;
     let w3 = row(&mut scratch, w, 3, &[cell("c", 3.0)])?;
     let w4 = row(&mut scratch, w, 4, &[cell("c", 4.0)])?;
-    let mut head = Fold::new(schema());
+    let mut head = Fold::new(schema(), Fold::TOP);
     for held in [&w1, &w2, &w3] {
         head.hold(held).map_err(fail)?;
     }
@@ -3728,7 +3780,7 @@ fn woken() -> Result<bool, Fail> {
             ops,
         })
     };
-    let mut scratch = Fold::new(schema());
+    let mut scratch = Fold::new(schema(), Fold::TOP);
     let w1 = row(
         &mut scratch,
         1,
@@ -3754,7 +3806,7 @@ fn woken() -> Result<bool, Fail> {
         }],
     )?;
     let w3 = row(&mut scratch, 3, &[cell("c", 3.0)])?;
-    let mut head = Fold::new(schema());
+    let mut head = Fold::new(schema(), Fold::TOP);
     head.hold(&w1).map_err(fail)?;
     head.hold(&w2).map_err(fail)?;
     let frontier = head.frontier();
@@ -3777,7 +3829,7 @@ fn woken() -> Result<bool, Fail> {
         json!({ "woken": "a withheld row once what held it out is answered", "withheld": [withheld.0, withheld.1], "answered": [answered.0, answered.1], "agreed": agreed })
     );
 
-    let mut head = Fold::new(schema());
+    let mut head = Fold::new(schema(), Fold::TOP);
     for held in [&w1, &w2, &w3] {
         head.hold(held).map_err(fail)?;
     }
@@ -3828,16 +3880,16 @@ fn carried() -> Result<bool, Fail> {
             ops,
         })
     };
-    let mut origin = Fold::new(schema());
+    let mut origin = Fold::new(schema(), Fold::TOP);
     let mut base = authored(&mut origin, (other, 1), typed(0, "abcd"))?;
     base.stamp = 1;
-    let mut view = Fold::new(schema());
+    let mut view = Fold::new(schema(), Fold::TOP);
     view.apply(&base).map_err(fail)?;
     let w1 = authored(&mut view, (own, 1), typed(2, "XX"))?;
     let w2 = authored(&mut view, (own, 2), typed(3, "Y"))?;
     let mut x = authored(&mut view, (third, 1), typed(0, "Q"))?;
     x.stamp = 2;
-    let mut device = Fold::new(schema());
+    let mut device = Fold::new(schema(), Fold::TOP);
     device.apply(&base).map_err(fail)?;
     device.restore(&w1, &own).map_err(fail)?;
     device.restore(&w2, &own).map_err(fail)?;
@@ -3888,7 +3940,7 @@ fn restored() -> Result<bool, Fail> {
             ops,
         })
     };
-    let mut view = Fold::new(schema());
+    let mut view = Fold::new(schema(), Fold::TOP);
     let mut base = authored(&mut view, (other, 1), vec![typed(0, "abcd")])?;
     base.stamp = 1;
     view.settle(&other, 1, 1).map_err(fail)?;
@@ -3896,12 +3948,12 @@ fn restored() -> Result<bool, Fail> {
     lost.stamp = 2;
     view.settle(&gone, 1, 2).map_err(fail)?;
     let w1 = authored(&mut view, (own, 1), vec![typed(1, "XX"), cut(2, 3)])?;
-    let mut device = Fold::new(schema());
+    let mut device = Fold::new(schema(), Fold::TOP);
     device.apply(&base).map_err(fail)?;
     device.spend(&gone, 1).map_err(fail)?;
     let named = device.restore(&w1, &own).is_ok();
     let withheld = (device.pending(&own, 1), device.holds(&own, 1));
-    let mut clashing = Fold::new(schema());
+    let mut clashing = Fold::new(schema(), Fold::TOP);
     clashing.apply(&base).map_err(fail)?;
     let clash = Row {
         writer: own,
@@ -3951,18 +4003,18 @@ fn outnamed() -> Result<bool, Fail> {
             ops,
         })
     };
-    let mut named = Fold::new(schema());
+    let mut named = Fold::new(schema(), Fold::TOP);
     let base = row(&mut named, (other, 1, 1), typed(0, "abcd"))?;
     let lost = row(&mut named, (gone, 1, 2), typed(2, "Z"))?;
     let out = row(&mut named, (gone, 2, 3), typed(3, "Y"))?;
-    let mut apart = Fold::new(schema());
+    let mut apart = Fold::new(schema(), Fold::TOP);
     apart.apply(&base).map_err(fail)?;
     let carried = row(&mut apart, (holder, 1, 4), typed(0, "Q"))?;
     let answer = Row {
         frontier: named.frontier(),
         ..carried.clone()
     };
-    let mut live = Fold::new(schema());
+    let mut live = Fold::new(schema(), Fold::TOP);
     live.apply(&base).map_err(fail)?;
     live.hold(&carried).map_err(fail)?;
     live.hold(&lost).map_err(fail)?;
@@ -3971,7 +4023,7 @@ fn outnamed() -> Result<bool, Fail> {
     live.spend(&gone, 1).map_err(fail)?;
     let held = live.pending(&gone, 2) && !live.holds(&gone, 2);
     live.replace(&holder, 1, Some(&answer)).map_err(fail)?;
-    let mut reopened = Fold::new(schema());
+    let mut reopened = Fold::new(schema(), Fold::TOP);
     reopened.apply(&base).map_err(fail)?;
     reopened.spend(&gone, 1).map_err(fail)?;
     reopened.restore(&out, &own).map_err(fail)?;
@@ -3998,7 +4050,7 @@ fn crowded() -> bool {
         .map(|at| Value::String(format!("tag {at}")))
         .collect();
     let written = object(&[("tags", Value::Array(tags))]);
-    let mut fold = Fold::new(schema());
+    let mut fold = Fold::new(schema(), Fold::TOP);
     let edits = fold.write(None, (&writer, 1), (&writer, 1), &written);
     let compiled = edits.as_ref().map_or(0, Vec::len);
     let agreed = compiled > 256;
@@ -4013,7 +4065,7 @@ fn tombstone() -> Result<bool, Fail> {
         Writer::replica("fold tombstone w"),
         Writer::replica("fold tombstone v"),
     );
-    let mut plain = Fold::new(schema());
+    let mut plain = Fold::new(schema(), Fold::TOP);
     let row = |fold: &mut Fold, writer: Writer, counter: u64, edits: &[Edit]| {
         let frontier = fold.frontier();
         let ops = fold
@@ -4063,8 +4115,9 @@ fn tombstone() -> Result<bool, Fail> {
         })
         .ok_or("a move")?;
     row(&mut plain, w, 3, &[moved(1, 0)])?;
-    let mut seeded = Fold::decode(schema(), &plain.encode().map_err(fail)?).map_err(fail)?;
-    let mut scratch = Fold::new(schema());
+    let mut seeded =
+        Fold::decode(schema(), Fold::TOP, &plain.encode().map_err(fail)?).map_err(fail)?;
+    let mut scratch = Fold::new(schema(), Fold::TOP);
     let mut ops = row(
         &mut scratch,
         v,
@@ -4111,7 +4164,7 @@ fn nested() -> bool {
         kind = Kind::Map(vec![(name.to_owned(), kind)]);
         written = object(&[(name, written)]);
     }
-    let mut fold = Fold::new(kind);
+    let mut fold = Fold::new(kind, Fold::TOP);
     let wrote = fold
         .write(None, (&writer, 1), (&writer, 1), &written)
         .is_ok();
@@ -4130,25 +4183,26 @@ fn nested() -> bool {
 
 /// docs/spec/runtime/limits/fields.yaml, Depth
 fn deepest() -> Result<bool, Fail> {
-    const LEVELS: usize = 31;
+    let top = deep(Kind::Tree(Box::new(Kind::Map(Vec::new()))), None, 7)?;
+    let mapped = deep(schema(), Some("nodes"), 6)?;
+    Ok(top && mapped)
+}
+
+fn deep(kind: Kind, under: Option<&str>, levels: usize) -> Result<bool, Fail> {
     let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
     let writer = Writer::replica("fold deepest");
-    let placed = scripted(
-        &schema(),
-        &[],
-        (writer, 1, 1),
-        None,
-        &|root: &mut Object| {
-            let empty = || object(&[("children", Value::Array(Vec::new()))]);
-            root.insert(
-                "nodes",
-                Value::Array((0..=LEVELS).map(|_| empty()).collect()),
-            );
-        },
-    )?;
-    let mut fold = Fold::new(schema());
-    fold.apply(&placed).map_err(fail)?;
-    let tree = ids(fold.value(None).map_err(fail)?.get("nodes"));
+    let empty = || object(&[("children", Value::Array(Vec::new()))]);
+    let nodes = Value::Array((0..=levels).map(|_| empty()).collect());
+    let (written, path) = match under {
+        Some(name) => (object(&[(name, nodes)]), vec![key(name)]),
+        None => (nodes, Vec::new()),
+    };
+    let mut fold = Fold::new(kind, Fold::TOP);
+    fold.write(None, (&writer, 1), (&writer, 7), &written)
+        .map_err(fail)?;
+    fold.settle(&writer, 1, 1).map_err(fail)?;
+    let value = fold.value(None).map_err(fail)?;
+    let tree = ids(under.map_or(Some(&value), |name| value.get(name)));
     let hop = |fold: &mut Fold, counter: u64, id: Id, to: Id| {
         let frontier = fold.frontier();
         fold.author(
@@ -4156,7 +4210,7 @@ fn deepest() -> Result<bool, Fail> {
             (&writer, counter),
             (&writer, counter * 1000),
             &[Edit {
-                path: vec![key("nodes")],
+                path: path.clone(),
                 change: Change::Move {
                     from: None,
                     at: 1,
@@ -4168,14 +4222,14 @@ fn deepest() -> Result<bool, Fail> {
         )
     };
     let mut counter = 1;
-    for pair in tree.windows(2).take(LEVELS - 1) {
+    for pair in tree.windows(2).take(levels - 1) {
         counter += 1;
         hop(&mut fold, counter, pair[1], pair[0]).map_err(fail)?;
         fold.settle(&writer, counter, counter).map_err(fail)?;
     }
     let before = fold.value(None).map_err(fail)?.encode();
     let refused = matches!(
-        hop(&mut fold, counter + 1, tree[LEVELS], tree[LEVELS - 1]),
+        hop(&mut fold, counter + 1, tree[levels], tree[levels - 1]),
         Err(sequence::Error::Limit(_))
     );
     let kept =
@@ -4183,7 +4237,7 @@ fn deepest() -> Result<bool, Fail> {
     let agreed = refused && kept;
     println!(
         "{}",
-        json!({ "deepest": LEVELS, "refused": refused, "kept": kept, "agreed": agreed })
+        json!({ "deepest": levels, "under": under, "refused": refused, "kept": kept, "agreed": agreed })
     );
     Ok(agreed)
 }
@@ -4215,7 +4269,7 @@ fn retirings() -> Result<bool, Fail> {
             Value::Array(vec![node(None, Vec::new()), node(None, Vec::new())]),
         );
     })?;
-    let mut seen = Fold::new(kind.clone());
+    let mut seen = Fold::new(kind.clone(), Fold::TOP);
     seen.apply(&placed).map_err(fail)?;
     let value = seen.value(None).map_err(fail)?;
     let (item, tree) = (ids(value.get("items"))[0], ids(value.get("nodes")));
@@ -4258,7 +4312,7 @@ fn retirings() -> Result<bool, Fail> {
     ];
     let mut agreed = true;
     for (case, edit) in cases {
-        let mut head = Fold::new(kind.clone());
+        let mut head = Fold::new(kind.clone(), Fold::TOP);
         for row in floor {
             head.apply(row).map_err(fail)?;
         }
@@ -4286,8 +4340,8 @@ fn retirings() -> Result<bool, Fail> {
                 continue;
             }
         };
-        let mut seeded = Fold::decode(kind.clone(), &snapshot).map_err(fail)?;
-        let mut head = Fold::new(kind.clone());
+        let mut seeded = Fold::decode(kind.clone(), Fold::TOP, &snapshot).map_err(fail)?;
+        let mut head = Fold::new(kind.clone(), Fold::TOP);
         for row in floor {
             head.apply(row).map_err(fail)?;
         }
@@ -4311,11 +4365,12 @@ fn retirings() -> Result<bool, Fail> {
             })
         );
     }
-    let mut floored = Fold::new(kind.clone());
+    let mut floored = Fold::new(kind.clone(), Fold::TOP);
     for row in floor {
         floored.apply(row).map_err(fail)?;
     }
-    let mut seeded = Fold::decode(kind.clone(), &floored.encode().map_err(fail)?).map_err(fail)?;
+    let mut seeded =
+        Fold::decode(kind.clone(), Fold::TOP, &floored.encode().map_err(fail)?).map_err(fail)?;
     let tied = scripted(&kind, &floor, (device, 1, retired.stamp), None, &|root| {
         root.insert("title", Value::String("tied".to_owned()));
     })?;
@@ -4456,7 +4511,7 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
     ];
     let mut folds = Folds {
         all: (0..table.len() * FOLDS)
-            .map(|_| Fold::new(schema()))
+            .map(|_| Fold::new(schema(), Fold::TOP))
             .collect(),
         trace: out.map(|_| Trace::default()),
         seats: Seats::default(),
@@ -4547,7 +4602,7 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
             counter: 2,
             stamp: PENDING,
             frontier: unreached.clone(),
-            ops: Fold::new(schema())
+            ops: Fold::new(schema(), Fold::TOP)
                 .write(None, (&writer, 2), (&writer, 200), &object(&[note("y")]))
                 .map_err(|error| format!("{error:?}"))?,
         };
@@ -4613,7 +4668,7 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
             let (first, after) = landed(&mut folds, omitted, 1, &with(written))?;
             applied &= folds.apply(cleared, &first) && folds.apply(reversed, &first);
             let other = Writer::replica("fold unwritten beside");
-            let mut beneath = Fold::new(schema());
+            let mut beneath = Fold::new(schema(), Fold::TOP);
             beneath
                 .apply(&first)
                 .map_err(|error| format!("{error:?}"))?;
@@ -5180,7 +5235,7 @@ fn snapshots(args: &[String]) -> Result<bool, Fail> {
             } else {
                 Kind::Map(vec![("f".to_owned(), kind)])
             };
-            let mut fold = Fold::new(kind.clone());
+            let mut fold = Fold::new(kind.clone(), Fold::TOP);
             let mut random = Random(rounds | 1);
             let (mut counter, mut clock, mut lifetime, mut gone) =
                 (0_u64, 1_u64, 0_u64, Vec::new());
@@ -5212,7 +5267,7 @@ fn snapshots(args: &[String]) -> Result<bool, Fail> {
                 fold.settle(&writer, counter, counter)?;
             }
             let bytes = fold.encode()?;
-            let mut loaded = Fold::decode(kind, &bytes)?;
+            let mut loaded = Fold::decode(kind, Fold::TOP, &bytes)?;
             let value = fold.value(None)?.encode();
             let mut same = loaded.value(None)?.encode() == value;
             let held: HashSet<&[u8]> = bytes
@@ -5478,7 +5533,7 @@ fn typing(args: &[String]) -> Result<bool, Fail> {
     ] {
         let mut lines = Vec::new();
         for count in [n, n * 10] {
-            let mut fold = Fold::new(kind.clone());
+            let mut fold = Fold::new(kind.clone(), Fold::TOP);
             let (mut author, mut settle) = (Work::default(), Work::default());
             for counter in 1..=count {
                 let rank = if front {
@@ -5541,7 +5596,7 @@ fn writes(args: &[String]) -> Result<bool, Fail> {
             ("rich", Kind::Rich, 0),
             ("rich marked", Kind::Rich, 8),
         ] {
-            let mut fold = Fold::new(kind.clone());
+            let mut fold = Fold::new(kind.clone(), Fold::TOP);
             let rich = matches!(kind, Kind::Rich);
             let mut edits = vec![Edit {
                 path: Vec::new(),
@@ -5882,7 +5937,7 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
         .map(|text| Ok(Row::decode(&unhex(text.as_str().unwrap_or_default())?)?))
         .collect::<Result<_, Fail>>()?;
     let count = usize::try_from(json["folds"].as_u64().ok_or("a trace's folds")?)?;
-    let mut folds: Vec<Fold> = (0..count).map(|_| Fold::new(schema())).collect();
+    let mut folds: Vec<Fold> = (0..count).map(|_| Fold::new(schema(), Fold::TOP)).collect();
     let mut lines = Vec::new();
     let number = |json: &Json| -> Result<usize, Fail> {
         Ok(usize::try_from(json.as_u64().ok_or("a number")?)?)
@@ -5982,8 +6037,8 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
             }
             "renew" => {
                 let renewed = match event[2].as_str() {
-                    Some(text) => Fold::decode(schema(), &unhex(text)?).ok(),
-                    None => Some(Fold::new(schema())),
+                    Some(text) => Fold::decode(schema(), Fold::TOP, &unhex(text)?).ok(),
+                    None => Some(Fold::new(schema(), Fold::TOP)),
                 };
                 if let Some(renewed) = renewed {
                     *fold = renewed;
@@ -6047,6 +6102,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "gate" => gate(rest),
         Some((command, _)) if command == "restored" => restored(),
         Some((command, _)) if command == "outnamed" => outnamed(),
+        Some((command, _)) if command == "deepest" => deepest(),
         Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "write" => writes(rest),
         Some((command, rest)) if command == "dependents" => dependents(rest.first()),
@@ -6063,7 +6119,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | enclosed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | enclosed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

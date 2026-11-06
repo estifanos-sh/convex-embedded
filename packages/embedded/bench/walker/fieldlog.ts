@@ -128,7 +128,7 @@ export class Author {
       upTo?: bigint | undefined;
     }>,
   ) {
-    this.fold = new Fold(kind);
+    this.fold = new Fold(kind, Fold.TOP);
   }
 
   get ref(): string {

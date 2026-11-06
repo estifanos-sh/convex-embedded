@@ -19,6 +19,7 @@ import type {
   Whole,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unheld } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
 const below = (op: Op, depth: number): Op => ({ ...op, path: op.path.slice(depth) });
 const PART = LIMITS.documentBytes / 2;
@@ -89,7 +90,7 @@ export class Lists {
     const covered = Lists.#covered(seeded, stored, later, floor);
     const last = tail[covered - 1];
     if (last === undefined) return { fold, floor: undefined };
-    const seed = Lists.#seed(kind, bytes, stored.slice(0, covered));
+    const seed = Lists.#seed(kind, Lists.#level(path), bytes, stored.slice(0, covered));
     if (seed === undefined) return { fold, floor: undefined };
     const encoded = seed.encode();
     await Promise.all(parts.map(({ _id }) => db.delete("fieldSeeds", _id)));
@@ -120,7 +121,10 @@ export class Lists {
     const { bytes, parts, tail } = await held;
     try {
       return {
-        fold: bytes === undefined ? new Fold(kind) : Fold.decode(kind, bytes),
+        fold:
+          bytes === undefined
+            ? new Fold(kind, Lists.#level(path))
+            : Fold.decode(kind, Lists.#level(path), bytes),
         bytes,
         parts,
         tail,
@@ -168,10 +172,11 @@ export class Lists {
   static #seed(
     this: void,
     kind: Kind,
+    level: number,
     bytes: Uint8Array | undefined,
     rows: readonly Row[],
   ): Fold | undefined {
-    const seed = bytes === undefined ? new Fold(kind) : Fold.decode(kind, bytes);
+    const seed = bytes === undefined ? new Fold(kind, level) : Fold.decode(kind, level, bytes);
     try {
       for (const row of rows) Lists.#put(seed, row);
       seed.encode();
@@ -180,6 +185,11 @@ export class Lists {
       throw error;
     }
     return seed;
+  }
+
+  /** {@link Depth}: a route's path is the keys from its field to the list. */
+  static #level(this: void, path: Path): number {
+    return Fold.TOP + path.length;
   }
 
   static #joined(this: void, parts: readonly Doc<"fieldSeeds">[]): Uint8Array {

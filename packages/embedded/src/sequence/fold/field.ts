@@ -92,7 +92,7 @@ const sum = (ops: readonly Op[]): number => {
 
 const deep = (): never => {
   throw new EmbeddedInadmissibleError("limitExceeded", {
-    message: `a collaborative value nested past ${LIMITS.valueNesting} levels`,
+    message: `a collaborative value nested past ${LIMITS.documentNesting} levels of its document`,
   });
 };
 
@@ -188,7 +188,13 @@ export class Fold {
   #order = 0;
   readonly work = new Work();
 
-  constructor(readonly kind: Kind) {}
+  /** {@link Depth}: the level of a value at a document's top key, under its object at level 1. */
+  static readonly TOP = 2;
+
+  constructor(
+    readonly kind: Kind,
+    readonly level: number,
+  ) {}
 
   /** {@link Seed} */
   encode(): Uint8Array {
@@ -215,8 +221,8 @@ export class Fold {
     });
   }
 
-  static decode(kind: Kind, bytes: Uint8Array): Fold {
-    const fold = new Fold(kind);
+  static decode(kind: Kind, level: number, bytes: Uint8Array): Fold {
+    const fold = new Fold(kind, level);
     const reader = new Reader(bytes);
     const ids = new Writers();
     fold.#rows = Rows.decode(reader, ids);
@@ -1183,14 +1189,14 @@ export class Fold {
           item,
           Math.max(level - 1, 0),
         );
-        if (level + nesting(value) > LIMITS.valueNesting) deep();
+        if (level + nesting(value) > LIMITS.documentNesting) deep();
       }
     }
   }
 
   /** {@link Depth} */
   #nesting(path: Path): number {
-    let depth = 1;
+    let depth = this.level;
     for (const [at, step] of path.entries()) {
       depth += 1;
       const held = this.#containers.get(slot(path.slice(0, at)))?.container;
@@ -1204,8 +1210,8 @@ export class Fold {
   value(frontier: Frontier | undefined): Value {
     if (frontier !== undefined && this.#rows.below(frontier, undefined)) mismatch(BENEATH);
     const seen = frontier === undefined ? Seen.all() : this.#rows.seen(frontier, NONE);
-    const [value = null] = this.#render(seen, this.kind, [], 0);
-    if (nesting(value) > LIMITS.valueNesting) deep();
+    const [value = null] = this.#render(seen, this.kind, [], this.level - 1);
+    if (this.level - 1 + nesting(value) > LIMITS.documentNesting) deep();
     return value;
   }
 
@@ -1773,7 +1779,7 @@ export class Fold {
     path: Step[],
     depth: number,
   ): readonly [Value | undefined, boolean] {
-    if (depth > LIMITS.valueNesting) deep();
+    if (depth > LIMITS.documentNesting) deep();
     const held = this.#containers.get(slot(path))?.container;
     const rows = this.#rows;
     const last = path.at(-1);
@@ -1843,7 +1849,7 @@ export class Fold {
     parent: Id | undefined,
     depth: number,
   ): Value[] {
-    if (depth > LIMITS.valueNesting) deep();
+    if (depth > LIMITS.documentNesting) deep();
     const ids: Id[] = [];
     list.rendered(this.#rows, seen, overlay, parent, memo, this.work, (item) => {
       ids.push(item);
