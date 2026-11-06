@@ -41,6 +41,7 @@ export default defineSchema({
     counter: v.number(),
     row: v.bytes(),
     refused: v.optional(v.literal(true)),
+    adopted: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_dot", ["field", "writer", "counter"]),

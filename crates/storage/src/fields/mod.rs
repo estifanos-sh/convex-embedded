@@ -4,6 +4,7 @@
 
 mod kinds;
 mod meta;
+mod names;
 mod renames;
 
 #[cfg_attr(
@@ -13,6 +14,7 @@ mod renames;
 pub use kinds::Kinds;
 pub use meta::{Cursor, Fed, Follow, Tail, TailRow};
 pub(crate) use meta::{Deferred, Grant, Logged, Meta, Refused, Replica, Typed, Unlanded};
+pub(crate) use names::Names;
 pub(crate) use renames::Renames;
 
 /// The engine's failure as the store answers it: a write the API refuses, a bound crossed, or a

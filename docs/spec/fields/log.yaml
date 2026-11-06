@@ -317,13 +317,18 @@ Seeded:
     still renders, a field no write started is seeded from the row by a row under the deployment's
     writer, taking the empty value to what the row holds, stamped with the open's snapshot, and the
     answer is bound to that snapshot, so the bound covers it. A started field keeps the bound named,
-    save that a log still holding only that seed row, rendering the digest named, answers a bound
-    covering it: no row changed, so no page rerun would. An open whose capability is absent or does
+    save that a log whose first row is that seed, rendering the digest named, answers a bound
+    covering it, whatever rows others logged after it: the device proved it holds what the seed
+    renders, so the bound discloses nothing, and a row past the seed need never reach the row, so
+    no page rerun would. An open whose capability is absent or does
     not verify is refused `capabilityMissing` or `capabilityForeign`, before the row is read, and
-    starts nothing; one whose capability verifies but whose digest the row no longer renders starts
+    starts nothing; one whose capability verifies but whose digest neither the row nor its seed
+    renders starts
     nothing and answers no capability for that field; a later bound over a later row comes only from
     a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the secret and answers no capability, so the device
-    opens again from the page's rerun.
+    opens again from the page's rerun. An answer ends the read asked before it, whose bound the
+    seed's snapshot may equal: an answer of that read predates the seed, so only a read asked after
+    it lands the field.
   from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:
@@ -582,24 +587,29 @@ Followed:
   rule: >-
     A device follows a field from its first local write, or a run's read of a field it holds no
     value of, for as long as it holds the row; a list's read never folds. Pages never overwrite a
-    landed field: the row's value is what its fold renders.
+    landed field or one with unlanded writes: the row's value is what its fold renders, or what
+    those writes showed.
   from: [Feed, Rendered, Unlanded, principles.Deterministic, principles.NoLoss]
 
 Unlanded:
   rule: >-
     A write of a field whose log the device has not landed is not refused: the row's value is what
     it is written on, so it commits at once, online or offline, as a row of a local fold seeded from
-    that value, under the capability and bound the row last carried. Its record waits. The feed
+    that value, under the capability and bound the row last carried. A value naming items of the
+    log seeds with its ids stripped, the fold minting its own and the store keeping each pair, so a
+    write reaches the fold under the fold's ids and returns under the log's, and none leaves the
+    device. Its record waits. The feed
     under that bound lands the log, and when the log renders the value the writes were made on, or
     its seed does for a later bound past a log another device started, or the empty log does with no
     open at all, each write becomes the row it would have been, on that frontier: it merges, and what others wrote since stands beside it. No
     text doubles, for the local fold never reaches the log and a write past the landing is an
-    ordinary row on the rows before it. When no capability is held, the deployment takes none, the
-    value names items of a log the device has not landed, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
+    ordinary row on the rows before it. When no capability is held, the deployment takes none, a
+    write names an item the value it stands on did not hold, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
     runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its after-image
-    holding what its write showed, and no landing holds it. A later write
-    is unlanded anew, and under a bound its read already answered that answer applies again at once,
-    for no other will come. A read of a
+    holding what its write showed, and no landing holds it. A let-go spends the grant it stood
+    under, so what a later write costs is its own until a page hands another: that write is unlanded
+    anew, and a bound the read already answered applies that answer again at once, for no other
+    will come. A read of a
     field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
   from:
     [Feed, Seeded, Written, Whole, fields/merge.Head, principles.NoLoss, principles.Deterministic]

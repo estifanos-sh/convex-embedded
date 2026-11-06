@@ -600,9 +600,22 @@ impl Txn<'_> {
         let fresh = batch.fresh_ids.clone();
         let absent = self.fields_absent_before(&writes)?;
         let held = self.fields_held_before(&writes)?;
+        let authored = match &options.push {
+            Some(push) => {
+                let authored =
+                    self.fields_commit(&push.mutation_id, &fresh, &absent, &held, writes)?;
+                Self::fields_rendered(&mut batch, &authored.rendered)?;
+                Some(authored)
+            }
+            None if writes.is_empty() => None,
+            None => {
+                return Err(StorageError::Invariant(
+                    "a collaborative write outside a pushed mutation".to_owned(),
+                ));
+            }
+        };
         let mut result = self.commit(batch, &options)?;
-        if let Some(mut push) = options.push.take() {
-            let authored = self.fields_commit(&push.mutation_id, &fresh, &absent, &held, writes)?;
+        if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
             for (table, row, field) in &authored.named {
                 named
@@ -633,10 +646,6 @@ impl Txn<'_> {
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
             self.write_push_envelope(push, &result)?;
-        } else if !writes.is_empty() {
-            return Err(StorageError::Invariant(
-                "a collaborative write outside a pushed mutation".to_owned(),
-            ));
         }
         result.commit_ts = timestamp;
         Ok(result)

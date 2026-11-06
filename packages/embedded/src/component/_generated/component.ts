@@ -437,6 +437,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writes: Array<{
             cap?: string;
             field: string;
+            named: string;
             owner: { name: string; rowId: string; table: string };
             proof?: { digest: string; kind: any; value?: any };
             upTo?: bigint;

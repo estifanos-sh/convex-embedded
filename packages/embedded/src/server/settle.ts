@@ -286,6 +286,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         owner: { table, rowId, name: field },
         ...(cap === undefined ? {} : { cap }),
         ...(upTo === undefined ? {} : { upTo }),
+        named: digest,
         ...(row === null || digest !== hashValue(Domain.PLAIN, value ?? null)
           ? {}
           : {

@@ -73,6 +73,7 @@ pub(crate) struct Unlanded {
 pub(crate) struct Typed {
     pub(crate) mutation_id: String,
     pub(crate) offset: u64,
+    pub(crate) digest: String,
 }
 
 impl Typed {
@@ -80,6 +81,7 @@ impl Typed {
         let mut out = Bytes::new();
         out.str(&self.mutation_id);
         out.u64(self.offset);
+        out.str(&self.digest);
         out.finish()
     }
 
@@ -87,10 +89,12 @@ impl Typed {
         let mut reader = Reader::new(bytes);
         let mutation_id = reader.str()?;
         let offset = reader.u64()?;
+        let digest = reader.str()?;
         reader.finish()?;
         Ok(Self {
             mutation_id,
             offset,
+            digest,
         })
     }
 }

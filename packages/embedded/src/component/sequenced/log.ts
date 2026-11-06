@@ -59,6 +59,7 @@ export class Log {
     seq: number,
     refused = false,
     ts?: bigint,
+    adopted?: string,
   ): Promise<void> {
     const bytes = row.encode();
     await db.insert("fieldLog", {
@@ -69,6 +70,7 @@ export class Log {
       counter: row.counter,
       row: bytes.slice().buffer,
       ...(refused ? { refused } : {}),
+      ...(adopted === undefined ? {} : { adopted }),
     });
   }
 
@@ -213,13 +215,18 @@ export class Log {
   }
 
   /** {@link Seeded} */
-  static async seed(this: void, db: QueryCtx["db"], field: string): Promise<bigint | undefined> {
-    const [first, second] = await db
+  static async seed(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    digest: string,
+  ): Promise<bigint | undefined> {
+    const first = await db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", field))
-      .take(2);
-    return first !== undefined &&
-      second === undefined &&
+      .first();
+    return first !== null &&
+      first.adopted === digest &&
       first.writer === Writer.deployment().hex &&
       typeof first.ts === "bigint"
       ? first.ts

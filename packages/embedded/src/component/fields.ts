@@ -353,6 +353,7 @@ export const seed = mutation({
         owner: ownerValidator,
         cap: v.optional(v.string()),
         upTo: v.optional(v.int64()),
+        named: v.string(),
         proof: v.optional(
           v.object({ kind: v.any(), value: v.optional(v.any()), digest: v.string() }),
         ),
@@ -373,9 +374,20 @@ export const seed = mutation({
     const snapshot = ctx.meta.getSnapshotTs();
     const writing = new Writing(ctx.db, stamp(snapshot));
     const out = [];
-    for (const { field, owner, cap, upTo, proof } of writes) {
+    for (const { field, owner, cap, upTo, named, proof } of writes) {
       const held = capabilities.check(identity, field, upTo, cap);
-      if (proof === undefined) continue;
+      const seed = await Log.seed(ctx.db, field, named);
+      const later = seed !== undefined && seed > held ? seed : held;
+      if (proof === undefined) {
+        if (seed !== undefined)
+          out.push({
+            field,
+            cap: capabilities.cap(identity, field, later),
+            upTo: later,
+            seeded: false,
+          });
+        continue;
+      }
       const { kind, value, digest } = proof;
       const opened = await Field.open(ctx.db, field, kind);
       const seeded = opened.root === null;
@@ -387,8 +399,7 @@ export const seed = mutation({
           undefined,
           snapshot,
         );
-      const lone = !seeded && opened.digest === digest ? await Log.seed(ctx.db, field) : undefined;
-      const bound = seeded ? snapshot : lone !== undefined && lone > held ? lone : held;
+      const bound = seeded ? snapshot : later;
       out.push({ field, cap: capabilities.cap(identity, field, bound), upTo: bound, seeded });
     }
     return out;

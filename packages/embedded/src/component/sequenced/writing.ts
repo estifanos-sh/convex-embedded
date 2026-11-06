@@ -158,7 +158,15 @@ export class Writing {
     );
     if (row.ops.length > 0) {
       const seq = HOSTED_SEQ + counter;
-      await Log.append(this.db, named.field, row, seq, false, ts);
+      await Log.append(
+        this.db,
+        named.field,
+        row,
+        seq,
+        false,
+        ts,
+        hashValue(Domain.PLAIN, value ?? null),
+      );
       await field.raise(this.db, [row]);
       tail.logged(row, seq, false, true);
     }

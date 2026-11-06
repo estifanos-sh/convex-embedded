@@ -428,7 +428,8 @@ impl Feeds {
     }
 
     /// The deployment answered the `open` under `number`: each grant replaces the one the device
-    /// holds. A refusal leaves the field to the next page's capability.
+    /// holds and ends the read asked before it (docs/spec/fields/log.yaml, Seeded). A refusal
+    /// leaves the field to the next page's capability.
     pub(crate) fn opened(
         &mut self,
         session: &mut Session,
@@ -453,7 +454,12 @@ impl Feeds {
         for grant in answer.array("fields")? {
             let (name, cap, up_to) = decode_grant(grant)?;
             unanswered.remove(&name);
-            if let Some(held) = self.held.get(&name) {
+            if let Some(held) = self.held.get_mut(&name) {
+                if let Some((subscriber, _)) = held.read.take() {
+                    self.queries.remove(&subscriber.query());
+                    session.base.unsubscribe(subscriber);
+                }
+                self.moved.insert(name.clone());
                 grants.push((
                     held.follow.table.clone(),
                     held.follow.row.clone(),

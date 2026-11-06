@@ -15,7 +15,7 @@ use super::names::Kind;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::fields::{Deferred, Grant, Logged, Meta, Replica, Typed};
+use crate::fields::{Deferred, Grant, Logged, Meta, Names, Replica, Typed};
 
 /// Where a field's rows sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -299,6 +299,26 @@ impl Keys<'_> {
                 Typed::decode(&bytes).map_err(|refusal| corrupt("a field's typed write", &refusal))
             })
             .transpose()
+    }
+
+    pub(crate) fn field_names_write(
+        &mut self,
+        place: Place<'_>,
+        names: &Names,
+    ) -> Result<(), StorageError> {
+        let key = self.place(Table::FieldDeferred, place)?.fixed(b"names");
+        self.write(key, names.encode());
+        Ok(())
+    }
+
+    pub(crate) fn field_names_read(&self, place: Place<'_>) -> Result<Names, StorageError> {
+        let key = self.place(Table::FieldDeferred, place)?.fixed(b"names");
+        self.read(key)?.map_or_else(
+            || Ok(Names::default()),
+            |bytes| {
+                Names::decode(&bytes).map_err(|refusal| corrupt("a field's local names", &refusal))
+            },
+        )
     }
 
     /// Everything the store keeps of `place` but its grant.
