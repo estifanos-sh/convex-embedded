@@ -5,20 +5,27 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
+import { unbase64 } from "../src/lib/base64";
 import { record } from "../src/lib/record";
+import { IndexKey } from "../src/server/key";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
+import type { Sealed } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const annotate = makeFunctionReference<"mutation">("titles:annotate");
 const move = makeFunctionReference<"mutation">("titles:move");
 const ids = makeFunctionReference<"query">("titles:ids");
+const shown = makeFunctionReference<"query">("titles:shown");
 
 const SECRET = "alice's note body, which bob never reads";
+
+/** The `n` of the row `titles:shown` filters out of the end of its page: no other row holds it. */
+const HIDDEN = 7340033.25;
 
 type Listed = { id: GenericId<"titles">; title: string }[];
 
@@ -29,10 +36,20 @@ interface Mover {
   dropped: number;
 }
 
+/** The span bounds received, their bytes, and the bounds and cursors naming the hidden row. */
+interface Edge {
+  bounds: number;
+  bytes: number;
+  named: number;
+  cursors: number;
+}
+
 /**
  * The `disclose` product check ({@link Written}), stage `mover`: Bob's device moves Alice's note
  * with `titles:move`, a blind `patch`; no push answer carries her body, and his lists keep the note
- * and end as the deployment holds them. Writes `PREFIX.backend.SCALE.disclose.json`.
+ * and end as the deployment holds them. Stage `edge` ({@link Sealed}): Bob's device holds
+ * `titles:shown`, whose page ends at a row it filters out; no span bound it receives holds that
+ * row's `n` or `_id`. Writes `PREFIX.backend.SCALE.disclose.json`.
  */
 export class DiscloseCheck {
   constructor(private readonly setting: Setting) {}
@@ -100,6 +117,9 @@ export class DiscloseCheck {
     };
     for (const stop of stops) stop();
     await bob.destroy();
+
+    stage = "edge";
+    const edge = await this.edge(run, bounded);
     const ended = performance.now();
     clearTimeout(guard);
 
@@ -118,7 +138,13 @@ export class DiscloseCheck {
       failures.push(
         `mover: bob's lists end at ${source?.length ?? "loading"} and ${moved?.length ?? "loading"}, not 0 and 1`,
       );
-    console.log(`disclose: ${JSON.stringify({ mover, hosted })}`);
+    if (edge.seen !== 2) failures.push(`edge: bob's page shows ${edge.seen} titles, not 2`);
+    if (edge.bounds === 0) failures.push("edge: bob's device received no span bound");
+    if (edge.named > 0)
+      failures.push(
+        `edge: ${edge.named} of ${edge.bounds} span bounds bob received name the row the page filtered out`,
+      );
+    console.log(`disclose: ${JSON.stringify({ mover, hosted, edge })}`);
 
     const row: Row = {
       browser: "node",
@@ -137,6 +163,7 @@ export class DiscloseCheck {
       timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
       mover,
       hosted,
+      edge,
       check: {
         pass: failures.length === 0,
         failures,
@@ -155,6 +182,84 @@ export class DiscloseCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** Bob's device holding a page of `titles:shown` over three titles, the last hidden. */
+  private async edge(
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Edge & { seen: number | undefined }> {
+    const { url, stores } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:edge`;
+    for (const [n, title] of [
+      [0, "first"],
+      [1, "second"],
+      [HIDDEN, "hidden"],
+    ] as const)
+      await alice.mutation(seed, { run: of, n, title });
+    const hidden = ((await alice.query(ids, { run: of })) as Listed).at(-1)?.id;
+    if (hidden === undefined) throw new Error("disclose: the seed made no hidden note");
+    await alice.mutation(annotate, { id: hidden, body: SECRET });
+    const marks = [IndexKey.encode([HIDDEN]), IndexKey.encode([hidden])];
+    const edge: Edge = { bounds: 0, bytes: 0, named: 0, cursors: 0 };
+    const bob = new Replica(join(stores, `disclose-${run}-edge.db`), url, {
+      taps: {
+        sent: () => undefined,
+        received: (text) => DiscloseCheck.spans(text, hidden, marks, edge),
+      },
+    });
+    await bob.open(true);
+    const page = await bounded(
+      "bob's page",
+      bob.until<{ page: unknown[] }>(
+        shown,
+        { run: of, paginationOpts: { numItems: 3, cursor: null } },
+        (answer) => answer.page.length > 0,
+      ),
+    );
+    await bounded("bob idle", bob.idle());
+    await bob.destroy();
+    return { ...edge, seen: page?.page.length };
+  }
+
+  /** Counts the span bounds and cursors frame `text` carries, and those naming the hidden row. */
+  private static spans(
+    text: string,
+    hidden: string,
+    marks: readonly Uint8Array[],
+    edge: Edge,
+  ): void {
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
+      }
+      const fields = record(value);
+      if (fields === undefined) return;
+      for (const [key, field] of Object.entries(fields)) {
+        const bytes = record(field)?.$bytes;
+        if ((key === "lo" || key === "hi" || key === "edge") && typeof bytes === "string") {
+          const bound = unbase64(bytes);
+          edge.bounds += 1;
+          edge.bytes += bound.length;
+          if (marks.some((mark) => DiscloseCheck.holds(bound, mark))) edge.named += 1;
+        } else if (
+          (key === "cursor" || key === "endCursor" || key === "continueCursor") &&
+          typeof field === "string" &&
+          field.includes(hidden)
+        )
+          edge.cursors += 1;
+        else visit(field);
+      }
+    };
+    visit(JSON.parse(text));
+  }
+
+  private static holds(bytes: Uint8Array, mark: Uint8Array): boolean {
+    for (let at = 0; at + mark.length <= bytes.length; at += 1)
+      if (mark.every((byte, offset) => bytes[at + offset] === byte)) return true;
+    return false;
   }
 
   private static count(text: string, mover: Mover): void {

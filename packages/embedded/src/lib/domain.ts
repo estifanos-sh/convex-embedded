@@ -155,6 +155,8 @@ export class Keyed {
   static readonly CAPABILITY = new Keyed("convex-embedded/identity/capability");
   /** A handle's seal. */
   static readonly HANDLE = new Keyed("convex-embedded/identity/handle");
+  /** A page's sealed span bounds: their keys and nonces. */
+  static readonly SPAN = new Keyed("convex-embedded/sync/span");
 
   /** Every registered domain of this kind, by name: what the fixtures enumerate.
    */
@@ -163,5 +165,6 @@ export class Keyed {
     ["BASE_TOKEN", Keyed.BASE_TOKEN],
     ["CAPABILITY", Keyed.CAPABILITY],
     ["HANDLE", Keyed.HANDLE],
+    ["SPAN", Keyed.SPAN],
   ];
 }

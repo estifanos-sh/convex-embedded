@@ -35,7 +35,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {},
-        "current" | "resetting" | "stalled" | "stale",
+        "current" | "resetting" | "stalled" | "stale" | "unsealed",
         Name
       >;
       reset: FunctionReference<
@@ -871,6 +871,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           short?: string;
           used: Record<string, number>;
         },
+        Name
+      >;
+      span: FunctionReference<
+        "query",
+        "internal",
+        {},
+        { key: ArrayBuffer; mac: ArrayBuffer },
         Name
       >;
     };

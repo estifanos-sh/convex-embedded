@@ -7,10 +7,12 @@ import { handlesValidator } from "./sequenced/handles";
 import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
+import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 /**
- * Where the component's state stands against this build's wire contract (`Stamp`), and
- * `stalled` for a reset whose slice ended without scheduling the next.
+ * Where the component's state stands against this build's wire contract (`Stamp`), `stalled` for
+ * a reset whose slice ended without scheduling the next, and `unsealed` for current state with no
+ * secret yet, which a `reset` makes ({@link Sealed}).
  */
 export const read = query({
   args: {},
@@ -19,9 +21,12 @@ export const read = query({
     v.literal("resetting"),
     v.literal("stalled"),
     v.literal("stale"),
+    v.literal("unsealed"),
   ),
   handler: async (ctx) => {
     const standing = await new Stamp(ctx.db).read();
+    if (standing === "current")
+      return (await Secret.find(ctx.db)) === undefined ? "unsealed" : standing;
     return standing === "resetting" && (await Stamp.stalled(ctx.db)) ? "stalled" : standing;
   },
 });

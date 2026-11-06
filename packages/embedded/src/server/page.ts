@@ -46,6 +46,7 @@ import {
   wireManifests,
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
+import { Bounds } from "./bounds";
 import { Identities } from "./identities";
 import type { Carried } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Outlined, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -399,7 +400,12 @@ export class Page {
   }
 
   /** The pieces an open tiles its page into, read at `ctx`'s snapshot ({@link Predicted}). */
-  private async opened(ctx: Reader, request: OpenRequest, carry: ArrayBuffer | undefined) {
+  private async opened(
+    ctx: Reader,
+    request: OpenRequest,
+    carry: ArrayBuffer | undefined,
+    bounds: Bounds,
+  ) {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
@@ -412,7 +418,8 @@ export class Page {
     ) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page reads at least one item.");
     }
-    const before = cursor === null ? undefined : request.after;
+    const before =
+      cursor === null || request.after === undefined ? undefined : await bounds.open(request.after);
     const near = before?.edge ?? undefined;
     const order = before?.order;
     const known = before ?? request.predicted;
@@ -508,6 +515,7 @@ export class Page {
   /** {@link Stateless}, {@link Withheld}: any throw but a typed refusal fails the query. */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     currentRuntime(request.runtime);
+    const bounds = new Bounds(ctx, this.installation.component);
     let pieces: Piece[];
     let pages: PageResult[];
     if (request.kind === "open") {
@@ -516,7 +524,7 @@ export class Page {
           ? undefined
           : Writer.replica(Page.replica(request.replicaId)).bytes.slice().buffer;
       try {
-        pieces = await this.opened(ctx, request, carry);
+        pieces = await this.opened(ctx, request, carry, bounds);
         pages = await this.answers(ctx, request.runtime, pieces, new Set());
       } catch (error) {
         const why = Page.failed(error);
@@ -524,10 +532,12 @@ export class Page {
         return why;
       }
     } else {
-      pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
+      const covered = Page.covered(await bounds.open(request));
+      pieces = await this.tile(ctx, covered, request.rows, request.pin);
       pages = await this.answers(ctx, request.runtime, pieces, Page.known(request.known));
     }
-    const answer = { pages: await Page.carried(ctx, pages), spans: Page.registered(pieces) };
+    const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
+    const answer = { pages: await Page.carried(ctx, pages), spans };
     const opened = Page.opened(answer, Page.carry(pieces));
     return { ...answer, ...(opened === undefined ? {} : { opened }) };
   }
@@ -604,17 +614,17 @@ export class Page {
   ): { withheld: string; code: string; refusal?: string } | undefined {
     const data = error instanceof ConvexError ? record(error.data) : undefined;
     const code = data?.code;
-    if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code)) return undefined;
+    if (
+      typeof code !== "string" ||
+      !Object.hasOwn(EMBEDDED_ERROR_CODES, code) ||
+      code === "EMBEDDED_PROTOCOL_MISMATCH"
+    )
+      return undefined;
     return {
       withheld: typeof data?.message === "string" ? data.message : "Server Error",
       code,
       ...(typeof data?.refusal === "string" ? { refusal: data.refusal } : {}),
     };
-  }
-
-  /** Each piece as the read answers its span. */
-  private static registered(pieces: ReadonlyArray<Piece>): PageInput[] {
-    return pieces.map((piece) => piece.input);
   }
 
   /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, as hex. */
@@ -916,7 +926,8 @@ export class Page {
     | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
   > {
     currentRuntime(request.runtime);
-    const pieces = await this.tile(ctx, Page.covered(request), request.rows, request.pin);
+    const covered = Page.covered(await new Bounds(ctx, this.installation.component).open(request));
+    const pieces = await this.tile(ctx, covered, request.rows, request.pin);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { split: true };
     const { run, named, part } = only;

@@ -32,7 +32,7 @@ import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Ranged, Twice } from "../../../../docs/spec/storage/component/heads.md";
 import type { Rerun } from "../../../../docs/spec/storage/component/rendered.md";
-import type { Caller } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Bound } from "../../../../docs/spec/mutations/admission.yaml";
 
 /**
@@ -60,6 +60,17 @@ export const remove = mutation({
       ...(handles === undefined ? {} : { handles }),
     });
     return null;
+  },
+});
+
+/** {@link Sealed}: the keys a page read seals its span's bounds under. */
+export const span = query({
+  args: {},
+  returns: v.object({ mac: v.bytes(), key: v.bytes() }),
+  handler: async (ctx) => {
+    const keys = await Secret.span(ctx.db);
+    if (keys === undefined) throw Stamp.unsealed();
+    return keys;
   },
 });
 

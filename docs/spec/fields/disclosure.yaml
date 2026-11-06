@@ -114,7 +114,7 @@ Zero:
   rule: >-
     A required seq-0 field, unstarted included, is its kind's empty value (a field starts in its
     first write's transaction), so every page of its row discloses it, read or not, sealed only once the
-    first field to start makes the deployment's secret. The device holds it empty, takes no pin of it
+    deployment's first stamp or a device's reset makes its secret (sync/pages.yaml, Sealed). The device holds it empty, takes no pin of it
     while it stands at seq 0, sealed or not, since a base-0 record reads the same past any floor
     (fields/base.Empty, fields/pins.Disclosed), and follows no feed of it: the field's start reruns
     every page of its row, which discloses the seq it reached.

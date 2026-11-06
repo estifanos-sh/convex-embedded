@@ -69,6 +69,28 @@ Caller:
         `getUserIdentity` observes it
       url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
 
+Sealed:
+  rule: >-
+    A page's span bounds (`lo`, `hi`, `edge`) leave the deployment sealed, as Convex seals its
+    cursors: each is its nonce, the first 12 bytes of its HMAC under one key, and its AES-128-GCM
+    under the other at that nonce, both keys derived from the deployment's secret, so a bound
+    taken at a row the run read and did not return names nothing of the row, the device holds and
+    echoes it opaque, and a bound seals to the same bytes every run (Caller). A read that seals or
+    opens a bound reads the keys once, a component call a plain page makes for that alone. A
+    deployment holding no secret refuses it as a reset does (sync/reset.md, Refused) and its
+    identity read answers `resetting`, whose `reset` makes the secret; a bound the keys do not
+    open, sealed before `contracts:rotate` drew another secret or never sealed by the deployment,
+    is refused so, never read as a span, and the rotation's epoch empties the store holding it
+    (sync/reset.md, Epoch).
+  from: [Stateless, Caller, principles.Authorization, principles.Convex]
+  checked: [disclose]
+  source:
+    - name: Convex keybroker
+      what: >-
+        a query's cursor is sealed by a `DeterministicEncryptor`, AES-128-GCM-SIV under a zero
+        nonce (`cursor_encryptor`)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/keybroker/src/broker.rs
+
 Fingerprint:
   rule: >-
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
@@ -131,8 +153,8 @@ Stateless:
   rule: >-
     The deployment keeps no page of any replica: an open, a re-run and a `rows` read are each a
     query, answering what its run returns under the caller and writing nothing, and reading
-    no component state but the fields it renders, so a page is the device's alone and a plain page
-    makes no component call. The device names its pages, keeps each one's span (Watch, Owed) and
+    no component state but the fields it renders and the keys its bounds are sealed under (Sealed),
+    so a page is the device's alone and a plain page makes no component call but that one. The device names its pages, keeps each one's span (Watch, Owed) and
     runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
     to close or collect, and a deployment restored from a backup is caught up by every watch its
     restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,

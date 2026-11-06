@@ -51,6 +51,18 @@ export const kept = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** The titles of `run` a page at a time, those carrying a body filtered out after `paginate`. */
+export const shown = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const read = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return { ...read, page: read.page.filter(({ body }) => body === undefined) };
+  },
+});
+
 /** `remove` scalars at `pos` of title `id` replaced by `text`. */
 export const edit = replicated.mutation({
   args: { id: v.id("titles"), pos: v.number(), remove: v.number(), text: v.string() },

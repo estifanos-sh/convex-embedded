@@ -16,15 +16,17 @@ Under a stamp naming another contract or none, every call reading or writing tha
 
 ## Current
 
-A component holding none of that state is current under any stamp; its first mutation stamps it.
+A component holding none of that state is current under any stamp; its first mutation stamps it,
+and a stamp makes the deployment's secret where none is held (sync/pages.yaml, Sealed).
 A page read or hosted read before then finds it current by reading that it holds none, one read a
 cleared table, which no read but a write ends.
 
 ## Identity
 
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
-answers `resetting` while the state is not current, and `stalled` once the stamp's slice has failed,
-been canceled or gone, rerunning as that job's state moves.
+answers `resetting` while the state is not current or the deployment holds no secret, whose `reset`
+stamps it (sync/pages.yaml, Sealed), and `stalled` once the stamp's slice has failed, been canceled
+or gone, rerunning as that job's state moves.
 
 ## Begin
 

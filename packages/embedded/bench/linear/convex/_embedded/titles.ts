@@ -30,6 +30,7 @@ export const { replicated, revisions } = new Module({
       search: "query",
       seed: "mutation",
       seedMany: "mutation",
+      shown: "query",
       stagedSearch: "mutation",
       twice: "mutation",
       window: "query",

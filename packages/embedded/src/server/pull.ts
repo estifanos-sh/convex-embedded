@@ -90,8 +90,8 @@ const pullReturnsValidator = v.union(
     identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
     /**
-     * The component's state is another contract's, or being reset to this one, `stalled` once the
-     * reset's slice ended without scheduling the next.
+     * The component's state is another contract's, or being reset to this one, or holds no secret
+     * yet, `stalled` once the reset's slice ended without scheduling the next.
      */
     resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
     /**

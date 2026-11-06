@@ -135,6 +135,8 @@ impl Keyed {
     pub const CAPABILITY: Self = Self::new(b"convex-embedded/identity/capability\0");
     /// A handle's seal.
     pub const HANDLE: Self = Self::new(b"convex-embedded/identity/handle\0");
+    /// A page's sealed span bounds: their keys and nonces.
+    pub const SPAN: Self = Self::new(b"convex-embedded/sync/span\0");
 
     /// Every registered domain of this kind, by name: what the fixtures
     /// enumerate.
@@ -143,5 +145,6 @@ impl Keyed {
         ("BASE_TOKEN", Self::BASE_TOKEN),
         ("CAPABILITY", Self::CAPABILITY),
         ("HANDLE", Self::HANDLE),
+        ("SPAN", Self::SPAN),
     ];
 }

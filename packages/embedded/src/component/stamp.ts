@@ -4,6 +4,7 @@ import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contrac
 import { internal } from "./_generated/api";
 import type { Declared, Handed } from "./reset";
 import type { Handles } from "./sequenced/handles";
+import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Adopted,
@@ -13,6 +14,7 @@ import type {
   Pushed,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
+import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 /**
  * Every table holding state a wire contract wrote: detached markers first, each with its field's
@@ -254,9 +256,11 @@ export class Stamp {
 
   /**
    * Writes the stamp naming this contract, unless it does with the same `resetting`; a stamp
-   * saying no reset runs on state with no epoch begins its first.
+   * saying no reset runs on state with no epoch begins its first. Every stamp makes the secret
+   * where none is held ({@link Sealed}).
    */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
+    await Secret.open(ctx.db);
     if (!resetting && (await ctx.db.query("epochs").first()) === null)
       await ctx.db.insert("epochs", {});
     const row = await ctx.db.query("contracts").first();
@@ -264,6 +268,16 @@ export class Stamp {
     const stamp = { wire: CURRENT_WIRE_CONTRACT_ID, resetting };
     if (row === null) await ctx.db.insert("contracts", stamp);
     else await ctx.db.replace("contracts", row._id, stamp);
+  }
+
+  /** {@link Sealed} */
+  static unsealed(this: void): ConvexError<{ code: string; expected: string[]; message: string }> {
+    return new ConvexError({
+      code: EMBEDDED_PROTOCOL_MISMATCH,
+      expected: [CURRENT_WIRE_CONTRACT_ID],
+      message:
+        "The deployment holds no secret to seal a page's span under until a device's reset makes it.",
+    });
   }
 
   static #refused(this: void): ConvexError<{ code: string; expected: string[]; message: string }> {
