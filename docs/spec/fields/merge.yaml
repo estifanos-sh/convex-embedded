@@ -114,8 +114,9 @@ Ready:
     A row folds once every other writer's counter its frontier names is folded or spent, a counter
     the head refused being spent without a row; a writer's rows fold in counter order, and a
     counter at or below one its writer folded or spent is refused `EMBEDDED_INVARIANT`, save a held
-    row a reopened fold restores behind a later spent counter of its writer, which returns as
-    Replaced returns a held row. A row that
+    row: one a reopened fold restores behind a later counter of its writer is held out, and a held
+    row returns as Replaced returns it, behind its writer's later held rows that do not stand on it,
+    for moving them too would make each answer cost every later held row. A row that
     is not ready waits with its caller until the rows it names arrive, so rows read from the log by
     (writer, counter), each writer's in order and the writers in any order, fold alike; a row
     applied from the log that names a row its reader holds pending waits the same way until that
@@ -130,8 +131,8 @@ Withheld:
     A held row out of the fold holds out with it its writer's later held rows and every held row
     whose frontier names it, with what depends on them, so a fold never holds a row whose frontier
     names a row it lacks; a row naming a withheld row is ready, and held out with it. A counter spent, or at or below one a settled or applied row's frontier
-    names, holds out nothing, for the deployment has folded or spent it, and a row its reader
-    authored is never held out by another: its author saw the fold without that row, and the
+    names, holds out nothing, for the deployment has folded or spent it, and a row of its reader's
+    own writer is never held out by another: its author saw the fold without that row, and the
     deployment spends what it names before holding it. A withheld row returns, in the order rows
     were held, once the row that held it out returns, is spent or is answered.
   from: [Fold, Ready, Dependents, Unheld]
@@ -149,7 +150,8 @@ Pending:
     A device holds its own unpushed rows at the pending stamp 2^53 - 1, after every pushed row, and
     holds every row until its feed answers it, its own and any an answer carried: one path, for a
     deferred row a push answered can still settle refused (fields/log.yaml, Settled). The feed settles
-    a held row at the row's stamp or drops it on the refused flag; a push's answer settles nothing. A
+    a held row at the row's stamp, returning it first if it is held out, or drops it on the refused
+    flag; a push's answer settles nothing. A
     held row is folded once, and an answer that re-resolves or refuses one replaces only it and what
     depends on it. Removing
     a row undoes its ops in reverse, which only a row no later held row stands on can be; a device
@@ -175,7 +177,8 @@ Replaced:
     for a row's held order stays above what it stands on, moves whole rows: its dependents leave in
     reverse of the order they were held, each after what stands on it, the row is swapped or dropped,
     and they return in that order. A row that cannot return, naming what is gone, stays held out of
-    the fold until what it names returns or its answer arrives. Until a row re-resolved beneath it
+    the fold until what it names returns or its answer arrives, and a replacement passes over it,
+    so dropping a row costs the rows it takes out, not those already out. Until a row re-resolved beneath it
     is answered, a held row's origins stand on a view its answer corrects, so its seat among the
     replaced row's scalars and a range its ends now invert, which covers nothing, are its device's
     alone; the fold of what is committed is one value, and a device with no such row holds what it

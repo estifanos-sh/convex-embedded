@@ -217,6 +217,7 @@ impl Txn<'_> {
         let mut fold = if let Some(fold) = held {
             fold
         } else {
+            let (_, reader) = self.fields_writer()?;
             let mut fold = Fold::new(kind.clone());
             let (mut waiting, mut held) = (Vec::new(), Vec::new());
             self.driver.keys(&mut |keys| {
@@ -225,7 +226,7 @@ impl Txn<'_> {
                         held.push(logged);
                         Ok(())
                     }
-                    logged => replay(&mut fold, logged, &mut waiting),
+                    logged => replay(&mut fold, logged, &reader, &mut waiting),
                 })
             })?;
             // A row an answer replaced keeps its ordinal though its frontier may name rows
@@ -233,13 +234,13 @@ impl Txn<'_> {
             while !waiting.is_empty() || !held.is_empty() {
                 let before = waiting.len() + held.len();
                 for logged in std::mem::take(&mut waiting) {
-                    replay(&mut fold, logged, &mut waiting)?;
+                    replay(&mut fold, logged, &reader, &mut waiting)?;
                 }
                 if waiting.len() + held.len() < before {
                     continue;
                 }
                 for logged in std::mem::take(&mut held) {
-                    replay(&mut fold, logged, &mut held)?;
+                    replay(&mut fold, logged, &reader, &mut held)?;
                 }
                 if waiting.len() + held.len() == before {
                     return Err(corrupt("a field's row before a row its frontier names"));
@@ -1285,10 +1286,11 @@ impl Txn<'_> {
             Ok(())
         })?;
         if self.fields_resident(at)? {
+            let (_, reader) = self.fields_writer()?;
             self.fields_fold(place, kind, &mut |fold| {
                 match logged {
                     Logged::Settled(row) => fold.apply(row),
-                    Logged::Held(row) => fold.restore(row),
+                    Logged::Held(row) => fold.restore(row, &reader),
                     Logged::Spent(writer, counter) => fold.spend(writer, *counter),
                 }
                 .map_err(engine)
@@ -2168,7 +2170,12 @@ impl Txn<'_> {
     }
 }
 
-fn replay(fold: &mut Fold, logged: Logged, waiting: &mut Vec<Logged>) -> Result<(), StorageError> {
+fn replay(
+    fold: &mut Fold,
+    logged: Logged,
+    reader: &Writer,
+    waiting: &mut Vec<Logged>,
+) -> Result<(), StorageError> {
     let held = match &logged {
         Logged::Settled(row) | Logged::Held(row) => row,
         Logged::Spent(writer, counter) => return fold.spend(writer, *counter).map_err(engine),
@@ -2178,7 +2185,7 @@ fn replay(fold: &mut Fold, logged: Logged, waiting: &mut Vec<Logged>) -> Result<
         return Ok(());
     }
     match &logged {
-        Logged::Held(row) => fold.restore(row),
+        Logged::Held(row) => fold.restore(row, reader),
         Logged::Settled(row) => fold.apply(row),
         Logged::Spent(..) => Ok(()),
     }

@@ -92,6 +92,13 @@ enum Lifted {
 
 type Dot = (u32, u64);
 
+#[derive(Clone, Copy)]
+enum Admit<'a> {
+    Apply,
+    Hold,
+    Restore(&'a Writer),
+}
+
 type Standing = (u64, u32, u64);
 
 type Seat = (u64, u32, u64, u32);
@@ -231,17 +238,17 @@ impl Fold {
 
     /// docs/spec/fields/ids.yaml, Mismatch
     pub fn apply(&mut self, row: &Row) -> Result<(), Error> {
-        self.admit(row, Some(false))
+        self.admit(row, Admit::Apply)
     }
 
     pub fn hold(&mut self, row: &Row) -> Result<(), Error> {
-        self.admit(row, Some(true))
+        self.admit(row, Admit::Hold)
     }
 
-    /// docs/spec/fields/merge.yaml, Replaced: holds `row` as a device held it before it reopened,
+    /// docs/spec/fields/merge.yaml, Replaced: holds `row` as `reader` held it before it reopened,
     /// out of the fold while what it names is gone, until that returns or its answer arrives.
-    pub fn restore(&mut self, row: &Row) -> Result<(), Error> {
-        self.admit(row, None)
+    pub fn restore(&mut self, row: &Row, reader: &Writer) -> Result<(), Error> {
+        self.admit(row, Admit::Restore(reader))
     }
 
     /// docs/spec/fields/merge.yaml, Replaced: folds each row `restore` held out, in the order it
@@ -275,9 +282,7 @@ impl Fold {
         hasher.finish()
     }
 
-    /// Admits `row`, held when `removable` is not `Some(false)`; `None` holds it out of the fold
-    /// where it does not fold.
-    fn admit(&mut self, row: &Row, removable: Option<bool>) -> Result<(), Error> {
+    fn admit(&mut self, row: &Row, admit: Admit<'_>) -> Result<(), Error> {
         if self.rows.floored(&row.writer, row.counter) {
             return Ok(());
         }
@@ -291,44 +296,49 @@ impl Fold {
                 Err(Error::mismatch("a row held under other ops"))
             };
         }
-        if !self.ready(row) || (removable == Some(false) && self.waits(row)) {
+        if !self.ready(row) || (matches!(admit, Admit::Apply) && self.waits(row)) {
             return Err(Error::missing("a row before a row its frontier names"));
         }
+        let restored = match admit {
+            Admit::Restore(reader) => Some(*reader == row.writer),
+            Admit::Apply | Admit::Hold => None,
+        };
         let behind = row.counter <= self.rows.highest(&row.writer);
-        if behind && removable.is_some() {
+        if behind && restored.is_none() {
             return Err(Self::behind());
         }
+        let authored = restored == Some(true);
         let slot = self.rows.slot(&row.writer);
-        let at = if removable == Some(true) && self.blocked((slot, row.counter), &row.frontier) {
+        let at = if behind
+            || (!authored
+                && !matches!(admit, Admit::Apply)
+                && self.blocked((slot, row.counter), &row.frontier))
+        {
             None
         } else {
-            let folded = if behind {
-                Err(Self::behind())
-            } else {
-                self.fold(
-                    row.writer,
-                    row.counter,
-                    row.stamp,
-                    &row.frontier,
-                    &row.ops,
-                    removable != Some(false),
-                )
-            };
-            match (folded, removable) {
-                (Ok(at), _) => Some(at),
-                (Err(_), None) => None,
-                (Err(error), Some(_)) => return Err(error),
+            let folded = self.fold(
+                row.writer,
+                row.counter,
+                row.stamp,
+                &row.frontier,
+                &row.ops,
+                !matches!(admit, Admit::Apply),
+            );
+            match folded {
+                Ok(at) => Some(at),
+                Err(_) if restored.is_some() && !self.returns(&row.ops) => None,
+                Err(error) => return Err(error),
             }
         };
         let mut jobs = BTreeSet::new();
-        if removable == Some(false) {
+        if matches!(admit, Admit::Apply) {
             self.answer(&row.frontier, &mut jobs);
         } else {
             self.order += 1;
             self.enter(
                 (slot, row.counter),
                 Held {
-                    authored: removable.is_none(),
+                    authored,
                     stamp: row.stamp,
                     order: self.order,
                     frontier: row.frontier.clone(),
@@ -492,10 +502,32 @@ impl Fold {
     }
 
     fn rejoin(&mut self, jobs: &mut BTreeSet<Standing>) -> Result<(), Error> {
+        self.rejoin_refusing(jobs, false)
+    }
+
+    /// docs/spec/fields/merge.yaml, Unheld: `refusing`, a row left out naming what is gone is spent
+    /// rather than holding out what stands behind it.
+    fn rejoin_refusing(
+        &mut self,
+        jobs: &mut BTreeSet<Standing>,
+        refusing: bool,
+    ) -> Result<(), Error> {
         while let Some(key) = jobs.pop_first() {
             let dot = (key.1, key.2);
             self.rehold(dot, jobs)?;
-            if self.out.contains(&dot) && dot.1 > self.rows.answered(self.rows.named(dot.0)) {
+            let writer = *self.rows.named(dot.0);
+            if !self.out.contains(&dot) || dot.1 <= self.rows.answered(&writer) {
+                continue;
+            }
+            let gone = refusing
+                && self
+                    .held
+                    .get(&dot)
+                    .is_some_and(|held| !self.blocked(dot, &held.frontier));
+            if gone {
+                self.rows.spend(&writer, dot.1);
+                self.waiters(dot, false, jobs);
+            } else {
                 self.hold_out(dot)?;
             }
         }
@@ -750,6 +782,17 @@ impl Fold {
         if self.rows.sunk(stamp) {
             return Err(Self::beneath_floor());
         }
+        if let Some(slot) = self.rows.known(writer) {
+            if self
+                .held
+                .get(&(slot, counter))
+                .is_some_and(|held| held.at.is_none())
+            {
+                let mut jobs = BTreeSet::new();
+                self.rehold((slot, counter), &mut jobs)?;
+                self.rejoin(&mut jobs)?;
+            }
+        }
         let Some(at) = self.rows.find(writer, counter) else {
             return Err(Error::mismatch("a row settled that is not held"));
         };
@@ -820,6 +863,23 @@ impl Fold {
         counter: u64,
         row: Option<&Row>,
     ) -> Result<(), Error> {
+        self.swap(writer, counter, row, false)
+    }
+
+    /// docs/spec/fields/merge.yaml, Unheld: the deployment refuses its held row, and with it each
+    /// row the refusal leaves out naming what is gone.
+    pub fn refuse(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
+        self.rows.spend(writer, counter);
+        self.swap(writer, counter, None, true)
+    }
+
+    fn swap(
+        &mut self,
+        writer: &Writer,
+        counter: u64,
+        row: Option<&Row>,
+        refusing: bool,
+    ) -> Result<(), Error> {
         let slot = self.rows.known(writer).unwrap_or(NONE);
         let replaced: Dot = (slot, counter);
         let Some(first) = self.standing(replaced) else {
@@ -833,7 +893,13 @@ impl Fold {
         let mut jobs = BTreeSet::from([first]);
         let mut walked = first;
         loop {
-            self.dependents((walked.1, walked.2), &mut jobs);
+            let mut found = BTreeSet::new();
+            self.dependents((walked.1, walked.2), &mut found);
+            jobs.extend(found.into_iter().filter(|key| {
+                self.held
+                    .get(&(key.1, key.2))
+                    .is_some_and(|held| held.at.is_some())
+            }));
             let Some(next) = jobs
                 .range((
                     std::ops::Bound::Excluded(walked),
@@ -865,7 +931,7 @@ impl Fold {
             ),
             None => self.waiters(replaced, false, &mut jobs),
         }
-        self.rejoin(&mut jobs)
+        self.rejoin_refusing(&mut jobs, refusing)
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
@@ -1317,6 +1383,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Pending
+    #[cfg(feature = "bench")]
     pub fn remove(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
         let Some(slot) = self.rows.known(writer) else {
             return Ok(());

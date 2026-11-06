@@ -17,9 +17,10 @@
 //!   compares the device with a fold that held the replacement from the start;
 //! - `fold unwritten [out.json]` walks each nested field from unwritten through reached and emptied,
 //!   at older frontiers, purged, dropped and replaced;
-//! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped]` writes a history's calls on
+//! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened]` writes a history's calls on
 //!   every fold; `cycles` is the gate's second sweep, eight nodes and nearly every row a move;
 //!   `seeded` reloads every fold from a snapshot at its seed floor, and must author its plain twin;
+//!   `reopened` rebuilds a device's fold now and then as its store does, restoring its held rows;
 //! - `fold seed <writers>...` counts finding a seed floor at each writer count and at 10x;
 //! - `fold snapshot <n>` counts a snapshot's bytes against the live value at `n` and `10n`;
 //! - `fold lag <writers>...` counts the rows between a seed floor and the plain floor at typing rates;
@@ -739,6 +740,21 @@ impl Folds {
         result
     }
 
+    fn refuse(&mut self, fold: usize, writer: &Writer, counter: u64) -> bool {
+        self.record(&|trace| json!(["refuse", fold, trace.writer(writer), counter]));
+        self.all[fold].refuse(writer, counter).is_ok()
+    }
+
+    fn restore(&mut self, fold: usize, row: &Row, reader: &Writer) -> bool {
+        self.record(&|trace| json!(["restore", fold, trace.row(row), trace.writer(reader)]));
+        self.all[fold].restore(row, reader).is_ok()
+    }
+
+    fn refold(&mut self, fold: usize) -> bool {
+        self.record(&|_| json!(["refold", fold]));
+        self.all[fold].refold().is_ok()
+    }
+
     fn spend(&mut self, fold: usize, writer: &Writer, counter: u64) -> bool {
         self.record(&|trace| json!(["spend", fold, trace.writer(writer), counter]));
         self.all[fold].spend(writer, counter).is_ok()
@@ -878,6 +894,7 @@ struct Device {
     joined: Vec<(u64, Frontier)>,
     waiting: VecDeque<usize>,
     caught: u64,
+    spent: Vec<(Writer, u64)>,
 }
 
 impl Device {
@@ -952,6 +969,8 @@ struct Tally {
     resolve: Work,
     settle: Work,
     settled: u64,
+    reopened: u64,
+    apart: u64,
 }
 
 #[expect(
@@ -982,6 +1001,7 @@ struct History {
     ground: Option<Vec<u8>>,
     due: Vec<bool>,
     seeds: Vec<Seeded>,
+    reopens: bool,
 }
 
 struct Seeded {
@@ -1044,6 +1064,7 @@ impl History {
                 joined: Vec::new(),
                 waiting: VecDeque::new(),
                 caught: 0,
+                spent: Vec::new(),
             })
             .collect();
         Self {
@@ -1077,6 +1098,7 @@ impl History {
             ground: None,
             due: vec![false; writers + 1],
             seeds: Vec::new(),
+            reopens: false,
         }
     }
 
@@ -1107,6 +1129,9 @@ impl History {
                     self.settle(self.log.len() - self.settled);
                 }
                 _ => self.learn(device),
+            }
+            if self.reopens && self.random.below(64) == 0 {
+                self.reopen(device);
             }
             if self.cycles {
                 self.audit();
@@ -1859,6 +1884,7 @@ impl History {
                 if !self.folds.spend(at + 1, &held, counter) {
                     self.fail("a fold could not spend a counter".to_owned());
                 }
+                self.devices[at].spent.push((held, counter));
                 continue;
             }
             let entry = entry.clone();
@@ -2054,11 +2080,12 @@ impl History {
         let (writer, counter) = (row.writer, row.counter);
         let pending = self.folds.all[0].pending(&writer, counter);
         if self.log[at].root.is_some() {
-            if !self.folds.spend(0, &writer, counter) {
+            if pending {
+                if !self.folds.refuse(0, &writer, counter) {
+                    self.fail(format!("the head could not refuse {counter}"));
+                }
+            } else if !self.folds.spend(0, &writer, counter) {
                 self.fail("a fold could not spend a counter".to_owned());
-            }
-            if pending && !self.folds.replace(0, &writer, counter, None) {
-                self.fail(format!("the head could not refuse {counter}"));
             }
             self.unhold(at + 1);
             return false;
@@ -2098,6 +2125,98 @@ impl History {
             {
                 self.fail("a fold could not spend a counter".to_owned());
             }
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced: device `at` reopens, its fold built again from
+    /// what it filed, its held rows restored by its writer, and reads as it did.
+    fn reopen(&mut self, at: usize) {
+        if self.purged || self.seeded {
+            return;
+        }
+        self.tally.reopened += 1;
+        let fold = at + 1;
+        let device = &self.devices[at];
+        let writer = device.writer;
+        let live = &self.folds.all[fold];
+        let mut held: Vec<Row> = device
+            .carried
+            .iter()
+            .filter(|entry| live.pending(&entry.row.writer, entry.row.counter))
+            .map(|entry| entry.row.clone())
+            .collect();
+        held.extend(
+            device
+                .own
+                .iter()
+                .filter(|own| live.pending(&writer, own.counter))
+                .map(|own| Row {
+                    writer,
+                    counter: own.counter,
+                    stamp: PENDING,
+                    frontier: own.frontier.clone(),
+                    ops: own.ops.clone(),
+                }),
+        );
+        held.sort_by_key(|row| (row.writer != writer, row.writer, row.counter));
+        let settled: Vec<(Row, bool)> = (0..device.learned)
+            .filter(|index| !device.waiting.contains(index))
+            .map(|index| {
+                (
+                    self.log[index].row.clone(),
+                    self.log[index].applied == Some(true),
+                )
+            })
+            .collect();
+        let spent = device.spent.clone();
+        let before = self.folds.value(fold, None).encode();
+        if !self.folds.renew(fold, None) {
+            self.fail(format!("device {at} could not reopen"));
+            return;
+        }
+        for (named, counter) in spent {
+            if !self.folds.spend(fold, &named, counter) {
+                self.fail("a fold could not spend a counter".to_owned());
+            }
+        }
+        let mut waiting: Vec<(Row, bool)> = Vec::new();
+        for (row, applied) in settled {
+            if !applied {
+                if !self.folds.spend(fold, &row.writer, row.counter) {
+                    self.fail("a fold could not spend a counter".to_owned());
+                }
+            } else if self.folds.all[fold].ready(&row) {
+                if !self.folds.apply(fold, &row) {
+                    self.fail(format!("device {at} could not reopen a settled row"));
+                }
+            } else {
+                waiting.push((row, true));
+            }
+        }
+        waiting.extend(held.into_iter().map(|row| (row, false)));
+        while !waiting.is_empty() {
+            let before = waiting.len();
+            for (row, applied) in std::mem::take(&mut waiting) {
+                if !self.folds.all[fold].ready(&row) {
+                    waiting.push((row, applied));
+                } else if applied {
+                    if !self.folds.apply(fold, &row) {
+                        self.fail(format!("device {at} could not reopen a settled row"));
+                    }
+                } else if !self.folds.restore(fold, &row, &writer) {
+                    self.fail(format!("device {at} could not restore a held row"));
+                }
+            }
+            if waiting.len() == before {
+                self.fail(format!("device {at} reopens a row before what it names"));
+                return;
+            }
+        }
+        if !self.folds.refold(fold) {
+            self.fail(format!("device {at} could not refold"));
+        }
+        if self.folds.value(fold, None).encode() != before {
+            self.tally.apart += 1;
         }
     }
 
@@ -2552,6 +2671,7 @@ impl History {
             "replaced": tally.replaced,
             "carried": tally.carried,
             "rebuilt": { "replies": tally.rebuilt, "equal": tally.equal, "stale": tally.stale },
+            "reopened": { "times": tally.reopened, "apart": tally.apart },
             "viewed": tally.viewed,
             "purged": self.purged,
             "purges": tally.purges,
@@ -3473,6 +3593,65 @@ fn woken() -> Result<bool, Fail> {
     Ok(agreed && ordered)
 }
 
+/// docs/spec/fields/merge.yaml, Withheld
+fn carried() -> Result<bool, Fail> {
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let (other, own, third) = (
+        Writer::replica("fold carried other"),
+        Writer::replica("fold carried own"),
+        Writer::replica("fold carried third"),
+    );
+    let body = |change: Change| {
+        vec![Edit {
+            path: vec![key("body")],
+            change,
+        }]
+    };
+    let authored = |fold: &mut Fold, (writer, counter): (Writer, u64), change: Change| {
+        let frontier = fold.frontier();
+        let ops = fold
+            .author(
+                Some(&frontier),
+                (&writer, counter),
+                (&writer, counter * 1000),
+                &body(change),
+            )
+            .map_err(fail)?;
+        Ok::<Row, Fail>(Row {
+            writer,
+            counter,
+            stamp: PENDING,
+            frontier,
+            ops,
+        })
+    };
+    let mut origin = Fold::new(schema());
+    let mut base = authored(&mut origin, (other, 1), typed(0, "abcd"))?;
+    base.stamp = 1;
+    let mut view = Fold::new(schema());
+    view.apply(&base).map_err(fail)?;
+    let w1 = authored(&mut view, (own, 1), typed(2, "XX"))?;
+    let w2 = authored(&mut view, (own, 2), typed(3, "Y"))?;
+    let mut x = authored(&mut view, (third, 1), typed(0, "Q"))?;
+    x.stamp = 2;
+    let mut device = Fold::new(schema());
+    device.apply(&base).map_err(fail)?;
+    device.restore(&w1, &own).map_err(fail)?;
+    device.restore(&w2, &own).map_err(fail)?;
+    device.replace(&own, 1, None).map_err(fail)?;
+    device.restore(&x, &own).map_err(fail)?;
+    let state = |device: &Fold| (device.pending(&third, 1), device.holds(&third, 1));
+    let withheld = state(&device);
+    device.spend(&own, 2).map_err(fail)?;
+    let spent = state(&device);
+    let agreed = withheld == (true, false) && spent == (true, true);
+    println!(
+        "{}",
+        json!({ "carried": "another writer's restored row naming its reader's held-out row", "withheld": [withheld.0, withheld.1], "spent": [spent.0, spent.1], "agreed": agreed })
+    );
+    Ok(agreed)
+}
+
 /// docs/spec/fields/kinds.yaml, Commands
 fn crowded() -> bool {
     let writer = Writer::replica("fold crowded");
@@ -4181,6 +4360,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= crowded();
     agreed &= heldout()?;
     agreed &= woken()?;
+    agreed &= carried()?;
     agreed &= nested();
     agreed &= deepest()?;
     agreed &= tombstone()?;
@@ -4226,6 +4406,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                     history.cycles = cycles;
                     history.seeded = seeded;
                     history.paused = seeded && seed.is_multiple_of(3);
+                    history.reopens = !purged && !seeded && !seed.is_multiple_of(4);
                     history.run(SWEEP);
                     if seeded {
                         let mut plain = History::new(seed, SWEEP, writers, false, false);
@@ -5118,7 +5299,7 @@ fn shifted(marks: &Value, at: usize) -> Value {
 fn trace(args: &[String]) -> Result<bool, Fail> {
     let ([seed, steps, writers, out] | [seed, steps, writers, out, _]) = args else {
         return Err(
-            "usage: fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped]"
+            "usage: fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened]"
                 .into(),
         );
     };
@@ -5130,6 +5311,7 @@ fn trace(args: &[String]) -> Result<bool, Fail> {
     history.cycles = form == Some("cycles") || (history.grouped && seed.is_multiple_of(2));
     history.seeded = form == Some("seeded");
     history.paused = history.seeded;
+    history.reopens = form == Some("reopened");
     history.run(steps);
     println!("{}", history.checks(1));
     let Some(trace) = history.folds.trace.take() else {
@@ -5397,6 +5579,17 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
                 let held = fold.hold(row).is_ok();
                 format!("hold {}", landed(fold, &seatings, held))
             }
+            "restore" => {
+                let row = rows.get(number(&event[2])?).ok_or("an event's row")?;
+                let restored = fold.restore(row, writer(&event[3])?);
+                format!("restore {}", ok(restored.is_ok()))
+            }
+            "refold" => format!("refold {}", ok(fold.refold().is_ok())),
+            "refuse" => {
+                let refused =
+                    fold.refuse(writer(&event[2])?, event[3].as_u64().ok_or("a counter")?);
+                format!("refuse {}", ok(refused.is_ok()))
+            }
             "replace" => {
                 let row = match event[4].as_u64() {
                     Some(at) => {
@@ -5471,9 +5664,9 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
                 format!("settle {}", ok(settled.is_ok()))
             }
             "remove" => {
-                let removed =
-                    fold.remove(writer(&event[2])?, event[3].as_u64().ok_or("a counter")?);
-                format!("remove {}", ok(removed.is_ok()))
+                fold.remove(writer(&event[2])?, event[3].as_u64().ok_or("a counter")?)
+                    .map_err(|error| format!("a trace's remove refused: {error:?}"))?;
+                "remove ok".to_owned()
             }
             "value" => {
                 let at = frontier(&event[2], &writers)?;
@@ -5521,7 +5714,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

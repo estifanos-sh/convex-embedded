@@ -203,6 +203,16 @@ export class FoldReplay {
           if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
           lines.push(`hold ${landed(fold, row, () => fold.hold(row))}`);
           break;
+        case "restore":
+          if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);
+          lines.push(`restore ${done(() => fold.restore(row, writer(event[3])))}`);
+          break;
+        case "refuse":
+          lines.push(`refuse ${done(() => fold.refuse(writer(event[2]), number(event[3])))}`);
+          break;
+        case "refold":
+          lines.push(`refold ${done(() => fold.refold())}`);
+          break;
         case "replace": {
           const by = typeof event[4] === "number" ? rows[event[4]] : undefined;
           lines.push(`replace ${done(() => fold.replace(writer(event[2]), number(event[3]), by))}`);
@@ -267,7 +277,8 @@ export class FoldReplay {
           );
           break;
         case "remove":
-          lines.push(`remove ${done(() => fold.remove(writer(event[2]), number(event[3])))}`);
+          fold.remove(writer(event[2]), number(event[3]));
+          lines.push("remove ok");
           break;
         case "value": {
           let value = "refused";
