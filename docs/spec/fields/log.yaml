@@ -52,12 +52,13 @@ Reads:
 
 Snapshot:
   rule: >-
-    A deferred push reads root, rendered and pages on its snapshot, which conflict with no later commit
+    A push reads root, rendered and pages on its snapshot, which conflict with no later commit
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
-    in memory: a record the call ran before hands its rows, closed as logged, to the next in the
-    call's tail (Tail), and a row it wrote through `written`, whose reads are the transaction's.
-    Nothing reads its own transaction through a bound at its snapshot, and a nested write hands its
-    rows up. Convex does
+    in memory: a record the call ran before hands its rows, closed as logged, what it showed and the
+    digest it rendered to the next in the call's tail (Tail). A rendering record joins the
+    transaction only by the reads Root names and the rows Tail enters; a stale snapshot older than
+    the transaction's is read again in it. Nothing reads its own transaction through a bound at its
+    snapshot, and a nested write hands its rows up. Convex does
     not count a read on the snapshot, so a run's `getTransactionMetrics` adds the row it read there
     as the `get` it stands for.
   from: [Deferred, mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
@@ -76,8 +77,9 @@ Tail:
     them, which is every row read in it, every row it logged, and a row read off it that its
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
     a logged row. A record therefore costs the pages and ids its ops touch and the rows it adds, and
-    each row is read at most once off the transaction and once in it. The tail is dropped when the
-    push ends.
+    each row is read at most once off the transaction and once in it. A rendering record reads in
+    the transaction the rows its views read off it that its snapshot did not show, so a flip of one
+    conflicts with it. The tail is dropped when the push ends.
   from: [Snapshot, Unshown, Forced, principles.Cost]
 
 Forced:
@@ -122,10 +124,16 @@ Exact:
 Root:
   rule: >-
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
-    each replica writer, read on a snapshot by a deferred push and in the transaction by a row-writing
-    one. `fieldRendered.above` holds only what the tail renders past `R`, so a writer that stops writing
-    leaves it. Both are the field's size in writers ever: a document holds about 45,000.
-  from: [Cursor, Rendered]
+    each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
+    `fieldRendered.shown` holds what is shown, `R` and the rows pushes rendered: a rendering record
+    reads and raises it in its transaction, and a fold writes it only when it shows a row not yet
+    shown, so a fold of rows already shown, the root, pages and seeds it moves, changes no value a
+    push renders and meets none. A rendering record reads the root in its transaction only for a
+    writer not yet shown: a floor meets every shown writer's latest row and a writer's next row's
+    frontier covers its last, so no floor a fold raises after the snapshot passes a shown writer's
+    row, while a writer's first rows may fall under one and are then a Head. Both are the field's
+    size in writers ever: a document holds about 45,000.
+  from: [Cursor, Rendered, Dead, Listed, fields/merge.Frontier]
 
 Highest:
   rule: >-

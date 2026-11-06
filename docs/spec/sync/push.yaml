@@ -24,8 +24,10 @@ Carried:
   rule: >-
     After its first, a call carries at most as many records as the last call answered and its room:
     how many more records, each spending what the costliest of that call spent of every Convex
-    limit, its transaction would still have started, a call its transaction cut answering the
-    records it ran and no room. A device authoring faster than the deployment places sends each
+    limit and answering as many bytes as its largest answer, its transaction would still have run
+    whole, a call its transaction cut answering the records it ran and no room. A call stops before
+    a record whose answer, that large, would pass Convex's limit on a function's result, which no
+    transaction metric counts. A device authoring faster than the deployment places sends each
     record once while a record's cost holds, whichever limit binds, and one call's room is no more
     than one Convex array.
   from: [Batch, principles.Cost, runtime/limits/transactions.Line]

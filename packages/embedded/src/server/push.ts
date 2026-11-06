@@ -19,6 +19,7 @@ import { hostedError, redacted } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
+import { DocumentSize } from "../lib/size";
 import { Writer } from "../sequence/id";
 import {
   type Batch,
@@ -172,7 +173,7 @@ export class Push {
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return {
         answers: request.records.map(() => Push.#unbound()),
-        room: await Push.#room(meter, {}, undefined, 0),
+        room: await Push.#room(meter, {}, undefined, 0, { bytes: 0, largest: 0 }),
       };
     const lineages = new Lineages(ctx, this.installation);
     const answers: RecordAnswer[] = [];
@@ -181,6 +182,13 @@ export class Push {
     const written = new Map<string, { table: string; rowId: string }>();
     const tails = new Map<string, Tailed>();
     const woken = new Set<string>();
+    const result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
+    const answer = (held: RecordAnswer): void => {
+      const bytes = DocumentSize.value(held);
+      result.bytes += bytes;
+      result.largest = Math.max(result.largest, bytes);
+      answers.push(held);
+    };
     const refuse = async (pushed: Batch["records"][number], error: Refused): Promise<void> => {
       const { admitted, ...refused } = await ctx.runMutation(
         this.installation.component.receipts.refuse,
@@ -197,7 +205,7 @@ export class Push {
           epoch,
         },
       );
-      answers.push({ ...refused, rows: [] });
+      answer({ ...refused, rows: [] });
       if (!admitted && (refused.outcome === "reclaimed" || refused.outcome === "acked"))
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
@@ -212,12 +220,16 @@ export class Push {
       ran = used;
       fieldsMost = Math.max(fieldsMost, pushed.fields.length);
       if (reclaimed !== undefined) {
-        answers.push({ outcome: "out-of-order", readyThrough: reclaimed, rows: [] });
+        answer({ outcome: "out-of-order", readyThrough: reclaimed, rows: [] });
         continue;
       }
       if (pushed.counter <= through) {
         await refuse(pushed, Push.#limited("a record its replica already answered"));
         continue;
+      }
+      if (at > 0 && result.bytes + result.largest > LIMITS.functionResultBytes) {
+        cut = true;
+        break;
       }
       const reserve = at === 0 ? Meter.SETTLE : Push.#LATER;
       const need = Meter.plus(reserve, Meter.record(pushed.fields.length));
@@ -279,12 +291,12 @@ export class Push {
             { transactionLimits: limits },
           ),
         );
-        const { written: wrote, tails: read, woken: moved, named, numbers, ...answer } = replayed;
+        const { written: wrote, tails: read, woken: moved, named, numbers, ...replied } = replayed;
         lineages.hand(named, numbers);
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
         for (const { field, tail } of read) tails.set(field, tail);
         for (const field of moved) woken.add(field);
-        answers.push(answer);
+        answer(replied);
       } catch (error) {
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) {
@@ -295,7 +307,7 @@ export class Push {
         await this.#gone(ctx, fields);
       }
     }
-    return { answers, room: cut ? 0 : await Push.#room(meter, most, ran, fieldsMost) };
+    return { answers, room: cut ? 0 : await Push.#room(meter, most, ran, fieldsMost, result) };
   }
 
   /** {@link Carried} */
@@ -304,12 +316,20 @@ export class Push {
     most: Partial<Usage>,
     ran: Usage | undefined,
     fields: number,
+    result: { readonly bytes: number; readonly largest: number },
   ): Promise<number> {
     const metrics = await meter.metrics();
     const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
-    const need = Meter.plus(Push.#LATER, Meter.record(fields));
+    const need = Meter.max(
+      Meter.plus(Push.#LATER, Meter.record(fields)),
+      Meter.plus(Push.#LATER, each),
+    );
     if (Meter.short(metrics, need) !== undefined) return 0;
-    return Math.min(LIMITS.arrayItems, Meter.many(metrics, each, need) + 1);
+    const answered =
+      result.largest === 0
+        ? Number.POSITIVE_INFINITY
+        : Math.floor((LIMITS.functionResultBytes - result.bytes) / result.largest);
+    return Math.max(0, Math.min(LIMITS.arrayItems, answered, Meter.many(metrics, each, need) + 1));
   }
 
   /** {@link Collected} */

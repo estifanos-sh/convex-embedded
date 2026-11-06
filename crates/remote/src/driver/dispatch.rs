@@ -362,7 +362,7 @@ impl PushLane {
             .take()
             .map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));
         if carried > 0 {
-            self.window = Some((carried - sent).saturating_add(room).max(1));
+            self.window = Some((carried - sent).saturating_add(room));
         }
         let Some(through) = reclaimed else {
             return Ok(());
@@ -471,6 +471,7 @@ impl PushLane {
         })?;
         if rotated {
             self.failure = Failed::None;
+            self.window = None;
             self.reclaimed = None;
             self.acked = None;
             self.answers = Answers::default();
@@ -487,6 +488,7 @@ impl PushLane {
             return Ok(());
         }
         self.failure = Failed::None;
+        self.window = None;
         let (reclaimed, answered, fences) = session.store.read(|store| {
             Ok((
                 store.fields().reclaim()?,
@@ -696,7 +698,7 @@ impl PushLane {
             });
             if let Some(last) = ready.last() {
                 let last = (last.envelope.commit_seq, last.envelope.mutation_id.as_str());
-                if ready.len() == limit.records {
+                if ready.len() >= limit.records {
                     cut = queue.follows(last)?;
                     break;
                 }

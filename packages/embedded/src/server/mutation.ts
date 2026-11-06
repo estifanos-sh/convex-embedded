@@ -310,6 +310,9 @@ export class Mutation {
               verdict,
               started.has(verdict.ref),
               verdict.verdict === "head" ? await author.head(verdict) : undefined,
+              rendering && verdict.verdict === "merge" && verdict.at !== undefined
+                ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
+                : undefined,
             ),
           ),
         ),
@@ -319,9 +322,11 @@ export class Mutation {
         tails: run.source?.tails ?? [],
       },
     );
+    const digests = new Map<string, string>();
     if (rendering) {
       const shown = await this.#store(capture, verdicts, rendered);
       if (shown.length > 0) await ctx.runMutation(component.fields.shown, { writes: shown });
+      for (const { field, digest } of shown) digests.set(field, digest);
     }
     const woken = new Set([...replay.woken, ...unlogged]);
     const fresh = [
@@ -336,7 +341,10 @@ export class Mutation {
       written: rendering
         ? [...capture.ledger.rows()].map(({ table, id }) => ({ table, rowId: id }))
         : [],
-      tails,
+      tails: tails.map(({ field, tail }) => {
+        const digest = digests.get(field);
+        return { field, tail: digest === undefined ? tail : { ...tail, digest } };
+      }),
       woken: fresh.map(({ ref }) => ref),
       named: capture.lineages.known(),
       numbers: capture.lineages.numbers,
@@ -373,7 +381,13 @@ export class Mutation {
     return out;
   }
 
-  static #field(this: void, verdict: Verdict, started: boolean, head: Value | undefined) {
+  static #field(
+    this: void,
+    verdict: Verdict,
+    started: boolean,
+    head: Value | undefined,
+    rendered: Cut[] | undefined,
+  ) {
     const { ref, kind, table, rowId, field } = verdict;
     const base = {
       field: ref,
@@ -382,6 +396,7 @@ export class Mutation {
       started,
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
+      ...(rendered === undefined ? {} : { rendered }),
     };
     switch (verdict.verdict) {
       case "refused":

@@ -367,7 +367,7 @@ impl Played {
             ));
             self.records += 1;
         }
-        format!(r#"{{"answers":[{}]}}"#, answers.join(","))
+        format!(r#"{{"answers":[{}],"room":8192}}"#, answers.join(","))
     }
 
     fn doc(&self, id: &str) -> Option<&Doc> {

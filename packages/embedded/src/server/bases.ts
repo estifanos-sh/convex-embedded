@@ -1,4 +1,5 @@
 import type {
+  FunctionArgs,
   GenericDataModel,
   GenericDocument,
   GenericMutationCtx,
@@ -11,7 +12,7 @@ import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
-import { Cuts } from "../component/sequenced/cut";
+import { type Cut, Cuts } from "../component/sequenced/cut";
 import type { Tailed } from "../component/sequenced/tail";
 import { Lineage } from "../component/sequenced/lineage";
 import { Same } from "../component/sequenced/same";
@@ -23,6 +24,7 @@ import { Settle } from "./settle";
 import type {
   Adopted,
   Faithful,
+  Rendered,
   Reads,
   Snapshot,
   Stated,
@@ -30,7 +32,7 @@ import type {
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 
-type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery" | "runMutation">;
+type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
 export interface RecordField {
   readonly table: string;
@@ -63,11 +65,11 @@ const ROW = makeFunctionReference<"query", { table: string; id: string }, Generi
 export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
   readonly #based = new Map<string, Promise<Based>>();
-  readonly #staled = new Set<string>();
   readonly #written: ReadonlySet<string>;
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   readonly #tails: Map<string, Tailed>;
   #entered: boolean;
+  readonly #joined: boolean;
   readonly #unmetered = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
   constructor(
@@ -86,6 +88,7 @@ export class Bases {
     tails: readonly { field: string; tail: Tailed }[],
   ) {
     this.#entered = entered;
+    this.#joined = entered;
     this.#tails = new Map(tails.map(({ field, tail }) => [field, tail]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
@@ -148,11 +151,9 @@ export class Bases {
     );
   }
 
-  /** Bases read off the transaction are read again in it; those read in it already stand. */
+  /** {@link Snapshot} */
   enter(): void {
     this.#entered = true;
-    for (const ref of this.#staled) this.#based.delete(ref);
-    this.#staled.clear();
   }
 
   #stale(table: string, rowId: string): boolean {
@@ -217,9 +218,40 @@ export class Bases {
       named === undefined
         ? Promise.resolve({ started: false, value, through: value })
         : this.#view(named, value);
-    if (this.#stale(table, rowId)) this.#staled.add(ref);
     this.#based.set(ref, based);
     return await based;
+  }
+
+  /** {@link Snapshot} */
+  async #read(args: Omit<FunctionArgs<Installation["component"]["fields"]["view"]>, "entered">) {
+    const { view } = this.installation.component.fields;
+    if (this.#joined) return await this.ctx.runQuery(view, { ...args, entered: true });
+    const read = await this.ctx.runQuery(
+      view,
+      { ...args, entered: false },
+      { useStaleSnapshot: true },
+    );
+    return read.snapshot < this.ctx.meta.getSnapshotTs()
+      ? await this.ctx.runQuery(view, { ...args, entered: true })
+      : read;
+  }
+
+  /** {@link Rendered} */
+  async rendered(table: string, rowId: string, field: string): Promise<Cut[]> {
+    const named = this.#fields.get(key(table, rowId))?.find((held) => held.field === field);
+    if (named?.row === undefined) return [];
+    const { ref, after, row } = named;
+    const tail = this.#tails.get(ref);
+    const view = await this.#read({
+      field: ref,
+      kind: this.installation.kinds.get(table)?.get(field),
+      after,
+      row,
+      render: true,
+      ...(tail === undefined ? {} : { tail }),
+    });
+    this.#tails.set(ref, view.tail);
+    return view.rendered ?? [];
   }
 
   /** {@link Faithful} */
@@ -254,13 +286,8 @@ export class Bases {
       ...(row === undefined ? {} : { row }),
     };
     const { component } = this.installation;
-    const stale = this.#stale(table, rowId);
-    let view = await this.ctx.runQuery(
-      component.fields.view,
-      { ...args, entered: !stale },
-      stale ? { useStaleSnapshot: true } : {},
-    );
-    if ((view.unstated || view.lagged) && stale)
+    let view = await this.#read(args);
+    if ((view.unstated || view.lagged) && !this.#joined)
       view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");

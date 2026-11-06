@@ -1177,7 +1177,7 @@ impl Deployment {
     pub(super) fn commit_at(&mut self, record: &str, at: u64) {
         for request in std::mem::take(&mut self.pushes) {
             self.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}]}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}],"room":8192}},"ts":"{}"}}"#,
                 timestamp(at)
             ));
         }

@@ -204,7 +204,7 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let request = &frame["args"][0]["request"];
                 let result = match request["kind"].as_str() {
-                    Some("batch") => r#"{"answers":[]}"#.to_owned(),
+                    Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
                     _ => return Ok(None),
                 };
                 Ok(Some(format!(

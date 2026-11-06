@@ -69,6 +69,7 @@ const writeValidator = v.object({
   refused: v.optional(v.literal(true)),
   cap: v.optional(v.string()),
   upTo: v.optional(v.int64()),
+  rendered: v.optional(v.array(cutValidator)),
 });
 
 /** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead} */
@@ -80,8 +81,10 @@ export const view = query({
     tail: v.optional(tailValidator),
     entered: v.boolean(),
     row: v.optional(v.bytes()),
+    render: v.optional(v.literal(true)),
   },
   returns: v.object({
+    snapshot: v.int64(),
     tail: tailValidator,
     started: v.boolean(),
     cuts: v.array(cutValidator),
@@ -91,8 +94,9 @@ export const view = query({
     unstated: v.boolean(),
     lagged: v.boolean(),
     below: v.boolean(),
+    rendered: v.optional(v.array(cutValidator)),
   }),
-  handler: async (ctx, { field, kind, after, tail, entered, row }) => {
+  handler: async (ctx, { field, kind, after, tail, entered, row, render }) => {
     const held = await Field.open(ctx.db, field, kind, Tail.decode(tail), entered);
     const decoded = row === undefined ? undefined : Row.decode(Bytes.of(row));
     const prior =
@@ -100,25 +104,41 @@ export const view = query({
     const pushed = decoded === undefined ? undefined : Log.closed(decoded, prior);
     const stated = pushed === undefined ? View.decode(after) : View.of(pushed.frontier);
     const lagged = pushed !== undefined && prior === undefined && stated.get(pushed.writer.hex) > 0;
-    const answer = {
-      tail: held.tail.wire,
+    const base = {
+      snapshot: ctx.meta.getSnapshotTs(),
       lagged,
       started: held.root !== null,
       full: held.scalars > STATE_SCALARS,
       ...(held.digest === undefined ? {} : { digest: held.digest }),
     };
+    const answer = (
+      cuts: Cut[],
+      rest: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
+    ) => ({
+      ...base,
+      tail: held.tail.wire,
+      cuts,
+      unstated: rest.unstated === true,
+      below: rest.below === true,
+      ...(rest.through === undefined ? {} : { through: rest.through }),
+      ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
+    });
+    if (render === true && pushed !== undefined) {
+      const shown = held.shown;
+      shown.raise(pushed.writer.hex, pushed.counter);
+      return answer([], { rendered: await held.view(shown, pushed) });
+    }
     if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
-      return { ...answer, cuts: [], unstated: true, below: false };
-    if (held.floor.past(stated).length > 0)
-      return { ...answer, cuts: [], unstated: false, below: true };
+      return answer([], { unstated: true });
+    if (held.floor.past(stated).length > 0) return answer([], { below: true });
     const cuts = await held.through(stated);
-    if (cuts === undefined) return { ...answer, cuts: [], unstated: false, below: true };
-    if (pushed === undefined) return { ...answer, cuts, unstated: false, below: false };
+    if (cuts === undefined) return answer([], { below: true });
+    if (pushed === undefined) return answer(cuts);
     const past = stated.copy;
     past.raise(pushed.writer.hex, pushed.counter);
     const through = await held.through(past, pushed);
-    if (through === undefined) return { ...answer, cuts, unstated: false, below: true };
-    return { ...answer, cuts, through, unstated: false, below: false };
+    if (through === undefined) return answer(cuts, { below: true });
+    return answer(cuts, { through });
   },
 });
 
@@ -206,7 +226,7 @@ export const push = mutation({
     };
     for (const row of args.fence) await writing.fence(row);
     for (const row of args.bump) await writing.bump(row);
-    for (const { compile, at, refused, cap, upTo, ...named } of args.fields) {
+    for (const { compile, at, refused, cap, upTo, rendered: cuts, ...named } of args.fields) {
       if (compile !== undefined) {
         const { row, cuts } = await writing.head(
           named,
@@ -233,12 +253,16 @@ export const push = mutation({
       } else {
         const row = await closed(at, named.field);
         const tail = tailed(named.field);
-        if (args.rendering)
-          rendered.push({
-            field: named.field,
-            cuts: await writing.render(named, row, args.seq, tail),
+        if (!args.rendering) await writing.defer(named, row, args.seq, tail);
+        else if (cuts === undefined)
+          throw new ConvexError({
+            code: "EMBEDDED_INVALID_ARGUMENT",
+            message: "a rendering record's write names no rendered view",
           });
-        else await writing.defer(named, row, args.seq, tail);
+        else {
+          await writing.render(named, row, args.seq, tail);
+          rendered.push({ field: named.field, cuts });
+        }
         if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
           await tainted(named, row, at, cap, upTo);
       }

@@ -9,6 +9,8 @@ import type { Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
 export const tailValidator = v.object({
   covered: v.bytes(),
   fixed: v.bytes(),
+  shown: v.bytes(),
+  digest: v.optional(v.string()),
   rows: v.array(
     v.object({
       row: v.bytes(),
@@ -25,10 +27,18 @@ export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
   readonly #covered: View;
   readonly #fixed: View;
+  readonly #shown: View;
 
-  constructor(covered = new View(), fixed = new View(), rows: Iterable<Logged> = []) {
+  constructor(
+    covered = new View(),
+    fixed = new View(),
+    rows: Iterable<Logged> = [],
+    shown = new View(),
+    readonly digest?: string,
+  ) {
     this.#covered = covered;
     this.#fixed = fixed;
+    this.#shown = shown;
     for (const logged of rows) this.#hold(logged);
   }
 
@@ -54,6 +64,8 @@ export class Tail {
         seq,
         refused: refused === true,
       })),
+      View.decode(wire.shown),
+      wire.digest,
     );
   }
 
@@ -61,6 +73,8 @@ export class Tail {
     return {
       covered: this.#covered.bytes,
       fixed: this.#fixed.bytes,
+      shown: this.#shown.bytes,
+      ...(this.digest === undefined ? {} : { digest: this.digest }),
       rows: this.#all.map(({ row, ts, seq, refused }) => ({
         row: Bytes.buffer(row.encode()),
         ts,
@@ -80,6 +94,10 @@ export class Tail {
 
   get rows(): Row[] {
     return this.#all.map(({ row }) => row);
+  }
+
+  get shown(): View {
+    return this.#shown;
   }
 
   async take(
@@ -109,9 +127,20 @@ export class Tail {
       .sort((a, b) => Log.order(a, b));
   }
 
-  logged(row: Row, seq: number, refused = false): void {
+  /** {@link TailLaw} */
+  async enter(
+    read: (ranges: readonly (readonly [string, number, number])[]) => Promise<Logged[]>,
+  ): Promise<void> {
+    const ranges = this.#covered.past(this.#fixed);
+    if (ranges.length === 0) return;
+    for (const logged of await read(ranges)) this.#hold(logged);
+    for (const [writer, , high] of ranges) this.#fixed.raise(writer, high);
+  }
+
+  logged(row: Row, seq: number, refused = false, shown = false): void {
     this.#hold({ ...Log.own(row, seq), refused });
     const { hex } = row.writer;
+    if (shown) this.#shown.raise(hex, row.counter);
     if (this.#covered.get(hex) === row.counter - 1) this.#covered.raise(hex, row.counter);
     if (this.#fixed.get(hex) === row.counter - 1) this.#fixed.raise(hex, row.counter);
   }

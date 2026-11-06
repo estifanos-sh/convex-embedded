@@ -129,21 +129,23 @@ export class Field {
       counts: [],
       containers: [],
     });
-    await db.insert("fieldRendered", { field: ref, above: empty });
+    await db.insert("fieldRendered", { field: ref, shown: empty });
   }
 
   get state(): View {
     return this.root === null ? new View() : View.decode(this.root.state);
   }
 
+  /** {@link RenderedLaw} */
   get shown(): View {
-    const { state, rendered } = this;
-    return rendered === null ? state : state.union(View.decode(rendered.above));
+    const { state, rendered, tail } = this;
+    const shown = state.union(tail.shown);
+    return rendered === null ? shown : shown.union(View.decode(rendered.shown));
   }
 
   /** {@link Adopted} */
   get digest(): string | undefined {
-    return this.rendered?.digest;
+    return this.tail.digest ?? this.rendered?.digest;
   }
 
   get past(): Past {
@@ -660,9 +662,7 @@ export class Field {
       containers: this.#folded,
       ...(floor.same(this.floor) ? {} : { floor: floor.bytes }),
     });
-    const above = new View(after.past(keep).map(([writer, , high]) => [writer, high] as const));
-    if (View.decode(rendered.above).same(above)) return cuts;
-    await db.patch("fieldRendered", rendered._id, { above: above.bytes });
+    if (!after.same(before)) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });
     return cuts;
   }
 
@@ -676,9 +676,9 @@ export class Field {
   async raise(db: MutationCtx["db"], counted: readonly Row[]): Promise<void> {
     const { rendered } = this;
     if (rendered === null) throw new EmbeddedInvariantError("a push raising a field with no root");
-    const above = View.decode(rendered.above);
-    for (const { writer, counter } of counted) above.raise(writer.hex, counter);
-    await db.patch("fieldRendered", rendered._id, { above: above.bytes });
+    const shown = View.decode(rendered.shown);
+    for (const { writer, counter } of counted) shown.raise(writer.hex, counter);
+    await db.patch("fieldRendered", rendered._id, { shown: shown.bytes });
   }
 
   /** {@link TailLaw} */

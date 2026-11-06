@@ -189,6 +189,13 @@ export class Meter {
     return sum;
   }
 
+  /** Per metric, the larger of `a` and `b`. */
+  static max(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
+    const most = { ...a };
+    for (const metric of Limit.METRICS) most[metric] = Math.max(a[metric] ?? 0, b[metric] ?? 0);
+    return most;
+  }
+
   /** Per metric, `a` and `b` together. */
   static plus(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
     const sum = { ...a };

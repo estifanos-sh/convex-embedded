@@ -57,7 +57,7 @@ export default defineSchema({
   }).index("by_field", ["field"]),
   fieldRendered: defineTable({
     field: v.string(),
-    above: v.bytes(),
+    shown: v.bytes(),
     digest: v.optional(v.string()),
   }).index("by_field", ["field"]),
   fieldControl: defineTable({

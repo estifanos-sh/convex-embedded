@@ -2,6 +2,7 @@ import { ConvexError, type Value } from "convex/values";
 
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
+import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Ops, Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
@@ -15,7 +16,7 @@ import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
 import type { Tail } from "./tail";
-import type { View } from "./view";
+import { View } from "./view";
 import type {
   Bounded,
   Cursor,
@@ -24,7 +25,9 @@ import type {
   Fence,
   Hosted,
   Refused,
+  Root,
   Seeded,
+  Snapshot,
   Stamped,
   Stated,
   Unplaced,
@@ -114,16 +117,23 @@ export class Writing {
     return true;
   }
 
-  async render(named: Named, row: Row, seq: number, tail: Tail): Promise<Cut[]> {
+  /** {@link Root}, {@link Snapshot} */
+  async render(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
     await this.#started(named);
-    const field = await Field.open(this.db, named.field, named.kind, tail);
-    const after = field.shown;
-    after.raise(row.writer.hex, row.counter);
-    const cuts = await field.view(after, row);
+    const rendered = await this.#rendered(named.field);
+    if (rendered === null)
+      throw new EmbeddedInvariantError("a push rendering a field with no rendered tail");
+    const shown = View.decode(rendered.shown);
+    if (shown.get(row.writer.hex) === 0)
+      await this.db
+        .query("fieldRoots")
+        .withIndex("by_field", (q) => q.eq("field", named.field))
+        .unique();
+    await tail.enter(async (missing) => await Log.dots(this.db, named.field, missing));
     await Log.append(this.db, named.field, row, seq);
-    tail.logged(row, seq);
-    await field.raise(this.db, [row]);
-    return cuts;
+    tail.logged(row, seq, false, true);
+    shown.raise(row.writer.hex, row.counter);
+    await this.db.patch("fieldRendered", rendered._id, { shown: shown.bytes });
   }
 
   /** {@link Adopted}, {@link Seeded} */
@@ -149,10 +159,7 @@ export class Writing {
 
   /** {@link Adopted} */
   async shown(ref: string, digest: string): Promise<void> {
-    const rendered = await this.db
-      .query("fieldRendered")
-      .withIndex("by_field", (q) => q.eq("field", ref))
-      .unique();
+    const rendered = await this.#rendered(ref);
     if (rendered !== null && rendered.digest !== digest)
       await this.db.patch("fieldRendered", rendered._id, { digest });
   }
@@ -181,9 +188,16 @@ export class Writing {
     after.raise(row.writer.hex, row.counter);
     const cuts = await field.view(after, row);
     await Log.append(this.db, named.field, row, seq);
-    tail.logged(row, seq);
+    tail.logged(row, seq, false, true);
     await field.raise(this.db, [row]);
     return { row, cuts };
+  }
+
+  async #rendered(ref: string) {
+    return await this.db
+      .query("fieldRendered")
+      .withIndex("by_field", (q) => q.eq("field", ref))
+      .unique();
   }
 
   /** {@link Hosted} */

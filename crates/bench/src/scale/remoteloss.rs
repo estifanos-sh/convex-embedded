@@ -162,7 +162,10 @@ impl Played {
             let answer = self.record(&replica, acked, record, &mut stopped);
             answers.push(answer);
         }
-        Self::mutation(id, &format!(r#"{{"answers":[{}]}}"#, answers.join(",")))
+        Self::mutation(
+            id,
+            &format!(r#"{{"answers":[{}],"room":8192}}"#, answers.join(",")),
+        )
     }
 
     fn record(

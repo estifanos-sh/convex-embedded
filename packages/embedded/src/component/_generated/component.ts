@@ -244,6 +244,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: any;
             owner: { name: string; rowId: string; table: string };
             refused?: true;
+            rendered?: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+            >;
             started: boolean;
             upTo?: bigint;
           }>;
@@ -264,6 +289,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             tail: {
               covered: ArrayBuffer;
+              digest?: string;
               fixed: ArrayBuffer;
               rows: Array<{
                 refused?: true;
@@ -271,6 +297,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 seq: number;
                 ts: bigint;
               }>;
+              shown: ArrayBuffer;
             };
           }>;
           writer: ArrayBuffer;
@@ -341,6 +368,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             tail: {
               covered: ArrayBuffer;
+              digest?: string;
               fixed: ArrayBuffer;
               rows: Array<{
                 refused?: true;
@@ -348,6 +376,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 seq: number;
                 ts: bigint;
               }>;
+              shown: ArrayBuffer;
             };
           }>;
           unlogged: Array<string>;
@@ -385,9 +414,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           entered: boolean;
           field: string;
           kind: any;
+          render?: true;
           row?: ArrayBuffer;
           tail?: {
             covered: ArrayBuffer;
+            digest?: string;
             fixed: ArrayBuffer;
             rows: Array<{
               refused?: true;
@@ -395,6 +426,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               seq: number;
               ts: bigint;
             }>;
+            shown: ArrayBuffer;
           };
         },
         {
@@ -427,9 +459,36 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           digest?: string;
           full: boolean;
           lagged: boolean;
+          rendered?: Array<
+            | {
+                after: string;
+                before: string;
+                kind: "text";
+                marks?: Array<{
+                  from: number;
+                  key: string;
+                  to: number;
+                  value: any;
+                }>;
+                offset: number;
+                path: Array<string>;
+                removed: number;
+                rich: boolean;
+              }
+            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                kind: "member";
+                member: any;
+                path: Array<string>;
+                present: boolean;
+              }
+            | { kind: "value"; path: Array<string>; value?: any }
+          >;
+          snapshot: bigint;
           started: boolean;
           tail: {
             covered: ArrayBuffer;
+            digest?: string;
             fixed: ArrayBuffer;
             rows: Array<{
               refused?: true;
@@ -437,6 +496,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               seq: number;
               ts: bigint;
             }>;
+            shown: ArrayBuffer;
           };
           through?: Array<
             | {
@@ -688,6 +748,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               table: string;
               tail?: {
                 covered: ArrayBuffer;
+                digest?: string;
                 fixed: ArrayBuffer;
                 rows: Array<{
                   refused?: true;
@@ -695,6 +756,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   seq: number;
                   ts: bigint;
                 }>;
+                shown: ArrayBuffer;
               };
             }>;
             files: Array<{
@@ -736,6 +798,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               table: string;
               tail?: {
                 covered: ArrayBuffer;
+                digest?: string;
                 fixed: ArrayBuffer;
                 rows: Array<{
                   refused?: true;
@@ -743,6 +806,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   seq: number;
                   ts: bigint;
                 }>;
+                shown: ArrayBuffer;
               };
             }>;
             files: Array<{

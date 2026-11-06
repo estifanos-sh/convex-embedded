@@ -192,7 +192,7 @@ impl Played {
             answers.push(self.answer(record));
         }
         let response = format!(
-            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}]}},"ts":"{}","logLines":[]}}"#,
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}","logLines":[]}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
             answers.join(","),
             super::driver::timestamp(self.version + 1),

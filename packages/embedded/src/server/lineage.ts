@@ -1,4 +1,4 @@
-import type { GenericDataModel, GenericQueryCtx } from "convex/server";
+import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
 
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
@@ -17,7 +17,9 @@ import type {
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
-type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
+type Ctx =
+  | Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">
+  | Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery" | "runMutation">;
 
 /**
  * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
@@ -145,10 +147,13 @@ export class Lineages {
   async #grouped(table: string, field: string, ref: string): Promise<void> {
     if (this.#groups.has(ref)) return;
     this.#groups.add(ref);
-    const pairs = await this.ctx.runQuery(this.installation.component.fields.pairs, {
-      field: ref,
-      kind: this.installation.kinds.get(table)?.get(field),
-    });
+    const { ctx } = this;
+    const { pairs: reference } = this.installation.component.fields;
+    const args = { field: ref, kind: this.installation.kinds.get(table)?.get(field) };
+    const pairs =
+      "runMutation" in ctx
+        ? await ctx.runQuery(reference, args, { useStaleSnapshot: true })
+        : await ctx.runQuery(reference, args);
     this.hand(pairs, []);
   }
 
