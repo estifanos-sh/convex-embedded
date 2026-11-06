@@ -15,7 +15,9 @@ import {
   readdirSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
+import type { Writable } from "node:stream";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -889,8 +891,15 @@ const backendRace = async (
     const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
       cwd: project,
       env: workspace.environment(backend.env),
-      stdio: ["ignore", log, log],
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    const logged = new Set<Writable>();
+    const land = (chunk: Buffer): void => {
+      writeSync(log, chunk);
+      for (const wake of logged) if (wake.writableLength === 0) wake.write(Buffer.of(0));
+    };
+    logs.stdout.on("data", land);
+    logs.stderr.on("data", land);
     try {
       const env = workspace.environment({
         ...flags({
@@ -951,6 +960,7 @@ const backendRace = async (
                   EMBEDDED_LINEAR_PHASE: workload,
                 },
                 message,
+                logged,
               },
             );
             const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;

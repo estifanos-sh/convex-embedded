@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync, type Serializable } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { Writable } from "node:stream";
 import { parseEnv } from "node:util";
 
 /** The checkout the bench runs in, and how it runs the programs it drives. */
@@ -56,15 +57,28 @@ export class Workspace {
       cwd?: string;
       env?: NodeJS.ProcessEnv;
       message?: (sent: unknown, answer: (reply: Serializable) => void) => void;
+      logged?: Set<Writable>;
     } = {},
   ): Promise<number> {
     return new Promise((done, fail) => {
-      const { message } = options;
+      const { message, logged } = options;
       const child = spawn(program, args, {
         cwd: options.cwd ?? this.root,
         env: options.env ?? this.environment(),
-        stdio: message === undefined ? "inherit" : ["inherit", "inherit", "inherit", "ipc"],
+        stdio:
+          logged === undefined
+            ? message === undefined
+              ? "inherit"
+              : ["inherit", "inherit", "inherit", "ipc"]
+            : message === undefined
+              ? ["pipe", "inherit", "inherit"]
+              : ["pipe", "inherit", "inherit", "ipc"],
       });
+      const wake = child.stdin;
+      if (logged !== undefined && wake !== null) {
+        logged.add(wake);
+        child.once("exit", () => logged.delete(wake));
+      }
       if (message !== undefined)
         child.on("message", (sent) => message(sent, (reply) => child.send(reply)));
       child.once("error", fail);

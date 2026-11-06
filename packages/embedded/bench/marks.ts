@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, statSync, watch, watchFile } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 
 import type { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
@@ -8,8 +8,9 @@ import { record } from "../src/lib/record";
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
 /**
- * The function log's completions; one watcher open from the start sees a line that lands as a mark
- * returns, and each change reads only what the log appended.
+ * The function log's completions; `run.ts` writes a byte to the check's standard input
+ * each time the `convex logs` child's output lands in the log, and each wake reads only what the
+ * log appended. Bun's `fs.watch` stops after one event while another process writes the file.
  */
 export class Marks {
   readonly #waiting = new Set<() => void>();
@@ -19,12 +20,9 @@ export class Marks {
   #partial = "";
 
   constructor(private readonly log: string) {
-    const wake = () => {
+    process.stdin.on("data", () => {
       for (const check of this.#waiting) check();
-    };
-    watch(log, wake);
-    // macOS's file events stop arriving for a watched file, and a fence then waits forever.
-    watchFile(log, { interval: 1000, persistent: false }, wake);
+    });
   }
 
   /** The completions from `since` on. */
