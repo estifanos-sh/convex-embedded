@@ -113,7 +113,9 @@ Ready:
   rule: >-
     A row folds once every other writer's counter its frontier names is folded or spent, a counter
     the head refused being spent without a row; a writer's rows fold in counter order, and a
-    counter at or below one its writer folded or spent is refused `EMBEDDED_INVARIANT`. A row that
+    counter at or below one its writer folded or spent is refused `EMBEDDED_INVARIANT`, save a held
+    row a reopened fold restores behind a later spent counter of its writer, which returns as
+    Replaced returns a held row. A row that
     is not ready waits with its caller until the rows it names arrive, so rows read from the log by
     (writer, counter), each writer's in order and the writers in any order, fold alike; a row
     applied from the log that names a row its reader holds pending waits the same way until that
@@ -121,7 +123,7 @@ Ready:
     that hands a reader rows hands each writer's in counter order, a later one before an earlier
     being a divergence no wait repairs; a held dot whose ops differ, and a committed row its reader
     cannot fold, are refused `EMBEDDED_INVARIANT`, never queued behind.
-  from: [Fold, principles.Typed]
+  from: [Fold, Replaced, principles.Typed]
 
 Filter:
   rule: >-

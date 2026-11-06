@@ -13,6 +13,7 @@
 //!   the log whole or split around the second answer.
 //! - `unheld`: a refused own row another writer's row names.
 //! - `wedged`: a refused row's dependents held out across a reopen.
+//! - `behind`: an own row held behind a later own row refused, and one typed on it, across a reopen.
 //! - `replayed`: an own row answered at head in place, naming another writer's row filed after it,
 //!   below an own row typed on it or beside it: a reopened fold renders what the device showed.
 //! - `stripped`: a row whose required `title` a page stripped, beside an optional `summary` no
@@ -680,13 +681,142 @@ fn stripped(dir: &Path) -> Result<bool, Failed> {
     let marked = device.pending(&absent, SUMMARY);
     device.card(4, &[(TITLE, "t")], &[])?;
     let absent_answers = !device.pending(&absent, SUMMARY);
-    let pass = committed && unset_refused && granted_pending && marked && absent_answers;
+    let blind = blind_set(dir)?;
+    let pass = committed && unset_refused && granted_pending && marked && absent_answers && blind;
     println!(
         "stripped: a plain patch committed {committed}, an unset of title refused {unset_refused}, \
          granted title pending {granted_pending}, stripped summary pending {marked} then absent \
-         {absent_answers}: {pass}"
+         {absent_answers}, a blind set of a stripped optional field {blind}: {pass}"
     );
     Ok(pass)
+}
+
+/// docs/spec/fields/disclosure.yaml, Absent and Forwarded: an offline blind `patch` of an optional
+/// field a page stripped, whose deployment's log renders "old", is not a start of an absent field:
+/// the deployment then renders the written value, as Convex's patch leaves it, never it beside
+/// "old".
+fn blind_set(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-stripped-blind")?;
+    let id = device.card(5, &[(TITLE, "t")], &[SUMMARY])?;
+    device.made += 1;
+    device.store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: format!("m{}", device.made),
+            function: "cards:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    let written = device.store.run().write(
+        &RunWrite::Patch {
+            table: CARDS.to_owned(),
+            id,
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        },
+        ROOM,
+        &Value::Object(Object::from([(
+            SUMMARY.to_owned(),
+            Value::String("new".to_owned()),
+        )]))
+        .encode(),
+    );
+    let ran = written.is_ok();
+    if ran {
+        device.store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+    } else {
+        device.store.run().finish(RunFinish::Threw)?;
+    }
+    let (rows, records) = device.queued_rows()?;
+    let mut model = Fold::new(Kind::Text);
+    let other = Writer([7; sequence::WRITER]);
+    committed(&mut model, (&other, 1), 1, "old", 1)?;
+    for row in &rows {
+        model.apply(&stamped(row, 2)).map_err(sequence_error)?;
+    }
+    let deployed = if rows.is_empty() {
+        Value::String("new".to_owned())
+    } else {
+        model.value(None).map_err(sequence_error)?
+    };
+    let pass = deployed == Value::String("new".to_owned());
+    println!(
+        "stripped blind: committed {ran}, {records} records carrying {} rows, the deployment renders {deployed:?}: {pass}",
+        rows.len()
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/disclosure.yaml, Absent: a page re-delivering `n` held notes whose landed body
+/// it strips. Answers the store's operations and the bytes allocated, a held note each.
+fn restripped(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
+    let mut device = Device::open(dir, &format!("fold-restripped-{n}"))?;
+    let ids = (0..n).map(|at| convex_id(1000 + at)).collect::<Vec<_>>();
+    let page = |lazy: &[&str]| RemotePageWrite {
+        subscription: "held".to_owned(),
+        members: Membership::Whole(
+            ids.iter()
+                .map(|id| RemoteMember {
+                    table: NOTES.to_owned(),
+                    server_document_id: id.clone(),
+                })
+                .collect(),
+        ),
+        projections: ids
+            .iter()
+            .map(|id| {
+                let mut row = Object::new();
+                row.insert("_id", Value::String(id.clone()));
+                row.insert("_creationTime", Value::Float64(1.0));
+                row.insert(TITLE, Value::Float64(0.0));
+                AuthoritativeRow {
+                    table: NOTES.to_owned(),
+                    local_document_id: None,
+                    server_document_id: id.clone(),
+                    plain_hash: "2".repeat(64),
+                    row: Some(Value::Object(row)),
+                    logical_clock: Some(1),
+                    received_time: 1,
+                    lazy: lazy.iter().map(|field| (*field).to_owned()).collect(),
+                }
+            })
+            .collect(),
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+    };
+    device.store.remote().page().write(page(&[]))?;
+    for id in &ids {
+        device.id.clone_from(id);
+        let sent = device.write(Some(&"b".repeat(1 << 10)))?;
+        device.merged(&sent)?;
+    }
+    let stripped = page(&[BODY]);
+    let before = device.store.maintenance().counters().operations;
+    let (usage, written) = HEAP.measure(|| device.store.remote().page().write(stripped));
+    written?;
+    let operations = device.store.maintenance().counters().operations - before;
+    let count = n as u64;
+    println!(
+        "restripped {n}: {operations} store operations, {} bytes allocated",
+        usage.allocated
+    );
+    Ok((operations / count, usage.allocated / count))
 }
 
 /// How the deployment's row for a record that carried none reaches the device.
@@ -1418,6 +1548,40 @@ fn spent(dir: &Path) -> Result<bool, Failed> {
     Ok(rendered && typed)
 }
 
+/// docs/spec/fields/merge.yaml, Ready, Replaced: an own row answered merged and held, a later own
+/// row refused, and a later own row typed on the first: a reopened fold restores the first behind
+/// the spent counter and renders what the device showed.
+fn behind(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-behind")?;
+    let first = device.write(Some("a"))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    let deferred = device.write(Some("ab"))?;
+    device.merged(&deferred)?;
+    let refused = device.write(Some("abc"))?;
+    device.named(&refused, None)?;
+    let after = device.body()?;
+    device.write(Some("abd"))?;
+    let live = device.body()?;
+    let mut device = device.reopen()?;
+    let mut model = Fold::new(Kind::Text);
+    model.apply(&base).map_err(sequence_error)?;
+    let other = committed(&mut model, (&Writer([9; sequence::WRITER]), 1), 1, "Za", 2)?;
+    device.feed(vec![(&other, false)])?;
+    let reopened = device.body()?;
+    let pass = after.as_deref() == Some("ab")
+        && live.as_deref() == Some("abd")
+        && reopened.as_deref() == Some("Zabd");
+    println!(
+        "behind: refused {after:?}, typed {live:?}, reopened with another row {reopened:?}, \
+         want \"Zabd\": {pass}"
+    );
+    Ok(pass)
+}
+
 /// docs/spec/fields/disclosure.yaml, Forwarded: `n` followed fields each read their feed, and the
 /// deployment refuses every capability: each read leaves, none comes back until a page hands
 /// another, and a frame beside them all costs what it costs beside none. Answers the reads the
@@ -1658,6 +1822,7 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     );
     held &= killed(dir)?;
     held &= spent(dir)?;
+    held &= behind(dir)?;
     for how in [Arrives::Answer, Arrives::Feed, Arrives::Reopened] {
         for head in [false, true] {
             held &= ordered(dir, how, head)?;
@@ -1692,6 +1857,24 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     );
     held &= wedged(dir)?;
     held &= stripped(dir)?;
+    let ((operations, bytes), (operations_m, bytes_m)) =
+        (restripped(dir, 64)?, restripped(dir, 640)?);
+    held &= super::flat(
+        "S1",
+        "restripped: a held note",
+        "store operations",
+        64,
+        operations,
+        operations_m,
+    );
+    held &= super::flat(
+        "S1",
+        "restripped: a held note",
+        "bytes allocated",
+        64,
+        bytes,
+        bytes_m,
+    );
     for dependent in [true, false] {
         held &= replayed(dir, dependent)?;
     }

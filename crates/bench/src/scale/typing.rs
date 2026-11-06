@@ -204,13 +204,7 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let request = &frame["args"][0]["request"];
                 let result = match request["kind"].as_str() {
-                    Some("batch") => {
-                        let pins = request["pins"].as_array().map_or(0, Vec::len);
-                        format!(
-                            r#"{{"answers":[],"pinned":[{}]}}"#,
-                            vec!["null"; pins].join(",")
-                        )
-                    }
+                    Some("batch") => r#"{"answers":[]}"#.to_owned(),
                     _ => return Ok(None),
                 };
                 Ok(Some(format!(

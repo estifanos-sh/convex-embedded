@@ -10,9 +10,10 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
-import type { Settled } from "../../../docs/spec/fields/log.yaml";
-import type { Forward } from "../../../docs/spec/sync/push.yaml";
+import type { Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Deferred, Settled } from "../../../docs/spec/fields/log.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
+import type { Aliases } from "../../../docs/spec/sync/reclaim.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
@@ -48,10 +49,11 @@ type Case = "absent" | "collected" | "pulled";
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
  * note. Then B holds a late note's row by a page that reads no note offline while
  * only a device-only query reads it, and comes back: that query shows B's write from then on, never
- * loading, through its settling and reopened, then its forwarded write's ({@link Forward}); a copy
- * of B restored after a twin spent its counters shows it until its replica rotates, then the
- * manifest; B's later write lands, and the query shows the deployment's note once a page discloses
- * it.
+ * loading, through its settling and reopened, then its later write's, which is the device's,
+ * sends no forward call and leaves the text B never saw beside it ({@link Forwarded}), as the
+ * deployment's settle renders it ({@link Deferred}); a copy of B restored after a twin spent its counters shows it across the
+ * rotation ({@link Aliases}); B's later write lands, and the query shows the deployment's note
+ * once a page discloses it.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.basezero.json` and exits 1 when red.
@@ -74,14 +76,11 @@ export class BasezeroCheck {
     const a = new Replica(join(stores, `basezero-${run}`, "a.db"), url);
     const outcomes = new Map<string, number>();
     const bPath = join(stores, `basezero-${run}`, "b.db");
-    const forwards = { sent: [] as number[], answered: [] as number[] };
+    const forwards = { sent: [] as number[] };
     const b = new Replica(bPath, url, {
       taps: {
         sent: (message) => BasezeroCheck.forward(forwards.sent, message),
-        received: (message) => {
-          BasezeroCheck.received(outcomes, message);
-          BasezeroCheck.forwarded(forwards.answered, message);
-        },
+        received: (message) => BasezeroCheck.received(outcomes, message),
       },
     });
     await Promise.all([a.open(true), b.open(true)]);
@@ -383,16 +382,22 @@ export class BasezeroCheck {
     await localWrite("B", b, "anew");
     const forwardMs = performance.now() - forwarding;
     await idle(b, "B's forwarded note to settle");
+    await deployedLocal(
+      (value) => typeof value === "string" && value.includes("anew"),
+      "the deployment to render B's later note",
+    );
     const anew = note(await hosted.query(lateOne, { n: nLocal }));
-    if (anew !== "anew")
-      failures.push(`forward: the deployment holds ${JSON.stringify(anew)} after B's write`);
+    if (anew !== "anewhello" && anew !== "helloanew")
+      failures.push(
+        `forward: the deployment holds ${JSON.stringify(anew)} after B's write, not "anew" beside the "hello" B never saw`,
+      );
     const fromWorld = forwarded.slice(forwarded.indexOf("world"));
     if (fromWorld.length !== 2 || fromWorld[0] !== "world" || fromWorld[1] !== "anew")
       failures.push(
         `forward: B's device-only watch showed ${JSON.stringify(forwarded)}, not "world" then "anew"`,
       );
-    if (forwards.answered.length === 0)
-      failures.push("forward: no forwarded call answered a shown value");
+    if (forwards.sent.length !== 0)
+      failures.push(`forward: B sent ${forwards.sent.length} forward calls for a blind patch`);
 
     stage = "rotate copy";
     const copied = join(stores, `basezero-${run}`, "copy", "b.db");
@@ -430,14 +435,18 @@ export class BasezeroCheck {
       failures.push(`rotate: no record of the restored B was answered reclaimed`);
     if (!rotation.restored.includes("anew"))
       failures.push(`rotate: restored, B showed ${JSON.stringify(rotation.restored)}, not "anew"`);
-    if (rotation.rotating.at(-1) !== "(loading)" || rotation.rotated.includes("anew"))
+    if (rotation.rotating.at(-1) !== "anew" || rotation.rotated.join() !== "anew")
       failures.push(
-        `rotate: after the rotation B showed ${JSON.stringify(rotation.rotating)} then ${JSON.stringify(rotation.rotated)}, not its manifest`,
+        `rotate: after the rotation B showed ${JSON.stringify(rotation.rotating)} then ${JSON.stringify(rotation.rotated)}, not "anew"`,
       );
 
     stage = "local";
     await localWrite("B", b, "again");
     await idle(b, "B's later note to settle");
+    await deployedLocal(
+      (value) => typeof value === "string" && value.includes("again"),
+      "the deployment to render B's last note",
+    );
     const later = note(await hosted.query(lateOne, { n: nLocal }));
     if (typeof later !== "string" || !later.includes("again"))
       failures.push(`local: the deployment holds ${JSON.stringify(later)} after B's later write`);
@@ -502,21 +511,6 @@ export class BasezeroCheck {
 
   static forward(sizes: number[], message: string): void {
     if (message.includes('"kind":"forward"')) sizes.push(message.length);
-  }
-
-  static forwarded(sizes: number[], message: string): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(message);
-    } catch {
-      return;
-    }
-    if (typeof parsed !== "object" || parsed === null) return;
-    if (!("type" in parsed) || parsed.type !== "MutationResponse") return;
-    const result = "result" in parsed ? parsed.result : undefined;
-    const shown =
-      typeof result === "object" && result !== null && "shown" in result ? result.shown : [];
-    if (Array.isArray(shown) && shown.length > 0) sizes.push(message.length);
   }
 
   /** Counts each outcome a push answer the device received names. */

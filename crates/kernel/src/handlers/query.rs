@@ -810,26 +810,14 @@ impl Session<'_, '_> {
         id: &str,
         guarded: &[&str],
     ) -> Result<(), Fault> {
-        let time = match document.get("_creationTime") {
-            Some(Value::Float64(time)) => *time,
-            _ => 0.0,
-        };
         for field in guarded {
-            let root = field.split('.').next().unwrap_or(field);
-            if at(document, field).is_some() {
-                continue;
+            if at(document, field).is_none() {
+                self.env
+                    .store
+                    .doc()
+                    .refuse(table, id, field)
+                    .map_err(typed)?;
             }
-            self.env
-                .store
-                .doc()
-                .built(
-                    table,
-                    &[(id.to_owned(), time)],
-                    Some(id),
-                    root,
-                    &[(*field).to_owned()],
-                )
-                .map_err(typed)?;
         }
         Ok(())
     }

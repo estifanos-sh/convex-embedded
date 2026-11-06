@@ -23,6 +23,8 @@ const DOCUMENTS: u32 = 10_001;
 const META: u32 = 10_002;
 const BLOCKS: u32 = 10_003;
 
+/// The capability every page hands, which the played deployment never checks.
+const CAP: &str = "00112233445566778899aabbccddeeff";
 const PROPS: &str = r#"{"backgroundColor":"default","textAlignment":"left","textColor":"default"}"#;
 
 /// The prefix of the arguments that seed a store: `documents:read` with `prefix: "seed-<k>"`
@@ -305,6 +307,10 @@ impl Played {
                             self.served.stand(query, &value);
                             value
                         }
+                        Some("feed") => {
+                            r#"{"tails":[{"rows":[],"cursor":null,"more":false,"named":[]}]}"#
+                                .to_owned()
+                        }
                         other => return Err(format!("the played deployment has no {other:?}")),
                     };
                     updates.push(format!(
@@ -318,6 +324,7 @@ impl Played {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let result = match request["kind"].as_str() {
                     Some("batch") => self.batch(request),
+                    Some("open") => r#"{"fields":[]}"#.to_owned(),
                     other => {
                         return Err(format!("the played deployment has no {other:?} mutation"))
                     }
@@ -360,12 +367,7 @@ impl Played {
             ));
             self.records += 1;
         }
-        let pins = request["pins"].as_array().map_or(0, Vec::len);
-        format!(
-            r#"{{"answers":[{}],"pinned":[{}]}}"#,
-            answers.join(","),
-            vec!["null"; pins].join(",")
-        )
+        format!(r#"{{"answers":[{}]}}"#, answers.join(","))
     }
 
     fn doc(&self, id: &str) -> Option<&Doc> {
@@ -522,33 +524,37 @@ struct Page {
 }
 
 impl Page {
+    /// docs/spec/fields/log.yaml, Feed: a capability of each of `fields`, bound before any row.
+    fn caps(fields: &[&str]) -> String {
+        fields
+            .iter()
+            .map(|field| format!(r#"{{"field":"{field}","cap":"{CAP}","upTo":0}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     fn doc(&mut self, doc: &Doc) {
         let id = &doc.id;
         self.members
             .push(format!(r#"{{"table":"documents","rowId":"{id}"}}"#));
-        let merge = ["title", "body"]
-            .map(|field| {
-                format!(
-                    r#"{{"field":"{field}","ref":"{field}-{}","seq":0}}"#,
-                    doc.created
-                )
-            })
-            .join(",");
         self.changes.push(format!(
-            r#"{{"table":"documents","rowId":"{id}","fields":{{"_creationTime":{},"slug":"{}","updatedAt":{}}},"merge":[{merge}]}}"#,
-            doc.created, doc.slug, doc.updated
+            r#"{{"table":"documents","rowId":"{id}","fields":{{"_creationTime":{},"slug":"{}","updatedAt":{},"title":{},"body":{{"blocks":["{}"]}}}},"caps":[{}]}}"#,
+            doc.created,
+            doc.slug,
+            doc.updated,
+            Json::from(doc.title.as_str()),
+            doc.block,
+            Self::caps(&["title", "body"])
         ));
     }
 
     fn block(&mut self, doc: &Doc, id: &str, created: u64) {
         self.members
             .push(format!(r#"{{"table":"blocks","rowId":"{id}"}}"#));
-        let merge = ["content", "children"]
-            .map(|field| format!(r#"{{"field":"{field}","ref":"{field}-{created}","seq":0}}"#))
-            .join(",");
         self.changes.push(format!(
-            r#"{{"table":"blocks","rowId":"{id}","fields":{{"_creationTime":{created},"documentId":"{}","props":{PROPS},"type":"paragraph"}},"merge":[{merge}]}}"#,
-            doc.id
+            r#"{{"table":"blocks","rowId":"{id}","fields":{{"_creationTime":{created},"children":{{}},"content":{{"marks":[],"text":""}},"documentId":"{}","props":{PROPS},"type":"paragraph"}},"caps":[{}]}}"#,
+            doc.id,
+            Self::caps(&["content", "children"])
         ));
     }
 
@@ -563,17 +569,11 @@ impl Page {
         let id = &doc.meta;
         self.members
             .push(format!(r#"{{"table":"meta","rowId":"{id}"}}"#));
-        let merge = ["likes", "tags"]
-            .map(|field| {
-                format!(
-                    r#"{{"field":"{field}","ref":"{field}-{}","seq":0}}"#,
-                    doc.created
-                )
-            })
-            .join(",");
         self.changes.push(format!(
-            r#"{{"table":"meta","rowId":"{id}","fields":{{"_creationTime":{},"documentId":"{}"}},"merge":[{merge}]}}"#,
-            doc.created, doc.id
+            r#"{{"table":"meta","rowId":"{id}","fields":{{"_creationTime":{},"documentId":"{}","likes":0,"tags":[]}},"caps":[{}]}}"#,
+            doc.created,
+            doc.id,
+            Self::caps(&["likes", "tags"])
         ));
     }
 

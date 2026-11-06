@@ -84,11 +84,20 @@ export class Replica implements ReplicaPort {
 
   readonly #claimed = new Set<string>();
 
-  readonly #unclaimed = new Set<string>();
+  /** Each `retained` revision no `settled` event names, and whether a page or a release kept it. */
+  readonly #unclaimed = new Map<string, boolean>();
 
-  /** The `retained` revisions no `settled` event names: flips, and revisions a page kept. */
+  /** The `retained` revisions no `settled` event names that no page kept: flips. */
   get unclaimed(): number {
-    return this.#unclaimed.size;
+    return [...this.#unclaimed.values()].filter((paged) => !paged).length;
+  }
+
+  /**
+   * The `retained` revisions a tick that applied a page or released settled rows kept, which no
+   * `settled` event names; a flip in the same tick counts here too.
+   */
+  get kept(): number {
+    return [...this.#unclaimed.values()].filter(Boolean).length;
   }
 
   readonly #waiters: {
@@ -117,6 +126,10 @@ export class Replica implements ReplicaPort {
       if (failed.startsWith("embedded:push failed")) this.pushes.failed += 1;
       this.pushes.error = failed;
     }
+    const paged =
+      Number(span.attributes["pull.snapshots"] ?? 0) +
+        Number(span.attributes["rows_applied"] ?? 0) >
+      0;
     for (const event of span.events)
       if (event.name === "settled" && event.attributes !== undefined) {
         this.settled.push(event.attributes);
@@ -127,7 +140,7 @@ export class Replica implements ReplicaPort {
       } else if (event.name === "retained" && event.attributes !== undefined) {
         this.retained.push(event.attributes);
         const rev = event.attributes["rev"];
-        if (typeof rev === "string" && !this.#claimed.has(rev)) this.#unclaimed.add(rev);
+        if (typeof rev === "string" && !this.#claimed.has(rev)) this.#unclaimed.set(rev, paged);
       }
     for (const waiter of this.#waiters.filter(({ events, count }) => events.length >= count)) {
       this.#waiters.splice(this.#waiters.indexOf(waiter), 1);

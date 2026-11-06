@@ -27,7 +27,11 @@ import {
 import type { Feed } from "../../../../docs/spec/fields/log.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
-import type { Epoch, Identity as ResetIdentity } from "../../../../docs/spec/sync/reset.md";
+import type {
+  Epoch,
+  Refused,
+  Identity as ResetIdentity,
+} from "../../../../docs/spec/sync/reset.md";
 
 /** {@link Feed}, {@link Watch}, {@link Split} */
 const pullRequestValidator = v.union(
@@ -100,6 +104,7 @@ export class Pull {
     });
   }
 
+  /** {@link Refused} */
   private async read(
     ctx: GenericQueryCtx<GenericDataModel>,
     args: Infer<typeof pullRequestValidator>,
@@ -131,6 +136,13 @@ export class Pull {
         epoch,
         deployment: { name, region, class: deploymentClass },
       };
+    }
+    if ((await ctx.runQuery(component.contracts.read, {})) !== "current") {
+      throw new ConvexError({
+        code: EMBEDDED_PROTOCOL_MISMATCH,
+        expected: [CURRENT_WIRE_CONTRACT_ID],
+        message: `The deployment's embedded state is written under another wire contract than ${CURRENT_WIRE_CONTRACT_ID}, or being reset to it.`,
+      });
     }
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);

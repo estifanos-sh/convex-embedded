@@ -67,6 +67,13 @@ impl Doc<'_> {
         })
     }
 
+    /// Refuses a read of `field` of the row `id` when a page stripped it and the device holds no
+    /// value of it (docs/spec/fields/disclosure.yaml, Absent).
+    pub fn refuse(&self, table: &str, id: &str, field: &str) -> Result<(), StorageError> {
+        self.store
+            .snapshot(|txn| txn.fields_refuse(table, &[(id.to_owned(), field.to_owned())]))
+    }
+
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
     /// in that order: what a query's handler reads on its first read of the key. The row `read` names is the one the handler read: a field it
     /// lacks refuses the read; another row's leaves that row `Pending`.

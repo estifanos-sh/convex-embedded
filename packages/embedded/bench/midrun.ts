@@ -36,6 +36,7 @@ interface Counted {
   rejected: number;
   heads: number;
   unclaimed: number;
+  kept: number;
   cascade: number;
   idleMs: number;
 }
@@ -95,6 +96,7 @@ export class MidrunCheck {
         await device.idle();
         const settledFrom = device.settled.length;
         const unclaimedFrom = device.unclaimed;
+        const keptFrom = device.kept;
         const edits = () =>
           device.settled
             .slice(settledFrom)
@@ -143,6 +145,7 @@ export class MidrunCheck {
           ({ event, claimed }) => event.outcome === "applied" && claimed > 0,
         ).length;
         const unclaimed = device.unclaimed - unclaimedFrom;
+        const kept = device.kept - keptFrom;
         const cascade = size - thrown - 1;
         if (rejected !== 1)
           failures.push(
@@ -164,6 +167,7 @@ export class MidrunCheck {
           rejected,
           heads,
           unclaimed,
+          kept,
           cascade,
           idleMs,
         };

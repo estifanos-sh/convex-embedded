@@ -112,7 +112,8 @@ impl Settlement<'_> {
             }
         };
         tick.projected(&settled.projection);
-        let retained_revisions = settled.projection.reroots;
+        let mut retained_revisions = settled.projection.reroots;
+        retained_revisions.extend(settled.flipped);
         tick.revisions(retained_revisions.iter().cloned());
         tick.settlement(RemoteMutationSettlement {
             mutation_id: self.envelope.mutation_id.clone(),
@@ -124,7 +125,6 @@ impl Settlement<'_> {
             rows: self.answer.authoritative.len(),
             mapped: self.mapped(code.is_none()),
         });
-        tick.revisions(settled.flipped);
         Ok(tick)
     }
 

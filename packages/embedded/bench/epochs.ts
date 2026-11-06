@@ -16,7 +16,7 @@ import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
 import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
-import type { Carried, Epoch, Pushed } from "../../../docs/spec/sync/reset.md";
+import type { Carried, Current, Epoch, Pushed } from "../../../docs/spec/sync/reset.md";
 
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
 const issue = makeFunctionReference<"query">("local/linear:get");
@@ -60,8 +60,10 @@ type Kinds = { run: string; text: string };
  *    and the mutation answers a refusal ({@link Carried}). A running session reads its identity
  *    once, so a replicated write made offline is what learns the moved epoch: its push is refused,
  *    and the identity read again names the epoch; the close goes once the device has taken it in.
- * 5. `failed`: the reopen cannot empty the store (its directory read-only): every call made after
- *    answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that will not come.
+ * 5. `failed`: a device whose write the deployment holds, so the state the stamp moves off is not
+ *    empty ({@link Current}), cannot empty its store on the reopen (its directory read-only):
+ *    every call made after answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that
+ *    will not come.
  */
 export class EpochsCheck {
   constructor(private readonly setting: Setting) {}
@@ -272,8 +274,18 @@ export class EpochsCheck {
 
     stage = "failed";
     const directory = join(stores, `epochs-${run}-failed`);
-    const f = new Replica(join(directory, "f.db"), url);
+    let refusedPush: () => void = () => undefined;
+    const pushRefused = new Promise<void>((resolve) => (refusedPush = resolve));
+    const f = new Replica(join(directory, "f.db"), url, {
+      taps: {
+        received: (message) => {
+          if (message.includes('"MutationResponse"') && message.includes(MISMATCH)) refusedPush();
+        },
+      },
+    });
     await f.open(true);
+    const failedRun = `${run}:failed`;
+    await f.mutation(seed, { run: failedRun, n: -1, text: "held" });
     await f.idle();
     await f.online(false);
     reset = ResetCheck.current(live);
@@ -282,7 +294,6 @@ export class EpochsCheck {
     // A directory the store cannot remove its files from fails the reopen's emptying.
     await chmod(directory, 0o555);
     await f.online(true);
-    const failedRun = `${run}:failed`;
     const answers: string[] = [];
     let ended = 0;
     for (let n = 0; ended < 2 && n < 200; n += 1) {
@@ -292,6 +303,12 @@ export class EpochsCheck {
       );
       answers.push(answer);
       if (answer === ENDED) ended += 1;
+      // The first write's push is what learns the moved epoch: the deployment refuses it, and the
+      // identity read that follows ends the session for the reopen.
+      if (n === 0) {
+        await pushRefused;
+        await f.replication((state) => state.status !== "online");
+      }
     }
     await chmod(directory, 0o755);
     const failed = { calls: answers.length, ended, answers: [...new Set(answers)] };

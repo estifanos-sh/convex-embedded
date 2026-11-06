@@ -847,7 +847,7 @@ impl Txn<'_> {
             .merge_fields
             .iter()
             .any(|def| def.field == field && def.optional);
-        if !optional {
+        if !optional || self.fields_stripped(table, row, field)? {
             return Ok(false);
         }
         let held = self.doc_before(table, row)?;
@@ -1538,7 +1538,8 @@ impl Txn<'_> {
         Ok(Some(commit))
     }
 
-    /// docs/spec/fields/disclosure.yaml, Absent: whether row `id` keeps the marks `lazy` leaves.
+    /// docs/spec/fields/disclosure.yaml, Absent: whether row `id` keeps the marks `lazy` leaves; a
+    /// landed field's mark is never read, so it agrees.
     pub(super) fn fields_marked(
         &self,
         table: &str,
@@ -1560,7 +1561,12 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.field_grant_read(at))?
                 .is_some_and(|grant| grant.stripped);
             let stripped = lazy.contains(&def.field);
-            if marked == stripped {
+            if marked == stripped
+                || self
+                    .driver
+                    .keys(&mut |keys| keys.field_meta_read(at))?
+                    .is_some_and(|meta| meta.landed)
+            {
                 continue;
             }
             if marked {

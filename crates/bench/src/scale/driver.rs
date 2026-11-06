@@ -17,9 +17,8 @@
 //!   the bytes allocated stay those of a frame of one byte, the frame being lent and never copied.
 //! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
 //!   push carries: it releases the fields the push resolved, whatever else is held.
-//! - `pins`: the turn that connects while `n` records of another field, which no page follows,
-//!   are pending, and one record of a field the device created, held at seq 0: it sends no pin
-//!   call, whatever else the replica holds unresolved.
+//! - `open`: a store following past the array limit of fields no page granted: each `open` names at
+//!   most the limit, and every field once.
 //! - `answers`: a retained query's result of `n` fingerprints arriving and its reader taking it
 //!   up, as the rows lane takes a watch's answer: the allocations of the transition that holds it,
 //!   and of the take-up that reads the prints out of it, stay those of one row whatever `n` is.
@@ -374,8 +373,8 @@ pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRo
     }
 }
 
-/// The id of the mutation the driver last put on the wire and the pins it carries.
-fn requested(effects: &[Effect]) -> Option<(u64, usize)> {
+/// The id of the mutation the driver last put on the wire.
+fn requested(effects: &[Effect]) -> Option<u64> {
     effects.iter().rev().find_map(|effect| {
         let Effect::Send { frame, .. } = effect else {
             return None;
@@ -384,8 +383,7 @@ fn requested(effects: &[Effect]) -> Option<(u64, usize)> {
         if frame["type"] != "Mutation" {
             return None;
         }
-        let pins = frame["args"][0]["request"]["pins"].as_array()?.len();
-        Some((frame["requestId"].as_u64()?, pins))
+        frame["requestId"].as_u64()
     })
 }
 
@@ -474,13 +472,11 @@ const ENVELOPE_ARGS: usize = 1 << 20;
 /// The bytes of the row each pushed mutation inserts in `dispatch: a row's size`.
 const ROW_BYTES: usize = 16 << 10;
 
-/// The bytes allocated by the turn that connects while `n` pushed mutations are queued, each with
-/// arguments of `args` bytes and inserting its own row with a plain field of `row` bytes, every
-/// one sendable.
-fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String> {
-    let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
+/// Queues `n` pushed mutations, each with arguments of `args` bytes and inserting its own row,
+/// its merge field written and a plain field of `row` bytes.
+fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<(), String> {
     (|| {
-        prepare(&store, &schema())?;
+        prepare(store, &schema())?;
         for at in 0..n {
             let mut call = Object::new();
             call.insert("blob", Value::String("a".repeat(args)));
@@ -520,7 +516,15 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
         }
         Ok::<_, storage::StorageError>(())
     })()
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())
+}
+
+/// The bytes allocated by the turn that connects while `n` pushed mutations are queued, each with
+/// arguments of `args` bytes and inserting its own row with a plain field of `row` bytes, every
+/// one sendable.
+fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("carried-{n}-{args}-{row}"))?;
+    queued(&store, n, args, row)?;
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -874,8 +878,8 @@ pub(super) struct Deployment {
     pub(super) fetches: usize,
     /// The `rows` reads the driver subscribed, each a page it watches anew.
     pub(super) asked: usize,
-    /// The first pins each snapshot `open` asked for.
-    opened_pins: Vec<usize>,
+    /// The fields each `open` named.
+    opened: Vec<usize>,
     /// The re-runs the driver asked for, and those naming no row the device holds.
     pub(super) reruns: usize,
     pub(super) whole: usize,
@@ -911,8 +915,8 @@ pub(super) struct Deployment {
     pub(super) tampered: Option<usize>,
     /// The fingerprints each `rows` watch named known when it was put on the wire.
     pub(super) knowns: Vec<usize>,
-    /// The pushes on the wire and their pins, answered only by `commit`.
-    pub(super) pushes: Vec<(u64, usize)>,
+    /// The pushes on the wire, answered only by `commit`.
+    pub(super) pushes: Vec<u64>,
     /// The driver's last pending counts.
     pub(super) pending: Option<remote::RemotePending>,
     /// The pages whose open or re-run was answered, in order.
@@ -949,7 +953,7 @@ impl Deployment {
             identity: None,
             fetches: 0,
             asked: 0,
-            opened_pins: Vec::new(),
+            opened: Vec::new(),
             reruns: 0,
             whole: 0,
             rerunning: false,
@@ -1171,10 +1175,9 @@ impl Deployment {
 
     /// Answers every push on the wire with `record`, committed at `at`.
     pub(super) fn commit_at(&mut self, record: &str, at: u64) {
-        for (request, pins) in std::mem::take(&mut self.pushes) {
-            let pinned = vec!["null"; pins].join(",");
+        for request in std::mem::take(&mut self.pushes) {
             self.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}],"pinned":[{pinned}]}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}]}},"ts":"{}"}}"#,
                 timestamp(at)
             ));
         }
@@ -1417,13 +1420,10 @@ impl Deployment {
             Some("Mutation") if frame["udfPath"] == "embedded:push" => {
                 let request = &frame["args"][0]["request"];
                 if request["kind"] == "open" {
-                    let fields = request["fields"].as_array().map_or(&[][..], Vec::as_slice);
-                    self.opened_pins
-                        .push(fields.iter().filter(|field| field["pin"] == true).count());
+                    self.opened
+                        .push(request["fields"].as_array().map_or(0, Vec::len));
                 }
-                let pins = request["pins"].as_array().map_or(0, Vec::len);
-                self.pushes
-                    .push((frame["requestId"].as_u64().unwrap_or(0), pins));
+                self.pushes.push(frame["requestId"].as_u64().unwrap_or(0));
             }
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];
@@ -1607,35 +1607,16 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     })
 }
 
-/// The first pins the snapshot opens of a watched page's fields ask for when its answer discloses
-/// `n` fields: the most one open asks, and how many all of them ask.
+/// The fields each `open` names when a store follows `n` fields no page granted, its own inserts
+/// each followed from its first write (docs/spec/fields/log.yaml, Followed and Seeded): the most
+/// one open names, and how many all of them name.
 fn capped(dir: &Path, n: usize) -> Result<(usize, usize), String> {
-    let mut deployment = watching(dir, &format!("capped-{n}"), 1, None)?;
-    let (query, id) = deployment
-        .watching
-        .first()
-        .cloned()
-        .ok_or("no page is watched")?;
-    let query_set = deployment.version.0;
-    deployment.transition(
-        query_set,
-        &[(
-            query,
-            watch_answer(&id, n, (n, n), "g", true).replace(
-                r#""seq":0}"#,
-                &format!(r#""seq":1,"cap":"{}"}}"#, "ab".repeat(16)),
-            ),
-        )],
-    );
+    let (store, entropy) = store(dir, &format!("capped-{n}"))?;
+    queued(&store, n, 0, 0)?;
+    let mut deployment = entered(store, entropy, 0)?;
     deployment.drain()?;
-    if deployment.fetches != 1 {
-        return Err(format!(
-            "{} of 1 changed pages were read",
-            deployment.fetches
-        ));
-    }
-    let most = deployment.opened_pins.iter().copied().max().unwrap_or(0);
-    Ok((most, deployment.opened_pins.iter().sum()))
+    let most = deployment.opened.iter().copied().max().unwrap_or(0);
+    Ok((most, deployment.opened.iter().sum()))
 }
 
 /// The changed pages taken up while `n` held pages all change during an in-place authentication:
@@ -1701,6 +1682,20 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
 }
 
 /// The mutation frames among `effects`.
+fn moved_identity(query: u64, version: u64, moves: bool) -> String {
+    let (key, named) = if moves {
+        ("user|moved", r#"{"tokenIdentifier":"moved"}"#)
+    } else {
+        ("", "null")
+    };
+    format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"{key}","identity":{named},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
+        timestamp(0),
+        timestamp(1),
+        storage::CURRENT_WIRE_CONTRACT_ID
+    )
+}
+
 fn mutations(effects: &[Effect]) -> usize {
     effects
         .iter()
@@ -1708,9 +1703,10 @@ fn mutations(effects: &[Effect]) -> usize {
         .count()
 }
 
-/// The push frames a driver sends while it authenticates in place with a push unanswered, its
-/// socket dropping and opening again during the pause, and then once the identity read answers,
-/// keeping the store's partition or, with `moves`, moving it; and the sockets it opened meanwhile.
+/// The push frames a driver sends while it authenticates in place with a push and its field's
+/// `open` unanswered, its socket dropping and opening again during the pause, and then once the
+/// identity read answers, keeping the store's partition or, with `moves`, moving it (one when the
+/// push and the open each go once); and the sockets it opened meanwhile.
 /// The authentication's own read carries the session through the drop: it neither ends nor
 /// answers before the deployment does, as the kernel's session goes on only while it waits.
 fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
@@ -1764,17 +1760,7 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
         .filter(|effect| matches!(effect, Effect::Connect { .. }))
         .count();
     let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
-    let (key, named) = if moves {
-        ("user|moved", r#"{"tokenIdentifier":"moved"}"#)
-    } else {
-        ("", "null")
-    };
-    let text = format!(
-        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"{key}","identity":{named},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}]}}"#,
-        timestamp(0),
-        timestamp(1),
-        storage::CURRENT_WIRE_CONTRACT_ID
-    );
+    let text = moved_identity(query, version, moves);
     driver.input(
         now,
         Input::Frame {
@@ -1802,7 +1788,19 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
             "the driver ended {ended} for an identity that moved {moves}"
         ));
     }
-    Ok((paused, mutations(&effects), connects))
+    let sent = mutations(&effects);
+    let kinds = ["batch", "open"].map(|kind| {
+        let kind = format!(r#""kind":"{kind}""#);
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Send { frame, .. } if frame.contains(&kind)))
+            .count()
+    });
+    println!(
+        "resent moves={moves}: {paused} sent during, {sent} after ({} pushes, {} opens), {connects} connects",
+        kinds[0], kinds[1]
+    );
+    Ok((paused, if kinds == [1, 1] { 1 } else { sent }, connects))
 }
 
 /// The identity read's query in the last query set among `effects` that adds it, and that set's
@@ -2250,15 +2248,15 @@ fn watched(dir: &Path) -> Result<bool, String> {
         large.written,
     );
     let limit = value::Limits::ARRAY_ITEMS;
-    let (most, pins) = capped(dir, limit + 8)?;
+    let (most, opened) = capped(dir, limit + 8)?;
     held &= report(
-        "open: a page disclosing past the array limit",
-        "pins",
+        "open: fields followed past the array limit",
+        "fields",
         limit + 8,
         as_i64(limit + 8),
-        as_i64(pins),
+        as_i64(opened),
         "each field once, <= array limit an open",
-        pins == limit + 8 && most <= limit,
+        opened == limit + 8 && most <= limit,
     );
     Ok(held)
 }

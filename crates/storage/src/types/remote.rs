@@ -867,8 +867,8 @@ impl Rejection {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
-    /// docs/spec/fields/log.yaml, Flipped: the revisions earlier writes kept when this settle
-    /// refused them, which no settlement of this answer claims.
+    /// docs/spec/fields/log.yaml, Flipped: the revisions this push's own rows kept when its answer
+    /// named them refused at head.
     pub flipped: Vec<RetainedRevision>,
 }
 

@@ -145,22 +145,23 @@ impl Deployment {
         token.strip_prefix('s')?.parse().ok()
     }
 
-    /// The note `at`'s fields as a page discloses them: `ready` held at seq 0, so the device
-    /// holds it, the others only as manifests.
+    /// The note `at`'s fields as a page discloses them: `ready` whole, with its capability, the
+    /// others stripped (docs/spec/fields/disclosure.yaml, Manifest).
     fn disclosed(at: usize, ready: &str) -> String {
-        let id = Self::id(at);
-        ["body", "plain", "doc"]
+        let value = if ready == "body" {
+            r#"{"text":"","marks":[]}"#
+        } else {
+            r#""""#
+        };
+        let lazy = ["body", "plain", "doc"]
             .iter()
-            .map(|field| {
-                let disclosed = if *field == ready {
-                    r#""seq":0,"cap":"00112233445566778899aabbccddeeff""#
-                } else {
-                    r#""lazy":true"#
-                };
-                format!(r#"{{"field":"{field}","ref":"{id}-{field}",{disclosed}}}"#)
-            })
+            .filter(|field| **field != ready)
+            .map(|field| format!(r#""{field}""#))
             .collect::<Vec<_>>()
-            .join(",")
+            .join(",");
+        format!(
+            r#""fields":{{"_creationTime":{at},"run":"{RUN}","{ready}":{value}}},"caps":[{{"field":"{ready}","cap":"00112233445566778899aabbccddeeff","upTo":0}}],"lazy":[{lazy}]"#
+        )
     }
 
     /// The page of `notes:text` over the note `at`: the note whole, its plain text ready and its
@@ -168,7 +169,7 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
+            r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}",{}}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
             Self::disclosed(at, "plain"),
         )
     }
@@ -184,7 +185,7 @@ impl Deployment {
             .iter()
             .map(|at| {
                 format!(
-                    r#"{{"table":"notes","rowId":"{}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}"#,
+                    r#"{{"table":"notes","rowId":"{}",{}}}"#,
                     Self::id(*at),
                     Self::disclosed(*at, "body")
                 )
@@ -268,13 +269,7 @@ impl Deployment {
                 let id = frame["requestId"].as_u64().unwrap_or(0);
                 let request = &frame["args"][0]["request"];
                 let result = match request["kind"].as_str() {
-                    Some("batch") => {
-                        let pins = request["pins"].as_array().map_or(0, Vec::len);
-                        format!(
-                            r#"{{"answers":[],"pinned":[{}]}}"#,
-                            vec!["null"; pins].join(",")
-                        )
-                    }
+                    Some("batch") => r#"{"answers":[]}"#.to_owned(),
                     _ => return Ok(None),
                 };
                 Ok(Some(format!(

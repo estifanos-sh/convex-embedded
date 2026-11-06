@@ -13,7 +13,7 @@ use storage::{
 };
 use value::Object;
 
-use super::driver::{open, prepare, store, unbase64};
+use super::driver::{open, prepare, store};
 use crate::fixture::device::schema;
 
 const ROUNDS: usize = 12;
@@ -126,6 +126,7 @@ impl Played {
                 }
             },
             "batch" => self.batch(id, request),
+            "open" => Self::mutation(id, r#"{"fields":[]}"#),
             _ => Self::mutation(id, "null"),
         })
     }
@@ -161,10 +162,7 @@ impl Played {
             let answer = self.record(&replica, acked, record, &mut stopped);
             answers.push(answer);
         }
-        Self::mutation(
-            id,
-            &format!(r#"{{"answers":[{}],"pinned":[]}}"#, answers.join(",")),
-        )
+        Self::mutation(id, &format!(r#"{{"answers":[{}]}}"#, answers.join(",")))
     }
 
     fn record(
@@ -174,11 +172,7 @@ impl Played {
         record: &Json,
         stopped: &mut Option<i64>,
     ) -> String {
-        let bytes = unbase64(record["record"]["$bytes"].as_str().unwrap_or_default());
-        let counter = sequence::Record::decode(&bytes)
-            .ok()
-            .and_then(|record| i64::try_from(record.counter).ok())
-            .unwrap_or(-1);
+        let counter = record["counter"].as_i64().unwrap_or(-1);
         let spoiled = self.spoil_past.is_some_and(|past| counter > past);
         let row = self.replicas.entry(name.to_owned()).or_insert(Replica {
             ready_through: -1,

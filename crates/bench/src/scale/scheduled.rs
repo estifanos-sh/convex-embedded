@@ -191,9 +191,8 @@ impl Played {
         for record in records {
             answers.push(self.answer(record));
         }
-        let pinned = vec!["null"; request["pins"].as_array().map_or(0, Vec::len)].join(",");
         let response = format!(
-            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"pinned":[{pinned}]}},"ts":"{}","logLines":[]}}"#,
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}]}},"ts":"{}","logLines":[]}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
             answers.join(","),
             super::driver::timestamp(self.version + 1),

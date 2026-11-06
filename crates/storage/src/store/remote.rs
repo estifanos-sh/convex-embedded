@@ -1106,7 +1106,8 @@ impl Txn<'_> {
     }
 
     /// Writes each of `records`: a record the caller hands over is moved into the store's write,
-    /// and one it lends is copied once, where the store must own the row.
+    /// and one it lends is copied once, where the store must own the row. With `unheld`, each
+    /// record failed `remote_projection_held`, so a known one is adopted without asking again.
     #[expect(
         clippy::too_many_lines,
         reason = "one transaction's steps, in the order the answer's rows take them"
@@ -1114,6 +1115,7 @@ impl Txn<'_> {
     pub(super) fn remote_doc_page_write(
         &self,
         records: Vec<Cow<'_, AuthoritativeRow>>,
+        unheld: bool,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
@@ -1159,8 +1161,9 @@ impl Txn<'_> {
             }
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
-                && !(self.doc_has(&record.table, &local_id)?
-                    && self.fields_marked(&record.table, &local_id, &record.lazy)?)
+                && (unheld
+                    || !(self.doc_has(&record.table, &local_id)?
+                        && self.fields_marked(&record.table, &local_id, &record.lazy)?))
             {
                 RecordOrder::Adopt
             } else {
@@ -1690,7 +1693,7 @@ impl Txn<'_> {
         if let (false, Some(ts)) = (fresh.is_empty(), pull.observed) {
             self.commit_ts_observe(ts)?;
         }
-        let mut projection = self.remote_doc_page_write(fresh)?;
+        let mut projection = self.remote_doc_page_write(fresh, true)?;
 
         let PartsDisclosure {
             replacing,
@@ -1858,7 +1861,7 @@ impl Txn<'_> {
             })
             .map(Cow::Owned)
             .collect::<Vec<_>>();
-        let adopted = self.remote_doc_page_write(adopting)?;
+        let adopted = self.remote_doc_page_write(adopting, false)?;
         projection.committed.extend(adopted.committed);
         projection.reroots.extend(adopted.reroots);
         projection.named.extend(adopted.named);
@@ -1963,7 +1966,7 @@ impl Txn<'_> {
             applicable.push(projection);
         }
         let mut result =
-            self.remote_doc_page_write(applicable.into_iter().map(Cow::Borrowed).collect())?;
+            self.remote_doc_page_write(applicable.into_iter().map(Cow::Borrowed).collect(), false)?;
         result.named.extend(named);
         for (table, local_id, now_ms) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {

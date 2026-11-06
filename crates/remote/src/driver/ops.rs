@@ -406,11 +406,13 @@ impl Operations {
         self.mutations.insert(request, waiter);
     }
 
-    /// The lanes' mutations unanswered: pushes, and uploads' reservations and bindings.
+    /// The lanes' mutations unanswered: pushes, field opens, and uploads' reservations and bindings.
     pub(crate) fn lanes(&self) -> impl Iterator<Item = SessionRequestSeqNumber> + '_ {
         self.mutations
             .iter()
-            .filter(|(_, waiter)| matches!(waiter, Waiter::Push | Waiter::Upload))
+            .filter(|(_, waiter)| {
+                matches!(waiter, Waiter::Push | Waiter::Upload | Waiter::Seed { .. })
+            })
             .map(|(request, _)| *request)
     }
 

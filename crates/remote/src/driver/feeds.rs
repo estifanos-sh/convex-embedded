@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{Cursor, Fed, Follow, Tail, TailRow, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
+use value::Limits;
 
 use super::{
     ops::Waiter,
@@ -54,7 +55,8 @@ pub(crate) struct Feeds {
 }
 
 impl Feeds {
-    /// The fields a store followed before this driver stood up.
+    /// The fields a store followed before this driver stood up, or before a `reset`; a field an
+    /// `open` on the wire names is not opened again.
     pub(crate) fn restore(&mut self, session: &Session) -> RemoteResult<()> {
         if self.restored {
             return Ok(());
@@ -63,6 +65,11 @@ impl Feeds {
         let followed = session.store.read(|store| Ok(store.fields().followed()?))?;
         for follow in followed {
             self.track(follow);
+        }
+        for name in self.opens.values().flatten() {
+            if let Some(held) = self.held.get_mut(name) {
+                held.opened = true;
+            }
         }
         Ok(())
     }
@@ -152,7 +159,7 @@ impl Feeds {
             session.base.unsubscribe(subscriber);
         }
         if !opens.is_empty() {
-            self.open(session, opens)?;
+            self.open(session, &opens)?;
         }
         Ok(())
     }
@@ -295,7 +302,7 @@ impl Feeds {
                     if let Some(held) = self.held.get_mut(name) {
                         held.opened = true;
                     }
-                    self.open(session, vec![name.to_owned()])?;
+                    self.open(session, &[name.to_owned()])?;
                 }
             }
             Fed::Applied { .. } => {}
@@ -304,10 +311,10 @@ impl Feeds {
     }
 
     /// docs/spec/fields/log.yaml, Seeded: `embedded:push open` of `names`, each naming the digest
-    /// of the value the device holds as its proof.
-    fn open(&mut self, session: &mut Session, names: Vec<String>) -> RemoteResult<()> {
+    /// of the value the device holds as its proof, as many a call as one Convex array holds.
+    fn open(&mut self, session: &mut Session, names: &[String]) -> RemoteResult<()> {
         let Some(epoch) = session.epoch()? else {
-            for name in &names {
+            for name in names {
                 if let Some(held) = self.held.get_mut(name) {
                     held.opened = false;
                     self.moved.insert(name.clone());
@@ -315,41 +322,43 @@ impl Feeds {
             }
             return Ok(());
         };
-        let mut fields = Vec::with_capacity(names.len());
-        for held in names.iter().filter_map(|name| self.held.get(name)) {
-            let follow = &held.follow;
-            let place = (
-                follow.table.clone(),
-                follow.row.clone(),
-                follow.field.clone(),
-            );
-            let digest = session
-                .store
-                .read(|store| Ok(store.fields().proof(&place)?))?;
-            let mut field = Object::default()
-                .text("table", &follow.table)
-                .text("rowId", &follow.row)
-                .text("field", &follow.field)
-                .text("digest", &digest);
-            if let (Some(cap), Some(up_to)) = (&follow.cap, follow.up_to) {
-                field = field.text("cap", cap).value("upTo", Value::Int64(up_to));
+        for names in names.chunks(Limits::ARRAY_ITEMS) {
+            let mut fields = Vec::with_capacity(names.len());
+            for held in names.iter().filter_map(|name| self.held.get(name)) {
+                let follow = &held.follow;
+                let place = (
+                    follow.table.clone(),
+                    follow.row.clone(),
+                    follow.field.clone(),
+                );
+                let digest = session
+                    .store
+                    .read(|store| Ok(store.fields().proof(&place)?))?;
+                let mut field = Object::default()
+                    .text("table", &follow.table)
+                    .text("rowId", &follow.row)
+                    .text("field", &follow.field)
+                    .text("digest", &digest);
+                if let (Some(cap), Some(up_to)) = (&follow.cap, follow.up_to) {
+                    field = field.text("cap", cap).value("upTo", Value::Int64(up_to));
+                }
+                fields.push(field.finish());
             }
-            fields.push(field.finish());
+            let args = Object::default()
+                .text("kind", "open")
+                .value("runtime", session.config.runtime.value())
+                .value("epoch", crate::push::epoch(&epoch))
+                .value("fields", Value::Array(fields))
+                .request();
+            let number = self.next;
+            self.next = self.next.wrapping_add(1);
+            self.opens.insert(number, names.to_vec());
+            session.mutation(
+                Waiter::Seed { open: number },
+                protocol::push_function()?,
+                args,
+            )?;
         }
-        let args = Object::default()
-            .text("kind", "open")
-            .value("runtime", session.config.runtime.value())
-            .value("epoch", crate::push::epoch(&epoch))
-            .value("fields", Value::Array(fields))
-            .request();
-        let number = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.opens.insert(number, names);
-        session.mutation(
-            Waiter::Seed { open: number },
-            protocol::push_function()?,
-            args,
-        )?;
         Ok(())
     }
 
@@ -375,10 +384,10 @@ impl Feeds {
         };
         let mut answer = Fields::exact(value, "open answer", &["fields"])?;
         let mut grants = Vec::new();
-        let mut unanswered = names;
+        let mut unanswered: BTreeSet<String> = names.into_iter().collect();
         for grant in answer.array("fields")? {
             let (name, cap, up_to) = decode_grant(grant)?;
-            unanswered.retain(|asked| asked != &name);
+            unanswered.remove(&name);
             if let Some(held) = self.held.get(&name) {
                 grants.push((
                     held.follow.table.clone(),
@@ -394,12 +403,16 @@ impl Feeds {
                 .store
                 .write(move |store| Ok(store.fields().grant_all(&grants)?))?;
         }
-        self.unreached(session, &unanswered)
+        self.unreached(session, unanswered.iter())
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: an `open` that answered no capability ends the wait of
     /// the field's unlanded writes.
-    fn unreached(&self, session: &mut Session, names: &[String]) -> RemoteResult<()> {
+    fn unreached<'a>(
+        &self,
+        session: &mut Session,
+        names: impl IntoIterator<Item = &'a String>,
+    ) -> RemoteResult<()> {
         for name in names {
             if let Some(held) = self.held.get(name) {
                 let place = (
