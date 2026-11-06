@@ -64,12 +64,29 @@ export const type = replicated.mutation({
   },
 });
 
-/** Enter at `at` of `base`: the block keeps the text before it, a new block after it the rest. */
+/**
+ * Enter at `at` of `base`: the block keeps the text before it, a new block after it the rest. The
+ * control row `gate` of `${paper}:ctl`, which no device holds, refuses it (`refuse`) or skips it (`skip`).
+ */
 export const split = replicated.mutation({
-  args: { id: v.id("paragraphs"), at: v.number(), base: v.optional(v.string()) },
-  handler: async (ctx, { id, at, base }) => {
+  args: {
+    id: v.id("paragraphs"),
+    at: v.number(),
+    base: v.optional(v.string()),
+    gate: v.optional(v.number()),
+  },
+  handler: async (ctx, { id, at, base, gate }) => {
     const block = await ctx.db.get(id);
     if (block === null) throw new ConvexError({ code: "NOT_FOUND", id });
+    const control =
+      gate === undefined
+        ? null
+        : await ctx.db
+            .query("watch")
+            .withIndex("by_run", (q) => q.eq("run", `${block.paper}:ctl`).eq("n", gate))
+            .unique();
+    if (control?.body.startsWith("refuse") === true) throw new ConvexError({ code: "REFUSED", id });
+    if (control?.body.startsWith("skip") === true) return null;
     if (block.stamp !== block.children.stamp) throw new ConvexError({ code: "MOVED", id });
     const paper = await ctx.db.get(block.paper);
     if (paper === null) throw new ConvexError({ code: "NOT_FOUND", id: block.paper });

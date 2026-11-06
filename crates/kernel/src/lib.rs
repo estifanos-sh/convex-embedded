@@ -1234,7 +1234,7 @@ impl Core {
             {
                 let at = self.watches.at();
                 let refused = failed(&crate::handlers::missing(&request.name));
-                self.outbox.publish(watch, at, Some(refused));
+                self.outbox.answer(watch, Some((at, Some(refused))));
             }
             CoreInput::Watch { watch, request, .. }
                 if self
@@ -1872,6 +1872,7 @@ impl Core {
             Err(error) => {
                 self.emptying = false;
                 self.refuse_carried();
+                self.outbox.pay_all();
                 self.hosted.stir();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),

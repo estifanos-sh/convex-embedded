@@ -45,6 +45,17 @@ const nest = makeFunctionReference<"mutation">("folders:nest");
 const nestLoose = makeFunctionReference<"mutation">("folders:nestLoose");
 const folders = makeFunctionReference<"query">("folders:list");
 const normalized = makeFunctionReference<"mutation">("folders:normalized");
+const seed = makeFunctionReference<"mutation">("watch:seed");
+const bump = makeFunctionReference<"mutation">("watch:bump");
+const paper = makeFunctionReference<"mutation">("papers:create");
+const paragraphs = makeFunctionReference<"mutation">("papers:seed");
+const split = makeFunctionReference<"mutation">("papers:split");
+const outline = makeFunctionReference<"query">("papers:outline");
+const paged = makeFunctionReference<"query">("papers:page");
+const order = makeFunctionReference<"mutation">("papers:order");
+
+/** The splits the `held page` stage makes after the one refused and the one left unwritten. */
+const AFTER = 20;
 
 /** Each file the check stores, by its row: its size, and whether the device is offline. */
 const FILES = [
@@ -79,6 +90,7 @@ type Normalized = (string | null)[];
 type Caught = { n: number; sha256: string | null; caught?: string };
 type Listed = { n: number; file: string | null; sha256: string | null; size: number | null };
 type Url = { n: number; url: string | null };
+type Paged = { page: { _id: string }[] };
 type Read = { bytes: ArrayBuffer | null; type: string | null; filesRead: number };
 type Walked = { stored: boolean; scheduled: boolean };
 type Folder = {
@@ -133,7 +145,10 @@ type Folder = {
  * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.
  * In a step between, a device whose watch of `attachments:urls` answered a run's one URL meets a
  * second file of that run whose download answers 404: each of `PULLS` local commits after it
- * resolves, the watch answering no `null` ({@link Holds}).
+ * resolves, the watch answering no `null` ({@link Holds}). In the next, a device holding a paper's
+ * page and outline makes a split the deployment's replay refuses, one it leaves unwritten, and
+ * `AFTER` more, each once the last one's block refiled or left, so it lands while the watches hold
+ * their answers: each resolves, and both answer the deployment's blocks ({@link Holds}).
  * In step 11 a device whose every transfer is refused at connect, uploads and downloads alike, as an
  * Android emulator's loopback refuses a backend's URL naming its host, holds a row naming a file the
  * deployment stored and places its own file by a device-only action calling `attachments:attach`
@@ -682,6 +697,91 @@ export class StoredCheck {
     if (committed !== PULLS || heldAnswers.some((answer) => answer.some(({ url }) => url === null)))
       failures.push(`held missing: ${JSON.stringify(heldMissing)}`);
 
+    stage = "held page";
+    const papered = await hosted.mutation(paper, { run: `${run}-page` });
+    if (typeof papered !== "string")
+      throw new EmbeddedInvariantError("papers:create answered no id");
+    const control = `${papered}:ctl`;
+    await hosted.mutation(seed, { run: control, count: 2, bytes: 16 });
+    await hosted.mutation(bump, { run: control, n: 0, body: "refuse" });
+    await hosted.mutation(bump, { run: control, n: 1, body: "skip" });
+    const first = await hosted.mutation(paragraphs, { paper: papered, texts: ["ab"] });
+    if (!Array.isArray(first) || typeof first[0] !== "string")
+      throw new EmbeddedInvariantError("papers:seed answered no id");
+    await hosted.mutation(order, { paper: papered, ids: first });
+    const paging = new Replica(join(stores, `stored-${run}-page`, "store.db"), url);
+    await paging.open(true);
+    let shownPage: Paged | undefined;
+    let shownOutline: string[] | undefined;
+    let blocks = 1;
+    let pageMatched: () => void = () => {};
+    const pageShows = () =>
+      shownPage !== undefined &&
+      shownOutline !== undefined &&
+      shownPage.page.length === blocks &&
+      shownOutline.length === blocks;
+    const unwatchPage = paging.watch<Paged>(
+      paged,
+      { paper: papered, paginationOpts: { numItems: 4 * AFTER, cursor: null } },
+      (answer) => {
+        shownPage = answer;
+        if (pageShows()) pageMatched();
+      },
+    );
+    let outlineMoved: () => void = () => {};
+    const unwatchOutline = paging.watch<string[]>(outline, { paper: papered }, (answer) => {
+      shownOutline = answer;
+      outlineMoved();
+      if (pageShows()) pageMatched();
+    });
+    const refiled = (block: string) =>
+      new Promise<void>((resolve) => {
+        outlineMoved = () => {
+          if (shownOutline?.includes(block) === false) resolve();
+        };
+        outlineMoved();
+      });
+    const matched = () =>
+      new Promise<void>((resolve) => {
+        pageMatched = resolve;
+        if (pageShows()) resolve();
+      });
+    await bounded("the page's first answer", matched());
+    const resolved: { write: string; ms: number }[] = [];
+    let last: string = first[0];
+    let created: string | undefined;
+    const timed = async (write: string, gate: number) => {
+      if (created !== undefined)
+        await bounded("the last split's block to refile", refiled(created));
+      const from = performance.now();
+      await bounded(
+        `the ${write} split to resolve`,
+        paging.mutation(split, { id: last, at: 1, base: "ab", gate }).then(
+          (answer) => {
+            if (typeof answer !== "string") return;
+            created = answer;
+            if (gate === 2) last = answer;
+          },
+          () => {},
+        ),
+      );
+      resolved.push({ write, ms: Math.round(performance.now() - from) });
+    };
+    await timed("refused", 0);
+    await timed("unwritten", 1);
+    for (let at = 0; at < AFTER; at += 1) await timed("after", 2);
+    blocks += AFTER;
+    await bounded("the page to show the deployment's blocks", matched());
+    unwatchPage();
+    unwatchOutline();
+    await paging.destroy();
+    const heldPage = {
+      resolved,
+      blocks: shownPage?.page.length,
+      outline: shownOutline?.length,
+    };
+    if (!pageShows()) failures.push(`held page: ${JSON.stringify(heldPage)}`);
+
     stage = "refused transfers";
     const refusedRun = `${run}-refused`;
     await hosted.mutation(store, { run: refusedRun, n: 0, bytes: of(0), type: "" });
@@ -888,6 +988,7 @@ export class StoredCheck {
       garbledUpload,
       refusedDownloads,
       heldMissing,
+      heldPage,
       refusedTransfers,
       refusedBind,
       check: { pass: failures.length === 0, failures },

@@ -38,7 +38,7 @@ so it reads as a torn tail.
 ## Watches
 
 Restored watches publish on from the ended instance's commit sequence, and a held settlement waits for
-their publications.
+their publications; a failed reopen, after which no watch publishes, releases every held settlement.
 
 ## Stopping
 

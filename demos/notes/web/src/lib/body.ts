@@ -89,6 +89,7 @@ function failure(error: unknown): { code?: string; message: string } {
 function cut(text: string, now: string, at: number): number {
   let prefix = 0;
   while (prefix < text.length && prefix < now.length && text[prefix] === now[prefix]) prefix++;
+  if (inside(text, prefix)) prefix--;
   let suffix = 0;
   while (
     suffix + prefix < text.length &&
@@ -96,9 +97,15 @@ function cut(text: string, now: string, at: number): number {
     text[text.length - 1 - suffix] === now[now.length - 1 - suffix]
   )
     suffix++;
+  if (inside(now, now.length - suffix)) suffix--;
   if (at < prefix) return at;
   if (at > text.length - suffix) return at + now.length - text.length;
   return now.length - suffix;
+}
+
+function inside(text: string, at: number): boolean {
+  const unit = text.charCodeAt(at);
+  return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
 /** The marks of `text` at and after its UTF-16 offset `at`, counted from there. */

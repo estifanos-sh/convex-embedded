@@ -122,6 +122,11 @@ const CASES: readonly Case[] = [
     want: ["abx", "cd"],
   },
   {
+    name: "split-click-pair",
+    keys: ["a", "😀", "ArrowLeft", "Enter", "Click:0", "Home", "ArrowRight", "😁"],
+    want: ["a😁", "😀"],
+  },
+  {
     name: "split-text",
     keys: ["a", "b", "c", "ArrowLeft", "Enter", "x", "y", "z"],
     want: ["ab", "xyzc"],
@@ -422,7 +427,7 @@ export class EditorCheck {
     await this.create(page);
     const from = performance.now();
     const first = each.keys.findIndex((key) => INTENTS.has(key));
-    const written = first >= 0 && each.keys.slice(first).some((key) => key.length === 1);
+    const written = first >= 0 && each.keys.slice(first).some(character);
     let holding = false;
     try {
       if (pace === "unwritten") {
@@ -801,8 +806,12 @@ async function press(page: Page, key: string): Promise<void> {
       .locator("[data-block] [contenteditable]")
       .nth(Number(key.slice("Click:".length)))
       .click();
-  else if (key.length > 1) await page.keyboard.press(key);
-  else await page.keyboard.type(key);
+  else if (character(key)) await page.keyboard.type(key);
+  else await page.keyboard.press(key);
+}
+
+function character(key: string): boolean {
+  return /^.$/su.test(key);
 }
 
 /** The texts of the open document's blocks, in the order the editor shows them. */

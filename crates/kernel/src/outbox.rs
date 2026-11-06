@@ -247,6 +247,15 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/storage/end.md, Watches
+    pub(crate) fn pay_all(&mut self) {
+        self.owed.clear();
+        self.oldest.clear();
+        while let Some((_, call, answer)) = self.held.pop_front() {
+            self.settle(call, answer);
+        }
+    }
+
     fn count(&mut self, at: u64, owing: bool) {
         if owing {
             *self.oldest.entry(at).or_default() += 1;
