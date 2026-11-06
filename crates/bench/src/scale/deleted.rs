@@ -91,9 +91,14 @@ impl Deployment {
             serde_json::Value::Null if open.get("end").is_some() => (0..self.alive.len())
                 .rfind(|at| self.alive[*at])
                 .unwrap_or(0),
-            end => end["rowId"]
+            end => end["cursor"]
                 .as_str()
-                .and_then(|id| self.index.get(id).copied())
+                .and_then(Self::unsealed)
+                .or_else(|| {
+                    end["rowId"]
+                        .as_str()
+                        .and_then(|id| self.index.get(id).copied())
+                })
                 .unwrap_or_else(|| self.first()),
         }
     }
@@ -117,15 +122,27 @@ impl Deployment {
         format!(
             r#""result":{{"page":[{}],"isDone":false,"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[],"resultFields":[],"resultHash":"{function}:{}""#,
             items.join(","),
-            Self::cursor(end),
+            Self::cursor(end, rows.last().copied()),
             rows.len()
         )
     }
 
-    /// The deployment's cursor at the note `end` (`server/position.ts`): its index key past the
-    /// read's equality on `run`, its creation time and its id.
-    fn cursor(end: usize) -> String {
-        format!(r#"{{\"k\":[[{end}],[\"{}\"]],\"x\":true}}"#, Self::id(end))
+    /// The deployment's cursor at the note `end`, sealed beside its stand
+    /// (docs/spec/sync/pages.yaml, Stand), the last note the page returned.
+    fn cursor(end: usize, stand: Option<usize>) -> String {
+        stand.map_or_else(
+            || format!(r#"{{\"e\":\"s{end}\"}}"#),
+            |stand| {
+                format!(
+                    r#"{{\"k\":[[{stand}],[\"{}\"]],\"e\":\"s{end}\"}}"#,
+                    Self::id(stand)
+                )
+            },
+        )
+    }
+
+    fn unsealed(token: &str) -> Option<usize> {
+        token.strip_prefix('s')?.parse().ok()
     }
 
     /// The note `at`'s fields as a page discloses them: `ready` held at seq 0, so the device

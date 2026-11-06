@@ -1375,10 +1375,11 @@ impl Watches {
         // docs/spec/queries/pagination.yaml, Short
         let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
-            && value
-                .get("page")
-                .and_then(Value::as_array)
-                .is_some_and(<[Value]>::is_empty);
+            && (standing.covered
+                || value
+                    .get("page")
+                    .and_then(Value::as_array)
+                    .is_some_and(<[Value]>::is_empty));
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
@@ -1492,7 +1493,7 @@ impl Watches {
         // docs/spec/queries/pagination.yaml, Cursors
         if let Some(Value::String(split)) = fields.get("splitCursor") {
             let inside = asked.is_none_or(|end| ends_at(&fields, read, end));
-            let split = ended_at(split, read).filter(|_| inside);
+            let split = ended_at(split, read, None).filter(|_| inside);
             if split.is_none()
                 && fields.get("pageStatus").and_then(Value::as_str) == Some("SplitRequired")
             {
@@ -1523,7 +1524,7 @@ impl Watches {
         let at = fields
             .get("continueCursor")
             .and_then(Value::as_str)
-            .and_then(|ended| ended_at(ended, read))?;
+            .and_then(|ended| ended_at(ended, read, ran(read)))?;
         if !read.pinned {
             fields.insert("continueCursor", Value::String(at.encode()));
             return Some(Value::Object(fields));
@@ -1566,7 +1567,7 @@ impl Watches {
         });
         let mut ends = BTreeMap::new();
         for read in &reads.pages {
-            if emptied {
+            if emptied && read.pinned {
                 continue;
             }
             if let Some(pinned) = entry.view.ends.get(&read.key) {
@@ -1792,19 +1793,19 @@ fn sealed_boundary(sealed: String) -> Value {
 }
 
 /// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it
-/// (docs/spec/sync/pages.yaml, Stand). The cursor, not the page's last item, names the end, so a
-/// page whose rows were all deleted still ends there.
-fn ended_at(ended: &str, read: &Paged) -> Option<Cursor> {
+/// (docs/spec/sync/pages.yaml, Stand), `run` where the device's own run of it ended. The cursor,
+/// not the page's last item, names the end, so a page whose rows were all deleted still ends there.
+fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<Cursor> {
     let body = storage::json::object(ended).ok()?;
     let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
         return None;
     };
     let Some(key) = body.get("k") else {
         let start = read.key.split_once('\0').map_or("", |(_, start)| start);
-        let position = if start.is_empty() {
-            None
-        } else {
-            Cursor::decode(start)?.position
+        let position = match run {
+            Some(run) => Some(run),
+            None if start.is_empty() => None,
+            None => Cursor::decode(start)?.position,
         };
         return Some(Cursor::sealed(&read.scope, position, sealed));
     };
@@ -1832,8 +1833,13 @@ fn ends_at(fields: &Object, read: &Paged, end: &Cursor) -> bool {
     fields
         .get("continueCursor")
         .and_then(Value::as_str)
-        .and_then(|ended| ended_at(ended, read))
+        .and_then(|ended| ended_at(ended, read, ran(read)))
         .is_some_and(|at| same(&at, end, "_creationTime"))
+}
+
+/// Where the device's own run of the page `read` ended, when its cursor names a place.
+fn ran(read: &Paged) -> Option<cursor::Position> {
+    Cursor::decode(&read.continue_cursor)?.position
 }
 
 /// Whether two cursors stand at one place, ignoring the field `ignored`.

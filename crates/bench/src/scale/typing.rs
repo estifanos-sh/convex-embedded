@@ -91,13 +91,22 @@ impl Deployment {
         super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
     }
 
-    /// The deployment's cursor past the row `at` (`server/position.ts`): its index key past the
-    /// read's equality on `run`, the row's `n`, creation time and id.
+    /// The deployment's cursor past the row `at`, sealed beside its stand
+    /// (docs/spec/sync/pages.yaml, Stand).
     fn cursor(at: u32) -> String {
         format!(
-            r#"{{\"k\":[[{at}],[{at}],[\"{}\"]],\"x\":true}}"#,
-            Self::id(at)
+            r#"{{\"k\":[[{at}],[{at}],[\"{}\"]],\"e\":\"{}\"}}"#,
+            Self::id(at),
+            Self::sealed(at)
         )
+    }
+
+    fn sealed(at: u32) -> String {
+        format!("s{at}")
+    }
+
+    fn unsealed(token: &str) -> Option<u64> {
+        token.strip_prefix('s')?.parse().ok()
     }
 
     /// The page an open of `numItems` rows from `cursor` answers, ending at the row `end` names
@@ -107,15 +116,19 @@ impl Deployment {
         let items = options["numItems"].as_u64().unwrap_or(0);
         let start = options["cursor"]
             .as_str()
-            .and_then(|cursor| serde_json::from_str::<serde_json::Value>(cursor).ok())
-            .and_then(|cursor| cursor["k"][0][0].as_u64())
+            .and_then(Self::unsealed)
             .map_or(0, |last| last + 1);
         let last = u64::from(self.count) - 1;
         let end = match &open["end"] {
             serde_json::Value::Null if open.get("end").is_some() => last,
-            end => end["rowId"]
+            end => end["cursor"]
                 .as_str()
-                .and_then(|id| (start..=last).find(|at| Self::id(at32(*at)) == id))
+                .and_then(Self::unsealed)
+                .or_else(|| {
+                    end["rowId"]
+                        .as_str()
+                        .and_then(|id| (start..=last).find(|at| Self::id(at32(*at)) == id))
+                })
                 .unwrap_or_else(|| (start + items - 1).min(last)),
         };
         let (mut members, mut changes, mut skeleton, mut spliced) =

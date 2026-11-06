@@ -126,6 +126,17 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** `paged` but the rows whose body is `hidden`, which its read takes and filters out. */
+export const shown = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .filter((q) => q.neq(q.field("body"), "hidden"))
+      .paginate(paginationOpts),
+});
+
 /** The rows of `run` by `_id` and `n` alone, a page at a time: a list that reads no `body`. */
 export const heads = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

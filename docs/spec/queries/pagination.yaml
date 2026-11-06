@@ -115,17 +115,20 @@ Reloaded:
     A watch whose journal pins nothing yet, as after the store reopens, asks a first page as Convex's
     reloaded client does: a held page a previous run left not done opens again unpinned, so it ends
     in the deployment's new page, never at an end whose rows the deployment deleted; a done one stays.
-    A copy holding no row while not done pins nothing, so the page it answers opens again this way.
+    A copy holding no row while not done, of a page pinned, unpins it, so the page it answers opens
+    again this way; of a page not pinned it pins as any first complete answer (Pin), so the cursor
+    the next page started from stays its end.
   from: [Journal, principles.Convex]
 
 Short:
   rule: >-
-    A run that returns no row of a page, its unpinned read done at the end of what the store holds,
-    while the deployment's landed copy of the page is not done, answers that copy: a page the
-    deployment ended holding no row (a filter that skipped every row its read took) agrees with such
-    a run row for row, and the store holds no row past it, so the run's done is the store's edge,
-    never the range's, and the page neither answers done nor pins at the range's end. A run that
-    returns a row of this device's own write answers as before (queries/watches.yaml, OwnWrites).
+    A run that returns no row of a page, or the rows of the copy row for row, its unpinned read done
+    at the end of what the store holds, while the deployment's landed copy of the page is not done,
+    answers that copy: a page the deployment ended holding no row, or ended spending its read on
+    rows a filter skipped, agrees with such a run row for row, and the store holds no row past the
+    rows the copy carried, so the run's done is the store's edge, never the range's, and the page
+    neither answers done nor pins at the range's end. A run that returns a row of this device's own
+    write answers as before (queries/watches.yaml, OwnWrites).
   from:
     [
       Reloaded,

@@ -101,11 +101,12 @@ Stand:
   rule: >-
     A deployment cursor reaches the device beside its stand: the key past the read's equality
     prefix of the last row the run handed the read up to it that its answer carries, a row the
-    device then holds, else none, so a stand names nothing the answer does not. The device positions the cursor at its stand, or at its
-    page's start without one, compares two sealed cursors by their sealed text, and sends a sealed
-    cursor back as the cursor or end it names; a page whose cursor has no stand and starts at a
-    sealed cursor holds no row of the read on the device, so its run there answers no row up to
-    it.
+    device then holds, else none, so a stand names nothing the answer does not. The device
+    positions the cursor at its stand; without one, where its own run of the page ended, the
+    place a device cursor of the page holds, else at the page's start. It compares two sealed
+    cursors by their sealed text, and sends a sealed cursor back as the cursor or end it names; a
+    page whose cursor has no place and starts at a sealed cursor holds no row of the read on the
+    device, so its run there answers no row up to it.
   from: [Sealed, principles.Authorization, principles.Deterministic]
   checked: [disclose]
 
