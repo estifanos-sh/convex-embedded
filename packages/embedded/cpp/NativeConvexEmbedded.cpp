@@ -183,6 +183,41 @@ void answered(void *context, CemBuffer buffer) noexcept {
 
 namespace performed = convex_embedded::performed;
 
+/// A reply of the bytes it owns, for what the library did not allocate.
+class Failed final : public jsi::MutableBuffer {
+ public:
+  explicit Failed(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
+  size_t size() const override { return bytes_.size(); }
+  uint8_t *data() override { return bytes_.data(); }
+
+ private:
+  std::vector<uint8_t> bytes_;
+};
+
+/// `Reply::failed` of the library for an `EMBEDDED_RUNTIME` failure of `message`.
+std::vector<uint8_t> failedReply(const std::string &message) {
+  convex_embedded::Writer out;
+  out.u64(1);
+  out.boolean(true);
+  out.str("EMBEDDED_RUNTIME");
+  out.boolean(false);
+  out.str(message);
+  out.boolean(false);
+  out.boolean(false);
+  out.boolean(false);
+  return out.finish();
+}
+
+/// Hands `listener` a failed reply, which ends the store as a turn that cannot be performed does
+/// (docs/spec/storage/end.md, Turn). A listener that cannot take even that has no other way to be told.
+void refuse(jsi::Runtime &rt, Listener &listener, const std::string &message) noexcept {
+  try {
+    listener.effects.call(
+        rt, jsi::ArrayBuffer(rt, std::make_shared<Failed>(failedReply(message))));
+  } catch (const std::exception &) {
+  }
+}
+
 performed::HostFailure failure(const std::string &error) {
   return {performed::HostFailureKind::Network, error};
 }
@@ -276,6 +311,13 @@ class Performing final : public performed::Performer,
     }
   }
 
+  /// Called on the store's thread, which owns `listener`.
+  void fail(const std::string &message) {
+    std::shared_ptr<Listener> held = listener;
+    if (!held) return;
+    invoker->invokeAsync([held, message](jsi::Runtime &rt) { refuse(rt, *held, message); });
+  }
+
   void fetch(uint32_t op, performed::FetchRequest request) override {
     std::shared_ptr<Performing> self = shared_from_this();
     try {
@@ -347,12 +389,14 @@ std::shared_ptr<Performing> performing(void *context) {
 }
 
 /// Starts each effect of the turn the platform performs, in order. A reply that does not read as
-/// one starts nothing past where it stopped reading.
+/// one starts nothing past where it stopped reading, and ends the store.
 void perform(void *context, CemBuffer buffer) noexcept {
   convex_embedded::Buffer reply(buffer);
+  std::shared_ptr<Performing> self = performing(context);
   try {
-    performed::perform(reply.data(), reply.size(), *performing(context));
-  } catch (const std::exception &) {
+    performed::perform(reply.data(), reply.size(), *self);
+  } catch (const std::exception &error) {
+    self->fail(std::string("a turn's effects could not be performed: ") + error.what());
   }
 }
 
@@ -365,7 +409,10 @@ void deliver(void *context, CemBuffer buffer) noexcept {
   self->invoker->invokeAsync([listener, reply](jsi::Runtime &rt) {
     try {
       listener->effects.call(rt, jsi::ArrayBuffer(rt, reply));
-    } catch (const std::exception &) {
+    } catch (const std::exception &error) {
+      refuse(rt, *listener,
+             std::string("a turn's effects could not be handed to the application: ") +
+                 error.what());
     }
   });
 }
@@ -685,6 +732,14 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
     std::string failed = withdraw(*platform_, store);
     cem_close(store, handOver(Closing{settle, std::move(failed)}), closed);
   });
+}
+
+double NativeConvexEmbedded::lease(jsi::Runtime &) {
+  return static_cast<double>(platform_->lease());
+}
+
+void NativeConvexEmbedded::endLease(jsi::Runtime &, double lease) {
+  platform_->release(whole(lease));
 }
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS

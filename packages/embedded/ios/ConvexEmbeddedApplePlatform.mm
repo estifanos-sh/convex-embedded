@@ -1,8 +1,11 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -28,6 +31,18 @@ std::string text(NSString *value) {
   const char *utf8 = value.UTF8String;
   return utf8 == nullptr ? std::string() : std::string(utf8);
 }
+
+/// The background tasks the system has not ended, and what guards them: the system ends one on
+/// the main thread, JavaScript's release on its own.
+struct Leases {
+  std::mutex mutex;
+  std::set<UIBackgroundTaskIdentifier> held;
+
+  void end(UIBackgroundTaskIdentifier task) {
+    std::lock_guard<std::mutex> guard(mutex);
+    if (held.erase(task) > 0) [[UIApplication sharedApplication] endBackgroundTask:task];
+  }
+};
 
 /// The platform of iOS: URLSession's sockets and transfers, written in Swift
 /// (`ConvexEmbeddedApple.swift`), which this wraps for the C++ module.
@@ -58,6 +73,18 @@ class ApplePlatform final : public Platform {
   }
 
   void closing(uint64_t handle) override { [swift_ closing:handle]; }
+
+  uint64_t lease() override {
+    std::shared_ptr<Leases> leases = leases_;
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    std::lock_guard<std::mutex> guard(leases->mutex);
+    task = [[UIApplication sharedApplication]
+        beginBackgroundTaskWithExpirationHandler:^{ leases->end(task); }];
+    if (task != UIBackgroundTaskInvalid) leases->held.insert(task);
+    return task;
+  }
+
+  void release(uint64_t lease) override { leases_->end(static_cast<UIBackgroundTaskIdentifier>(lease)); }
 
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &headers,
                   Done opened) override {
@@ -203,6 +230,7 @@ class ApplePlatform final : public Platform {
 
  private:
   ConvexEmbeddedApple *swift_;
+  std::shared_ptr<Leases> leases_ = std::make_shared<Leases>();
 };
 
 }  // namespace

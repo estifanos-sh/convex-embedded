@@ -22,7 +22,7 @@ Pod::Spec.new do |s|
   s.swift_version = "5.9"
   s.static_framework = true
 
-  s.frameworks = "CoreFoundation", "Network"
+  s.frameworks = "CoreFoundation", "Network", "UIKit"
   s.libraries = "iconv"
   s.source_files = "ios/**/*.{h,m,mm,swift}", "cpp/**/*.{h,hpp,cpp}"
   # C++ and Objective-C++ headers, kept out of the module Swift imports.

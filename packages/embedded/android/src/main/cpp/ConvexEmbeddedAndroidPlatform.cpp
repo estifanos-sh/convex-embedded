@@ -108,6 +108,10 @@ class AndroidPlatform final : public Platform {
     check(cem_android_closing(handle, &error), error);
   }
 
+  uint64_t lease() override { return 0; }
+
+  void release(uint64_t) override {}
+
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &values,
                   Done opened) override {
     std::vector<CemHeader> named = headers(values);
