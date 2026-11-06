@@ -15,8 +15,8 @@
 //!   page to disclose another capability.
 //! - `frame`: one inbound frame of `n` bytes, from the buffer it arrived in to the driver's answer:
 //!   the bytes allocated stay those of a frame of one byte, the frame being lent and never copied.
-//! - `drain-fields`: the turn that settles one push while `n` other fields are held for records no
-//!   push carries: it releases the fields the push resolved, whatever else is held.
+//! - `drain-fields`: the turn that settles one push while `n` other fields are followed: it
+//!   releases the fields the push resolved, whatever else is followed.
 //! - `open`: a store following past the array limit of fields no page granted: each `open` names at
 //!   most the limit, and every field once.
 //! - `answers`: a retained query's result of `n` fingerprints arriving and its reader taking it
@@ -50,9 +50,6 @@
 //!   opens one socket again and leaves the authentication's read waiting, the session kept. A
 //!   mutation of the host's asked for before the new provider's token is in goes only after
 //!   that token's `Authenticate`.
-//! - `headwait`: a record Head'ed in a field it does not write (`headwait.rs`): the device
-//!   reads idle only once the Head's entry is placed in each field it follows, and opens no
-//!   snapshot while a push is unanswered.
 //! - `remoteloss`: writes lost, misreported, stalled and applied twice (`remoteloss.rs`).
 //! - `hosted`: `n` of the host's subscriptions to one deployment query of a few hundred rows, its
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
@@ -2128,7 +2125,354 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
 
 /// The gates of followed fields: a frame's cost beside what the replica holds otherwise.
 fn followed(dir: &Path) -> Result<bool, String> {
-    watched(dir)
+    let n = 100;
+    let mut held = watched(dir)?;
+    let at = |count: u64| as_i64(usize::try_from(count).unwrap_or(usize::MAX));
+    let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
+    held &= report(
+        "drain-fields: a settled push",
+        "allocations",
+        n,
+        at(small),
+        at(large),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (rejecting(dir, 16 << 10)?, rejecting(dir, 160 << 10)?);
+    held &= report(
+        "push: a rejected answer's data",
+        "allocated bytes",
+        16 << 10,
+        at(small),
+        at(large),
+        "<= 2.5 a byte of data added",
+        (large - small) * 2 <= 5 * ((160 << 10) - (16 << 10)),
+    );
+    let (small, large) = (dispatched(dir, n)?, dispatched(dir, 10 * n)?);
+    held &= report(
+        "dispatch: a call",
+        "allocations a carried record",
+        n,
+        at(small),
+        at(large),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    let (small, large) = (answered(dir, 10 * n)?, answered(dir, 100 * n)?);
+    held &= report(
+        "settle: a row",
+        "allocations",
+        10 * n,
+        at(small),
+        at(large),
+        "<= 40 a row",
+        small <= 40 * 10 * n as u64 && large <= 40 * 100 * n as u64,
+    );
+    let ((steps, blocks), (steps_m, blocks_m)) = (pending(dir, n)?, pending(dir, 10 * n)?);
+    held &= report(
+        "pending: a pull's answer",
+        "entries stepped",
+        n,
+        at(steps),
+        at(steps_m),
+        "<= 2x",
+        steps_m <= 2 * steps.max(1),
+    );
+    held &= report(
+        "pending: a pull's answer",
+        "allocations",
+        n,
+        at(blocks),
+        at(blocks_m),
+        "<= 2x",
+        blocks_m <= 2 * blocks.max(1),
+    );
+    let (small, large) = (framed(dir, 1_000)?, framed(dir, 10_000)?);
+    held &= report(
+        "frame: an inbound frame",
+        "allocated bytes",
+        1_000,
+        at(small),
+        at(large),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    Ok(held)
+}
+
+/// A store of `n` queued pushes, each inserting its own row.
+fn crowded(
+    dir: &Path,
+    name: &str,
+    n: usize,
+) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+    let (store, entropy) = store(dir, name)?;
+    queued(&store, n, 16, 16)?;
+    Ok((store, entropy))
+}
+
+fn response(request: u64, answers: &str) -> String {
+    format!(
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}}}}"#
+    )
+}
+
+const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
+
+fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
+    driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1))
+        .then_some(())
+        .ok_or_else(|| "the push did not settle".to_owned())
+}
+
+/// `n` fields a page discloses and a capability grants, none of them written here.
+fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
+    let ids: Vec<String> = (1..=n).map(super::store::convex_id).collect();
+    store.remote().page().write(storage::RemotePageWrite {
+        subscription: "s".to_owned(),
+        members: storage::Membership::Whole(
+            ids.iter()
+                .map(|id| storage::RemoteMember {
+                    table: "notes".to_owned(),
+                    server_document_id: id.clone(),
+                })
+                .collect(),
+        ),
+        projections: ids
+            .iter()
+            .map(|id| {
+                let mut row = Object::new();
+                row.insert("_id", Value::String(id.clone()));
+                row.insert("_creationTime", Value::Float64(1.0));
+                storage::AuthoritativeRow {
+                    table: "notes".to_owned(),
+                    local_document_id: None,
+                    server_document_id: id.clone(),
+                    plain_hash: "0".repeat(64),
+                    row: Some(Value::Object(row)),
+                    logical_clock: Some(1),
+                    received_time: 1,
+                    lazy: Vec::new(),
+                }
+            })
+            .collect(),
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+    })?;
+    let grants: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            (
+                "notes".to_owned(),
+                id.clone(),
+                "body".to_owned(),
+                "cap".to_owned(),
+                1,
+            )
+        })
+        .collect();
+    store.fields().grant_all(&grants)
+}
+
+fn settled(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("drain-{n}"), 1)?;
+    granted(&store, n).map_err(|error| error.to_string())?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let request = requested(&driver.effects()).ok_or("the driver sent no push")?;
+    let text = response(request, NONE);
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+    });
+    accepted(&mut driver)?;
+    Ok(usage.blocks)
+}
+
+fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("reject-{data}"), 1)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let request = requested(&driver.effects()).ok_or("the driver sent no push")?;
+    let text = response(
+        request,
+        &format!(
+            r#"{{"outcome":"rejected","readyThrough":0,"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"no","data":"{}"}}}}"#,
+            "x".repeat(data)
+        ),
+    );
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+    });
+    let failed = driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_failed == 1));
+    if !failed {
+        return Err("the push was not rejected".to_owned());
+    }
+    Ok(usage.allocated)
+}
+
+fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("dispatch-{n}"))?;
+    (|| {
+        prepare(&store, &schema())?;
+        queue(&store, "q0", None)?;
+        let unsettled = crate::fixture::minted("notes", 0);
+        for at in 1..n {
+            queue(&store, &format!("q{at}"), Some(&unsettled))?;
+        }
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket,
+                result: Ok(()),
+            },
+        );
+    });
+    let records = driver
+        .effects()
+        .iter()
+        .find_map(|effect| {
+            let Effect::Send { frame, .. } = effect else {
+                return None;
+            };
+            let frame: serde_json::Value = serde_json::from_str(frame).ok()?;
+            Some(frame["args"][0]["request"]["records"].as_array()?.len())
+        })
+        .ok_or("the connecting turn sent no push")?;
+    Ok(usage.blocks / u64::try_from(records.max(1)).unwrap_or(u64::MAX))
+}
+
+fn answered(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("settle-{n}"), 1)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let request = requested(&driver.effects()).ok_or("the driver sent no push")?;
+    let rows = (0..n)
+        .map(|at| {
+            format!(
+                r#"{{"op":"put","table":"notes","rowId":"k{at}","fields":{{"body":"x"}},"plainHash":"h{at}"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = response(
+        request,
+        &format!(
+            r#"{{"outcome":"none","readyThrough":0,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        ),
+    );
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+    });
+    accepted(&mut driver)?;
+    Ok(usage.blocks)
+}
+
+fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
+    let (store, mut entropy) = crowded(dir, &format!("pending-{n}"), n)?;
+    let mut driver = open(
+        Arc::clone(&store),
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    driver.effects();
+    let pull = |call| Input::Call {
+        call,
+        command: Command::Pull {
+            local_progress: false,
+        },
+    };
+    driver.input(value::Time::ZERO, pull(2));
+    driver.effects();
+    let before = store.maintenance().steps();
+    let (usage, ()) = HEAP.measure(|| driver.input(value::Time::ZERO, pull(3)));
+    let steps = store.maintenance().steps() - before;
+    let mutations = driver.effects().iter().find_map(|effect| match effect {
+        Effect::Answer {
+            call: 3,
+            answer: Ok(remote::Answered::Tick(tick)),
+        } => tick.pending.as_ref().map(|pending| pending.mutations),
+        _ => None,
+    });
+    if mutations != Some(n) {
+        return Err(format!("the pull answered {mutations:?} pending, not {n}"));
+    }
+    Ok((steps, usage.blocks))
+}
+
+fn framed(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = crowded(dir, &format!("frame-{n}"), 0)?;
+    let (mut driver, socket) = linked(store, entropy)?;
+    let mut text = "{\"type\":\"Ping\"}".to_owned();
+    text.extend(std::iter::repeat_n(' ', n));
+    let mut writer = value::Writer::new();
+    writer.str(&text);
+    let buffer = writer.finish();
+    let (usage, ()) = HEAP.measure(|| {
+        let mut reader = value::Reader::new(&buffer);
+        if let Ok(text) = reader.text() {
+            driver.input(value::Time::ZERO, Input::Frame { socket, text });
+        }
+    });
+    Ok(usage.allocated)
 }
 
 /// The allocations of a transition that holds a result of `n` rows, and of taking that result up
