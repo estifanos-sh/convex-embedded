@@ -260,6 +260,7 @@ pub enum Input<'a> {
     Closed {
         socket: OpId,
         reason: String,
+        code: Option<u32>,
     },
     Token {
         op: OpId,
@@ -734,11 +735,15 @@ impl RemoteDriver {
                     self.session.stamp()?;
                 }
             }
-            Input::Closed { socket, reason } => {
+            Input::Closed {
+                socket,
+                reason,
+                code,
+            } => {
                 if !self.session.ops.socket(socket)? {
                     return Ok(());
                 }
-                if self.session.closed(socket, reason) {
+                if self.session.closed(socket, reason, code) {
                     tick.connected = Some(false);
                 }
             }

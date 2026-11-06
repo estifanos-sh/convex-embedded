@@ -583,11 +583,14 @@ impl Core {
             })
     }
 
+    /// docs/spec/mutations/online.yaml, Offline
     fn missed(&self) -> bool {
         let ClientState::Active(client) = &self.client else {
             return false;
         };
-        !client.ended() && !client.connected() && client.drops() > 0
+        !client.ended()
+            && !client.connected()
+            && (client.drops() > 0 || !client.operations().online())
     }
 
     /// docs/spec/mutations/online.yaml, Deployment

@@ -426,7 +426,7 @@ export interface AuthSource {
 }
 
 export interface RemoteTransportIngress {
-  closed(socket: number, reason: string): void;
+  closed(socket: number, reason: string, code?: number): void;
   /**
    * Queues a frame of `socket` now; resolves `undefined` once the driver took it on its credit, or
    * the reason it never will once it has ended.

@@ -65,18 +65,18 @@ internal class Sockets(private val device: Device) {
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
       webSocket.close(code, null)
-      gone(reason.ifEmpty { "websocket closed with code $code" })
+      gone(reason, code.toLong())
     }
 
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-      gone(reason.ifEmpty { "websocket closed with code $code" })
+      gone(reason, code.toLong())
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
       gone("websocket error: ${t.message ?: t.javaClass.simpleName}")
     }
 
-    private fun gone(reason: String) {
+    private fun gone(reason: String, code: Long? = null) {
       dropped = true
       ready.countDown()
       device.scope.launch {
@@ -84,7 +84,7 @@ internal class Sockets(private val device: Device) {
         if (!live) return@launch
         line = null
         if (opened) {
-          device.give(CoreInput.Closed(socket, reason))
+          device.give(CoreInput.Closed(socket, reason, code))
         } else {
           device.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
         }

@@ -209,7 +209,7 @@ export class NativeStore implements StoreBinding {
     this.scope = new CoreScope(client, host, lifecycle);
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
-      closed: (socket, reason) => remote.closed(socket, reason),
+      closed: (socket, reason, code) => remote.closed(socket, reason, code),
     };
   }
 

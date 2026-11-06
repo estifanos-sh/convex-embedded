@@ -448,6 +448,7 @@ impl Deployment {
         driven.drive(vec![CoreInput::Closed {
             socket: self.played.socket,
             reason: "the network went".to_owned(),
+            code: None,
         }])
     }
 
@@ -455,6 +456,7 @@ impl Deployment {
         driven.drive(vec![CoreInput::Closed {
             socket: self.played.socket,
             reason: "the gate starts the session again".to_owned(),
+            code: None,
         }])?;
         driven.step += 60_000;
         driven.drive(Vec::new())?;

@@ -381,6 +381,7 @@ impl Gate {
         driven.drive(vec![CoreInput::Closed {
             socket: self.played.socket,
             reason: "the gate reads the job before its push".to_owned(),
+            code: None,
         }])?;
         let (named, held) = read((&mut self.driven, &mut self.played), "a")?;
         let misnamed = called(
@@ -536,6 +537,7 @@ fn recalled(pack: &str, dir: &Path, n: u32, abandon: bool) -> Result<u64, String
     driven.drive(vec![CoreInput::Closed {
         socket: played.socket,
         reason: "the gate starts the session again".to_owned(),
+        code: None,
     }])?;
     driven.step += 60_000;
     driven.drive(Vec::new())?;
@@ -573,6 +575,7 @@ fn recalled(pack: &str, dir: &Path, n: u32, abandon: bool) -> Result<u64, String
     driven.drive(vec![CoreInput::Closed {
         socket: played.socket,
         reason: "the gate recalls the deferred mutations".to_owned(),
+        code: None,
     }])?;
     let visits = driven.core.recall_visits() - before;
     if let Some(call) = calls.iter().find(|call| driven.settled(**call).is_none()) {

@@ -221,7 +221,8 @@ class Performing final : public performed::Performer,
       platform->socketSend(handle, socket, message);
     } catch (const std::exception &error) {
       if (forget(socket))
-        give(performed::closed(socket, std::string("FailedToSendMessage: ") + error.what()));
+        give(performed::closed(socket, std::string("FailedToSendMessage: ") + error.what(),
+                               std::nullopt));
     }
   }
 
@@ -325,11 +326,13 @@ class Performing final : public performed::Performer,
     give(performed::connected(socket, std::nullopt));
     std::shared_ptr<Performing> self = shared_from_this();
     try {
-      platform->socketGone(handle, socket, [self, socket](std::string reason) {
-        if (self->forget(socket)) self->give(performed::closed(socket, reason));
-      });
+      platform->socketGone(handle, socket,
+                           [self, socket](std::optional<uint32_t> code, std::string reason) {
+                             if (self->forget(socket))
+                               self->give(performed::closed(socket, reason, code));
+                           });
     } catch (const std::exception &error) {
-      if (forget(socket)) give(performed::closed(socket, error.what()));
+      if (forget(socket)) give(performed::closed(socket, error.what(), std::nullopt));
     }
   }
 

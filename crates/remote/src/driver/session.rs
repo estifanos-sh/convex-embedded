@@ -7,7 +7,7 @@ use storage::{Epoch, CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
 use super::{
-    clock::{Close, Silence, SOCKET_FAILED},
+    clock::{Close, Silence},
     ops::{Host, OpId, Operations, Waiter},
     Effect,
 };
@@ -118,15 +118,16 @@ pub(crate) enum Down {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     Failed,
-    Kept,
+    Closed,
+    Offline,
 }
 
 impl End {
-    fn closed(reason: &str, close: Close) -> Self {
-        if close == Close::Client || reason.starts_with(SOCKET_FAILED) {
-            Self::Failed
+    const fn closed(reason: &str, code: Option<u32>) -> Self {
+        if code.is_some() && !reason.is_empty() {
+            Self::Closed
         } else {
-            Self::Kept
+            Self::Failed
         }
     }
 }
@@ -432,11 +433,15 @@ impl Session {
     }
 
     /// The host closed `socket`, or it failed: whether it was the session's.
-    pub(crate) fn closed(&mut self, socket: OpId, reason: String) -> bool {
+    pub(crate) fn closed(&mut self, socket: OpId, reason: String, code: Option<u32>) -> bool {
         match self.link {
             Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
+                let end = End::closed(&reason, code);
+                let reason = match code {
+                    Some(code) if reason.is_empty() => format!("closed with code {code}"),
+                    _ => reason,
+                };
                 let close = Close::reported(&reason);
-                let end = End::closed(&reason, close);
                 self.down(reason, close, end);
                 true
             }
@@ -466,7 +471,8 @@ impl Session {
         };
         self.last_close_reason = reason;
         self.drops = match self.answered.take() {
-            Some((socket, _)) if Some(socket) == open && end == End::Kept => self.drops,
+            _ if end == End::Offline => self.drops,
+            Some((socket, _)) if Some(socket) == open && end == End::Closed => self.drops,
             Some((socket, before)) if Some(socket) == open => before.saturating_add(1),
             _ => self.drops.saturating_add(1),
         };
@@ -514,7 +520,7 @@ impl Session {
             (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin()?,
             (false, Link::Down(Down::Retrying)) => self.link = Link::Down(Down::Unreachable),
             (false, Link::Open { .. } | Link::Connecting { .. }) => {
-                self.restart("offline".to_owned(), Close::Unknown, End::Kept);
+                self.restart("offline".to_owned(), Close::Unknown, End::Offline);
             }
             _ => {}
         }

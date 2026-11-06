@@ -456,7 +456,7 @@ private class Sockets {
   }
 
   fun gone(id: Int, token: Long) {
-    val socket = open[id] ?: return Library.settle(token, true, "websocket closed", 0.0)
+    val socket = open[id] ?: return Library.settle(token, false, "websocket closed", 0.0)
     socket.whenGone(token)
   }
 
@@ -486,6 +486,7 @@ private class Socket(private val frame: (String) -> String?, private var opened:
   WebSocketListener() {
   private var socket: WebSocket? = null
   private var reason: String? = null
+  private var code: Int? = null
   private var waiting: Long? = null
   var ended: (() -> Unit)? = null
 
@@ -511,11 +512,11 @@ private class Socket(private val frame: (String) -> String?, private var opened:
 
   override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
     webSocket.close(code, null)
-    finish(reason.ifEmpty { "websocket closed with code $code" })
+    finish(reason, code)
   }
 
   override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-    finish(reason.ifEmpty { "websocket closed with code $code" })
+    finish(reason, code)
   }
 
   override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -534,22 +535,26 @@ private class Socket(private val frame: (String) -> String?, private var opened:
   }
 
   fun whenGone(token: Long) {
-    val ended = synchronized(this) { reason ?: run { waiting = token; null } }
-    if (ended != null) Library.settle(token, true, ended, 0.0)
+    val ended = synchronized(this) { reason?.let { it to code } ?: run { waiting = token; null } }
+    if (ended != null) settle(token, ended.first, ended.second)
   }
 
+  private fun settle(token: Long, text: String, code: Int?) =
+    Library.settle(token, code != null, text, (code ?: 0).toDouble())
+
   /** Ends the socket once: a connect still pending fails with `text`, a waiting host hears it. */
-  private fun finish(text: String) {
+  private fun finish(text: String, code: Int? = null) {
     val (pending, gone) = synchronized(this) {
       if (reason != null) return
       reason = text
+      this.code = code
       val settled = opened to waiting
       opened = null
       waiting = null
       settled
     }
     if (pending != null) Library.settle(pending, false, text, 0.0)
-    if (gone != null) Library.settle(gone, true, text, 0.0)
+    if (gone != null) settle(gone, text, code)
     ended?.invoke()
     ended = null
   }

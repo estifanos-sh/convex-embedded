@@ -102,8 +102,8 @@ public final class ConvexEmbeddedApple: NSObject {
     }, opened: opened)
   }
 
-  @objc public func socketGone(_ handle: UInt64, id: Int, gone: @escaping (String) -> Void) {
-    guard let store = try? find(handle) else { return gone("Native store is closed.") }
+  @objc public func socketGone(_ handle: UInt64, id: Int, gone: @escaping (NSNumber?, String) -> Void) {
+    guard let store = try? find(handle) else { return gone(nil, "Native store is closed.") }
     store.sockets.gone(id, gone: gone)
   }
 
@@ -935,8 +935,8 @@ final class Sockets {
     socket.start(opened)
   }
 
-  func gone(_ id: Int, gone: @escaping (String) -> Void) {
-    guard let socket = find(id) else { return gone("websocket closed") }
+  func gone(_ id: Int, gone: @escaping (NSNumber?, String) -> Void) {
+    guard let socket = find(id) else { return gone(nil, "websocket closed") }
     socket.whenGone(gone)
   }
 
@@ -985,7 +985,8 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
   private var task: URLSessionWebSocketTask!
   private var opened: ((String?) -> Void)?
   private var reason: String?
-  private var waiting: ((String) -> Void)?
+  private var code: NSNumber?
+  private var waiting: ((NSNumber?, String) -> Void)?
   var ended: (() -> Void)?
 
   init(request: URLRequest, frame: @escaping (String) throws -> String?) {
@@ -1027,8 +1028,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
     reason: Data?
   ) {
-    let text = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-    finish(text.isEmpty ? "websocket closed with code \(closeCode.rawValue)" : text)
+    finish(reason.flatMap { String(data: $0, encoding: .utf8) } ?? "", code: closeCode.rawValue)
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -1080,11 +1080,12 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     finish(reason.isEmpty ? "websocket closed with code \(code)" : reason)
   }
 
-  func whenGone(_ gone: @escaping (String) -> Void) {
+  func whenGone(_ gone: @escaping (NSNumber?, String) -> Void) {
     lock.lock()
     if let reason {
+      let code = code
       lock.unlock()
-      return gone(reason)
+      return gone(code, reason)
     }
     waiting = gone
     lock.unlock()
@@ -1092,17 +1093,19 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
 
   /// Ends the socket once, with `text`: a connect still pending fails with it, and the host
   /// waiting on the socket's end hears it.
-  private func finish(_ text: String) {
+  private func finish(_ text: String, code: Int? = nil) {
+    let framed = code.map { NSNumber(value: $0) }
     lock.lock()
     guard reason == nil else { return lock.unlock() }
     reason = text
+    self.code = framed
     let pending = opened
     let gone = waiting
     opened = nil
     waiting = nil
     lock.unlock()
     pending?(text)
-    gone?(text)
+    gone?(framed, text)
     ended?()
     ended = nil
     session.finishTasksAndInvalidate()

@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 
-import type { Dialer, Line, LineEvents } from "../storage/socket";
+import { decodeCloseCode, type Dialer, type Line, type LineEvents } from "../storage/socket";
 
 /**
  * Node's and Bun's sockets, through `ws`: while the driver has not taken a frame the socket stops
@@ -15,9 +15,13 @@ export class WsDialer implements Dialer {
     let unread = 0;
     socket.on("open", () => events.open());
     socket.on("error", () => events.gone("websocket error"));
-    socket.on("close", (code, reason) =>
-      events.gone(reason.toString() || `websocket closed with code ${code}`),
-    );
+    socket.on("close", (code, reason) => {
+      const sent = decodeCloseCode(code);
+      events.gone(
+        sent === undefined ? `websocket closed with code ${code}` : reason.toString(),
+        sent,
+      );
+    });
     socket.on("message", (data, binary) => {
       if (binary) return;
       unread += 1;

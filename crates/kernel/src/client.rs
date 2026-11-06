@@ -310,7 +310,15 @@ impl Client {
                 socket,
                 result: failure.map_or(Ok(()), |failure| Err(failure.message)),
             },
-            CoreInput::Closed { socket, reason } => Input::Closed { socket, reason },
+            CoreInput::Closed {
+                socket,
+                reason,
+                code,
+            } => Input::Closed {
+                socket,
+                reason,
+                code,
+            },
             CoreInput::Token { op, token, failure } => Input::Token {
                 op,
                 result: failure.map_or(Ok(token), |failure| Err(failure.message)),

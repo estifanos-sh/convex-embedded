@@ -176,6 +176,7 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
                 Input::Closed {
                     socket,
                     reason: "lost".to_owned(),
+                    code: None,
                 },
             );
             if let Some(now) = driver
@@ -1788,6 +1789,7 @@ impl Deployment {
             Input::Closed {
                 socket: self.socket,
                 reason: "lost".to_owned(),
+                code: None,
             },
         );
         if let Some(now) = self
@@ -2411,6 +2413,7 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
         Input::Closed {
             socket,
             reason: "dropped".to_owned(),
+            code: None,
         },
     );
     driver.input(now, Input::Network(true));

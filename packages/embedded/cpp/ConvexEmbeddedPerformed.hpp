@@ -183,11 +183,12 @@ inline std::vector<uint8_t> connected(uint32_t socket, const std::optional<HostF
 }
 
 /// `closed`, encoded as the one `CoreInput` `cem_give` takes.
-inline std::vector<uint8_t> closed(uint32_t socket, const std::string &reason) {
+inline std::vector<uint8_t> closed(uint32_t socket, const std::string &reason, const std::optional<uint32_t> &code) {
   Writer out;
   out.u64(30);
   out.u32(socket);
   out.str(reason);
+  out.boolean(code.has_value()); if (code) { out.u32(*code); }
   return out.finish();
 }
 

@@ -258,6 +258,9 @@ class DeviceHost implements ThreadHost {
         if (asked.cut === true) this.outage.cut();
         else this.outage.down = asked.down;
         return;
+      case "close":
+        this.outage.close(asked.code, asked.reason);
+        return;
       case "holds":
         return this.reply(
           asked.id,
@@ -367,7 +370,7 @@ class DeviceHost implements ThreadHost {
         const withheld: string[] = [];
         const line = dialer.dial(socket, url, headers, {
           open: () => events.open(),
-          gone: (reason) => events.gone(reason),
+          gone: (reason, code) => events.gone(reason, code),
           message: async (received) => {
             if (this.tamper.lost(received)) {
               events.gone("the push's answer was lost");

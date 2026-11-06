@@ -1,5 +1,5 @@
 import { EmbeddedError } from "../lib/error";
-import type { Dialer, Line, LineEvents } from "../storage/socket";
+import { decodeCloseCode, type Dialer, type Line, type LineEvents } from "../storage/socket";
 
 /**
  * The browser worker's `WebSocket`. It takes no request headers, so the Convex-Client header stays
@@ -18,8 +18,13 @@ export class BrowserDialer implements Dialer {
   private static listen(socket: WebSocket, events: LineEvents): void {
     socket.onopen = () => events.open();
     socket.onerror = () => events.gone("websocket error");
-    socket.onclose = (event) =>
-      events.gone(event.reason || `websocket closed with code ${event.code}`);
+    socket.onclose = (event) => {
+      const code = decodeCloseCode(event.code);
+      events.gone(
+        code === undefined ? `websocket closed with code ${event.code}` : event.reason,
+        code,
+      );
+    };
     socket.onmessage = (event) => {
       if (typeof event.data === "string") void events.message(event.data);
     };

@@ -408,8 +408,8 @@ inserts empty blocks it and the second device type into at once, and both device
 times while the two type on: no answer either watch hands back holds a block without its content,
 the deployment's copy loading while the device holds no state of a field of a row it returns, and
 no keystroke naming a block the device has not landed is refused on the device, the deployment
-deciding each though the second device's socket drops once while they wait behind their barrier
-(and the deployment may close one whose mutation failed its retries), docs/spec/fields/disclosure.yaml,
+deciding each though it closes the second device's socket once with its reason while they wait
+behind their barrier, as it closes one whose mutation failed its retries, docs/spec/fields/disclosure.yaml,
 Manifest, docs/spec/mutations/online.yaml, Unheld and Offline and docs/spec/fields/feeds.yaml,
 Snapshot, `bench/copied.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document

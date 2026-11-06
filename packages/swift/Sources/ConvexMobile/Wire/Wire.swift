@@ -794,7 +794,7 @@ extension Wire {
     case release(op: UInt32)
     case connected(socket: UInt32, failure: HostFailure? = nil)
     case frame(socket: UInt32, text: String)
-    case closed(socket: UInt32, reason: String)
+    case closed(socket: UInt32, reason: String, code: UInt32? = nil)
     case token(op: UInt32, token: String? = nil, failure: HostFailure? = nil)
     case uploaded(op: UInt32, reply: UploadReply? = nil, failure: HostFailure? = nil)
     case downloaded(op: UInt32, status: UInt32? = nil, failure: HostFailure? = nil)
@@ -2230,10 +2230,11 @@ extension Wire {
       out.u32(29)
       out.u32(f_socket)
       out.str(f_text)
-      case .closed(let f_socket, let f_reason):
+      case .closed(let f_socket, let f_reason, let f_code):
       out.u32(30)
       out.u32(f_socket)
       out.str(f_reason)
+      try out.option(f_code) { o0 in out.u32(o0) }
       case .token(let f_op, let f_token, let f_failure):
       out.u32(31)
       out.u32(f_op)
@@ -2385,7 +2386,8 @@ extension Wire {
       case 30:
       let f_socket = try input.u32()
       let f_reason = try input.str()
-      return .closed(socket: f_socket, reason: f_reason)
+      let f_code = try input.option { try input.u32() }
+      return .closed(socket: f_socket, reason: f_reason, code: f_code)
       case 31:
       let f_op = try input.u32()
       let f_token = try input.option { try input.str() }

@@ -29,9 +29,9 @@ class Early implements LineEvents {
     return new Promise((taken) => this.said.push({ kind: "message", text, taken }));
   }
 
-  gone(reason: string): void {
+  gone(reason: string, code?: number): void {
     this.ended = true;
-    this.events?.gone(reason);
+    this.events?.gone(reason, code);
   }
 
   adopt(events: LineEvents): Line {

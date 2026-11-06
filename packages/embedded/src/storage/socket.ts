@@ -12,7 +12,16 @@ export interface LineEvents {
    * frame is read only once the driver took this one and TCP holds the rest back at the server.
    */
   message(text: string): Promise<void>;
-  gone(reason: string): void;
+  /** `code` and `reason` are the peer's close frame's; with no `code` the socket failed here. */
+  gone(reason: string, code?: number): void;
+}
+
+/**
+ * The code of the close frame a close event reports, if the peer sent one: 1006 and 1015 are never
+ * sent in a frame but name a connection that failed (RFC 6455, section 7.4.1).
+ */
+export function decodeCloseCode(code: number): number | undefined {
+  return code === 1006 || code === 1015 ? undefined : code;
 }
 
 /**

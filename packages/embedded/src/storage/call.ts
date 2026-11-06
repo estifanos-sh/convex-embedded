@@ -405,7 +405,7 @@ export type CoreInput =
   | { kind: "release"; op: number }
   | { kind: "connected"; socket: number; failure?: HostFailure }
   | { kind: "frame"; socket: number; text: string }
-  | { kind: "closed"; socket: number; reason: string }
+  | { kind: "closed"; socket: number; reason: string; code?: number }
   | { kind: "token"; op: number; token?: string; failure?: HostFailure }
   | { kind: "uploaded"; op: number; reply?: UploadReply; failure?: HostFailure }
   | { kind: "downloaded"; op: number; status?: number; failure?: HostFailure }
@@ -1740,6 +1740,11 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(30);
       out.u32(value.socket);
       out.str(value.reason);
+      if (value.code === undefined || value.code === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.u32(value.code);
+      }
       return;
     case "token":
       out.u32(31);

@@ -20,6 +20,9 @@ using Answer = std::function<void(std::string error, T value)>;
 
 using Headers = std::vector<std::pair<std::string, std::string>>;
 
+/// Ends a socket: with a `code`, by the deployment's close frame; with none, by a device failure.
+using Gone = std::function<void(std::optional<uint32_t> code, std::string reason)>;
+
 struct Blob {
   bool present = false;
   std::string id;
@@ -83,7 +86,7 @@ class Platform {
 
   virtual void socketOpen(uint64_t handle, uint32_t id, const std::string &url,
                           const Headers &headers, Done opened) = 0;
-  virtual void socketGone(uint64_t handle, uint32_t id, std::function<void(std::string)> gone) = 0;
+  virtual void socketGone(uint64_t handle, uint32_t id, Gone gone) = 0;
   virtual void socketSend(uint64_t handle, uint32_t id, const std::string &message) = 0;
   virtual void socketClose(uint64_t handle, uint32_t id, int code, const std::string &reason) = 0;
 

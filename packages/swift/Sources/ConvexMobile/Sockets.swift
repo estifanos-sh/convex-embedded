@@ -135,22 +135,22 @@ final class Sockets {
     }
   }
 
-  fileprivate func end(_ held: Line, _ reason: String) {
-    device.run { self.ended(held, reason) }
+  fileprivate func end(_ held: Line, _ reason: String, code: UInt32? = nil) {
+    device.run { self.ended(held, reason, code) }
   }
 
   /// `held` ended by its own event: its end is reported once, if the host still holds it.
-  private func ended(_ held: Line, _ reason: String) {
+  private func ended(_ held: Line, _ reason: String, _ code: UInt32?) {
     held.session.finishTasksAndInvalidate()
     if early === held { early = nil }
     guard line === held else { return }
     line = nil
-    gone(held, reason)
+    gone(held, reason, code: code)
   }
 
-  private func gone(_ held: Line, _ reason: String) {
+  private func gone(_ held: Line, _ reason: String, code: UInt32? = nil) {
     if held.opened {
-      device.give(.closed(socket: held.socket, reason: reason))
+      device.give(.closed(socket: held.socket, reason: reason, code: code))
     } else {
       device.give(
         .connected(socket: held.socket, failure: Wire.HostFailure(kind: .network, message: reason)))
@@ -208,8 +208,9 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     _ session: URLSession, webSocketTask: URLSessionWebSocketTask,
     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?
   ) {
-    let text = reason.map { String(decoding: $0, as: UTF8.self) } ?? ""
-    finish(text.isEmpty ? "websocket closed with code \(closeCode.rawValue)" : text)
+    finish(
+      reason.map { String(decoding: $0, as: UTF8.self) } ?? "",
+      code: UInt32(exactly: closeCode.rawValue))
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -230,8 +231,8 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     }
   }
 
-  private func finish(_ reason: String) {
+  private func finish(_ reason: String, code: UInt32? = nil) {
     guard let sockets else { return }
-    sockets.end(self, reason)
+    sockets.end(self, reason, code: code)
   }
 }

@@ -70,8 +70,14 @@ class ApplePlatform final : public Platform {
                 opened:^(NSString *error) { opened(text(error)); }];
   }
 
-  void socketGone(uint64_t handle, uint32_t id, std::function<void(std::string)> gone) override {
-    [swift_ socketGone:handle id:id gone:^(NSString *reason) { gone(text(reason)); }];
+  void socketGone(uint64_t handle, uint32_t id, Gone gone) override {
+    [swift_ socketGone:handle
+                    id:id
+                  gone:^(NSNumber *code, NSString *reason) {
+                    gone(code == nil ? std::nullopt
+                                     : std::optional<uint32_t>(code.unsignedIntValue),
+                         text(reason));
+                  }];
   }
 
   void socketSend(uint64_t handle, uint32_t id, const std::string &message) override {

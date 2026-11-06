@@ -19,8 +19,8 @@ export class CoreRemote {
     return this.loop.frame(socket, text);
   }
 
-  closed(socket: number, reason: string): void {
-    this.loop.give({ kind: "closed", socket, reason });
+  closed(socket: number, reason: string, code?: number): void {
+    this.loop.give({ kind: "closed", socket, reason, ...(code === undefined ? {} : { code }) });
   }
 
   network(online: boolean): void {

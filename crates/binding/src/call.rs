@@ -2397,6 +2397,7 @@ pub enum CoreInput<'a> {
     Closed {
         socket: u32,
         reason: String,
+        code: Option<u32>,
     },
     Token {
         op: u32,
@@ -2636,10 +2637,17 @@ impl<'a> CoreInput<'a> {
                 out.u32(*socket);
                 out.str(text);
             }
-            Self::Closed { socket, reason } => {
+            Self::Closed {
+                socket,
+                reason,
+                code,
+            } => {
                 out.u64(30);
                 out.u32(*socket);
                 out.str(reason);
+                out.option(code.as_ref(), &mut |out, v0| {
+                    out.u32(*v0);
+                });
             }
             Self::Token { op, token, failure } => {
                 out.u64(31);
@@ -2800,6 +2808,7 @@ impl<'a> CoreInput<'a> {
             30 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
+                code: input.option(&mut |input| input.u32())?,
             },
             31 => Self::Token {
                 op: input.u32()?,
@@ -2931,7 +2940,15 @@ impl<'a> CoreInput<'a> {
                 socket,
                 text: Cow::Owned(text.into_owned()),
             },
-            Self::Closed { socket, reason } => CoreInput::Closed { socket, reason },
+            Self::Closed {
+                socket,
+                reason,
+                code,
+            } => CoreInput::Closed {
+                socket,
+                reason,
+                code,
+            },
             Self::Token { op, token, failure } => CoreInput::Token { op, token, failure },
             Self::Uploaded { op, reply, failure } => CoreInput::Uploaded { op, reply, failure },
             Self::Downloaded {

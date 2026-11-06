@@ -317,7 +317,7 @@ sealed interface CoreInput {
   data class Release(val op: Long) : CoreInput
   data class Connected(val socket: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Frame(val socket: Long, val text: String) : CoreInput
-  data class Closed(val socket: Long, val reason: String) : CoreInput
+  data class Closed(val socket: Long, val reason: String, val code: Long? = null) : CoreInput
   data class Token(val op: Long, val token: String? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Uploaded(val op: Long, val reply: dev.convex.embedded.wire.UploadReply? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Downloaded(val op: Long, val status: Long? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
@@ -1823,6 +1823,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(30L)
       out.u32(value.socket)
       out.str(value.reason)
+      out.option(value.code) { o0 -> out.u32(o0) }
     }
     is CoreInput.Token -> {
       out.u32(31L)
@@ -2009,7 +2010,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     30 -> {
       val f_socket = input.u32()
       val f_reason = input.str()
-      CoreInput.Closed(socket = f_socket, reason = f_reason)
+      val f_code = input.option { input.u32() }
+      CoreInput.Closed(socket = f_socket, reason = f_reason, code = f_code)
     }
     31 -> {
       val f_op = input.u32()

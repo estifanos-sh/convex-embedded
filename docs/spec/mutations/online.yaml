@@ -22,16 +22,20 @@ Barrier:
 Offline:
   rule: >-
     Offline, or out of reach before sending, the mutation runs on the device again and its outcome is
-    the answer. The deployment is out of reach once an attempt of the session failed since it last
-    answered and no socket is open: the first failed dial, or a dial unanswered until Convex's
-    inactivity close, ends the wait, though watches still read a `starting` session connected
-    (queries/watches.yaml, Connected). A socket the deployment answered and then closed with its
-    reason, as it closes one whose mutation failed its retries, or one the host's network took, is no
-    failed attempt: the dial after it decides, as Convex's client sends a mutation once its socket
-    opens again, though watches read the store meanwhile. Every other end of an answered socket is
-    one, after the attempts that failed in a row before it: the client closing it on a protocol
-    failure or Convex's inactivity close, a frame it could not send, a socket error, or a close
-    naming no reason.
+    the answer. The deployment is out of reach while the host reports its network down, whatever
+    the attempts counted, and once an attempt of the session failed since it last answered and no
+    socket is open: the first failed dial, or a dial unanswered until Convex's inactivity close,
+    ends the wait, though watches still read a `starting` session connected (queries/watches.yaml,
+    Connected). The host reports how each socket ended as a fact: the deployment's close frame, its
+    code and reason, or a failure on the device. A socket the deployment answered and then closed
+    with its reason, as it closes one whose mutation failed its retries, is no failed attempt: the
+    dial after it decides, as Convex's client sends a mutation once its socket opens again, though
+    watches read the store meanwhile; nor is any socket the host's network took, whose reach the
+    network decides. Every other end of an answered socket is one, after the attempts that failed
+    in a row before it answered: the client closing it on a protocol failure or Convex's inactivity
+    close, a frame it could not send, a socket failure on the device, or a close naming no reason.
+    No event of a socket that stays answered moves that count, so its end after any length of
+    health counts on the attempts before it.
   from: [Deployment, principles.Deterministic, principles.Events, principles.Convex]
   checked: [inserts, copied]
 

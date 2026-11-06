@@ -163,7 +163,7 @@ export class WorkerRemote {
       // waits for the driver to take it, so TCP holds the rest back at the server.
       const ended = (unread: string): void => {
         this.drop(new EmbeddedError("EMBEDDED_CLOSED", unread), 1000, unread);
-        this.closed(id, unread);
+        this.ingress.closed(id, unread);
       };
       socket = this.dialer.dial(
         id,
@@ -175,10 +175,10 @@ export class WorkerRemote {
             this.socket = { kind: "open", id, socket };
             settle();
           },
-          gone: (reason) => {
+          gone: (reason, code) => {
             if (socket === undefined || !live()) return;
             this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", reason));
-            this.closed(id, reason);
+            this.ingress.closed(id, reason, code);
           },
           message: async (text) => {
             if (socket === undefined || !live()) return;
@@ -205,10 +205,6 @@ export class WorkerRemote {
     if (previous.kind === "idle") return;
     this.gone(previous.socket, error);
     this.discard(previous.socket, code, reason);
-  }
-
-  private closed(id: number, reason: string): void {
-    this.ingress.closed(id, reason);
   }
 
   /** Lets go of `socket`: none of its events reaches this remote again. */

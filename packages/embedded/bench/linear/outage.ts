@@ -6,7 +6,7 @@ import type { Dialer, Line, LineEvents } from "../../src/storage/socket";
  */
 export class Outage implements Dialer {
   /** Ends each socket the network carries, as a lost route does. */
-  private readonly live = new Set<() => void>();
+  private readonly live = new Set<(reason: string, code?: number) => void>();
 
   constructor(
     private readonly dialer: Dialer,
@@ -19,17 +19,17 @@ export class Outage implements Dialer {
       return { send: () => {}, close: () => {} };
     }
     let cut = false;
-    const end = () => {
+    const end = (reason: string, code?: number) => {
       cut = true;
       line.close();
-      events.gone("the network is down");
+      events.gone(reason, code);
     };
     const line = this.dialer.dial(socket, url, headers, {
       open: () => events.open(),
       message: (text) => events.message(text),
-      gone: (reason) => {
+      gone: (reason, code) => {
         this.live.delete(end);
-        events.gone(reason);
+        events.gone(reason, code);
       },
     });
     this.live.add(end);
@@ -47,8 +47,17 @@ export class Outage implements Dialer {
   /** Takes the network down and ends every socket it carries. */
   cut(): void {
     this.down = true;
+    this.end("the network is down");
+  }
+
+  /** Ends every socket it carries as the deployment closes one, by a close frame. */
+  close(code: number, reason: string): void {
+    this.end(reason, code);
+  }
+
+  private end(reason: string, code?: number): void {
     const live = [...this.live];
     this.live.clear();
-    for (const end of live) end();
+    for (const end of live) end(reason, code);
   }
 }

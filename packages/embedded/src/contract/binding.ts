@@ -557,7 +557,9 @@ export const BINDING_DECLARATION = {
         release: { op: "u32" },
         connected: { socket: "u32", failure: "HostFailure?" },
         frame: { socket: "u32", text: "text" },
-        closed: { socket: "u32", reason: "str" },
+        // \`code\` and \`reason\` are the deployment's close frame's; with no \`code\` the socket
+        // failed on the device, \`reason\` saying how.
+        closed: { socket: "u32", reason: "str", code: "u32?" },
         token: { op: "u32", token: "str?", failure: "HostFailure?" },
         uploaded: { op: "u32", reply: "UploadReply?", failure: "HostFailure?" },
         downloaded: { op: "u32", status: "u32?", failure: "HostFailure?" },

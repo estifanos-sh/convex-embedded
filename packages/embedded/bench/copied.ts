@@ -23,7 +23,7 @@ type Block = { _id: string; content?: { text: string } };
  * devices watch one paper's page of blocks: the deployment inserts blocks and types into them,
  * one device inserts and types its own, and the other types into all of them; the deployment then
  * inserts empty blocks that it and the second device type into at once, the device before its page
- * lands them and its socket dropped once meanwhile, and both devices reconnect three times while
+ * lands them and the deployment closed its socket once meanwhile, and both devices reconnect three times while
  * the two type on. Every answer either
  * watch hands back holds each block whole: a block's required collaborative field is never missing
  * from a row, the deployment's copy loading while the device holds no state of it. Every
@@ -118,10 +118,7 @@ export class CopiedCheck {
             b.mutation(type, { id, text: mine, base }).catch(refused),
             hosted.mutation(type, { id, text: `h${n}${k}`, base: k === 0 ? "" : `h${n}${k - 1}` }),
           ]);
-          if (n === 0 && k === 1) {
-            b.network.cut();
-            b.network.raise();
-          }
+          if (n === 0 && k === 1) b.network.close(1011, "InternalServerError");
           await typed;
         }
       }),

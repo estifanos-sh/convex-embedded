@@ -40,6 +40,7 @@ export type Asked =
       readonly garbles: boolean;
     }
   | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
+  | { readonly op: "close"; readonly code: number; readonly reason: string }
   | {
       readonly op: "holds" | "read";
       readonly id: number;
@@ -322,6 +323,9 @@ export class Threaded {
     raise: (): void => {
       this.down = false;
       this.probe?.postMessage({ down: false, op: "network" } satisfies Asked);
+    },
+    close: (code: number, reason: string): void => {
+      this.probe?.postMessage({ code, op: "close", reason } satisfies Asked);
     },
   };
 

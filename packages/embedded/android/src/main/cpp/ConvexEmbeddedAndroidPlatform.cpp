@@ -119,8 +119,13 @@ class AndroidPlatform final : public Platform {
           });
   }
 
-  void socketGone(uint64_t handle, uint32_t id, std::function<void(std::string)> gone) override {
-    start([gone](bool, std::optional<std::string> reason, double) { gone(reason.value_or("")); },
+  /// The platform settles `ok` for the deployment's close frame, `number` its code.
+  void socketGone(uint64_t handle, uint32_t id, Gone gone) override {
+    start([gone](bool framed, std::optional<std::string> reason, double code) {
+            bool coded = framed && code >= 0 && code <= 0xFFFF;
+            gone(coded ? std::optional<uint32_t>(static_cast<uint32_t>(code)) : std::nullopt,
+                 reason.value_or(""));
+          },
           [&](void *context, CemBuffer *error) {
             return cem_android_socket_gone(handle, id, context, settled, error);
           });
