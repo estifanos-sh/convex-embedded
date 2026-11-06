@@ -5,6 +5,8 @@
 //! its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
 //! [position][table][server id]` → empty, and indexed under it as well.
 
+use rustc_hash::FxHashSet;
+
 use super::key::Key;
 use super::record::Values;
 use super::table::Table;
@@ -21,16 +23,48 @@ fn part_field(key: Key, part: &str) -> Key {
 
 const DIGEST: usize = 32;
 
-type Digested = ([u8; 32], Option<i64>);
+const LIVE: u8 = 1;
+
+/// docs/spec/queries/pagination.yaml, Complete
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) valid: Option<i64>,
+    pub(crate) live: bool,
+}
+
+impl Stamp {
+    fn through(self, confirmed: Option<i64>) -> Option<i64> {
+        self.valid.map(|valid| {
+            confirmed
+                .filter(|_| self.live)
+                .map_or(valid, |at| at.max(valid))
+        })
+    }
+}
+
+type Digested = ([u8; 32], Stamp);
 
 fn read_digest(bytes: &[u8]) -> Option<Digested> {
-    let (digest, landed) = bytes.split_first_chunk::<DIGEST>()?;
-    Some((
-        *digest,
-        landed
-            .first_chunk::<8>()
-            .map(|landed| i64::from_be_bytes(*landed)),
-    ))
+    let (digest, stamp) = bytes.split_first_chunk::<DIGEST>()?;
+    let (valid, live) = stamp
+        .split_first_chunk::<8>()
+        .map_or((None, false), |(valid, live)| {
+            (
+                Some(i64::from_be_bytes(*valid)),
+                live.first() == Some(&LIVE),
+            )
+        });
+    Some((*digest, Stamp { valid, live }))
+}
+
+/// docs/spec/queries/pagination.yaml, Complete
+pub(crate) type Confirmed = ([u8; 16], i64);
+
+pub(crate) const CONFIRMED_META: &str = "results_confirmed";
+
+fn read_confirmed(bytes: &[u8]) -> Option<Confirmed> {
+    let (epoch, through) = bytes.split_first_chunk::<16>()?;
+    Some((*epoch, i64::from_be_bytes(*through.first_chunk::<8>()?)))
 }
 
 /// The part [`part_field`] wrote.
@@ -93,15 +127,27 @@ impl Keys<'_> {
         Self::result_decode(key, parts)
     }
 
+    pub(crate) fn results_confirmed(
+        &mut self,
+        identity: &str,
+    ) -> Result<Option<Confirmed>, StorageError> {
+        Ok(self
+            .meta_read(identity, CONFIRMED_META)?
+            .and_then(|bytes| read_confirmed(&bytes)))
+    }
+
     /// docs/spec/queries/pagination.yaml, Complete: the key, other than `except`, of the retained
-    /// result starting with `prefix` whose oldest part was read last; a result with a part no
-    /// read time stamps is none.
+    /// result starting with `prefix` whose least valid part is valid latest; a result with a part
+    /// no read time stamps is none.
     pub(crate) fn results_latest(
         &mut self,
         identity: &str,
         prefix: &str,
         except: &str,
     ) -> Result<Option<String>, StorageError> {
+        let confirmed = self
+            .results_confirmed(identity)?
+            .map(|(_, through)| through);
         let from = self
             .scoped(Table::ResultDigests, identity)?
             .fixed(prefix.as_bytes());
@@ -109,10 +155,9 @@ impl Keys<'_> {
         let mut latest: Option<(String, i64)> = None;
         let mut current: Option<(String, Option<i64>)> = None;
         let mut close = |done: Option<(String, Option<i64>)>| {
-            if let Some((key, Some(landed))) = done.filter(|(key, _)| Some(key.as_str()) != except)
-            {
-                if latest.as_ref().is_none_or(|(_, held)| landed > *held) {
-                    latest = Some((key, landed));
+            if let Some((key, Some(valid))) = done.filter(|(key, _)| Some(key.as_str()) != except) {
+                if latest.as_ref().is_none_or(|(_, held)| valid > *held) {
+                    latest = Some((key, valid));
                 }
             }
         };
@@ -123,18 +168,89 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, bytes| {
                 let key = fields.text()?;
-                let landed = read_digest(bytes).and_then(|(_, landed)| landed);
+                let valid = read_digest(bytes).and_then(|(_, stamp)| stamp.through(confirmed));
                 match current.as_mut() {
                     Some((held, at)) if *held == key => {
-                        *at = at.zip(landed).map(|(at, landed)| at.min(landed));
+                        *at = at.zip(valid).map(|(at, valid)| at.min(valid));
                     }
-                    _ => close(current.replace((key, landed))),
+                    _ => close(current.replace((key, valid))),
                 }
                 Ok(true)
             },
         )?;
         close(current);
         Ok(latest.map(|(key, _)| format!("{prefix}{key}")))
+    }
+
+    /// docs/spec/queries/pagination.yaml, Complete
+    pub(crate) fn results_confirm(
+        &mut self,
+        identity: &str,
+        (epoch, through): Confirmed,
+        live: &[(String, String)],
+        left: &[((String, String), i64)],
+    ) -> Result<(), StorageError> {
+        let held = self.results_confirmed(identity)?;
+        let mut leaving = Vec::new();
+        if let Some(before) = held
+            .filter(|(held, _)| *held != epoch)
+            .map(|(_, before)| before)
+        {
+            let named = live
+                .iter()
+                .map(|(key, position)| (key.as_str(), position.as_str()))
+                .collect::<FxHashSet<_>>();
+            let prefix = self.scoped(Table::ResultDigests, identity)?;
+            self.range(
+                prefix,
+                None,
+                lsm::Order::Asc,
+                usize::MAX,
+                &mut |mut fields, bytes| {
+                    if read_digest(bytes).is_some_and(|(_, stamp)| stamp.live) {
+                        let (key, position) = (fields.text()?, fields.text()?);
+                        if !named.contains(&(key.as_str(), position.as_str())) {
+                            leaving.push(((key, position), before));
+                        }
+                    }
+                    Ok(true)
+                },
+            )?;
+        }
+        for ((key, position), valid) in leaving.iter().chain(left) {
+            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)? {
+                if stamp.live {
+                    self.result_digest_write(
+                        identity,
+                        (key, position),
+                        &digest,
+                        Stamp {
+                            valid: stamp.valid.map(|at| at.max(*valid)),
+                            live: false,
+                        },
+                    )?;
+                }
+            }
+        }
+        for (key, position) in live {
+            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)? {
+                if !stamp.live && stamp.valid.is_some() {
+                    self.result_digest_write(
+                        identity,
+                        (key, position),
+                        &digest,
+                        Stamp {
+                            live: true,
+                            ..stamp
+                        },
+                    )?;
+                }
+            }
+        }
+        let mut record = Vec::with_capacity(24);
+        record.extend_from_slice(&epoch);
+        record.extend_from_slice(&through.to_be_bytes());
+        self.meta_write(identity, CONFIRMED_META, &record)
     }
 
     /// One part of the result at `key` as the store holds it.
@@ -180,7 +296,7 @@ impl Keys<'_> {
     }
 
     /// The SHA-256 of the record one part of the result at `key` is stored as, kept beside it,
-    /// and the deployment timestamp the part last landed at.
+    /// and its [`Stamp`].
     pub(crate) fn result_part_digest(
         &mut self,
         identity: &str,
@@ -192,21 +308,24 @@ impl Keys<'_> {
             .and_then(|bytes| read_digest(&bytes)))
     }
 
-    /// Keeps `digest` beside the part of the result at `key` at `position`, landed at `landed`.
+    /// Keeps `digest` beside the part of the result at `key` at `position`, stamped `stamp`.
     pub(crate) fn result_digest_write(
         &mut self,
         identity: &str,
         (key, position): (&str, &str),
         digest: &[u8; 32],
-        landed: Option<i64>,
+        stamp: Stamp,
     ) -> Result<(), StorageError> {
         let key = self
             .result_digest_key(identity, key, position)?
             .into_bytes();
-        let mut record = Vec::with_capacity(DIGEST + 8);
+        let mut record = Vec::with_capacity(DIGEST + 9);
         record.extend_from_slice(digest);
-        if let Some(landed) = landed {
-            record.extend_from_slice(&landed.to_be_bytes());
+        if let Some(valid) = stamp.valid {
+            record.extend_from_slice(&valid.to_be_bytes());
+            if stamp.live {
+                record.push(LIVE);
+            }
         }
         self.write(key, record);
         Ok(())
@@ -256,19 +375,19 @@ impl Keys<'_> {
     }
 
     /// Writes one part of a result, the one `entry.position` names, as `record`, and its digest
-    /// beside it, landed at `landed`.
+    /// beside it, stamped `stamp`.
     pub(crate) fn result_write(
         &mut self,
         identity: &str,
         entry: &ResultEntry,
         (record, digest): (Vec<u8>, &[u8; 32]),
-        landed: Option<i64>,
+        stamp: Stamp,
     ) -> Result<(), StorageError> {
         let key = self
             .result_key(identity, &entry.key, &entry.position)?
             .into_bytes();
         self.write(key, record);
-        self.result_digest_write(identity, (&entry.key, &entry.position), digest, landed)
+        self.result_digest_write(identity, (&entry.key, &entry.position), digest, stamp)
     }
 
     /// Deletes one part of the result at `key`, and its digest.

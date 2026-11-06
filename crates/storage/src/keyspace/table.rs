@@ -184,7 +184,7 @@ impl Table {
     /// partition, table, row and field by ordinals every generation shares, so only the
     /// generation in front changes): the field store, the id mappings with the synced rows' heads
     /// they hold and the rows' lineages, scheduled jobs, uploads, stored files, page memberships and retained results; and of `Counts`
-    /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
+    /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change: the queue's floors (`FieldBases`) are written again with each
     /// push the candidate keeps queued.
     pub(crate) const CARRIED: [Self; 40] = [

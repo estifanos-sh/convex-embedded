@@ -191,16 +191,19 @@ pub(crate) struct Session {
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
     pub results_ts: Option<Timestamp>,
+    /// docs/spec/queries/pagination.yaml, Complete
+    pub epoch: [u8; 16],
 }
 
 impl Session {
     pub(crate) fn new(
         config: RemoteConfig,
         store: Store,
-        entropy: value::Entropy,
+        mut entropy: value::Entropy,
         now: value::Time,
         ops: Operations,
     ) -> RemoteResult<Self> {
+        let epoch = entropy.uuid();
         let (id, numbered) = store.session(|store| Ok(store.remote().session().open()))?;
         let mut base = SyncClient::new();
         base.number_from(numbered);
@@ -228,6 +231,7 @@ impl Session {
             last_close_reason: "InitialConnect".to_owned(),
             drops: 0,
             results_ts: None,
+            epoch,
         })
     }
 
@@ -557,7 +561,6 @@ impl Session {
                 end_version,
                 ..
             } => {
-                self.results_ts = Some(end_version.ts);
                 self.drops = 0;
                 if end_version.identity > start_version.identity {
                     self.auth_rejections = 0;
@@ -587,7 +590,11 @@ impl Session {
             }
             _ => {}
         }
-        match self.base.receive_message(message) {
+        let received = self.base.receive_message(message);
+        if transition && received.is_ok() {
+            self.results_ts = Some(self.base.version().ts);
+        }
+        match received {
             Ok(Some(answered)) => Received::Answered(answered),
             Ok(None) if transition => Received::Transition,
             Ok(None) => Received::Nothing,

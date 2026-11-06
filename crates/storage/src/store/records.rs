@@ -728,6 +728,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.meta_write(IDENTITY, "schema_manifest", &schema.encode())?;
             keys.meta_write(
                 IDENTITY,
+                crate::keyspace::results::CONFIRMED_META,
+                &[[3_u8; 16].as_slice(), 7_i64.to_be_bytes().as_slice()].concat(),
+            )?;
+            keys.meta_write(
+                IDENTITY,
                 &format!("{HOSTED_TABLE_META}{TABLE}"),
                 &[
                     32_u32.to_le_bytes().as_slice(),
@@ -818,7 +823,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         .into_bytes(),
                     &[5; 32],
                 ),
-                Some(7),
+                crate::keyspace::results::Stamp {
+                    valid: Some(7),
+                    live: true,
+                },
             )?;
         }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,

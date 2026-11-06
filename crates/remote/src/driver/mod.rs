@@ -970,6 +970,7 @@ impl RemoteDriver {
                 while let Some(scope) = self.scopes.pop_front() {
                     self.scope_write(scope)?;
                 }
+                self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
                 self.session.flush()?;
                 self.closing.push(call);
@@ -1427,6 +1428,13 @@ impl RemoteDriver {
         tick.merge(self.queue_changed_results()?);
         if self.placed(tick)? {
             tick.merge(self.queue_changed_results()?);
+        }
+        if let Some(through) = self
+            .session
+            .results_ts
+            .filter(|_| self.pulls.writes.pending.is_empty())
+        {
+            self.rows.confirm(&self.session, through)?;
         }
         self.receipts.ask(&mut self.session)?;
         if self.uploads.owed() && !self.fenced && !self.session.refused() {

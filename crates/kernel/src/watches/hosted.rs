@@ -112,6 +112,17 @@ pub(super) struct View {
 }
 
 impl View {
+    /// docs/spec/queries/pagination.yaml, Complete
+    fn spans(&self, key: &str) -> bool {
+        self.cursor.is_ok()
+            && self.end.is_none()
+            && self.ends.is_empty()
+            && self
+                .retained
+                .as_ref()
+                .is_none_or(|kept| kept.entry.key != key)
+    }
+
     pub(super) fn new(args: &Value, hosted: bool) -> Self {
         let mut cursors = Vec::new();
         let mut ends = Vec::new();
@@ -399,13 +410,23 @@ impl Watches {
         let mut again = BTreeSet::new();
         let online = self.online();
         for key in results.iter().chain(&refused) {
-            let spanning =
-                (!online && !refused.contains(key)).then(|| self.hosts.scope.spanning(key, SPAN));
-            let holders = self
-                .hosts
-                .scope
-                .holders(key)
-                .chain(spanning.into_iter().flatten());
+            let spanning = if online || refused.contains(key) {
+                Vec::new()
+            } else {
+                self.hosts
+                    .scope
+                    .spanning(key, SPAN)
+                    .filter(|(held, watch)| {
+                        *held != key.as_str()
+                            && self
+                                .watched
+                                .get(watch)
+                                .is_some_and(|entry| entry.view.spans(held))
+                    })
+                    .map(|(_, watch)| watch)
+                    .collect()
+            };
+            let holders = self.hosts.scope.holders(key).chain(spanning);
             for watch in holders {
                 // A watch answering its own run's value would answer it again: nothing it read
                 // moved.

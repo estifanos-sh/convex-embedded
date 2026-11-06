@@ -4,6 +4,7 @@ use rustc_hash::FxHashSet;
 
 use crate::error::StorageError;
 use crate::keyspace::record::Record;
+use crate::keyspace::results::{Confirmed, Stamp};
 use crate::types::{RemoteMember, ResultEntry, ResultSince};
 
 impl Txn<'_> {
@@ -33,6 +34,18 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.results_latest(&identity, prefix, except))
     }
 
+    /// docs/spec/queries/pagination.yaml, Complete
+    pub(super) fn result_confirm(
+        &self,
+        confirmed: Confirmed,
+        live: &[(String, String)],
+        left: &[((String, String), i64)],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.results_confirm(&identity, confirmed, live, left))
+    }
+
     /// Writes one part of a result, the one `entry.position` names, landed at `landed`; whether
     /// it changed. A part whose stored record has the same digest is unchanged, and is not read
     /// at all. The rows the part it replaces kept are let go of either way
@@ -53,15 +66,18 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.result_kept(&identity, &entry.key, &entry.position))?;
         let part = entry.part();
-        if let Some((_, before)) = held.filter(|(held, _)| *held == digest) {
+        if let Some((_, stamp)) = held.filter(|(held, _)| *held == digest) {
             let after = entry.unheld(&holds);
             self.driver.keys(&mut |keys| {
-                if landed > before {
+                if stamp.valid.is_none() && landed.is_some() {
                     keys.result_digest_write(
                         &identity,
                         (&entry.key, &entry.position),
                         &digest,
-                        landed,
+                        Stamp {
+                            valid: landed,
+                            live: false,
+                        },
                     )?;
                 }
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
@@ -75,6 +91,10 @@ impl Txn<'_> {
             })?;
             return Ok(false);
         }
+        let stamp = Stamp {
+            valid: landed,
+            live: landed.is_some() && held.is_some_and(|(_, stamp)| stamp.live),
+        };
         let mut before = match held {
             Some(_) => self
                 .driver
@@ -90,7 +110,7 @@ impl Txn<'_> {
                 &identity,
                 entry,
                 (record.take().unwrap_or_default(), &digest),
-                landed,
+                stamp,
             )?;
             keys.result_left_delete(&identity, &entry.key, &entry.position)?;
             for member in &kept {

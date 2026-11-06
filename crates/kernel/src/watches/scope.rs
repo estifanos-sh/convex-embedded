@@ -170,17 +170,17 @@ impl Scope {
     }
 
     /// The watches whose subscription answers into a retained result sharing the first `span`
-    /// bytes of `key`.
+    /// bytes of `key`, each with that result's key.
     pub(super) fn spanning<'a>(
         &'a self,
         key: &'a str,
         span: usize,
-    ) -> impl Iterator<Item = Watch> + 'a {
+    ) -> impl Iterator<Item = (&'a str, Watch)> + 'a {
         let span = key.get(..span).unwrap_or(key);
         self.results
             .range::<str, _>((std::ops::Bound::Included(span), std::ops::Bound::Unbounded))
             .take_while(move |(held, _)| held.starts_with(span))
-            .flat_map(|(_, watches)| watches.iter().copied())
+            .flat_map(|(held, watches)| watches.iter().map(move |watch| (&**held, *watch)))
     }
 
     /// What the client must hear to hold the scope: the pull keys that moved since it was last

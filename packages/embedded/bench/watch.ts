@@ -71,6 +71,9 @@ type Json = Record<string, unknown>;
  * Then `tilings` ({@link Complete}): one store retains `TILINGS` first pages of other `numItems`,
  * then, after the deployment inserts rows above them, a newer one; reopened offline, a first page
  * held under none of them and the page after it answer a gapless in-order prefix of the rows.
+ * Then a store retains two first pages, the longer landing last; the deployment deletes a row only
+ * the longer holds, and a later session watches the shorter alone, unchanged. Reopened offline, a
+ * first page held under neither answers the shorter, valid through that session, never the longer.
  */
 export class WatchCheck {
   constructor(private readonly setting: Setting) {}
@@ -376,6 +379,51 @@ export class WatchCheck {
     await offline.close();
     const tiledRows = [...front.page, ...behind.page].map((row) => row.n);
     const tiledShown = `[${front.page.map((row) => row.n).join(",")}] [${behind.page.map((row) => row.n).join(",")}]`;
+    const lived = `${run}:lived`;
+    const livedStore = join(stores, `watch-${run}-lived.db`);
+    await hosted.mutation(seed, { run: lived, count: 3 * SPLIT, bytes: BODY });
+    const livedTile = (numItems: number, id: number) => ({
+      run: lived,
+      paginationOpts: { numItems, cursor: null, id },
+    });
+    const short = livedTile(SPLIT, 1);
+    const long = livedTile(2 * SPLIT, 2);
+    const both = new Replica(livedStore, url);
+    await both.open(true);
+    for (const [sized, rows] of [
+      [short, SPLIT],
+      [long, 2 * SPLIT],
+    ] as const) {
+      both.watch(paged, sized, () => {});
+      await both.until<Page>(paged, sized, (answer) => answer.page.length === rows);
+    }
+    await both.idle();
+    await both.close();
+    await hosted.mutation(drop, { run: lived, n: SPLIT + SPLIT / 2 });
+    const alone = new Replica(livedStore, url);
+    await alone.open(true);
+    alone.watch(paged, short, () => {});
+    await alone.until<Page>(paged, short, (answer) => answer.page.length === SPLIT);
+    await alone.idle();
+    await alone.close();
+    const livedOffline = new Replica(livedStore, url);
+    await livedOffline.open(true);
+    await livedOffline.online(false);
+    const fresh = livedTile(SPLIT, 3);
+    livedOffline.watch(paged, fresh, () => {});
+    const livedFront = await livedOffline.until<Page>(
+      paged,
+      fresh,
+      (answer) => answer.page.length > 0,
+    );
+    await livedOffline.close();
+    const livedShown = livedFront.page.map((row) => row.n).join(",");
+    const livedFailures =
+      livedShown === Array.from({ length: SPLIT }, (_, n) => n).join(",")
+        ? []
+        : [
+            `a page with no copy of its own answered [${livedShown}], not the first ${SPLIT} rows of the tiling a later session held unchanged`,
+          ];
     const tiledFailures =
       behind.page.length > 0 && tiledRows.join(",") === tiledRows.map((_, n) => n - 3).join(",")
         ? []
@@ -412,6 +460,7 @@ export class WatchCheck {
       ...(typeof at === "string" ? [] : ["the reloaded list's first page answered no splitCursor"]),
       ...reloadFailures,
       ...tiledFailures,
+      ...livedFailures,
     ];
     const report = {
       browser: "node",
@@ -434,7 +483,7 @@ export class WatchCheck {
         shown,
       },
       reload: { split: typeof at === "string", tiles },
-      tilings: { retained: TILINGS + 1, shown: tiledShown },
+      tilings: { retained: TILINGS + 1, shown: tiledShown, lived: livedShown },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

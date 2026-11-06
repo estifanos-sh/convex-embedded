@@ -779,6 +779,13 @@ pub(crate) struct RowsLane {
     repinning: BTreeSet<Arc<str>>,
     /// The entries whose page an application waits on, opened ahead of the lane's own reads.
     front: Front,
+    /// docs/spec/queries/pagination.yaml, Complete
+    lived: BTreeMap<Arc<str>, (String, String)>,
+    stalled: BTreeSet<Arc<str>>,
+    entering: BTreeSet<Arc<str>>,
+    parted: Vec<((String, String), i64)>,
+    valid: Option<Timestamp>,
+    confirmed: Option<Timestamp>,
 }
 
 impl RowsLane {
@@ -872,6 +879,9 @@ impl RowsLane {
     fn hold(&mut self, page_id: Arc<str>, page: HeldPage) {
         self.resetting.remove(&page_id);
         if let Some(held) = self.pages.remove(&page_id) {
+            if held.result_key() != page.result_key() || held.position != page.position {
+                self.lapse(&page_id);
+            }
             self.unmark(&page_id, &held);
             self.unfile(held.result_key());
         }
@@ -990,6 +1000,7 @@ impl RowsLane {
             self.answered_order.remove(&(at, page_id));
         }
         self.current.remove(page_id);
+        self.lapse(page_id);
         self.printed.remove(page_id);
         let (page_id, held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
@@ -1575,6 +1586,7 @@ impl RowsLane {
         error: &RemoteError,
     ) -> RemoteResult<()> {
         let page_id = &self.page_key(page_id);
+        self.lapse(page_id);
         let Some(held) = self.pages.get(page_id) else {
             return Ok(());
         };
@@ -1746,6 +1758,7 @@ impl RowsLane {
                 (page.prints, page.part, page.stale) = (prints, part, stale);
             }
         }
+        self.lapse(page_id);
         if self.pages.contains_key(page_id) {
             self.backlog.push_back(page_id.to_owned());
         }
@@ -1808,6 +1821,14 @@ impl RowsLane {
                 self.answered_order.insert((*at, page_id));
             }
         }
+        let valid = self.valid.map_or(i64::MIN, i64::from);
+        self.parted.extend(
+            std::mem::take(&mut self.lived)
+                .into_values()
+                .map(|part| (part, valid)),
+        );
+        self.stalled.clear();
+        self.entering.clear();
         self.watching.clear();
         self.opened.clear();
         self.rereads.clear();
@@ -2901,6 +2922,10 @@ impl RowsLane {
         session.base.unsubscribe(watch.subscriber_id);
         Self::leave(&mut self.watching, watch.subscriber_id.query(), page_id);
         self.untaken.remove(page_id);
+        self.entering.remove(page_id);
+        if self.lived.contains_key(page_id) {
+            self.stalled.insert(Arc::clone(page_id));
+        }
         if self.current.remove(page_id) {
             if let Some(at) = self.answered.get(page_id) {
                 self.answered_order.insert((*at, Arc::clone(page_id)));
@@ -3081,11 +3106,13 @@ impl RowsLane {
             }
             Ok(Spanned::Split | Spanned::Holds) => {
                 self.took_alone(page_id, latest);
+                self.lapse(page_id);
                 self.backlog.push_back(Arc::clone(page_id));
                 return Ok(());
             }
             Err(error @ RemoteError::Storage(storage::StorageError::Desync { .. })) => {
                 self.took_alone(page_id, latest);
+                self.lapse(page_id);
                 self.desynced.push((Arc::clone(page_id), error));
                 return Ok(());
             }
@@ -3098,6 +3125,7 @@ impl RowsLane {
                 self.stands(page_id, session.results_ts);
             } else {
                 self.refusing.remove(&**page_id);
+                self.lapse(page_id);
                 self.backlog.push_back(Arc::clone(page_id));
             }
             settled.push(subscriber_id);
@@ -3399,6 +3427,9 @@ impl RowsLane {
 
     /// `page_id`'s watch answered what the writes staged for it hold.
     fn applied(&mut self, page_id: &Arc<str>) {
+        if !self.stalled.remove(page_id) && !self.lived.contains_key(page_id) {
+            self.entering.insert(Arc::clone(page_id));
+        }
         if self.current.insert(Arc::clone(page_id)) {
             if let Some(at) = self.answered.get(page_id) {
                 self.answered_order.remove(&(*at, Arc::clone(page_id)));
@@ -3410,6 +3441,72 @@ impl RowsLane {
         if let Some(watch) = self.watches.get_mut(page_id) {
             watch.taken = Some(latest);
         }
+    }
+
+    fn lapse(&mut self, page_id: &str) {
+        self.entering.remove(page_id);
+        self.stalled.remove(page_id);
+        if let Some(part) = self.lived.remove(page_id) {
+            self.parted
+                .push((part, self.valid.map_or(i64::MIN, i64::from)));
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Complete
+    pub(crate) fn confirm(&mut self, session: &Session, through: Timestamp) -> RemoteResult<()> {
+        if (self.valid >= Some(through) && self.entering.is_empty() && self.parted.is_empty())
+            || !self.stalled.is_empty()
+            || !self.fresh.is_empty()
+            || self.unobserved(session)
+        {
+            return Ok(());
+        }
+        self.valid = Some(through);
+        let mut live = BTreeSet::new();
+        for page_id in std::mem::take(&mut self.entering) {
+            let Some(held) = self.pages.get(&page_id).filter(|held| {
+                !held.result_key().is_empty()
+                    && self.current.contains(&page_id)
+                    && !self.dormant.contains(&page_id)
+            }) else {
+                continue;
+            };
+            let part = (held.result_key().to_owned(), held.position.clone());
+            live.insert(part.clone());
+            self.lived.insert(page_id, part);
+        }
+        if self.confirmed.is_some() && live.is_empty() && self.parted.is_empty() {
+            return Ok(());
+        }
+        self.confirmed_at(session, through, live)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Complete
+    pub(crate) fn conclude(&mut self, session: &Session) -> RemoteResult<()> {
+        match self
+            .valid
+            .filter(|valid| self.confirmed < Some(*valid) || !self.parted.is_empty())
+        {
+            Some(valid) => self.confirmed_at(session, valid, BTreeSet::new()),
+            None => Ok(()),
+        }
+    }
+
+    fn confirmed_at(
+        &mut self,
+        session: &Session,
+        through: Timestamp,
+        live: BTreeSet<(String, String)>,
+    ) -> RemoteResult<()> {
+        let mut left = std::mem::take(&mut self.parted);
+        left.retain(|(part, _)| !live.contains(part));
+        let live = live.into_iter().collect::<Vec<_>>();
+        let confirmed = (session.epoch, i64::from(through));
+        session
+            .store
+            .write(|store| Ok(store.result().confirm(confirmed, &live, &left)?))?;
+        self.confirmed = Some(through);
+        Ok(())
     }
 
     /// Records each answer taken up, by its page and subscription.

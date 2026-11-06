@@ -22,6 +22,17 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_latest(prefix, except))
     }
 
+    /// docs/spec/queries/pagination.yaml, Complete
+    pub fn confirm(
+        &self,
+        (epoch, through): ([u8; 16], i64),
+        live: &[(String, String)],
+        left: &[((String, String), i64)],
+    ) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.result_confirm((epoch, through), live, left)))
+    }
+
     pub fn delete(&self, key: &str) -> Result<(), StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.result_delete(key)))
     }

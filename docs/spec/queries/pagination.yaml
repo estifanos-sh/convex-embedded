@@ -38,14 +38,25 @@ Complete:
     rows are that copy's. Offline, a page with no copy of its own reads, of the copies the store
     retains of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id`
     its `paginationOpts` held them under (a half the hook split, a page from before a reload), the
-    one whose oldest part was read last, at the snapshot the deployment read the page at, which a
-    re-landing of an unchanged part confirms it valid at least through; a part with no snapshot is
-    no candidate. Copies read at one snapshot hold the same rows to their ends, so the first in key
-    order stands for them. Reloaded pages so pin along the ends of the pages the store retains,
-    never at an end no copy holds, and never at an older tiling's, and a copy landing offline runs
-    again the pages that read the copies of its query from the same start. A page its partition
-    never held, as one signed into, pins only once its copy lands, since the store's rows past its
-    cursor are other pages' with this page's missing.
+    one whose least valid part is known valid latest. A part is valid at the snapshot the
+    deployment read it at, and while its page's watch holds it, at every transition its session
+    applies once the store holds every watch's latest answer, since Convex sends a query's result
+    again only when it changes; a page whose watch stops, or whose answer the store does not take
+    as it stands, leaves its part valid through the last such transition, and so does the session's
+    end. The store keeps that with no write per transition: a part is live while its page's watch
+    holds it, written as it starts and as it stops, when it keeps the last transition it was known
+    valid at; beside those writes and at the client's close, the partition keeps the last
+    transition its session knew every live part valid at, at which a later session's first such
+    write ends the live parts it did not take up. A part with no snapshot is no candidate. Copies
+    valid through one transition agree where they overlap but may end at different rows; either
+    gives a gapless prefix, since the next page starts where the copy taken ends and, offline,
+    answers the store's rows from there whether or not a copy of that start is retained, so the
+    first in key order stands for them. Reloaded pages so pin along the ends of the
+    pages the store retains, never at an end no copy holds, and never at a staler tiling's, and a
+    copy landing offline runs again the pages that read the copies of its query from the same start,
+    holding no copy of their own and pinning no end. A page its partition never held, as one signed
+    into, pins only once its copy lands, since the store's rows past its cursor are other pages'
+    with this page's missing.
   from: [Pin, Halves, queries/watches.Online]
   checked: [watch]
 
