@@ -199,7 +199,12 @@ and from `bench/walker/fieldfinish.ts` a frontier joined with its writer's last 
 carried rows, empty and omitted declared keys, a deleted row's documents (Collected), concurrent
 growth past a document (Settled), a feed read through a takeover, kicked settles and a narrowing
 settle (Unshown), replaces past 2 MiB of history and a silent writer holding the floor (Dead), and
-each cost at n and 10n; each section prints what its functions read from the function
+each cost at n and 10n, and from `bench/walker/fieldload.ts` loads 17 to 20 beside plain Convex on
+the same backend: settles per write and an application's job delay, a hot row's retried settles by
+table and writer, push exhaustions at 1, 2, 3 and 10 writers, where a settle retried on a push's
+log row that read past an empty fold, or a push reading over the last 200 keystrokes past 1.5x of
+the first 200, fails (Control, Idle), the peak settle backlog and the rows no fold had taken at
+each push reported, and the job documents a keystroke leaves; each section prints what its functions read from the function
 log, and a row that differs from its state fails the race.
 `run.ts --race merge` is the merge trace race: Joseph Gentle's
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and

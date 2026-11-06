@@ -3,7 +3,8 @@ import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime, getWallTime } from "../../src/lib/time";
 import { Author, FieldLog, type Spent } from "./fieldlog";
-import type { Deferred, Settled } from "../../../../docs/spec/fields/log.yaml";
+import { Settles } from "./settles";
+import type { Control, Deferred, Idle, Settled } from "../../../../docs/spec/fields/log.yaml";
 
 const seedPlain = makeFunctionReference<"mutation">("controls:seed");
 const bumpPlain = makeFunctionReference<"mutation">("controls:bump");
@@ -14,6 +15,10 @@ const jobs = makeFunctionReference<"query">("fieldlog:jobs");
 
 const SETTLE = "_embedded/transport/_settle:run";
 const PUSH = "embedded:push";
+const BUMP = "controls:bump";
+/** The ratio of a push's documents over the last keystrokes to the first past which it grows. */
+const LINEAR = 1.5;
+const ENDS = 200;
 
 const quantile = (values: readonly number[], q: number): number => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -25,6 +30,7 @@ interface Pressure {
   readonly failed: number;
   readonly pushes: number;
   readonly spent: ReadonlyMap<string, Spent>;
+  readonly settles: Settles;
 }
 
 /**
@@ -32,7 +38,9 @@ interface Pressure {
  * same backend: many fields' settles against an application's scheduled jobs, a hot row's settle
  * against records that render in their own transaction ({@link Deferred}, {@link Settled}), push
  * exhaustions by rep against plain at 1-3 writers and at 10, and the job documents a keystroke
- * leaves for Convex's retention. Counts are reported, and only a lost write fails.
+ * leaves for Convex's retention. Counts are reported; a lost write fails, and so do a fold retried
+ * on a push's log row and a push that grows with the keystrokes before it ({@link Control},
+ * {@link Idle}).
  */
 export class FieldLoad {
   constructor(private readonly gate: FieldLog) {}
@@ -115,7 +123,7 @@ export class FieldLoad {
       });
       const quiet = getTimerTime() - started;
       FieldLog.print(
-        `  ${label}: ${COUNT} writes sent in ${drained.toFixed(0)} ms, idle at ${quiet.toFixed(0)} ms (settle queue lag ${(quiet - drained).toFixed(0)} ms); app job delay p50 ${quantile(delays, 0.5).toFixed(0)} p99 ${quantile(delays, 0.99).toFixed(0)} ms over ${delays.length} jobs`,
+        `  ${label}: ${COUNT} writes sent in ${drained.toFixed(0)} ms, idle at ${quiet.toFixed(0)} ms (settle queue lag ${(quiet - drained).toFixed(0)} ms); app job delay p50 ${quantile(delays, 0.5).toFixed(0)} p99 ${quantile(delays, 0.99).toFixed(0)} ms over ${delays.length} jobs; ${((spent.get(SETTLE)?.runs ?? 0) / COUNT).toFixed(2)} settles per write`,
       );
       FieldLog.table(spent);
     };
@@ -139,7 +147,7 @@ export class FieldLoad {
       let writes = 0;
       const started = getTimerTime();
       let sent = 0;
-      const spent = await this.gate.spent(async () => {
+      const events = await this.gate.traced(async () => {
         await Promise.all(
           authors.map(async (author, index) => {
             for (let at = from; at < from + EACH; at += 1) {
@@ -167,11 +175,20 @@ export class FieldLoad {
         );
         sent = getTimerTime() - started;
       });
+      const spent = FieldLog.tally(events);
+      const settles = new Settles(events);
       const quiet = getTimerTime() - started;
       const pushed = spent.get(PUSH);
       const settled = spent.get(SETTLE);
       FieldLog.print(
         `  ${label}: ${EACH * WRITERS} records, ${writes} row-writing, sent ${sent.toFixed(0)} ms, settled ${(quiet - sent).toFixed(0)} ms later; per push ${((pushed?.documents ?? 0) / Math.max(1, pushed?.runs ?? 1)).toFixed(1)} docs ${((pushed?.bytes ?? 0) / Math.max(1, pushed?.runs ?? 1)).toFixed(0)} bytes; ${settled?.runs ?? 0} settles at ${((settled?.documents ?? 0) / Math.max(1, settled?.runs ?? 1)).toFixed(1)} docs; occ ${FieldLoad.#occ(spent).byFunction}`,
+      );
+      FieldLog.print(
+        `    settles retried: ${settles.conflicts}; folds retried on a push's log row ${settles.looped.length} (past the empty fold's ${settles.empty ?? "unmeasured"} docs)`,
+      );
+      this.gate.check(
+        settles.looped.length === 0,
+        `load 18 ${label}: ${settles.looped.length} folds retried on fieldLog past the empty fold's documents`,
       );
       FieldLog.table(spent);
     };
@@ -191,7 +208,7 @@ export class FieldLoad {
     await Promise.all(authors.slice(1).map((author) => author.catchUp()));
     let failed = 0;
     const started = getTimerTime();
-    const spent = await this.gate.spent(async () => {
+    const events = await this.gate.traced(async () => {
       await Promise.all(
         authors.map(async (author, index) => {
           for (let at = 0; at < Math.ceil(keystrokes / writers); at += 1) {
@@ -213,7 +230,13 @@ export class FieldLoad {
         }),
       );
     });
-    return { ms: getTimerTime() - started, failed, pushes: keystrokes, spent };
+    return {
+      ms: getTimerTime() - started,
+      failed,
+      pushes: keystrokes,
+      spent: FieldLog.tally(events),
+      settles: new Settles(events),
+    };
   }
 
   async #plain(writers: number, keystrokes: number): Promise<Pressure> {
@@ -222,7 +245,7 @@ export class FieldLoad {
     const clients = Array.from({ length: writers }, () => this.#client());
     let failed = 0;
     const started = getTimerTime();
-    const spent = await this.gate.spent(async () => {
+    const events = await this.gate.traced(async () => {
       await Promise.all(
         clients.map(async (client, index) => {
           for (let at = 0; at < Math.ceil(keystrokes / writers); at += 1)
@@ -237,7 +260,13 @@ export class FieldLoad {
         }),
       );
     });
-    return { ms: getTimerTime() - started, failed, pushes: keystrokes, spent };
+    return {
+      ms: getTimerTime() - started,
+      failed,
+      pushes: keystrokes,
+      spent: FieldLog.tally(events),
+      settles: new Settles(events),
+    };
   }
 
   async exhaustions(): Promise<void> {
@@ -258,8 +287,19 @@ export class FieldLoad {
           const occ = FieldLoad.#occ(spent);
           return `exhausted ${failed} (${((100 * failed) / pushes).toFixed(2)}% of pushes), occ retries ${occ.total} (${occ.byFunction}), ${ms.toFixed(0)} ms`;
         };
+        const pushed = ours.settles.ends(PUSH, ENDS);
+        const bumped = plain.settles.ends(BUMP, ENDS);
+        const { tail, looped, empty } = ours.settles;
         FieldLog.print(
-          `  ${writers} writers, rep ${rep}: ${keystrokes} keystrokes\n    ours  ${line(ours)}\n    plain ${line(plain)}`,
+          `  ${writers} writers, rep ${rep}: ${keystrokes} keystrokes\n    ours  ${line(ours)}\n    plain ${line(plain)}\n    push docs per keystroke ${pushed.first.toFixed(1)} over the first ${ENDS}, ${pushed.last.toFixed(1)} over the last (${pushed.ratio.toFixed(2)}x); plain ${bumped.first.toFixed(1)}, ${bumped.last.toFixed(1)} (${bumped.ratio.toFixed(2)}x)\n    settles ${ours.settles.committed(SETTLE).length} committed (${(ours.settles.committed(SETTLE).length / keystrokes).toFixed(2)} per keystroke), retried: ${ours.settles.conflicts}\n    folds retried on a push's log row ${looped.length} (past the empty fold's ${empty ?? "unmeasured"} docs); peak backlog ${ours.settles.backlog} settle jobs; unfolded tail at a push mean ${tail.mean.toFixed(1)}, last ${ENDS} ${tail.last.toFixed(1)}, max ${tail.max}`,
+        );
+        this.gate.check(
+          looped.length === 0,
+          `load 19 ${writers} writers rep ${rep}: ${looped.length} folds retried on fieldLog past the empty fold's documents (${Math.round(looped.reduce((sum, { reads }) => sum + reads, 0) / Math.max(1, looped.length))} docs each)`,
+        );
+        this.gate.check(
+          pushed.ratio <= LINEAR,
+          `load 19 ${writers} writers rep ${rep}: a push reads ${pushed.ratio.toFixed(2)}x over the last ${ENDS} keystrokes what it read over the first, past ${LINEAR}x`,
         );
       }
       FieldLog.print(

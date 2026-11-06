@@ -465,17 +465,29 @@ export class FieldLog {
     }
   }
 
-  async spent(work: () => Promise<void>): Promise<Map<string, Spent>> {
+  async traced(work: () => Promise<void>): Promise<Record<string, unknown>[]> {
     const since = await this.#marks.fence(this.hosted);
     await work();
     await this.idle();
     const until = await this.#marks.fence(this.hosted);
-    const out = new Map<string, Spent>();
-    for (const event of this.#marks.lines(since)) {
-      const at = Number(event.timestamp);
-      if (at > until) continue;
+    return this.#marks.lines(since).filter((event) => {
       const id = name(event);
-      if (id.startsWith("sequencer:mark") || id.startsWith("fieldlog:")) continue;
+      return (
+        Number(event.timestamp) <= until &&
+        !id.startsWith("sequencer:mark") &&
+        !id.startsWith("fieldlog:")
+      );
+    });
+  }
+
+  async spent(work: () => Promise<void>): Promise<Map<string, Spent>> {
+    return FieldLog.tally(await this.traced(work));
+  }
+
+  static tally(this: void, events: readonly Record<string, unknown>[]): Map<string, Spent> {
+    const out = new Map<string, Spent>();
+    for (const event of events) {
+      const id = name(event);
       const usage =
         typeof event.usageStats === "object" && event.usageStats !== null
           ? (event.usageStats as Record<string, unknown>)
