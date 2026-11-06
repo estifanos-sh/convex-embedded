@@ -304,7 +304,7 @@ export class Fold {
       try {
         at = this.#fold(row.writer, row.counter, row.stamp, row.frontier, row.ops, !applied);
       } catch (error) {
-        if (!restored || !(error instanceof EmbeddedInvariantError) || this.#returns(row.ops))
+        if (!restored || !(error instanceof EmbeddedInvariantError) || !this.#gone(row.ops))
           throw error;
       }
     const jobs = new Jobs();
@@ -743,6 +743,7 @@ export class Fold {
 
   /** {@link Unheld}: the deployment refuses its held row, and with it each row the refusal leaves out naming what is gone. */
   refuse(writer: Writer, counter: number): void {
+    if (!this.pending(writer, counter)) return mismatch("a row replaced that is not pending");
     this.#rows.spend(writer, counter);
     this.#swap(writer, counter, undefined, true);
   }
@@ -753,25 +754,14 @@ export class Fold {
     const first = this.#held.get(key);
     if (first === undefined) return mismatch("a row replaced that is not pending");
     if (row !== undefined) {
-      const seats = this.#seats(first, row);
-      if (seats !== undefined) {
-        this.#reseat(first, row, seats);
+      const seated = this.#seats(first, row);
+      if (seated !== undefined) {
+        this.#reseat(first, row, seated.seats);
+        if (seated.above) this.#raise(first);
         return;
       }
     }
-    const jobs = new Jobs();
-    jobs.add(first);
-    let walked: Standing | undefined = first;
-    while (walked !== undefined) {
-      const reached = this.#held.get(dot(walked.slot, walked.counter));
-      if (reached !== undefined) {
-        const found = new Jobs();
-        this.#dependents(reached, found);
-        for (const job of found.ascending)
-          if (this.#held.get(dot(job.slot, job.counter))?.at !== undefined) jobs.add(job);
-      }
-      walked = jobs.after(walked);
-    }
+    const jobs = this.#closure(first);
     for (const job of [...jobs.ascending].reverse()) this.#take(job);
     this.#leave(slotted, counter);
     if (row === undefined) this.#waiters(slotted, counter, false, jobs);
@@ -789,10 +779,36 @@ export class Fold {
     this.#rejoin(jobs, refusing);
   }
 
+  /** {@link Dependents} */
+  #closure(first: Standing): Jobs {
+    const jobs = new Jobs();
+    jobs.add(first);
+    let walked: Standing | undefined = first;
+    while (walked !== undefined) {
+      const reached = this.#held.get(dot(walked.slot, walked.counter));
+      if (reached !== undefined) {
+        const found = new Jobs();
+        this.#dependents(reached, found);
+        for (const job of found.ascending)
+          if (this.#held.get(dot(job.slot, job.counter))?.at !== undefined) jobs.add(job);
+      }
+      walked = jobs.after(walked);
+    }
+    return jobs;
+  }
+
   /** {@link Replaced} */
-  #seats(first: Holding, row: Row): Seat[] | undefined {
-    if (first.at === undefined || first.ops.length !== row.ops.length || !this.ready(row))
-      return undefined;
+  #raise(first: Standing): void {
+    for (const job of this.#closure(first).ascending) {
+      this.#order += 1;
+      const held = this.#held.get(dot(job.slot, job.counter));
+      if (held !== undefined) held.order = this.#order;
+    }
+  }
+
+  /** {@link Replaced} */
+  #seats(first: Holding, row: Row): { seats: Seat[]; above: boolean } | undefined {
+    if (first.at === undefined || !this.ready(row)) return undefined;
     const moved = !first.frontier.equals(row.frontier);
     const seats = new Map<string, Seat>();
     const work: Seat[] = [];
@@ -803,17 +819,22 @@ export class Fold {
       seats.set(key, found);
       work.push(found);
     };
-    for (const [index, was] of first.ops.entries()) {
+    let above = false;
+    const length = Math.max(first.ops.length, row.ops.length);
+    for (let index = 0; index < length; index++) {
+      const was = first.ops[index];
       const now = row.ops[index];
-      if (now === undefined) return undefined;
-      if (Ops.same(was, now)) {
+      if (was !== undefined && now !== undefined && Ops.same(was, now)) {
         if (moved && Ops.ranged(was)) seat(first, index);
         continue;
       }
-      const same = Ops.sameMint(was, now);
-      if (!same && !(Ops.ranged(was) && Ops.ranged(now) && Ops.samePath(was, now)))
-        return undefined;
-      if (!this.#admits(now, same) || !this.#beneath(now, first)) return undefined;
+      const minting = was !== undefined && Ops.minted(was) > 0;
+      if (now !== undefined) {
+        const held = minting || Ops.minted(now) > 0;
+        if (held && (was === undefined || !Ops.sameMint(was, now))) return undefined;
+        if (!this.#admits(now, held)) return undefined;
+        if (!this.#beneath(now, first)) above = true;
+      } else if (minting) return undefined;
       seat(first, index);
     }
     for (let next = work.pop(); next !== undefined; next = work.pop()) {
@@ -828,10 +849,13 @@ export class Fold {
         }
       });
     }
-    return [...seats.values()].sort(
-      ([a, at], [b, bt]) =>
-        a.order - b.order || a.slot - b.slot || a.counter - b.counter || at - bt,
-    );
+    return {
+      seats: [...seats.values()].sort(
+        ([a, at], [b, bt]) =>
+          a.order - b.order || a.slot - b.slot || a.counter - b.counter || at - bt,
+      ),
+      above,
+    };
   }
 
   #beneath(op: Op, first: Holding): boolean {
@@ -933,7 +957,7 @@ export class Fold {
       ([named, counter]) => named.hex === writer.hex || this.#rows.highest(named) >= counter,
     );
     const blocked = !held.authored && this.#blocked(held.slot, held.counter, held.frontier);
-    if (!ready || blocked || !this.#returns(held.ops)) return;
+    if (!ready || blocked || this.#gone(held.ops)) return;
     let at: number;
     try {
       at = this.#fold(writer, held.counter, held.stamp, held.frontier, held.ops, true);
@@ -957,23 +981,31 @@ export class Fold {
   }
 
   /** {@link Replaced} */
-  #returns(ops: readonly Op[]): boolean {
+  #gone(ops: readonly Op[]): boolean {
     const minted = new Set<string>();
     for (const op of ops) Ops.mints(op, (id) => minted.add(id.key));
-    return ops.every((op) => {
-      let own = false;
+    return ops.some((op) => {
+      let gone = false;
       Ops.names(op, (id) => {
-        own ||= minted.has(id.key);
+        gone ||= !minted.has(id.key) && !this.#present(op, id);
       });
-      if (own) return true;
-      try {
-        this.#check(op);
-        return true;
-      } catch (error) {
-        if (error instanceof EmbeddedInvariantError) return false;
-        throw error;
-      }
+      return gone;
     });
+  }
+
+  #present(op: Op, id: Id): boolean {
+    const list = this.#list(op.path);
+    return (
+      op.path.some(
+        (step, at) =>
+          "item" in step &&
+          step.item.key === id.key &&
+          this.#list(op.path.slice(0, at))?.items.has(id.key) === true,
+      ) ||
+      this.#text(op.path)?.holds(id) === true ||
+      list?.items.has(id.key) === true ||
+      list?.holdsKey(Ops.parent(op), id) === true
+    );
   }
 
   readonly #holding: Holds = (row, index) => {

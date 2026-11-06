@@ -169,12 +169,14 @@ Dependents:
 
 Replaced:
   rule: >-
-    A held row is replaced in place. An answer minting the same ids, its ops differing only in
-    origins, or in a range's ends, or its frontier alone, moves just those ops and the ops standing
-    where they stood: they leave in reverse of the order rows were held, each node keeping its
-    handle, and return in that order, a node re-reading the held ranges either side of it and what
-    no longer spans it taken off. Any other answer, a refusal, or one naming what was held after it,
-    for a row's held order stays above what it stands on, moves whole rows: its dependents leave in
+    A held row is replaced in place. An answer minting every id the row minted, by the same op at
+    the same index, moves just the ops that differ, those its frontier reads again and the ops
+    standing where they stood, whatever else it changes: they leave in reverse of the order rows
+    were held, each node keeping its handle, and return in that order, a node re-reading the held
+    ranges either side of it and what no longer spans it taken off; one naming what was held after
+    it then rises, with what stands on it, above every held row, for a row's held order stays above
+    what it stands on, its rows left where they are. Any other
+    answer, or a refusal, drops what the row minted and moves whole rows: its dependents leave in
     reverse of the order they were held, each after what stands on it, the row is swapped or dropped,
     and they return in that order. A row that cannot return, naming what is gone, stays held out of
     the fold until what it names returns or its answer arrives, and a replacement passes over it,

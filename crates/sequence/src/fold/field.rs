@@ -326,7 +326,7 @@ impl Fold {
             );
             match folded {
                 Ok(at) => Some(at),
-                Err(_) if restored.is_some() && !self.returns(&row.ops) => None,
+                Err(_) if restored.is_some() && self.gone(&row.ops) => None,
                 Err(error) => return Err(error),
             }
         };
@@ -869,6 +869,9 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Unheld: the deployment refuses its held row, and with it each
     /// row the refusal leaves out naming what is gone.
     pub fn refuse(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
+        if !self.pending(writer, counter) {
+            return Err(Error::mismatch("a row replaced that is not pending"));
+        }
         self.rows.spend(writer, counter);
         self.swap(writer, counter, None, true)
     }
@@ -886,31 +889,15 @@ impl Fold {
             return Err(Error::mismatch("a row replaced that is not pending"));
         };
         if let Some(row) = row {
-            if let Some(seats) = self.seats(replaced, first, row) {
-                return self.reseat(replaced, row, &seats);
+            if let Some((seats, above)) = self.seats(replaced, first, row) {
+                self.reseat(replaced, row, &seats)?;
+                if above {
+                    self.raise(first);
+                }
+                return Ok(());
             }
         }
-        let mut jobs = BTreeSet::from([first]);
-        let mut walked = first;
-        loop {
-            let mut found = BTreeSet::new();
-            self.dependents((walked.1, walked.2), &mut found);
-            jobs.extend(found.into_iter().filter(|key| {
-                self.held
-                    .get(&(key.1, key.2))
-                    .is_some_and(|held| held.at.is_some())
-            }));
-            let Some(next) = jobs
-                .range((
-                    std::ops::Bound::Excluded(walked),
-                    std::ops::Bound::Unbounded,
-                ))
-                .next()
-            else {
-                break;
-            };
-            walked = *next;
-        }
+        let mut jobs = self.closure(first);
         for key in jobs.iter().rev() {
             self.take((key.1, key.2))?;
         }
@@ -934,36 +921,78 @@ impl Fold {
         self.rejoin_refusing(&mut jobs, refusing)
     }
 
+    /// docs/spec/fields/merge.yaml, Dependents
+    fn closure(&self, first: Standing) -> BTreeSet<Standing> {
+        let mut jobs = BTreeSet::from([first]);
+        let mut walked = first;
+        loop {
+            let mut found = BTreeSet::new();
+            self.dependents((walked.1, walked.2), &mut found);
+            jobs.extend(found.into_iter().filter(|key| {
+                self.held
+                    .get(&(key.1, key.2))
+                    .is_some_and(|held| held.at.is_some())
+            }));
+            let Some(next) = jobs
+                .range((
+                    std::ops::Bound::Excluded(walked),
+                    std::ops::Bound::Unbounded,
+                ))
+                .next()
+            else {
+                break;
+            };
+            walked = *next;
+        }
+        jobs
+    }
+
     /// docs/spec/fields/merge.yaml, Replaced
-    fn seats(&self, replaced: Dot, first: Standing, row: &Row) -> Option<BTreeSet<Seat>> {
+    fn raise(&mut self, first: Standing) {
+        for key in self.closure(first) {
+            self.order += 1;
+            if let Some(held) = self.held.get_mut(&(key.1, key.2)) {
+                held.order = self.order;
+            }
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Replaced
+    fn seats(&self, replaced: Dot, first: Standing, row: &Row) -> Option<(BTreeSet<Seat>, bool)> {
         let held = self.held.get(&replaced)?;
-        held.at?;
-        if held.ops.len() != row.ops.len() || !self.ready(row) {
+        if held.at.is_none() || !self.ready(row) {
             return None;
         }
         let moved = held.frontier != row.frontier;
         let mut seats = BTreeSet::new();
-        for ((index, was), now) in (0u32..).zip(&held.ops).zip(&row.ops) {
+        let mut above = false;
+        for index in 0..ordinal(held.ops.len().max(row.ops.len())) {
             let seat = (first.0, first.1, first.2, index);
-            if was == now {
-                if moved && was.ranged() {
-                    seats.insert(seat);
+            let (was, now) = (held.ops.get(index as usize), row.ops.get(index as usize));
+            if let (Some(was), Some(now)) = (was, now) {
+                if was == now {
+                    if moved && was.ranged() {
+                        seats.insert(seat);
+                    }
+                    continue;
                 }
-                continue;
             }
-            let same = was.same_mint(now);
-            let ended = was.ranged() && now.ranged() && was.path == now.path;
-            if !same && !ended {
-                return None;
-            }
-            let admitted = if same {
-                self.reseatable(now)
-            } else {
-                self.check(now)
+            let minting = was.is_some_and(|was| was.minted() > 0);
+            let admitted = match now {
+                Some(now) if minting || now.minted() > 0 => {
+                    if !was.is_some_and(|was| was.same_mint(now)) {
+                        return None;
+                    }
+                    self.reseatable(now)
+                }
+                Some(now) => self.check(now),
+                None if minting => return None,
+                None => Ok(()),
             };
-            if admitted.is_err() || !self.beneath(now, first.0, replaced) {
+            if admitted.is_err() {
                 return None;
             }
+            above |= now.is_some_and(|now| !self.beneath(now, first.0, replaced));
             seats.insert(seat);
         }
         let mut walked = None;
@@ -978,8 +1007,14 @@ impl Fold {
             None => seats.iter().next().copied(),
         } {
             walked = Some(seat);
-            let ops = &self.held.get(&(seat.1, seat.2))?.ops;
-            ops.get(seat.3 as usize)?.mints(&mut |id| {
+            let Some(op) = self
+                .held
+                .get(&(seat.1, seat.2))
+                .and_then(|held| held.ops.get(seat.3 as usize))
+            else {
+                continue;
+            };
+            op.mints(&mut |id| {
                 for (_, by, on, index, seated) in self
                     .named
                     .range((id, 0, 0, 0, false)..=(id, u32::MAX, u64::MAX, u32::MAX, true))
@@ -999,7 +1034,7 @@ impl Fold {
                 }
             });
         }
-        Some(seats)
+        Some((seats, above))
     }
 
     fn beneath(&self, op: &Op, order: u64, replaced: Dot) -> bool {
@@ -1194,7 +1229,7 @@ impl Fold {
             .entries()
             .iter()
             .all(|(named, counter)| *named == writer || self.rows.highest(named) >= *counter);
-        if !ready || blocked || !self.returns(&ops) {
+        if !ready || blocked || self.gone(&ops) {
             return Ok(());
         }
         let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true) else {
@@ -1219,18 +1254,30 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
-    fn returns(&self, ops: &[Op]) -> bool {
+    fn gone(&self, ops: &[Op]) -> bool {
         let mut minted = FxHashSet::default();
         for op in ops {
             op.mints(&mut |id| {
                 minted.insert(id);
             });
         }
-        ops.iter().all(|op| {
-            let mut own = false;
-            op.names(&mut |id, _| own |= minted.contains(&id));
-            own || self.check(op).is_ok()
+        ops.iter().any(|op| {
+            let mut gone = false;
+            op.names(&mut |id, _| gone |= !minted.contains(&id) && !self.present(op, &id));
+            gone
         })
+    }
+
+    fn present(&self, op: &Op, id: &Id) -> bool {
+        op.path.iter().enumerate().any(|(at, step)| {
+            matches!(step, Step::Item(item) if item == id)
+                && self
+                    .list(&op.path[..at])
+                    .is_some_and(|list| list.items.contains_key(id))
+        }) || self.text(&op.path).is_some_and(|text| text.holds(id))
+            || self
+                .list(&op.path)
+                .is_some_and(|list| list.items.contains_key(id) || list.holds_key(op.parent(), id))
     }
 
     fn lift(&mut self, op: &Op, row: u32, stamp: u64, lifted: &mut Vec<Lifted>) {
