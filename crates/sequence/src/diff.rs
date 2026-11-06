@@ -24,6 +24,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
@@ -252,6 +253,7 @@ pub struct Diff<'a> {
     base: &'a dyn Base,
     writer: Writer,
     clock: u64,
+    own: Range<u64>,
     pub edits: Vec<Edit>,
 }
 
@@ -564,6 +566,18 @@ impl<'a> Diff<'a> {
         writer: Writer,
         clock: u64,
     ) -> Result<Vec<Edit>, Error> {
+        Self::named(base, written, writer, clock, clock..clock)
+    }
+
+    /// `edits` of a value that already names the ids `own` of `writer`'s, which it places again:
+    /// docs/spec/fields/log.yaml, Unlanded.
+    pub fn named(
+        base: &'a dyn Base,
+        written: &Value,
+        writer: Writer,
+        clock: u64,
+        own: Range<u64>,
+    ) -> Result<Vec<Edit>, Error> {
         Fits::check(base.kind(), written)?;
         if !base.whole() {
             return Err(Error::mismatch("a diff against a field not restored whole"));
@@ -572,6 +586,7 @@ impl<'a> Diff<'a> {
             base,
             writer,
             clock,
+            own,
             edits: Vec::new(),
         };
         diff.container(&[], written, false)?;
@@ -1107,12 +1122,15 @@ impl<'a> Diff<'a> {
             stack.push((parent, items, at + 1));
             let id = match Values::get(value, "_id") {
                 None => NONE,
-                Some(Value::String(text)) => Id::parse(text)
-                    .and_then(|id| lists.index.find(&lists.ids, &id))
-                    .filter(|item| reached[*item as usize])
-                    .ok_or_else(|| {
-                        Error::invalid(format!("an _id the field does not hold: {text}"))
-                    })?,
+                Some(Value::String(text)) => match Id::parse(text) {
+                    Some(id) if id.writer == self.writer && self.own.contains(&id.clock) => NONE,
+                    id => id
+                        .and_then(|id| lists.index.find(&lists.ids, &id))
+                        .filter(|item| reached[*item as usize])
+                        .ok_or_else(|| {
+                            Error::invalid(format!("an _id the field does not hold: {text}"))
+                        })?,
+                },
                 Some(_) => return Err(Error::invalid("an _id is the string a read gave")),
             };
             nodes.push(Node { id, parent, value });

@@ -1305,7 +1305,7 @@ impl Watches {
             .watched
             .get(&watch)
             .is_some_and(|entry| entry.view.cover != Cover::Uncovered);
-        if covered && !reads.foreign && reads.misses.is_empty() {
+        if covered && !reads.foreign && !reads.unreached && reads.misses.is_empty() {
             return Ok(Served {
                 cache: None,
                 complete: true,
@@ -1383,7 +1383,7 @@ impl Watches {
         } else {
             Cover::Uncovered
         };
-        if !standing.retained && !short {
+        if !standing.retained && !short && !reads.unreached {
             return Ok(Served::run(true));
         }
         Ok(match self.copy(watch, reads, kept, lens)? {

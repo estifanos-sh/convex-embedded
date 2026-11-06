@@ -86,6 +86,19 @@ fn too_large() -> StorageError {
     )
 }
 
+/// docs/spec/fields/kinds.yaml, Commands
+#[cold]
+#[inline(never)]
+fn crowded() -> StorageError {
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        format!(
+            "a record holds more than {} commands",
+            value::Limits::RECORD_COMMANDS
+        ),
+    )
+}
+
 /// A wire counter, clock or count: never negative as the store wrote it.
 fn count(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
@@ -273,6 +286,7 @@ impl Txn<'_> {
         let dot = counter + 1;
         let mut clock = replica.clock;
         let first = clock;
+        let mut commands = 0;
         let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
         let mut fields = Vec::with_capacity(edits.len());
         let mut named = Vec::with_capacity(edits.len());
@@ -305,7 +319,8 @@ impl Txn<'_> {
                 },
                 stored => {
                     let typed = (table, id, field);
-                    clock = self.fields_typed(
+                    let ops;
+                    (clock, ops) = self.fields_typed(
                         &typed,
                         stored,
                         base.as_ref(),
@@ -313,6 +328,10 @@ impl Txn<'_> {
                         (&writer, dot),
                         (mutation_id, first, clock),
                     )?;
+                    commands += ops;
+                    if commands > value::Limits::RECORD_COMMANDS {
+                        return Err(crowded());
+                    }
                     continue;
                 }
             };
@@ -320,20 +339,11 @@ impl Txn<'_> {
             let place = (table, id, field);
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
-            let row = self.fields_fold(&place, &kind, &mut |fold| {
-                let mut frontier = fold.frontier();
-                frontier.raise(writer, own);
-                let ops = fold
-                    .write(None, (&writer, dot), (&writer, clock), &value)
-                    .map_err(engine)?;
-                Ok(Row {
-                    writer,
-                    counter: dot,
-                    stamp: PENDING,
-                    frontier,
-                    ops,
-                })
-            })?;
+            let row = self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value)?;
+            commands += row.ops.len();
+            if commands > value::Limits::RECORD_COMMANDS {
+                return Err(crowded());
+            }
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
             let ordinal = meta.next;
             meta.next += 1;
@@ -369,6 +379,30 @@ impl Txn<'_> {
         })
     }
 
+    fn fields_landed_row(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        (writer, own, dot): (&Writer, u64, u64),
+        clock: u64,
+        value: &Value,
+    ) -> Result<Row, StorageError> {
+        self.fields_fold(place, kind, &mut |fold| {
+            let mut frontier = fold.frontier();
+            frontier.raise(*writer, own);
+            let ops = fold
+                .write(None, (writer, dot), (writer, clock), value)
+                .map_err(engine)?;
+            Ok(Row {
+                writer: *writer,
+                counter: dot,
+                stamp: PENDING,
+                frontier,
+                ops,
+            })
+        })
+    }
+
     /// docs/spec/fields/log.yaml, Unlanded: a write of a field whose log the device does not hold
     /// stands in the row at once and is kept as a row of a local fold, which holds its value at a
     /// cost of what it changed, until the log lands. Answers the clock it minted up to.
@@ -380,7 +414,7 @@ impl Txn<'_> {
         value: &Value,
         dot: (&Writer, u64),
         (mutation_id, first, clock): (&str, u64, u64),
-    ) -> Result<u64, StorageError> {
+    ) -> Result<(u64, usize), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let mut meta = stored.unwrap_or_default();
@@ -389,12 +423,14 @@ impl Txn<'_> {
         let there = at_place(&identity, &local);
         if meta.unlanded.is_none() {
             let Some((cap, up_to)) = self.fields_grant(&place.0, &place.1, &place.2)? else {
-                return Ok(clock);
+                return Ok((clock, 0));
             };
             let mut next = 0;
             let mut digest = base.map(digest_of);
-            match base {
-                Some(base) if seeds(&kind, base)? => {
+            let seeded = base.map(|base| seeds(&kind, base)).transpose()?;
+            match (base, seeded) {
+                (Some(_), Some(None)) => return Ok((clock, 0)),
+                (Some(base), Some(Some(true))) => {
                     let deployment = Writer::deployment();
                     let row = self.fields_local_row(
                         &local,
@@ -408,8 +444,8 @@ impl Txn<'_> {
                     })?;
                     next = 1;
                 }
-                Some(_) => digest = Some(digest_of(&empty(&kind)?)),
-                None => {}
+                (Some(_), _) => digest = Some(digest_of(&empty(&kind)?)),
+                (None, _) => {}
             }
             meta.unlanded = Some(Unlanded {
                 base: digest,
@@ -426,7 +462,7 @@ impl Txn<'_> {
         let row = self.fields_local_row(&local, &kind, dot, (dot.0, clock), value)?;
         let minted = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
         let Some(unlanded) = meta.unlanded.as_mut() else {
-            return Ok(clock);
+            return Ok((clock, 0));
         };
         let ordinal = unlanded.next;
         unlanded.next += 1;
@@ -439,7 +475,7 @@ impl Txn<'_> {
             keys.field_typed_write(there, ordinal, &typed)?;
             keys.field_meta_write(at, &meta)
         })?;
-        Ok(clock + minted)
+        Ok((clock + minted, row.ops.len()))
     }
 
     fn fields_local_row(
@@ -571,7 +607,13 @@ impl Txn<'_> {
             let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
             let authored = self.fields_fold(place, kind, &mut |fold| {
                 let ops = fold
-                    .write(Some(&frontier), (&writer, dot), (&writer, mint), &value)
+                    .rewrite(
+                        Some(&frontier),
+                        (&writer, dot),
+                        (&writer, mint),
+                        reserved,
+                        &value,
+                    )
                     .map_err(engine)?;
                 Ok(Row {
                     writer,
@@ -1227,7 +1269,8 @@ impl Txn<'_> {
                 None => self
                     .doc_before(&place.0, &place.1)?
                     .and_then(|doc| doc.get(place.2.as_str()).cloned())
-                    .map_or(Ok(false), |rendered| seeds(&kind, &rendered))?,
+                    .map_or(Ok(None), |rendered| seeds(&kind, &rendered))?
+                    .unwrap_or(false),
             };
             if seeded {
                 self.driver
@@ -2612,12 +2655,15 @@ fn empty(kind: &Kind) -> Result<Value, StorageError> {
 }
 
 /// docs/spec/fields/log.yaml, Seeded: whether taking the empty value to `value` writes a row.
-fn seeds(kind: &Kind, value: &Value) -> Result<bool, StorageError> {
+/// Whether `value` seeds a log, `None` when it names items of a log already started.
+fn seeds(kind: &Kind, value: &Value) -> Result<Option<bool>, StorageError> {
     let deployment = Writer::deployment();
-    let ops = Fold::new(kind.clone(), Fold::TOP)
-        .write(None, (&deployment, 1), (&deployment, 1), value)
-        .map_err(engine)?;
-    Ok(!ops.is_empty())
+    match Fold::new(kind.clone(), Fold::TOP).write(None, (&deployment, 1), (&deployment, 1), value)
+    {
+        Ok(ops) => Ok(Some(!ops.is_empty())),
+        Err(sequence::Error::Invalid(_)) => Ok(None),
+        Err(error) => Err(engine(error)),
+    }
 }
 
 fn digest_of(value: &Value) -> String {

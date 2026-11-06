@@ -804,11 +804,24 @@ impl Fold {
         mint: (&Writer, u64),
         written: &Value,
     ) -> Result<Vec<Op>, Error> {
+        self.rewrite(frontier, dot, mint, 0, written)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: `write` of a value its row rendered on the local fold,
+    /// whose `minted` ids from `mint` are the ones this row mints.
+    pub fn rewrite(
+        &mut self,
+        frontier: Option<&Frontier>,
+        dot: (&Writer, u64),
+        mint: (&Writer, u64),
+        minted: u64,
+        written: &Value,
+    ) -> Result<Vec<Op>, Error> {
         if frontier.is_some_and(|frontier| self.rows.below(frontier, Some(dot.0))) {
             return Err(Self::beneath_floor());
         }
         let seen = self.rows.seen(frontier, NONE);
-        let mut edits = Diff::edits(
+        let mut edits = Diff::named(
             &View::new(
                 &self.kind,
                 &self.rows,
@@ -819,6 +832,7 @@ impl Fold {
             written,
             *mint.0,
             mint.1,
+            mint.1..mint.1 + minted,
         )?;
         Mint::renumber(&mut edits, *mint.0, mint.1);
         self.author(frontier, dot, mint, &edits)

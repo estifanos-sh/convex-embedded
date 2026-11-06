@@ -300,6 +300,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("outbox") => outbox::run(),
         #[cfg(not(target_arch = "wasm32"))]
         Some("driver") => driver::run(),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("fold") => fold::run(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]
         Some("launch") => stores(args, &|dir| {
