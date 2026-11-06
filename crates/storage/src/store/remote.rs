@@ -236,6 +236,13 @@ pub(super) fn adopt_batch(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deletion {
+    None,
+    Pending,
+    Settled,
+}
+
 /// What a membership write changed: the projections it deleted, and the members that entered
 /// and left.
 pub(super) struct Membered {
@@ -830,6 +837,21 @@ impl Txn<'_> {
             return Ok((reroot, None));
         }
         let projection = self.remote_doc_read(table, local_id)?;
+        if projection.is_none()
+            && matches!(
+                self.id_read(table, local_id)?,
+                Some(IdMapping {
+                    mapping: IdMappingContent::Deleted { convex_id: Some(_) },
+                    ..
+                })
+            )
+        {
+            return Err(StorageError::Desync {
+                table: table.to_owned(),
+                row_id: local_id.to_owned(),
+                lacks: "projection head",
+            });
+        }
         let accepted_row = if projection.is_some() {
             self.origin_accepted_row(table, local_id)?
         } else {
@@ -1574,7 +1596,7 @@ impl Txn<'_> {
             // live, is an answer read before that delete (docs/spec/sync/pages.yaml, Untaken); one
             // still pending stands over it (docs/spec/mutations/replay.yaml, Based).
             if held.live
-                && self.id_deleted(&record.table, &record.server_document_id)? == Some(false)
+                && self.deletion(&record.table, &record.server_document_id)? == Deletion::Settled
             {
                 return Ok(RemotePageWriteResult {
                     projection: AuthoritativeApplyResult::default(),
@@ -1797,7 +1819,7 @@ impl Txn<'_> {
                 lacks,
             };
             let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
-                if self.id_deleted(table, server_document_id)? == Some(true) {
+                if self.deletion(table, server_document_id)? == Deletion::Pending {
                     continue;
                 }
                 unmapped.push(RemoteMember {
@@ -1952,20 +1974,23 @@ impl Txn<'_> {
         self.doc_has(held.table, &document_id)
     }
 
-    /// Whether this replica deleted the row `server_document_id` names; `Some(true)` while pending.
-    fn id_deleted(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<bool>, StorageError> {
-        match self.id_hosted(table, server_document_id)? {
+    /// Whether this replica deleted the row `server_document_id` names, and whether the delete
+    /// still waits on the deployment.
+    fn deletion(&self, table: &str, server_document_id: &str) -> Result<Deletion, StorageError> {
+        Ok(match self.id_hosted(table, server_document_id)? {
             Some(IdMapping {
                 mapping: IdMappingContent::Deleted { .. },
                 local_id,
                 ..
-            }) => Ok(Some(self.row_has_pending_edit(table, &local_id)?)),
-            _ => Ok(None),
-        }
+            }) => {
+                if self.row_has_pending_edit(table, &local_id)? {
+                    Deletion::Pending
+                } else {
+                    Deletion::Settled
+                }
+            }
+            _ => Deletion::None,
+        })
     }
 
     pub(super) fn local_id_for_server(
