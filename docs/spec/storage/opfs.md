@@ -21,8 +21,11 @@ Without OPFS no store opens: `EMBEDDED_UNSUPPORTED`, naming the failed check.
 ## Depart
 
 WebKit can grant the store lock before an ended worker closed its access handles, so a page that
-leaves (`pagehide`, `freeze`) or suspends tells its worker to `depart`: it closes every handle in that
-task, before its lock is released, and ends itself.
+leaves (`beforeunload`, `pagehide`, `freeze`) or suspends tells its worker to `depart`: it closes every
+handle in that task, before its lock is released, and ends itself. `beforeunload` is the earliest
+of them: a reload that tells its worker only at `pagehide` can end it before it handled the message.
+A page that stays after `beforeunload` (the unload was cancelled) runs a worker again on its next
+`focus`, `pointerdown`, `keydown` or visible `visibilitychange`, as on `pageshow`.
 
 ## Held
 
@@ -34,9 +37,11 @@ A file a worker that never departed still holds refuses the next open `EMBEDDED_
 The client opens again on the next call or watch, on the page's `online`, `pageshow`, `resume`,
 `focus`, `pointerdown`, `keydown` or visible `visibilitychange`, or on hearing a leader of its scope,
 which it asks after once as it is refused, for one that took the store found its files free;
-resubscribing its watches. A page alone in its scope that hears none of these stays held: no event
-says an ended worker's handles closed, and a lock asked again is granted at once, which would be a
-poll (principles.Events). Its local status reads failed `StoreHeldError`, its writes stay kept and its
+resubscribing its watches. A page alone in its scope that hears none of these stays held, as a reload does whose
+old worker ended before it handled `depart`: no event says an ended worker's handles closed, for the
+worker's own end, the store lock changing hands and a message of the leaving page each come
+before or without that, and a lock asked again is granted at once, which would be a poll
+(principles.Events). Its local status reads failed `StoreHeldError`, its writes stay kept and its
 warning stands.
 
 ## Waits

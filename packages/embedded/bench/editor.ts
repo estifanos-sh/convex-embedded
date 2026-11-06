@@ -82,6 +82,8 @@ const WRITE = makeFunctionReference<"mutation", Record<string, never>, { _id: st
 
 /** The documents a crowded deployment holds before `crowd` makes its own: more than the list's 32-row page. */
 const CROWD = 40;
+/** A hang guard: the milliseconds a reloaded page may show no block before it counts as held open. */
+const HOLD_GUARD = 4000;
 /** Rounds of each case, fast and slow alike. */
 const ROUNDS = 5;
 /** Drawn cases: each a sequence of `DRAWN_KEYS` keys from `ALPHABET`. */
@@ -207,6 +209,8 @@ export class EditorCheck {
   private readonly gate: Gate;
   private readonly hosted: ConvexHttpClient;
   private seed = 1;
+  private reloads = 0;
+  private held = 0;
 
   constructor(
     private readonly setting: Setting,
@@ -276,6 +280,7 @@ export class EditorCheck {
       );
     }
     clearTimeout(guard);
+    console.log(`editor ${this.browser}: held open ${this.held} of ${this.reloads} reloads`);
     this.gate.close();
     const unique = [...new Set(failures)];
     for (const failure of unique) console.error(`editor ${this.browser}: ${failure}`);
@@ -407,7 +412,6 @@ export class EditorCheck {
   /** Types `each` into a new document at `pace`, and reads its blocks once the page settled. */
   private async type(device: BrowserReplica, each: Case, pace: Run["pace"]): Promise<Run> {
     const { page } = device;
-    const { settleMs } = this.setting;
     const holds =
       pace === "held"
         ? "documents:blocks"
@@ -458,12 +462,27 @@ export class EditorCheck {
     const ms = performance.now() - from;
     const got = await texts(page);
     if (each.reload === true) {
-      await page.reload();
-      await page.locator("[data-block]").first().waitFor({ timeout: settleMs });
+      await this.reload(page);
       await this.settled(device);
       got.push("reloaded", ...(await texts(page)));
     }
     return { pace, got, ms };
+  }
+
+  /** A page showing no block within `HOLD_GUARD` is held open (docs/spec/storage/opfs.md, Again): it is woken by a key press and counted. */
+  private async reload(page: Page): Promise<void> {
+    const { settleMs } = this.setting;
+    const first = page.locator("[data-block]").first();
+    await page.reload();
+    this.reloads += 1;
+    const shown = await first.waitFor({ timeout: HOLD_GUARD }).then(
+      () => true,
+      () => false,
+    );
+    if (shown) return;
+    this.held += 1;
+    await page.keyboard.press("Shift");
+    await first.waitFor({ timeout: settleMs });
   }
 
   /** `wait`, or a failure saying `what` once `bound` milliseconds pass: a hang guard. */

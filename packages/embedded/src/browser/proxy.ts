@@ -46,6 +46,7 @@ export interface PageLockManager {
 type BrowserEvent =
   | "focus"
   | "freeze"
+  | "beforeunload"
   | "keydown"
   | "offline"
   | "online"
@@ -141,6 +142,7 @@ export class WorkerRunner extends PortRunner<Link> {
       this.wake();
     };
     const wake = () => this.wake();
+    this.listeners.set("beforeunload", suspend);
     this.listeners.set("freeze", suspend);
     this.listeners.set("pagehide", suspend);
     this.listeners.set("pageshow", resume);
@@ -212,7 +214,8 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   private wake(): void {
-    if (this.held) this.woken.write(undefined);
+    if (this.state === "suspended") void this.resume();
+    else if (this.held) this.woken.write(undefined);
   }
 
   /** {@link Again} */

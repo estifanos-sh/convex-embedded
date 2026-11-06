@@ -37,9 +37,9 @@ Request:
 Leave:
   rule: >-
     A page leaves its store's leader in one of three ways, each told to the leader as its worker's
-    end: it closes its client; it suspends (freeze, which the browser fires at the document with no
+    end: it closes its client; it suspends (beforeunload, freeze, which the browser fires at the document with no
     bubbling so a window hears it only capturing, and pagehide: its worker departs while the page
-    lives); or it dies (closed, crashed, discarded, evicted from the back-forward cache). Its
+    lives, again on its next interaction if the unload was cancelled); or it dies (closed, crashed, discarded, evicted from the back-forward cache). Its
     watches leave without a drop (sync/pages.yaml, Closing). Only the application's own unwatch
     drops a query.
   from: [Leader, principles.Deterministic]
