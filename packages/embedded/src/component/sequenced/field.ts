@@ -16,10 +16,12 @@ import { Log, type Logged, type Past } from "./log";
 import { Placing, type Unit } from "./placing";
 import { Routes, type Route } from "./route";
 import { type Container, Tree } from "./tree";
+import { Tail } from "./tail";
 import { View } from "./view";
 import type {
   Adopted,
   Containers,
+  Control,
   Dead,
   Exact,
   Forced,
@@ -29,12 +31,20 @@ import type {
   Started,
   Stated,
   State,
+  Tail as TailLaw,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor as FloorLaw } from "../../../../../docs/spec/fields/merge.yaml";
 
 const ORIGIN: Past = { ts: 0n, seq: 0 };
+
+/** {@link Control} */
+export interface Owner {
+  readonly table: string;
+  readonly rowId: string;
+  readonly name: string;
+}
 
 /** {@link Bounded} */
 export const STATE_SCALARS = 2_097_152;
@@ -70,9 +80,19 @@ export class Field {
     readonly kind: Kind,
     readonly root: Doc<"fieldRoots"> | null,
     readonly rendered: Doc<"fieldRendered"> | null,
+    readonly tail: Tail,
+    readonly entered: boolean,
   ) {}
 
-  static async open(this: void, db: QueryCtx["db"], ref: string, kind: Kind): Promise<Field> {
+  /** {@link TailLaw} */
+  static async open(
+    this: void,
+    db: QueryCtx["db"],
+    ref: string,
+    kind: Kind,
+    tail = new Tail(),
+    entered = true,
+  ): Promise<Field> {
     const [root, rendered] = await Promise.all([
       db
         .query("fieldRoots")
@@ -83,18 +103,23 @@ export class Field {
         .withIndex("by_field", (q) => q.eq("field", ref))
         .unique(),
     ]);
-    return new Field(db, ref, kind, root, rendered);
+    return new Field(db, ref, kind, root, rendered, tail, entered);
   }
 
   /** {@link Started} */
-  static async start(this: void, db: MutationCtx["db"], ref: string): Promise<void> {
+  static async start(
+    this: void,
+    db: MutationCtx["db"],
+    ref: string,
+    { table, rowId, name }: Owner,
+  ): Promise<void> {
     const control = await db
       .query("fieldControl")
       .withIndex("by_field", (q) => q.eq("field", ref))
       .unique();
     if (control !== null) return;
     const empty = new View().bytes;
-    await db.insert("fieldControl", { field: ref, term: 0 });
+    await db.insert("fieldControl", { field: ref, table, rowId, name, term: 0 });
     await db.insert("fieldRoots", {
       field: ref,
       upTo: ORIGIN,
@@ -446,10 +471,10 @@ export class Field {
     throw error;
   }
 
-  /** {@link Unplaced}: the view through `own`, or nothing where one of them cannot be placed. */
-  async through(after: View, own: readonly Row[]): Promise<Cut[] | undefined> {
+  /** {@link Unplaced}: the view, or nothing where a row it names cannot be placed. */
+  async through(after: View, pending?: Row): Promise<Cut[] | undefined> {
     try {
-      return await this.view(after, own);
+      return await this.view(after, pending);
     } catch (error) {
       if (error instanceof UnplacedRow) return undefined;
       throw error;
@@ -490,18 +515,27 @@ export class Field {
     return sum;
   }
 
-  async view(after: View, own: readonly Row[], before = this.shown): Promise<Cut[]> {
+  /** {@link TailLaw} */
+  async view(after: View, pending?: Row, before = this.shown): Promise<Cut[]> {
     const { state } = this;
-    const held = new Set(own.map(({ writer, counter }) => `${writer.hex}:${counter}`));
     if (before.same(after)) return [];
     const named = before.union(after);
-    const tail = await this.#dots(named.past(state));
-    const rows = [
-      ...tail.filter(({ row }) => !held.has(`${row.writer.hex}:${row.counter}`)),
-      ...own.flatMap((row) =>
-        named.knows(row.writer.hex, row.counter) ? [Log.own(row, row.counter)] : [],
-      ),
-    ];
+    const ranges = named
+      .past(state)
+      .flatMap(([writer, low, high]) =>
+        pending === undefined || writer !== pending.writer.hex || high !== pending.counter
+          ? [[writer, low, high] as const]
+          : low < high - 1
+            ? [[writer, low, high - 1] as const]
+            : [],
+      );
+    const taken = await this.tail.take(ranges, this.entered, this.shown, async (missing) =>
+      Log.dots(this.db, this.ref, missing),
+    );
+    const rows =
+      pending === undefined || !named.knows(pending.writer.hex, pending.counter)
+        ? taken
+        : [...taken, Log.own(pending, Number.MAX_SAFE_INTEGER)];
     const excluded = state
       .past(after)
       .flatMap(([writer, low, high]) =>
@@ -645,8 +679,11 @@ export class Field {
     await db.patch("fieldRendered", rendered._id, { above: above.bytes });
   }
 
-  async tail(view: View): Promise<Logged[]> {
-    return await Log.dots(this.db, this.ref, view.past(this.state));
+  /** {@link TailLaw} */
+  async rows(view: View): Promise<Logged[]> {
+    return await this.tail.take(view.past(this.state), this.entered, this.shown, async (missing) =>
+      Log.dots(this.db, this.ref, missing),
+    );
   }
 
   tree(slot: string): Tree {

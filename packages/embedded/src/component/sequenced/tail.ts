@@ -1,0 +1,118 @@
+import { type Infer, v } from "convex/values";
+
+import { Row } from "../../sequence/fold/row";
+import { Bytes } from "./bytes";
+import { Log, type Logged } from "./log";
+import { View } from "./view";
+import type { Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
+
+export const tailValidator = v.object({
+  covered: v.bytes(),
+  fixed: v.bytes(),
+  rows: v.array(
+    v.object({
+      row: v.bytes(),
+      ts: v.int64(),
+      seq: v.number(),
+      refused: v.optional(v.literal(true)),
+    }),
+  ),
+});
+export type Tailed = Infer<typeof tailValidator>;
+
+/** {@link TailLaw} */
+export class Tail {
+  readonly #rows = new Map<string, Map<number, Logged>>();
+  readonly #covered: View;
+  readonly #fixed: View;
+
+  constructor(covered = new View(), fixed = new View(), rows: Iterable<Logged> = []) {
+    this.#covered = covered;
+    this.#fixed = fixed;
+    for (const logged of rows) this.#hold(logged);
+  }
+
+  #hold(logged: Logged): void {
+    const writer = logged.row.writer.hex;
+    const held = this.#rows.get(writer) ?? new Map<number, Logged>();
+    held.set(logged.row.counter, logged);
+    this.#rows.set(writer, held);
+  }
+
+  get #all(): Logged[] {
+    return [...this.#rows.values()].flatMap((held) => [...held.values()]);
+  }
+
+  static decode(this: void, wire: Tailed | undefined): Tail {
+    if (wire === undefined) return new Tail();
+    return new Tail(
+      View.decode(wire.covered),
+      View.decode(wire.fixed),
+      wire.rows.map(({ row, ts, seq, refused }) => ({
+        row: Row.decode(Bytes.of(row)),
+        ts,
+        seq,
+        refused: refused === true,
+      })),
+    );
+  }
+
+  get wire(): Tailed {
+    return {
+      covered: this.#covered.bytes,
+      fixed: this.#fixed.bytes,
+      rows: this.#all.map(({ row, ts, seq, refused }) => ({
+        row: Bytes.buffer(row.encode()),
+        ts,
+        seq,
+        ...(refused ? { refused: true as const } : {}),
+      })),
+    };
+  }
+
+  get own(): Tailed {
+    return new Tail(
+      new View(),
+      new View(),
+      this.#all.filter(({ ts }) => ts === Log.OWN),
+    ).wire;
+  }
+
+  get rows(): Row[] {
+    return this.#all.map(({ row }) => row);
+  }
+
+  async take(
+    ranges: readonly (readonly [string, number, number])[],
+    entered: boolean,
+    shown: View,
+    read: (ranges: readonly (readonly [string, number, number])[]) => Promise<Logged[]>,
+  ): Promise<Logged[]> {
+    const bound = entered ? this.#fixed : this.#covered;
+    const missing = ranges.flatMap(([writer, low, high]) => {
+      const from = Math.max(low, Math.min(bound.get(writer), high));
+      return from < high ? [[writer, from, high, from === low] as const] : [];
+    });
+    const reading = missing.map(([writer, from, high]) => [writer, from, high] as const);
+    for (const logged of reading.length === 0 ? [] : await read(reading)) this.#hold(logged);
+    for (const [writer, from, high, whole] of missing) {
+      if (whole || this.#fixed.get(writer) >= from)
+        this.#fixed.raise(writer, entered ? high : Math.min(high, shown.get(writer)));
+      this.#covered.raise(writer, high);
+    }
+    return ranges
+      .flatMap(([writer, low, high]) =>
+        [...(this.#rows.get(writer)?.values() ?? [])].filter(
+          ({ row }) => row.counter > low && row.counter <= high,
+        ),
+      )
+      .sort((a, b) => Log.order(a, b));
+  }
+
+  logged(row: Row, seq: number, refused = false): void {
+    this.#hold({ ...Log.own(row, seq), refused });
+    const { hex } = row.writer;
+    if (this.#covered.get(hex) === row.counter - 1) this.#covered.raise(hex, row.counter);
+    if (this.#fixed.get(hex) === row.counter - 1) this.#fixed.raise(hex, row.counter);
+  }
+}

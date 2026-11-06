@@ -57,11 +57,11 @@ Shared:
 Unhosted:
   rule: >-
     A run names each id its write hands the compile that the call already knows (a row the push
-    inserted, read or paired) and hands every other hosted id with its place in the field; the
-    compile names it by the lineage `B` holds there (a list's or set's members, a map's key, a cell),
-    a minted lineage looked up in its `mints` page, so a reorder of a list of rows other replicas
-    minted reads a page per 32 of their counters, and only an id `B` does not hold there costs its
-    insertion's index range.
+    inserted, read or paired); when another remains, it takes once a call the pairs of the minted
+    lineages the field's `B` holds (a list's or set's members, a map's keys, its cells), each looked
+    up in its `mints` page, so a write of a list of rows other replicas minted reads the field's
+    pages and a page per 32 of their counters, and only an id `B` does not hold costs its insertion's
+    index range.
   from: [Rendered, Shared, principles.Cost]
 
 Lookup:

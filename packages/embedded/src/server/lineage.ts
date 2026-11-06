@@ -9,7 +9,12 @@ import type { Named } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
-import type { Lineage, Rendered, Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import type {
+  Lineage,
+  Rendered,
+  Shared,
+  Unhosted,
+} from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
@@ -39,6 +44,7 @@ export class Lineages {
   readonly #found = new Map<string, string | null>();
   readonly #lineaged = new Map<string, string | null>();
   readonly #numbers = new Map<string, number | undefined>();
+  readonly #groups = new Set<string>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -88,10 +94,12 @@ export class Lineages {
     return record(rewrite(args)) ?? args;
   }
 
-  /** `value`, written to `table.field` by a handler, with each hosted id as its lineage id. */
-  async lineage<T>(table: string, field: string, value: T): Promise<T> {
+  /** `value`, written to `table.field` by a handler, with each hosted id as its lineage id ({@link Unhosted}). */
+  async lineage<T>(table: string, field: string, value: T, ref?: string): Promise<T> {
     const references = this.#references(table, field, value);
     if (references.length === 0) return value;
+    if (ref !== undefined && this.#unknown(references).length > 0)
+      await this.#grouped(table, field, ref);
     const named = await this.#named(references);
     return Lineages.#rewrite(field, value, references, named);
   }
@@ -118,11 +126,8 @@ export class Lineages {
     return { id: named({ table, id }), value: copy };
   }
 
-  /** The lineage id of each hosted row `references` names, looking up only those not yet known. */
-  async #named(
-    references: readonly { table: string; id: string }[],
-  ): Promise<(reference: { table: string; id: string }) => string> {
-    const pending = [
+  #unknown(references: readonly { table: string; id: string }[]): { table: string; id: string }[] {
+    return [
       ...new Map(
         references
           .filter(
@@ -134,6 +139,24 @@ export class Lineages {
           .map(({ table: owner, id }) => [`${owner}\u0000${id}`, { table: owner, id }]),
       ).values(),
     ];
+  }
+
+  /** {@link Unhosted} */
+  async #grouped(table: string, field: string, ref: string): Promise<void> {
+    if (this.#groups.has(ref)) return;
+    this.#groups.add(ref);
+    const pairs = await this.ctx.runQuery(this.installation.component.fields.pairs, {
+      field: ref,
+      kind: this.installation.kinds.get(table)?.get(field),
+    });
+    this.hand(pairs, []);
+  }
+
+  /** The lineage id of each hosted row `references` names, looking up only those not yet known. */
+  async #named(
+    references: readonly { table: string; id: string }[],
+  ): Promise<(reference: { table: string; id: string }) => string> {
+    const pending = this.#unknown(references);
     const found =
       pending.length === 0
         ? []
@@ -155,7 +178,8 @@ export class Lineages {
 
   /**
    * `value`, as `table.field`'s groups hold it, with each lineage id as the hosted id it names. A
-   * lineage id no replay has inserted yet stays as it is: the row it names has not arrived.
+   * minted id no replay inserted is the id of its table naming no row ({@link Behind}), as the
+   * handler that wrote it was handed it.
    */
   async hosted<T>(table: string, field: string, value: T): Promise<T> {
     const [moved = []] = await this.ids(table, field, [value]);
@@ -188,7 +212,7 @@ export class Lineages {
     );
     return references.map((held) =>
       held.flatMap(({ path, table: owner, id }) => {
-        const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? id;
+        const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? this.#behind(owner, id);
         if (hosted === id) return [];
         this.#read.set(`${owner}\u0000${hosted}`, id);
         return [{ path, id: hosted }];
@@ -224,8 +248,16 @@ export class Lineages {
     return this.#numbers.get(table);
   }
 
-  /** Takes the pairs an earlier record's lookups found ({@link Shared}). */
-  hand(pairs: readonly Named[]): void {
+  /** {@link Behind} */
+  get numbers(): { table: string; number: number }[] {
+    return [...this.#numbers].flatMap(([table, number]) =>
+      number === undefined ? [] : [{ table, number }],
+    );
+  }
+
+  /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */
+  hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
+    for (const { table, number } of numbers) this.#numbers.set(table, number);
     for (const { table, id, lineage } of pairs) {
       this.#found.set(`${table}\u0000${lineage}`, id);
       this.#lineaged.set(`${table}\u0000${id}`, lineage);
@@ -261,6 +293,12 @@ export class Lineages {
     const hosted = TableNumber.encode(number, internal);
     this.inserted(table, hosted, id);
     return hosted;
+  }
+
+  #behind(table: string, id: string): string {
+    return Minted.owner(id) === table && this.installation.tableNames.includes(table)
+      ? (this.#missing(table, id) ?? id)
+      : id;
   }
 
   #mints(held: unknown): Map<string, { table: string; lineage: string }> {

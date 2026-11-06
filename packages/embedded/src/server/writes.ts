@@ -70,20 +70,22 @@ export class Writes {
         ref: Lineage.ref(table, rowId, field),
         kind,
         inserted,
-        written: await lineages.lineage(table, field, held),
+        written: await lineages.lineage(table, field, held, Lineage.ref(table, rowId, field)),
         value: held,
       });
     }
     return out;
   }
 
-  async head({ table, rowId, field, inserted }: Written): Promise<Value | undefined> {
+  async head({ table, rowId, field, ref, inserted }: Written): Promise<Value | undefined> {
     if (inserted) return undefined;
     const row = await this.capture.base(table, rowId);
     if (row === null)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${rowId}`);
     const held = fieldValue(row, field) as Value | undefined;
-    return held === undefined ? undefined : await this.capture.lineages.lineage(table, field, held);
+    return held === undefined
+      ? undefined
+      : await this.capture.lineages.lineage(table, field, held, ref);
   }
 
   /** {@link WrittenLaw}, {@link Faithful} */

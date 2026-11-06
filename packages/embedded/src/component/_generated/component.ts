@@ -44,7 +44,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       adopt: FunctionReference<
         "mutation",
         "internal",
-        { digest: string; field: string; kind: any; value?: any },
+        {
+          digest: string;
+          field: string;
+          kind: any;
+          owner: { name: string; rowId: string; table: string };
+          value?: any;
+        },
         null,
         Name
       >;
@@ -53,6 +59,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { fields: Array<string>; identity?: string; upTo: bigint },
         Array<string>,
+        Name
+      >;
+      check: FunctionReference<
+        "query",
+        "internal",
+        {
+          identity?: string;
+          writes: Array<{ cap?: string; field: string; upTo?: bigint }>;
+        },
+        null,
         Name
       >;
       collect: FunctionReference<
@@ -66,7 +82,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { field: string },
-        null | { failure?: string; job?: string; term: number },
+        null | {
+          failure?: string;
+          job?: string;
+          owner: { name: string; rowId: string; table: string };
+          term: number;
+        },
         Name
       >;
       digest: FunctionReference<
@@ -135,7 +156,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           >;
           more: boolean;
           moved?: true;
-          shown?: string;
           term: number;
         },
         Name
@@ -157,6 +177,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             head?: any;
             kind: any;
+            owner: { name: string; rowId: string; table: string };
             written?: any;
           }>;
         },
@@ -175,6 +196,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { rows: Array<{ lineage: string; table: string }> },
         Array<string | null>,
+        Name
+      >;
+      pairs: FunctionReference<
+        "query",
+        "internal",
+        { field: string; kind: any },
+        Array<{ id: string; lineage: string; table: string }>,
         Name
       >;
       push: FunctionReference<
@@ -214,6 +242,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             compile?: { head?: any; written?: any };
             field: string;
             kind: any;
+            owner: { name: string; rowId: string; table: string };
             refused?: true;
             started: boolean;
             upTo?: bigint;
@@ -231,6 +260,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           root: string;
           rows: Array<ArrayBuffer>;
           seq: number;
+          tails: Array<{
+            field: string;
+            tail: {
+              covered: ArrayBuffer;
+              fixed: ArrayBuffer;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+            };
+          }>;
           writer: ArrayBuffer;
         },
         {
@@ -265,7 +307,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "out-of-order"
             | "clock"
             | "unbound";
-          own: Array<{ field: string; row: ArrayBuffer }>;
           readyThrough: number;
           rendered: Array<{
             cuts: Array<
@@ -296,6 +337,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
           }>;
           stamp?: number;
+          tails: Array<{
+            field: string;
+            tail: {
+              covered: ArrayBuffer;
+              fixed: ArrayBuffer;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+            };
+          }>;
           unlogged: Array<string>;
         },
         Name
@@ -308,6 +362,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writes: Array<{
             cap?: string;
             field: string;
+            owner: { name: string; rowId: string; table: string };
             proof?: { digest: string; kind: any; value?: any };
             upTo?: bigint;
           }>;
@@ -327,10 +382,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           after: ArrayBuffer;
+          entered: boolean;
           field: string;
           kind: any;
-          own: Array<ArrayBuffer>;
           row?: ArrayBuffer;
+          tail?: {
+            covered: ArrayBuffer;
+            fixed: ArrayBuffer;
+            rows: Array<{
+              refused?: true;
+              row: ArrayBuffer;
+              seq: number;
+              ts: bigint;
+            }>;
+          };
         },
         {
           below: boolean;
@@ -363,6 +428,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           full: boolean;
           lagged: boolean;
           started: boolean;
+          tail: {
+            covered: ArrayBuffer;
+            fixed: ArrayBuffer;
+            rows: Array<{
+              refused?: true;
+              row: ArrayBuffer;
+              seq: number;
+              ts: bigint;
+            }>;
+          };
           through?: Array<
             | {
                 after: string;
@@ -606,12 +681,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<{
               after: ArrayBuffer;
               field: string;
-              own: Array<ArrayBuffer>;
               ranged: boolean;
               ref: string;
               row?: ArrayBuffer;
               rowId: string;
               table: string;
+              tail?: {
+                covered: ArrayBuffer;
+                fixed: ArrayBuffer;
+                rows: Array<{
+                  refused?: true;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+              };
             }>;
             files: Array<{
               sha256: string;
@@ -645,12 +729,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             fields: Array<{
               after: ArrayBuffer;
               field: string;
-              own: Array<ArrayBuffer>;
               ranged: boolean;
               ref: string;
               row?: ArrayBuffer;
               rowId: string;
               table: string;
+              tail?: {
+                covered: ArrayBuffer;
+                fixed: ArrayBuffer;
+                rows: Array<{
+                  refused?: true;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+              };
             }>;
             files: Array<{
               sha256: string;

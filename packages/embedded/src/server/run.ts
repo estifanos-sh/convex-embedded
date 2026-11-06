@@ -9,6 +9,7 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
+import { Tail } from "../component/sequenced/tail";
 import type { Carried } from "../component/uploads";
 import { Bases, type RecordField } from "./bases";
 import type { Join, Joined, Replay } from "./batch";
@@ -88,9 +89,7 @@ export class Run {
     const hosting = async (table: string, field: string, value: Value) =>
       await this.capture.lineages.hosted(table, field, value);
     this.#fields =
-      replay !== undefined
-        ? Bases.named(replay.pushed.fields, replay.own)
-        : (joining?.replay?.fields ?? []);
+      replay !== undefined ? Bases.named(replay.pushed.fields) : (joining?.replay?.fields ?? []);
     this.source =
       replay !== undefined || joining?.replay !== undefined
         ? new Bases(
@@ -99,13 +98,17 @@ export class Run {
             this.#fields,
             replay?.written ?? [],
             hosting,
-            async (table: string, field: string, value: Value) =>
-              await this.capture.lineages.lineage(table, field, value),
+            async (table: string, field: string, value: Value, ref: string) =>
+              await this.capture.lineages.lineage(table, field, value, ref),
             joining !== undefined,
+            replay?.tails ??
+              (joining?.replay?.fields ?? []).flatMap(({ ref, tail }) =>
+                tail === undefined ? [] : [{ field: ref, tail }],
+              ),
           )
         : undefined;
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
-    if (replay !== undefined) this.capture.lineages.hand(replay.named);
+    if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
     const pushed = replay?.pushed;
     this.schedules = new Allocations(
       pushed?.schedules ?? [],
@@ -410,7 +413,19 @@ export class Run {
         ? undefined
         : {
             counter: replayed.replay.pushed.counter,
-            fields: this.#fields.map((field) => ({ ...field, own: [...field.own] })),
+            fields: this.#fields.map(({ table, rowId, field, ref, after, row, ranged }) => {
+              const tail = this.source?.tails.find((held) => held.field === ref)?.tail;
+              return {
+                table,
+                rowId,
+                field,
+                ref,
+                after,
+                ranged,
+                ...(row === undefined ? {} : { row }),
+                ...(tail === undefined ? {} : { tail: Tail.decode(tail).own }),
+              };
+            }),
             mutationTime: replayed.replay.pushed.mutationTime,
             randomSeed: replayed.replay.pushed.randomSeed,
             files: [...replayed.files],

@@ -62,6 +62,9 @@ export default defineSchema({
   }).index("by_field", ["field"]),
   fieldControl: defineTable({
     field: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
     term: v.number(),
     job: v.optional(v.string()),
     failure: v.optional(v.object({ code: v.string(), message: v.string() })),

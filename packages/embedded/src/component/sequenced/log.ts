@@ -35,6 +35,8 @@ const OWN = 9_223_372_036_854_775_807n;
 
 /** {@link Cursor} */
 export class Log {
+  static readonly OWN = OWN;
+
   static decode(this: void, doc: Doc<"fieldLog">): Logged {
     return {
       row: Row.decode(Bytes.of(doc.row)),

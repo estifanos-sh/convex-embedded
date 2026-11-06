@@ -10,10 +10,11 @@ import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
 import { type Cut, Cuts } from "./cut";
-import { Field } from "./field";
+import { Field, type Owner } from "./field";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
+import type { Tail } from "./tail";
 import type { View } from "./view";
 import type {
   Bounded,
@@ -42,6 +43,7 @@ export interface Named {
   readonly field: string;
   readonly kind: Kind;
   readonly started: boolean;
+  readonly owner: Owner;
 }
 
 /** {@link Stamped} */
@@ -85,32 +87,41 @@ export class Writing {
     return new Row(row.writer, row.counter, now, row.frontier, row.ops);
   }
 
-  async #started({ field, started }: Named): Promise<void> {
-    if (!started) await Field.start(this.db, field);
+  async #started({ field, started, owner }: Named): Promise<void> {
+    if (!started) await Field.start(this.db, field, owner);
   }
 
   /** {@link Fence} */
-  async defer(named: Named, row: Row, seq: number): Promise<void> {
+  async defer(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
     await this.#started(named);
     await Log.append(this.db, named.field, row, seq);
+    tail.logged(row, seq);
   }
 
   /** {@link Refused} */
-  async refuse(named: Named, row: Row, seq: number, disclosed: boolean): Promise<boolean> {
+  async refuse(
+    named: Named,
+    row: Row,
+    seq: number,
+    disclosed: boolean,
+    tail: Tail,
+  ): Promise<boolean> {
     const { root } = await Field.open(this.db, named.field, named.kind);
     if (root === null || !disclosed) return false;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
     await Log.append(this.db, named.field, empty, seq, true);
+    tail.logged(empty, seq, true);
     return true;
   }
 
-  async render(named: Named, row: Row, seq: number): Promise<Cut[]> {
+  async render(named: Named, row: Row, seq: number, tail: Tail): Promise<Cut[]> {
     await this.#started(named);
-    const field = await Field.open(this.db, named.field, named.kind);
+    const field = await Field.open(this.db, named.field, named.kind, tail);
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
-    const cuts = await field.view(after, [row]);
+    const cuts = await field.view(after, row);
     await Log.append(this.db, named.field, row, seq);
+    tail.logged(row, seq);
     await field.raise(this.db, [row]);
     return cuts;
   }
@@ -153,19 +164,24 @@ export class Writing {
     written: Value | undefined,
     dot: readonly [Writer, number],
     seq: number,
+    tail: Tail,
     stated?: View,
   ): Promise<{ row: Row; cuts: Cut[] }> {
     if (head !== undefined && (await Field.open(this.db, named.field, named.kind)).root === null)
       await this.adopt(named, head, hashValue(Domain.PLAIN, head));
     await this.#started(named);
-    const field = await Field.open(this.db, named.field, named.kind);
-    const read = stated !== undefined && field.floor.past(stated).length === 0 ? stated : undefined;
-    const based = read === undefined ? head : Cuts.apply(head, await field.view(read, []));
+    const field = await Field.open(this.db, named.field, named.kind, tail);
+    const stood =
+      stated !== undefined && field.floor.past(stated).length === 0 ? stated : undefined;
+    const placed = stood === undefined ? undefined : await field.through(stood);
+    const read = placed === undefined ? undefined : stood;
+    const based = placed === undefined ? head : Cuts.apply(head, placed);
     const row = await Compile.row(field, based, written, dot, this.now, read);
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
-    const cuts = await field.view(after, [row]);
+    const cuts = await field.view(after, row);
     await Log.append(this.db, named.field, row, seq);
+    tail.logged(row, seq);
     await field.raise(this.db, [row]);
     return { row, cuts };
   }

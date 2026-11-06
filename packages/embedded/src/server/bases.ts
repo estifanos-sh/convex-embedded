@@ -12,6 +12,7 @@ import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
 import { Cuts } from "../component/sequenced/cut";
+import type { Tailed } from "../component/sequenced/tail";
 import { Lineage } from "../component/sequenced/lineage";
 import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
@@ -25,6 +26,7 @@ import type {
   Reads,
   Snapshot,
   Stated,
+  Tail as TailLaw,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 
@@ -37,8 +39,8 @@ export interface RecordField {
   readonly ref: string;
   readonly after: ArrayBuffer;
   readonly row?: ArrayBuffer | undefined;
-  readonly own: readonly ArrayBuffer[];
   readonly ranged: boolean;
+  readonly tail?: Tailed | undefined;
 }
 
 export interface Based {
@@ -64,6 +66,7 @@ export class Bases {
   readonly #staled = new Set<string>();
   readonly #written: ReadonlySet<string>;
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
+  readonly #tails: Map<string, Tailed>;
   #entered: boolean;
   readonly #unmetered = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
@@ -73,10 +76,17 @@ export class Bases {
     fields: readonly RecordField[],
     written: readonly { table: string; rowId: string }[],
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
-    private readonly lineage: (table: string, field: string, value: Value) => Promise<Value>,
+    private readonly lineage: (
+      table: string,
+      field: string,
+      value: Value,
+      ref: string,
+    ) => Promise<Value>,
     entered: boolean,
+    tails: readonly { field: string; tail: Tailed }[],
   ) {
     this.#entered = entered;
+    this.#tails = new Map(tails.map(({ field, tail }) => [field, tail]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
       this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
@@ -98,7 +108,6 @@ export class Bases {
   static named(
     this: void,
     fields: readonly { table: string; rowId: string; field: string; row: ArrayBuffer }[],
-    own: readonly { field: string; row: ArrayBuffer }[],
   ): RecordField[] {
     return fields.map(({ table, rowId, field, row }) => {
       const ref = Lineage.ref(table, rowId, field);
@@ -110,7 +119,6 @@ export class Bases {
         ref,
         after: View.of(decoded.frontier).bytes,
         row,
-        own: own.filter((held) => held.field === ref).map((held) => held.row),
         ranged: decoded.ops.some(({ form }) =>
           form.kind === "delete" || form.kind === "mark"
             ? form.first.writer.hex !== form.last.writer.hex || form.first.clock !== form.last.clock
@@ -123,6 +131,11 @@ export class Bases {
   /** {@link Adopted} */
   get adopted(): readonly { table: string; rowId: string; field: string; ref: string }[] {
     return this.#adopted;
+  }
+
+  /** {@link TailLaw} */
+  get tails(): { field: string; tail: Tailed }[] {
+    return [...this.#tails].map(([field, tail]) => ({ field, tail }));
   }
 
   get fields(): readonly RecordField[] {
@@ -230,37 +243,40 @@ export class Bases {
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced} */
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
-    const { table, rowId, field, ref, after, row, own, ranged } = named;
+    const { table, rowId, field, ref, after, row, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
+    const tail = this.#tails.get(ref);
     const args = {
       field: ref,
       kind,
       after,
-      own: [...own],
+      ...(tail === undefined ? {} : { tail }),
       ...(row === undefined ? {} : { row }),
     };
     const { component } = this.installation;
     const stale = this.#stale(table, rowId);
     let view = await this.ctx.runQuery(
       component.fields.view,
-      args,
+      { ...args, entered: !stale },
       stale ? { useStaleSnapshot: true } : {},
     );
     if ((view.unstated || view.lagged) && stale)
-      view = await this.ctx.runQuery(component.fields.view, args);
+      view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
     const digest = hashValue(Domain.PLAIN, value ?? null);
     if (digest !== (view.digest ?? NOTHING) && value !== undefined) {
       await this.ctx.runMutation(component.fields.adopt, {
         field: ref,
+        owner: { table, rowId, name: field },
         kind,
-        value: await this.lineage(table, field, value),
+        value: await this.lineage(table, field, value, ref),
         digest,
       });
       this.#adopted.push({ table, rowId, field, ref });
-      view = await this.ctx.runQuery(component.fields.view, args);
+      view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
     }
+    this.#tails.set(ref, view.tail);
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
     const moved = Cuts.apply(value, view.cuts);

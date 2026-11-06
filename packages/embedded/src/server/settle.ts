@@ -9,7 +9,7 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { ConvexError, type GenericId, v, type Value } from "convex/values";
+import { ConvexError, type GenericId, type Infer, v, type Value } from "convex/values";
 
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
@@ -25,15 +25,19 @@ import { Identities } from "./identities";
 import { Installation } from "./installation";
 import { Lineages } from "./lineage";
 import { Transport } from "./transport";
-import type { Exit, Seeded, Settled, Unmoved, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Exit,
+  Seeded,
+  Settled,
+  Unmoved,
+  Wedged,
+  Woken,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 const settleArgs = {
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
   ref: v.string(),
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
@@ -46,11 +50,14 @@ const foldArgs = {
   limit: v.optional(v.number()),
 };
 const foldReturns = v.object({ more: v.boolean(), term: v.number() });
+const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.string() });
 const drivingReturns = v.object({
   live: v.boolean(),
   term: v.number(),
   snapshot: v.int64(),
+  owner: v.optional(ownerValidator),
 });
+type Driving = Infer<typeof drivingReturns>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
 
@@ -83,16 +90,16 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   });
 
   /** {@link Exit} */
-  readonly driving: RegisteredQuery<
-    "internal",
-    { ref: string },
-    Promise<{ live: boolean; term: number; snapshot: bigint }>
-  >;
+  readonly driving: RegisteredQuery<"internal", { ref: string }, Promise<Driving>>;
 
   readonly fold: RegisteredMutation<"internal", Named, Promise<{ more: boolean; term: number }>>;
 
   /** {@link Exit}, {@link Wedged} */
-  readonly run: RegisteredMutation<"internal", Named & { term?: number }, Promise<null>>;
+  readonly run: RegisteredMutation<
+    "internal",
+    { ref: string; term?: number; limit?: number },
+    Promise<null>
+  >;
 
   constructor(options: Omit<DefineEmbeddedOptions<Schema>, "manifest">) {
     const installation = new Installation(options);
@@ -105,12 +112,12 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         const snapshot = ctx.meta.getSnapshotTs();
         const control = await ctx.runQuery(component.fields.control, { field: ref });
         if (control === null) return { live: false, term: 0, snapshot };
-        const { term, job } = control;
+        const { owner, term, job } = control;
         const id =
           job === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", job);
         const held = id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
         const live = held?.state.kind === "pending" || held?.state.kind === "inProgress";
-        return { live, term, snapshot };
+        return { live, term, snapshot, owner };
       },
     });
     this.fold = internalMutationGeneric({
@@ -145,43 +152,45 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         if (folded.moved === true) {
           await ctx.runMutation(component.fields.adopt, {
             field: ref,
+            owner: { table, rowId, name: field },
             kind,
             ...(value === undefined
               ? {}
-              : { value: await new Lineages(ctx, installation).lineage(table, field, value) }),
+              : {
+                  value: await new Lineages(ctx, installation).lineage(table, field, value, ref),
+                }),
             digest: seen,
           });
           folded = await fold();
         }
-        const { cuts, more, term, shown } = folded;
-        await this.#render(ctx, table, id, row, field, ref, cuts, shown);
+        const { cuts, more, term } = folded;
+        await this.#render(ctx, table, id, row, field, ref, cuts);
         return { more, term };
       },
     });
     this.run = internalMutationGeneric({
       args: settleArgs,
       returns: v.null(),
-      handler: async (ctx: Ctx, { term, ...held }) => {
-        const { table, rowId, field, ref, limit } = held;
+      handler: async (ctx: Ctx, { ref, term, limit }) => {
         const again = async (next: number | undefined, at: number): Promise<void> => {
           const job = await ctx.scheduler.runAfter(
             0,
             makeFunctionReference<"mutation">(`${MODULE}:run`),
-            { table, rowId, field, ref, term: at, ...(next === undefined ? {} : { limit: next }) },
+            { ref, term: at, ...(next === undefined ? {} : { limit: next }) },
           );
           await ctx.runMutation(component.fields.hand, { field: ref, term: at, job });
         };
         const view = await ctx.runQuery(
-          makeFunctionReference<
-            "query",
-            { ref: string },
-            { live: boolean; term: number; snapshot: bigint }
-          >(`${MODULE}:driving`),
+          makeFunctionReference<"query", { ref: string }, Driving>(`${MODULE}:driving`),
           { ref },
           { useStaleSnapshot: true },
         );
+        const { owner } = view;
+        if (owner === undefined) return null;
         const mine = term !== undefined && term === view.term;
         if (!mine && view.live && view.snapshot >= ctx.meta.getSnapshotTs()) return null;
+        const { table, rowId, name: field } = owner;
+        const held: Named = { table, rowId, field, ref, ...(limit === undefined ? {} : { limit }) };
         let folded: { more: boolean; term: number };
         try {
           const limits = await new Meter(ctx).within(Meter.SETTLE, Meter.SETTLE);
@@ -230,20 +239,9 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     return code === "EMBEDDED_INVALID_ARGUMENT" || code === "EMBEDDED_INADMISSIBLE";
   }
 
-  static async wake(
-    this: void,
-    ctx: Pick<Ctx, "scheduler">,
-    table: string,
-    rowId: string,
-    field: string,
-    ref: string,
-  ): Promise<void> {
-    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), {
-      table,
-      rowId,
-      field,
-      ref,
-    });
+  /** {@link Woken} */
+  static async wake(this: void, ctx: Pick<Ctx, "scheduler">, ref: string): Promise<void> {
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), { ref });
   }
 
   /** {@link Seeded}, {@link Capability} */
@@ -261,18 +259,29 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     }[],
   ): Promise<{ field: string; cap: string; upTo: bigint }[]> {
     const lineages = new Lineages(ctx, installation);
+    const declared = fields.filter(({ table, field }) => installation.kinds.get(table)?.has(field));
+    const identity = await Identities.of(ctx);
+    await ctx.runQuery(installation.component.fields.check, {
+      ...(identity === undefined ? {} : { identity }),
+      writes: declared.map(({ table, rowId, field, cap, upTo }) => ({
+        field: Lineage.ref(table, rowId, field),
+        ...(cap === undefined ? {} : { cap }),
+        ...(upTo === undefined ? {} : { upTo }),
+      })),
+    });
     const writes = [];
-    const named = new Map<string, { table: string; rowId: string; field: string }>();
-    for (const { table, rowId, field, digest, cap, upTo } of fields) {
+    for (const { table, rowId, field, digest, cap, upTo } of declared) {
       const kind = installation.kinds.get(table)?.get(field);
       if (kind === undefined) continue;
       const id = ctx.db.normalizeId(table, rowId);
       const row = id === null ? null : await ctx.db.get(table, id);
       const held = row === null ? undefined : (fieldValue(row, field) as Value | undefined);
-      const value = held === undefined ? undefined : await lineages.lineage(table, field, held);
       const ref = Lineage.ref(table, rowId, field);
+      const value =
+        held === undefined ? undefined : await lineages.lineage(table, field, held, ref);
       writes.push({
         field: ref,
+        owner: { table, rowId, name: field },
         ...(cap === undefined ? {} : { cap }),
         ...(upTo === undefined ? {} : { upTo }),
         ...(row === null || digest !== hashValue(Domain.PLAIN, value ?? null)
@@ -285,18 +294,14 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
               },
             }),
       });
-      named.set(ref, { table, rowId, field });
     }
-    const identity = await Identities.of(ctx);
     const answers = await ctx.runMutation(installation.component.fields.seed, {
       ...(identity === undefined ? {} : { identity }),
       writes,
     });
     const out = [];
     for (const { seeded, ...grant } of answers) {
-      const held = named.get(grant.field);
-      if (held !== undefined && seeded)
-        await Settle.wake(ctx, held.table, held.rowId, held.field, grant.field);
+      if (seeded) await Settle.wake(ctx, grant.field);
       out.push(grant);
     }
     return out;
@@ -311,7 +316,6 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     field: string,
     ref: string,
     cuts: readonly Cut[],
-    shown: string | undefined,
   ): Promise<void> {
     if (cuts.length === 0) return;
     const held = fieldValue(row, field) as Value | undefined;
@@ -321,13 +325,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         ? undefined
         : await new Lineages(ctx, this.#installation).hosted(table, field, moved);
     const digest = hashValue(Domain.PLAIN, value ?? null);
-    if (digest === hashValue(Domain.PLAIN, held ?? null)) {
-      if (shown !== digest)
-        await ctx.runMutation(this.#installation.component.fields.shown, {
-          writes: [{ field: ref, digest }],
-        });
-      return;
-    }
+    if (digest === hashValue(Domain.PLAIN, held ?? null)) return;
     const patched: GenericDocument = { ...row };
     if (value === undefined) delete patched[field];
     else patched[field] = value;

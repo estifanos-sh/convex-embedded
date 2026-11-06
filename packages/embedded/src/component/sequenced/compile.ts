@@ -51,7 +51,7 @@ export class Compile {
     view = field.shown,
   ): Promise<Row> {
     const frontier = view.frontier;
-    const compile = new Compile(field, await field.tail(view), frontier, dot, view);
+    const compile = new Compile(field, await field.rows(view), frontier, dot, view);
     await compile.#walk(field.kind, [], head, written).catch(Compile.#typed);
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
   }

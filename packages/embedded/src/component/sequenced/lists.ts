@@ -29,8 +29,6 @@ const UNHELD = new Set([
   "sequence: an item its list does not hold",
   "sequence: an op whose ids or kind the field does not hold",
   "sequence: a frontier or stamp below its snapshot's floor",
-  "sequence: a counter at or below its writer's last",
-  "sequence: a row before a row its frontier names",
 ]);
 
 interface Stored {

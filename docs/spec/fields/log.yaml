@@ -35,9 +35,11 @@ Deferred:
 
 Fence:
   rule: >-
-    A plain write of a row bumps its fence, a document per row, and a deferred push reads that document
-    in its transaction and the row on its snapshot: a plain write since the row the record read
-    conflicts with the push, and the settle, which never writes the fence, conflicts with neither.
+    A plain write of a row bumps its fence, a document per row. A deferred push reads the fence of
+    each row its run was handed by a read (a `get`, or a query that returned it) in its transaction,
+    and none for a row it only patches in collaborative fields: a plain write since the row the
+    record read conflicts with the push, a blind patch, whose handler saw no plain value, merges
+    beside one, and the settle, which never writes the fence, conflicts with neither.
   from: [Deferred, Snapshot]
 
 Reads:
@@ -52,8 +54,8 @@ Snapshot:
   rule: >-
     A deferred push reads root, rendered and pages on its snapshot, which conflict with no later commit
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
-    in memory: a record the call ran before it hands its rows, closed as logged, to the next through
-    the call (`own`), and a row it wrote through `written`, whose reads are the transaction's.
+    in memory: a record the call ran before hands its rows, closed as logged, to the next in the
+    call's tail (Tail), and a row it wrote through `written`, whose reads are the transaction's.
     Nothing reads its own transaction through a bound at its snapshot, and a nested write hands its
     rows up. Convex does
     not count a read on the snapshot, so a run's `getTransactionMetrics` adds the row it read there
@@ -63,6 +65,20 @@ Snapshot:
     - name: Convex useStaleSnapshot
       what: a nested query reading the transaction's begin snapshot, outside its read set
       url: https://docs.convex.dev/functions/internal-functions
+
+Tail:
+  rule: >-
+    A push reads a field's unsettled rows once. The rows past the root a record's view reads, and
+    the rows the push logged, are the push's tail: `fields.view` returns what it read and
+    `fields.push` what it logged, the push hands both to its next record, and a joined run takes the
+    rows its caller logged. A view reads from the log only the dots the tail lacks: off the
+    transaction, those past what it covers; in it, those past what it holds as the transaction reads
+    them, which is every row read in it, every row it logged, and a row read off it that its
+    snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
+    a logged row. A record therefore costs the pages and ids its ops touch and the rows it adds, and
+    each row is read at most once off the transaction and once in it. The tail is dropped when the
+    push ends.
+  from: [Snapshot, Unshown, Forced, principles.Cost]
 
 Forced:
   rule: >-
@@ -192,8 +208,9 @@ Unplaced:
     last one wrote, and its write is a Head compiled at that same view, diffed and placed there, so
     a shown row the frontier does not name stands beside it untouched, a refused run costs the rows
     built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
-    turn; at a fold, through Settled. A frontier below the floor reads and compiles at what is shown
-    (Dead).
+    turn; at a fold, through Settled. A frontier below the floor, or one naming a row its own view
+    cannot place, reads and compiles at what is shown (Dead): the record is a Head, never refused
+    for a row another write left unplaced.
   from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:
@@ -264,9 +281,11 @@ Seeded:
     writer, taking the empty value to what the row holds, stamped with the open's snapshot, and the
     answer is bound to that snapshot, so the bound covers it. A started field keeps the bound named,
     save that a log still holding only that seed row, rendering the digest named, answers a bound
-    covering it: no row changed, so no page rerun would. Any other open starts nothing and answers
-    no capability; a later bound over a later row comes only from a page (fields/disclosure.yaml,
-    Capability). With no secret yet, it mints the secret and answers no capability, so the device
+    covering it: no row changed, so no page rerun would. An open whose capability is absent or does
+    not verify is refused `capabilityMissing` or `capabilityForeign`, before the row is read, and
+    starts nothing; one whose capability verifies but whose digest the row no longer renders starts
+    nothing and answers no capability for that field; a later bound over a later row comes only from
+    a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the secret and answers no capability, so the device
     opens again from the page's rerun.
   from: [Hosted, Started, fields/disclosure.Capability]
 
@@ -292,9 +311,9 @@ Idle:
 Unmoved:
   rule: >-
     A settle whose fold leaves its row's rendered value as the row holds it (a list or a field a push
-    already rendered) writes neither the row nor its shown digest, unless the digest was never
-    recorded: the row's readers, a push among them, take no conflict from a fold that changed nothing
-    they read.
+    already rendered) writes neither the row nor its shown digest, which already names that value:
+    the row's readers, a push among them, take no conflict from a fold that changed nothing they
+    read.
   from: [Settled, Rendered]
 
 Exit:
@@ -304,6 +323,15 @@ Exit:
     there commits after the row that woke this settle, so its unbounded read covers that row. A read off
     the transaction meets no writer, so a settle with nothing to do takes no conflict.
   from: [Control, Idle, Snapshot]
+
+Woken:
+  rule: >-
+    A push wakes each field it logs rows to once a call, however many of its records wrote it, and a
+    run no device made wakes each field it wrote: the job names the field's ref alone, and the
+    control document, which names the row and field its value renders into from the field's start,
+    gives the settle the rest. A wake is never skipped, for only a read in the push's own read set
+    could order it against a settle's idle commit, and that read is a push-side conflict (Idle).
+  from: [Control, Started, Idle, Exit]
 
 Settled:
   rule: >-

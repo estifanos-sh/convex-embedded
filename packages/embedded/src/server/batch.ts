@@ -5,6 +5,7 @@ import { answerValidator, epochValidator } from "../component/sequenced/answers"
 import type { Envelope } from "../component/sequenced/claim";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
+import { tailValidator } from "../component/sequenced/tail";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
@@ -99,9 +100,10 @@ const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
 const leftValidator = {
   written: v.array(rowValidator),
-  own: v.array(v.object({ field: v.string(), row: v.bytes() })),
+  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
   woken: v.array(v.string()),
   named: v.array(namedValidator),
+  numbers: v.array(v.object({ table: v.string(), number: v.number() })),
 };
 
 export const replayedValidator = v.object({ ...recordAnswerValidator.fields, ...leftValidator });
@@ -121,9 +123,10 @@ export const replayValidator = v.object({
   seq: v.number(),
   pushed: pushedValidator.omit("args"),
   written: leftValidator.written,
-  own: leftValidator.own,
+  tails: leftValidator.tails,
   woken: leftValidator.woken,
   named: leftValidator.named,
+  numbers: leftValidator.numbers,
 });
 export type Replay = Infer<typeof replayValidator>;
 

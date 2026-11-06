@@ -9,6 +9,7 @@ import {
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import { Lineage } from "../component/sequenced/lineage";
+import type { Tailed } from "../component/sequenced/tail";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, currentRuntime } from "../contract/wire";
@@ -174,7 +175,7 @@ export class Push {
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
     let reclaimed: number | undefined;
     const written = new Map<string, { table: string; rowId: string }>();
-    const own = new Map<string, ArrayBuffer[]>();
+    const tails = new Map<string, Tailed>();
     const woken = new Set<string>();
     const refuse = async (pushed: Batch["records"][number], error: Refused): Promise<void> => {
       const { admitted, ...refused } = await ctx.runMutation(
@@ -252,21 +253,23 @@ export class Push {
                   seq: at + 1,
                   pushed: { ...rest, fields },
                   written: [...written.values()],
-                  own: [...refs].flatMap((field) =>
-                    (own.get(field) ?? []).map((row) => ({ field, row })),
-                  ),
+                  tails: [...refs].flatMap((field) => {
+                    const tail = tails.get(field);
+                    return tail === undefined ? [] : [{ field, tail }];
+                  }),
                   woken: [...refs].filter((field) => woken.has(field)),
                   named: lineages.known(),
+                  numbers: lineages.numbers,
                 },
               },
             },
             { transactionLimits: limits },
           ),
         );
-        const { written: wrote, own: added, woken: moved, named, ...answer } = replayed;
-        lineages.hand(named);
+        const { written: wrote, tails: read, woken: moved, named, numbers, ...answer } = replayed;
+        lineages.hand(named, numbers);
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
-        for (const { field, row } of added) own.set(field, [...(own.get(field) ?? []), row]);
+        for (const { field, tail } of read) tails.set(field, tail);
         for (const field of moved) woken.add(field);
         answers.push(answer);
       } catch (error) {

@@ -48,7 +48,13 @@ import { Run } from "./run";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { type Verdict, Writes } from "./writes";
-import type { Adopted, Deferred, Rendered, Written } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Deferred,
+  Fence,
+  Rendered,
+  Written,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
@@ -170,6 +176,7 @@ export class Mutation {
               const head = await author.head(write);
               return {
                 field: write.ref,
+                owner: { table: write.table, rowId: write.rowId, name: write.field },
                 kind: write.kind,
                 ...(head === undefined ? {} : { head }),
                 written: write.written,
@@ -181,7 +188,7 @@ export class Mutation {
         });
       for (const { table, rowId, field, ref, value } of logged) {
         await run.capture.store(table, rowId, field, value);
-        await Settle.wake(ctx, table, rowId, field, ref);
+        await Settle.wake(ctx, ref);
       }
       return { result, capture: run.capture };
     } catch (error) {
@@ -216,7 +223,7 @@ export class Mutation {
     }
   }
 
-  /** {@link Admitted}, {@link Deferred}, {@link Rendered} */
+  /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence} */
   async replay(
     ctx: Ctx,
     functionName: string,
@@ -270,44 +277,48 @@ export class Mutation {
       : written.length > 0
         ? "merge"
         : "none";
-    const { rendered, unlogged, own, ...answered } = await ctx.runMutation(component.fields.push, {
-      writer,
-      ...(identity === undefined ? {} : { identity }),
-      root: replay.replicaRoot,
-      envelope: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
-        ...pushed,
-        args: authored,
-        functionName,
-      } satisfies Pushed),
-      clock: pushed.clock,
-      minted: pushed.minted,
-      rows: pushed.fields.map(({ row }) => row),
-      acked: replay.acked,
-      epoch: replay.epoch,
-      outcome,
-      effects: {
-        inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
-        schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
-        uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
-        revisions: run.revisions.named(),
-      },
-      inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
-        localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
-      ),
-      seq: replay.seq,
-      fields: await Promise.all(
-        verdicts.map(async (verdict) =>
-          Mutation.#field(
-            verdict,
-            started.has(verdict.ref),
-            verdict.verdict === "head" ? await author.head(verdict) : undefined,
+    const { rendered, unlogged, tails, ...answered } = await ctx.runMutation(
+      component.fields.push,
+      {
+        writer,
+        ...(identity === undefined ? {} : { identity }),
+        root: replay.replicaRoot,
+        envelope: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
+          ...pushed,
+          args: authored,
+          functionName,
+        } satisfies Pushed),
+        clock: pushed.clock,
+        minted: pushed.minted,
+        rows: pushed.fields.map(({ row }) => row),
+        acked: replay.acked,
+        epoch: replay.epoch,
+        outcome,
+        effects: {
+          inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
+          schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
+          uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
+          revisions: run.revisions.named(),
+        },
+        inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
+          localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
+        ),
+        seq: replay.seq,
+        fields: await Promise.all(
+          verdicts.map(async (verdict) =>
+            Mutation.#field(
+              verdict,
+              started.has(verdict.ref),
+              verdict.verdict === "head" ? await author.head(verdict) : undefined,
+            ),
           ),
         ),
-      ),
-      rendering,
-      fence: rendering ? [] : [...named],
-      bump: capture.fenced(),
-    });
+        rendering,
+        fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
+        bump: capture.fenced(),
+        tails: run.source?.tails ?? [],
+      },
+    );
     if (rendering) {
       const shown = await this.#store(capture, verdicts, rendered);
       if (shown.length > 0) await ctx.runMutation(component.fields.shown, { writes: shown });
@@ -318,17 +329,17 @@ export class Mutation {
         [...verdicts, ...(run.source?.adopted ?? [])].map((held) => [held.ref, held]),
       ).values(),
     ].filter(({ ref }) => !woken.has(ref));
-    for (const { table, rowId, field, ref } of fresh)
-      await Settle.wake(ctx, table, rowId, field, ref);
+    for (const { ref } of fresh) await Settle.wake(ctx, ref);
     return {
       ...answered,
       rows: rendering ? await capture.changes() : [],
       written: rendering
         ? [...capture.ledger.rows()].map(({ table, id }) => ({ table, rowId: id }))
         : [],
-      own,
+      tails,
       woken: fresh.map(({ ref }) => ref),
       named: capture.lineages.known(),
+      numbers: capture.lineages.numbers,
     };
   }
 
@@ -363,9 +374,10 @@ export class Mutation {
   }
 
   static #field(this: void, verdict: Verdict, started: boolean, head: Value | undefined) {
-    const { ref, kind } = verdict;
+    const { ref, kind, table, rowId, field } = verdict;
     const base = {
       field: ref,
+      owner: { table, rowId, name: field },
       kind,
       started,
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),

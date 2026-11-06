@@ -28,7 +28,7 @@ import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import type { Collected, Rendered, Faithful } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Faithful, Fence, Rendered } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 
@@ -52,10 +52,12 @@ export class Capture implements HostedWriter {
   private readonly captured = new Map<string, QueryRow>();
   /** The rows nested queries read, each disclosed by its own handler. */
   private readonly nested = new Map<string, QueryRow>();
+  /** {@link Fence}: every row the handler was handed by a read. */
+  readonly #handed = new Set<string>();
   /** Every row `captured` and `nested` hold, in the order the query first read it. */
   readonly #members: string[] = [];
   /** The rows a mutation's handler read, by row ({@link Written}). */
-  readonly #handed = new Set<string>();
+  readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
   readonly #touched = new Map<string, Set<string>>();
@@ -271,6 +273,11 @@ export class Capture implements HostedWriter {
     }
   }
 
+  /** {@link Fence} */
+  handed(table: string, rowId: string): boolean {
+    return this.#handed.has(memberKey(table, rowId));
+  }
+
   fenced(): { table: string; rowId: string }[] {
     return [...this.ledger.rows()].flatMap(({ table, id, plain, inserted }) =>
       plain && !inserted && this.installation.mergeFields.has(table) ? [{ table, rowId: id }] : [],
@@ -357,6 +364,7 @@ export class Capture implements HostedWriter {
     const out: GenericDocument[] = [];
     for (const value of values) {
       const rowId = String(value._id);
+      this.#handed.add(memberKey(table, rowId));
       const row: GenericDocument = { ...value };
       if (declared !== undefined) {
         Object.assign(row, await this.source?.overlay(table, value));
@@ -365,7 +373,7 @@ export class Capture implements HostedWriter {
       }
       const key = memberKey(table, rowId);
       if (this.writes !== undefined) {
-        this.#handed.add(key);
+        this.#read.add(key);
         out.push(row);
         continue;
       }
@@ -386,6 +394,7 @@ export class Capture implements HostedWriter {
   add(rows: QueryRow[]): void {
     for (const row of rows) {
       const key = memberKey(row.table, row.rowId);
+      this.#handed.add(key);
       if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
       this.nested.set(key, row);
       for (const field of row.mergeFields) this.#note(key, root(field));
@@ -488,9 +497,7 @@ export class Capture implements HostedWriter {
       const key = memberKey(table, id);
       const current = await this.known(table, id);
       if (
-        current === null
-          ? inserted
-          : !inserted && !this.#handed.has(key) && !this.#replaced.has(key)
+        current === null ? inserted : !inserted && !this.#read.has(key) && !this.#replaced.has(key)
       )
         continue;
       changes.push(await wireChange(this.installation, table, id, current));

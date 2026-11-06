@@ -12,6 +12,7 @@ import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { Meter } from "./meter";
+import { tailValidator } from "./sequenced/tail";
 import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
@@ -62,7 +63,7 @@ export const joinFieldValidator = v.object({
   ref: v.string(),
   after: v.bytes(),
   row: v.optional(v.bytes()),
-  own: v.array(v.bytes()),
+  tail: v.optional(tailValidator),
   ranged: v.boolean(),
 });
 

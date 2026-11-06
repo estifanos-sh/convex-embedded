@@ -73,17 +73,17 @@ export const release = mutation({
     field: v.string(),
     ref: v.string(),
   },
-  handler: async (ctx, { job, ...named }) => {
+  handler: async (ctx, { job, ref }) => {
     await ctx.scheduler.cancel(job);
-    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), named);
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), { ref });
     return null;
   },
 });
 
 export const kick = mutation({
   args: { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() },
-  handler: async (ctx, named) => {
-    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), named);
+  handler: async (ctx, { ref }) => {
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), { ref });
     return null;
   },
 });
@@ -222,7 +222,7 @@ export const below = query({
         field,
         kind: { kind: "text" },
         after: new ArrayBuffer(0),
-        own: [],
+        entered: true,
       })
     ).below,
 });
