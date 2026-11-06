@@ -455,6 +455,7 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
     let store = open_notes(dir, &format!("scale-pull-known-{fields}"))?;
     let rows = (1..=KNOWN).map(|at| pulled(at, fields)).collect::<Vec<_>>();
     store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(
             rows.iter()
@@ -554,6 +555,7 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
         })
         .collect::<Vec<_>>();
     store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(
             rows.iter()
@@ -626,6 +628,7 @@ fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
         .into_owned();
     let rows = (1..=n).map(|at| pulled(at, 4)).collect::<Vec<_>>();
     store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(
             rows.iter()
@@ -763,6 +766,7 @@ fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
     skeleton.insert("continueCursor", Value::String(String::new()));
     let subscription = format!("page:{}", "d".repeat(64));
     let result = ResultEntry {
+        withheld: false,
         key: "e".repeat(64),
         position: String::new(),
         skeleton: Value::Object(skeleton),
@@ -790,6 +794,7 @@ fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
     let before = held(&store)?;
     let (usage, written) = HEAP.measure(|| {
         store.remote().page().write(RemotePageWrite {
+            withheld: Vec::new(),
             subscription,
             members: Membership::Whole(members),
             projections: rows,

@@ -1251,7 +1251,7 @@ impl Txn<'_> {
     pub(super) fn membership_snapshot_write(
         &self,
         subscription: &str,
-        members: Option<(&Membership, &[Holding])>,
+        members: Option<(&Membership, &[Holding], &[RemoteMember])>,
         stands: bool,
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
@@ -1266,12 +1266,12 @@ impl Txn<'_> {
         let mut held = Vec::new();
         match members {
             None => {}
-            Some((Membership::Changed { removed, .. }, carried)) => {
+            Some((Membership::Changed { removed, .. }, carried, withheld)) => {
                 held.extend(carried);
                 (entered, exited) =
-                    self.membership_changed(&identity, subscription, carried, removed)?;
+                    self.membership_changed(&identity, subscription, carried, removed, withheld)?;
             }
-            Some((Membership::Whole(members), carried)) => {
+            Some((Membership::Whole(members), carried, _)) => {
                 let incoming = members.iter().collect::<FxHashSet<_>>();
                 if incoming.len() != members.len() {
                     return Err(StorageError::Unsatisfiable(
@@ -1306,6 +1306,9 @@ impl Txn<'_> {
             self.store().def(&member.table)?;
         }
         self.membership_holdings_write(&identity, subscription, &held, &entered)?;
+        if let Some((members, carried, withheld)) = members {
+            self.membership_withheld_write(&identity, subscription, members, carried, withheld)?;
+        }
         if entered.is_empty() && exited.is_empty() && released.is_empty() {
             return Ok(Membered {
                 deleted: 0,
@@ -1359,6 +1362,7 @@ impl Txn<'_> {
         subscription: &str,
         carried: &[Holding],
         removed: &[RemoteMember],
+        withheld: &[RemoteMember],
     ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
         self.driver.keys(&mut |keys| {
@@ -1377,7 +1381,7 @@ impl Txn<'_> {
                     entered.push(member.clone());
                 }
             }
-            for member in removed {
+            for member in removed.iter().chain(withheld) {
                 if keys.membership_holds(
                     identity,
                     page,
@@ -1390,6 +1394,49 @@ impl Txn<'_> {
             Ok(())
         })?;
         Ok((entered, exited))
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    fn membership_withheld_write(
+        &self,
+        identity: &str,
+        subscription: &str,
+        members: &Membership,
+        carried: &[Holding],
+        withheld: &[RemoteMember],
+    ) -> Result<(), StorageError> {
+        self.driver.keys(&mut |keys| {
+            let page = if withheld.is_empty() {
+                keys.membership_page(identity, subscription)?
+            } else {
+                Some(keys.membership_enter(identity, subscription)?)
+            };
+            let Some(page) = page else {
+                return Ok(());
+            };
+            let mut fresh = withheld.iter().collect::<FxHashSet<_>>();
+            match members {
+                Membership::Whole(_) => {
+                    for member in keys.withheld(identity, page)? {
+                        if !fresh.remove(&member) {
+                            keys.withheld_delete(identity, page, &member)?;
+                        }
+                    }
+                }
+                Membership::Changed { removed, .. } => {
+                    let left = carried.iter().map(|holding| &holding.member);
+                    for member in removed.iter().chain(left) {
+                        if keys.withheld_holds(identity, page, member)? {
+                            keys.withheld_delete(identity, page, member)?;
+                        }
+                    }
+                }
+            }
+            for member in fresh {
+                keys.withheld_write(identity, page, member)?;
+            }
+            keys.membership_leave(identity, subscription, page)
+        })
     }
 
     /// Writes each row a page write carries with the fields the page now discloses of it, whether
@@ -1455,6 +1502,19 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             keys.membership_row_held(&identity, &member.table, &member.server_document_id)
         })
+    }
+
+    pub(super) fn row_withheld(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        let Some(head) = self.remote_doc_read(table, local_document_id)? else {
+            return Ok(false);
+        };
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.withheld_row_held(&identity, table, &head.server_document_id))
     }
 
     pub(super) fn remote_doc_id_read(
@@ -1590,6 +1650,9 @@ impl Txn<'_> {
                 ));
             }
         }
+        for member in &pull.withheld {
+            self.store().replicated_def(&member.table)?;
+        }
         if let Membership::Changed { .. } = &pull.members {
             // A `rows` answer names as members exactly the rows it carries, and none it removes.
             let removed = std::mem::take(&mut members);
@@ -1704,6 +1767,9 @@ impl Txn<'_> {
             self.commit_ts_observe(ts)?;
         }
         let mut projection = self.remote_doc_page_write(fresh, true)?;
+        if let Some(at) = pull.read_at {
+            self.hosted_members_note(&pull.withheld, at)?;
+        }
 
         let PartsDisclosure {
             replacing,
@@ -1721,7 +1787,11 @@ impl Txn<'_> {
             exited,
         } = self.membership_snapshot_write(
             &pull.subscription,
-            (!pull.kept).then_some((&pull.members, pull.holdings.as_slice())),
+            (!pull.kept).then_some((
+                &pull.members,
+                pull.holdings.as_slice(),
+                pull.withheld.as_slice(),
+            )),
             pull.stands,
             &disclosure,
             &mut projection,

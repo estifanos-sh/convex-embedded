@@ -106,8 +106,9 @@ Stand:
     place a device cursor of the page holds, else at the page's start. It compares two sealed
     cursors by their sealed text, and sends a sealed cursor back as the cursor or end it names; a
     page whose cursor has no place and starts at a sealed cursor holds no row of the read on the
-    device, so its run there answers no row up to it.
-  from: [Sealed, principles.Authorization, principles.Deterministic]
+    device, so its run there answers no row up to it. A withheld row is not one the answer carries,
+    so no stand names it (Unreturned), and a page ending on one takes its stand from the row before.
+  from: [Sealed, Unreturned, principles.Authorization, principles.Deterministic]
   checked: [disclose]
 
 Forged:
@@ -124,14 +125,17 @@ Fingerprint:
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
     hash, its fields' manifests without their capability and its files' digests (`null` for one the
     deployment holds no longer); an answer carries manifests and files exactly with their row, each
-    file once, whole, or `null` once the deployment holds none.
+    file once, whole, or `null` once the deployment holds none. A withheld row's plain hash is the
+    word `withheld` and it has no manifest or file, so its fingerprint tells nothing of its body
+    (Unreturned).
   from: [Watch, principles.Deterministic]
 
 Lean:
   rule: >-
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
     table, id, body without `_id` (which its id names), lineage, files and its fields' manifests,
-    each naming its `fieldRef` only where the row's table, lineage and field do not; the device names
+    each naming its `fieldRef` only where the row's table, lineage and field do not, or a withheld
+    row's table and id (Unreturned); the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
     fingerprint from what the change and its files carry, so no hash goes down
     (sync/contracts.yaml, Hasher); an open's or re-run's answer names its members only where its
@@ -143,12 +147,35 @@ Lean:
 
 Projected:
   rule: >-
-    A result object holding a row's `_id` and otherwise only values equal to the row's own is
-    spliced in as that row: whole, or, holding fewer of its fields, as its projection onto the keys
-    it holds, in their order, which the device reads from the row it holds. So the result part
-    changes only with what its rows do not carry (its shape, its order, its other values), and a
-    row's change moves the row alone.
-  from: [Lean, Fingerprint, principles.Cost]
+    A result object holding the `_id` of a row the run returned (Unreturned) and otherwise only
+    values equal to the row's own is spliced in as that row: whole, or, holding fewer of its fields,
+    as its projection onto the keys it holds, in their order, which the device reads from the row it
+    holds. So the result part changes only with what its rows do not carry (its shape, its order,
+    its other values), and a row's change moves the row alone. Everything else travels literally,
+    as Convex sends it.
+  from: [Lean, Fingerprint, Unreturned, principles.Cost]
+
+Unreturned:
+  rule: >-
+    A device holds what its queries return, as a Convex client does. A row the run read or was
+    handed, a nested query's with the rest, is returned when the result holds, at any depth, an
+    object whose `_id` is the row's and that holds every key of the row, system fields included, at
+    the row's value, other keys allowed; a revision is returned the same way by its `revId` and
+    what the run was handed. No value or text is matched and no object's identity used: a projection, a
+    derived value, a redacted stub and a row with a key deleted are not returned, and a row one of
+    whose fields the result does not hold is not whole. The test runs once, over the top-level
+    run's joined rows. Every other row is withheld: its change names its table and id alone, no
+    body, lineage, manifest, capability or file, a member of its page that writes no row to the
+    store, whose part of the result says it holds one. An open's or re-run's answer names every
+    withheld member, so a whole write replaces the list.
+  from: [Fingerprint, principles.Authorization, principles.Convex]
+  source:
+    - name: Convex sync protocol
+      what: >-
+        a query's subscriber receives its function's return value and nothing of the documents its
+        read set covers (`StateModification::QueryUpdated`)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync_types/src/types.rs
+  checked: [disclose, disclosed]
 
 Unchanged:
   rule: >-
@@ -281,7 +308,8 @@ Closing:
 Release:
   rule: >-
     A row stays while a held query lists it or a device write to it is pending, and leaves only by a
-    release, never because a page dropped it.
+    release, never because a page dropped it. A page's withheld member holds no row (Unreturned) and
+    leaves with its page.
   from: [Held, principles.Deterministic]
   checked: [online]
 

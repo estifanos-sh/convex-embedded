@@ -184,6 +184,7 @@ pub(super) fn pulled(at: usize) -> AuthoritativeRow {
 
 pub(super) fn page(rows: Vec<AuthoritativeRow>) -> RemotePageWrite {
     RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(
             rows.iter()

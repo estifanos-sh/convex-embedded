@@ -619,6 +619,13 @@ impl<'a, 'e> Session<'a, 'e> {
             let Some(local) = self.mapped(&def.name, row)? else {
                 self.state.tracker.table(&def.name);
                 self.state.tracker.read_point(false, None);
+                self.state.tracker.unreturned |= self
+                    .env
+                    .store
+                    .remote()
+                    .doc()
+                    .named(&def.name, id)
+                    .map_err(typed)?;
                 return Ok(Located::Answered(Value::Null));
             };
             local

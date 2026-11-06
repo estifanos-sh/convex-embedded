@@ -101,6 +101,10 @@ pub(crate) struct Context<'a> {
 
 /// What a run read, which a watch matches commits against.
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent fact one run reports, not a state"
+)]
 pub(crate) struct Reads {
     pub(crate) set: ReadSet,
     pub(crate) pages: Vec<Paged>,
@@ -109,6 +113,8 @@ pub(crate) struct Reads {
     /// The run returned after catching a refusal of a collaborative field the device does not hold
     /// (docs/spec/fields/disclosure.yaml, Manifest).
     pub(crate) unreached: bool,
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(crate) unreturned: bool,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
 }
@@ -121,6 +127,7 @@ impl Reads {
             anchors: Vec::new(),
             waiting: false,
             unreached: false,
+            unreturned: false,
             foreign: false,
             misses: Vec::new(),
         }
@@ -507,7 +514,7 @@ fn sized(size: usize) -> String {
 
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let tracker = std::mem::take(&mut state.tracker);
-    let (waiting, foreign) = (tracker.waiting, tracker.foreign);
+    let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
     let (set, pages, misses) = tracker.wire();
     Reads {
         set,
@@ -515,6 +522,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         anchors: std::mem::take(&mut state.anchored),
         waiting,
         unreached,
+        unreturned,
         foreign,
         misses,
     }

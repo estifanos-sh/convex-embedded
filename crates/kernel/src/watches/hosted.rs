@@ -1055,12 +1055,20 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
+        if reads.unreturned && !self.online() {
+            let name = self
+                .watched
+                .get(&watch)
+                .map(|entry| entry.request.name.clone());
+            return Err(StorageError::FieldPending(name.unwrap_or_default()));
+        }
         if scoped {
             let key = self.scoping(watch, lens);
-            if !reads.waiting
-                && self.own(watch, reads, (key.as_deref(), lens))?
-                && !reads.unpinned()
-            {
+            let own = !reads.waiting && self.own(watch, reads, (key.as_deref(), lens))?;
+            if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
+                self.unreturned(watch, key, own)?;
+            }
+            if own && !reads.unpinned() {
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,
@@ -1121,6 +1129,34 @@ impl Watches {
             .and_then(|described| described.held.as_ref())
         {
             self.hosts.refusals.remove(held.key());
+        }
+        Ok(true)
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    fn unreturned(&mut self, watch: Watch, key: &str, own: bool) -> Result<bool, StorageError> {
+        let store = Arc::clone(&self.store);
+        let spans = (!self.online()).then_some(self.hosts.turns);
+        if !self.current(key) {
+            return Ok(false);
+        }
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(false);
+        };
+        let view = &mut entry.view;
+        if !kept(&store, view, key, spans)? {
+            return Ok(false);
+        }
+        let Some(kept) = view.retained.as_mut().filter(|kept| kept.entry.withheld) else {
+            return Ok(false);
+        };
+        view.cover = Cover::Uncovered;
+        let reading = match &mut kept.reading {
+            Some(reading) => reading,
+            None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
+        };
+        if own || reading.moved(&store)? {
+            return Err(StorageError::FieldPending(entry.request.name.clone()));
         }
         Ok(true)
     }
@@ -1239,7 +1275,9 @@ impl Watches {
         let Some(key) = self.scoping(watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        if self.own(watch, reads, (Some(&key), lens))? && !reads.unpinned() {
+        let own = self.own(watch, reads, (Some(&key), lens))?;
+        let withheld = self.unreturned(watch, &key, own)?;
+        if own && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
         if let Some(refused) = self.refusal(watch) {
@@ -1252,7 +1290,7 @@ impl Watches {
         if !current || !retained(&self.store, &mut entry.view, &key)? {
             return Ok(Ok(Landed::Run(false)));
         }
-        if !self.online() || reads.waiting {
+        if (!self.online() && !withheld) || reads.waiting {
             return Ok(Ok(Landed::Run(true)));
         }
         let Some(mut kept) = self
@@ -1367,6 +1405,7 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
+        let withheld = kept.entry.withheld;
         // docs/spec/queries/pagination.yaml, Short
         let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
@@ -1378,15 +1417,18 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
-        entry.view.cover = if standing.covered && !short {
+        entry.view.cover = if standing.covered && !short && !withheld {
             Cover::Covered
         } else {
             Cover::Uncovered
         };
-        if !standing.retained && !short && !reads.unreached {
+        if !standing.retained && !short && !reads.unreached && !withheld {
             return Ok(Served::run(true));
         }
         Ok(match self.copy(watch, reads, kept, lens)? {
+            None if withheld && !self.online() => {
+                return Err(StorageError::FieldPending(kept.entry.key.clone()));
+            }
             None => Served::run(false),
             Some(value) => Served {
                 cache: Some(value),

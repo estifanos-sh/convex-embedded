@@ -220,6 +220,7 @@ impl Device {
         row.insert("_creationTime", Value::Float64(1.0));
         row.insert(TITLE, Value::Float64(0.0));
         store.remote().page().write(RemotePageWrite {
+            withheld: Vec::new(),
             subscription: "s".to_owned(),
             members: Membership::Whole(vec![RemoteMember {
                 table: table.to_owned(),
@@ -697,6 +698,7 @@ impl Device {
             row.insert(*field, Value::String((*value).to_owned()));
         }
         self.store.remote().page().write(RemotePageWrite {
+            withheld: Vec::new(),
             subscription: format!("card-{n}"),
             members: Membership::Whole(vec![RemoteMember {
                 table: CARDS.to_owned(),
@@ -929,6 +931,7 @@ fn restripped(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
     let mut device = Device::open(dir, &format!("fold-restripped-{n}"))?;
     let ids = (0..n).map(|at| convex_id(1000 + at)).collect::<Vec<_>>();
     let page = |lazy: &[&str]| RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "held".to_owned(),
         members: Membership::Whole(
             ids.iter()
@@ -1350,6 +1353,7 @@ fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed
     row.insert(TITLE, Value::Float64(0.0));
     row.insert(BODY, Value::String(body.to_owned()));
     device.store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(vec![RemoteMember {
             table: NOTES.to_owned(),
@@ -2370,6 +2374,7 @@ fn returned(dir: &Path) -> Result<bool, Failed> {
     row.insert("_creationTime", Value::Float64(1.0));
     row.insert(DOC, Value::String("held".to_owned()));
     device.store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "held".to_owned(),
         members: Membership::Whole(vec![RemoteMember {
             table: PAGES.to_owned(),
@@ -2478,6 +2483,7 @@ fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), Str
         .remote()
         .page()
         .write(RemotePageWrite {
+            withheld: Vec::new(),
             subscription: "s".to_owned(),
             members: Membership::Whole(
                 ids.iter()

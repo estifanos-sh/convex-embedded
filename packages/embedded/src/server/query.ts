@@ -45,7 +45,13 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
-import type { Fingerprint, Lean, Projected, Stand } from "../../../../docs/spec/sync/pages.yaml";
+import type {
+  Fingerprint,
+  Lean,
+  Projected,
+  Stand,
+  Unreturned,
+} from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
@@ -81,7 +87,10 @@ export type Start = Infer<typeof startValidator>;
 export type Measured = Infer<typeof measuredValidator>;
 
 type QueryTransportResult = Infer<typeof transportResultValidator>;
-export type QueryRow = Infer<typeof trackedRowValidator>;
+export type QueryRow = Infer<typeof trackedRowValidator> & {
+  /** {@link Unreturned} */
+  withheld?: true;
+};
 
 /**
  * A replicated query as its builder's implementation receives it: the typed overload has already
@@ -130,6 +139,8 @@ const trackedRowValidator = v.object({
   fields: v.any(),
   mergeFields: v.array(v.string()),
   lazy: v.optional(v.array(v.string())),
+  /** {@link Unreturned} */
+  handed: v.optional(v.any()),
 });
 
 const transportResultValidator = v.union(
@@ -177,15 +188,18 @@ const pageFileValidator = v.object({
   ),
 });
 
-/** {@link Lean} */
-const pageChangeValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.any(),
-  files: v.optional(v.array(v.string())),
-  caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
-  lazy: v.optional(v.array(v.string())),
-});
+/** {@link Lean}, {@link Unreturned} */
+const pageChangeValidator = v.union(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.any(),
+    files: v.optional(v.array(v.string())),
+    caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
+    lazy: v.optional(v.array(v.string())),
+  }),
+  v.object({ table: v.string(), rowId: v.string(), withheld: v.literal(true) }),
+);
 
 /**
  * The rows a page's answer carries, with the files they name (`files`): what changed of the
@@ -213,6 +227,8 @@ export const resultPartValidator = v.object({
   ),
   /** {@link Lean} */
   resultKeys: v.optional(v.array(v.string())),
+  /** {@link Unreturned} */
+  withheld: v.optional(v.literal(true)),
   resultHash: v.string(),
 });
 
@@ -759,6 +775,7 @@ async function disclosedRevisions(
           rowId: String(disclosed.id),
           fields: disclosed.fields,
           mergeFields: [],
+          handed: rest,
         },
       ]);
     }
@@ -811,10 +828,54 @@ export function projectRevision(tableNames: string[], revision: unknown): unknow
   return value === undefined ? fields : { ...fields, value };
 }
 
+function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
+  if (Array.isArray(value)) {
+    for (const child of value) objects(child, visit);
+    return;
+  }
+  const fields = record(value);
+  if (fields === undefined || value instanceof ArrayBuffer) return;
+  visit(fields);
+  for (const child of Object.values(fields)) objects(child, visit);
+}
+
+function whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
+  return Object.entries(row).every(
+    ([key, child]) => Object.hasOwn(held, key) && Value.equal(held[key], child),
+  );
+}
+
+/** {@link Unreturned} */
+export function disclosed(authored: unknown, rows: readonly QueryRow[]): QueryRow[] {
+  const named = new Map<string, QueryRow>();
+  for (const row of rows) {
+    const handed = record(row.handed);
+    named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
+  }
+  const returned = new Set<QueryRow>();
+  objects(authored, (held) => {
+    const name = held._id ?? held.revId;
+    const row = typeof name === "string" ? named.get(name) : undefined;
+    const fields = record(row?.handed ?? row?.fields);
+    if (row !== undefined && fields !== undefined && row.lazy === undefined && whole(held, fields))
+      returned.add(row);
+  });
+  return rows.map((row) =>
+    returned.has(row)
+      ? row
+      : { table: row.table, rowId: row.rowId, fields: {}, mergeFields: [], withheld: true },
+  );
+}
+
 export function resultPart(authored: unknown, rows: QueryRow[], minted: readonly Minted[] = []) {
-  const matched = matchResult(authored, rows);
-  const part =
-    minted.length === 0 ? matched : { ...matched, result: stood(matched.result, rows, minted) };
+  const held = rows.filter(({ withheld }) => withheld !== true);
+  const matched = matchResult(authored, held);
+  const part = {
+    ...(minted.length === 0
+      ? matched
+      : { ...matched, result: stood(matched.result, held, minted) }),
+    ...(held.length === rows.length ? {} : { withheld: true as const }),
+  };
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }
 

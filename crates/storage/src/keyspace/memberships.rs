@@ -5,7 +5,10 @@
 //! assigns while the subscription holds a row, from `[Subscriptions][identity][NEXT]` → the next
 //! ordinal, and `[Subscriptions][identity][ORDINALS][page]` → the subscription names back: a
 //! subscription is a 32-byte digest, which every membership would otherwise repeat. A page's part
-//! of its query's result holds no copy of these: its members are its page's membership.
+//! of its query's result holds no copy of these: its members are its page's membership. A row a
+//! page read and does not return is held apart, by table and id alone
+//! (docs/spec/sync/pages.yaml, Unreturned): `[Withheld][identity][page][table][server id]` → empty
+//! and `[WithheldByRow][identity][table][server id][page]` → empty.
 
 use super::key::Key;
 use super::record::{Record, Values};
@@ -95,7 +98,8 @@ impl Keys<'_> {
         page: u64,
     ) -> Result<(), StorageError> {
         let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
-        if self.held(&prefix)? {
+        let withheld = self.scoped(Table::Withheld, identity)?.ordinal(page);
+        if self.held(&prefix)? || self.held(&withheld)? {
             return Ok(());
         }
         let key = self.subscription_key(identity, subscription)?.into_bytes();
@@ -175,6 +179,94 @@ impl Keys<'_> {
             .membership_row(identity, page, table, server_document_id)?
             .into_bytes();
         self.read_with(&key, &mut |_| {})
+    }
+
+    fn withheld_keys(
+        &self,
+        identity: &str,
+        page: u64,
+        member: &RemoteMember,
+    ) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
+        let key = self.scoped(Table::Withheld, identity)?.ordinal(page);
+        let key = self.table_named(key, &member.table)?;
+        let row = self
+            .tabled(Table::WithheldByRow, identity, &member.table)?
+            .packed(&member.server_document_id)
+            .ordinal(page);
+        Ok((
+            key.packed(&member.server_document_id).into_bytes(),
+            row.into_bytes(),
+        ))
+    }
+
+    pub(crate) fn withheld_write(
+        &mut self,
+        identity: &str,
+        page: u64,
+        member: &RemoteMember,
+    ) -> Result<(), StorageError> {
+        let (key, row) = self.withheld_keys(identity, page, member)?;
+        self.write(key, Vec::new());
+        self.write(row, Vec::new());
+        Ok(())
+    }
+
+    pub(crate) fn withheld_delete(
+        &mut self,
+        identity: &str,
+        page: u64,
+        member: &RemoteMember,
+    ) -> Result<(), StorageError> {
+        let (key, row) = self.withheld_keys(identity, page, member)?;
+        self.delete(key);
+        self.delete(row);
+        Ok(())
+    }
+
+    pub(crate) fn withheld_holds(
+        &self,
+        identity: &str,
+        page: u64,
+        member: &RemoteMember,
+    ) -> Result<bool, StorageError> {
+        let (key, _) = self.withheld_keys(identity, page, member)?;
+        self.read_with(&key, &mut |_| {})
+    }
+
+    pub(crate) fn withheld(
+        &mut self,
+        identity: &str,
+        page: u64,
+    ) -> Result<Vec<RemoteMember>, StorageError> {
+        let mut out = Vec::new();
+        let prefix = self.scoped(Table::Withheld, identity)?.ordinal(page);
+        let keys = &*self;
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                out.push(RemoteMember {
+                    table: keys.table_of(&mut fields)?,
+                    server_document_id: fields.packed()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    pub(crate) fn withheld_row_held(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        let prefix = self
+            .tabled(Table::WithheldByRow, identity, table)?
+            .packed(server_document_id);
+        self.held(&prefix)
     }
 
     /// The rows `subscription` holds, by table and server id.

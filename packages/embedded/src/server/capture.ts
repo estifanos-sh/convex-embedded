@@ -497,7 +497,7 @@ export class Capture implements HostedWriter {
       const key = memberKey(table, id);
       const current = await this.known(table, id);
       if (
-        current === null ? inserted : !inserted && !this.#read.has(key) && !this.#replaced.has(key)
+        current === null ? inserted : !inserted && (this.#read.has(key) || !this.#replaced.has(key))
       )
         continue;
       changes.push(await wireChange(this.installation, table, id, current));

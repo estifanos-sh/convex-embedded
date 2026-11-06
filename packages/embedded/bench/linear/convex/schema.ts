@@ -56,6 +56,7 @@ export default defineEmbeddedSchema({
     title: e.text(),
     /** What a mutation's staged rows carry past their title (`titles:stagedSearch`). */
     body: v.optional(v.string()),
+    tags: v.optional(v.array(v.string())),
   })
     .index("by_run", ["run", "n"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["run"] }),

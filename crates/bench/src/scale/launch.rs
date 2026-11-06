@@ -46,6 +46,7 @@ fn held(
     let holdings = (0..=n).map(super::store::held_row).collect::<Vec<_>>();
     store.remote().held().write(
         RemotePageWrite {
+            withheld: Vec::new(),
             subscription: subscription.to_owned(),
             members: storage::Membership::Whole(
                 holdings

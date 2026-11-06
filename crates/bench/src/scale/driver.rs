@@ -2232,6 +2232,7 @@ fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
 fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
     let ids: Vec<String> = (1..=n).map(super::store::convex_id).collect();
     store.remote().page().write(storage::RemotePageWrite {
+        withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: storage::Membership::Whole(
             ids.iter()

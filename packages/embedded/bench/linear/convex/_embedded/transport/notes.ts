@@ -26,6 +26,7 @@ const $transports = Transport.of($app, "notes", [
   "titled",
   "type",
   "typeAll",
+  "whole",
 ]);
 
 export const {
@@ -49,6 +50,7 @@ export const {
   titled,
   type,
   typeAll,
+  whole,
 } = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no

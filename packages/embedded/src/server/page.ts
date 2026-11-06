@@ -11,7 +11,7 @@ import { Meter } from "../component/meter";
 import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
-import { fingerprint, hashDocument } from "../lib/hash";
+import { fingerprint, hashDocument, withheldPrint } from "../lib/hash";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Lineage } from "../component/sequenced/lineage";
@@ -20,6 +20,7 @@ import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import type { Installation } from "./installation";
 import {
+  disclosed,
   invokeQueryCapture,
   pageRowsValidator,
   resultPart,
@@ -42,6 +43,7 @@ import type {
   Lean,
   Owed,
   Stateless,
+  Unreturned,
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
@@ -351,7 +353,7 @@ export class Page {
     known: ReadonlySet<string>,
   ) {
     const { rows } = piece.run;
-    const answer = await this.answer(ctx, piece, known);
+    const answer = await this.answer(ctx, piece, known, true);
     return {
       ...(answer.changes.length === rows.length
         ? {}
@@ -670,17 +672,26 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { rows, reads, refused, start, measured, journaled, minted, ...ran } =
-      await invokeQueryCapture(
-        ctx,
-        this.installation.component,
-        span.query,
-        args,
-        await new Meter(ctx).residual(Meter.CALL),
-        true,
-        span.boundary,
-        measure,
-      );
+    const {
+      rows: joined,
+      reads,
+      refused,
+      start,
+      measured,
+      journaled,
+      minted,
+      ...ran
+    } = await invokeQueryCapture(
+      ctx,
+      this.installation.component,
+      span.query,
+      args,
+      await new Meter(ctx).residual(Meter.CALL),
+      true,
+      span.boundary,
+      measure,
+    );
+    const rows = disclosed(ran.result, joined);
     const answered = record(ran.result);
     const continueCursor =
       typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
@@ -765,15 +776,18 @@ export class Page {
     };
   }
 
-  /** {@link Fingerprint} */
+  /** {@link Fingerprint}, {@link Unreturned} */
   private async answer(
     ctx: Reader,
     { run, named }: { run: Run; named: Named },
     known: ReadonlySet<string>,
+    whole = false,
   ) {
     const sent = run.rows.flatMap((row, index) => {
       const held = named.rows[index];
-      return held !== undefined && !known.has(held.print) ? [{ row, ...held }] : [];
+      return held !== undefined && (!known.has(held.print) || (whole && row.withheld === true))
+        ? [{ row, ...held }]
+        : [];
     });
     const fields = sent.flatMap(({ row }) =>
       row.mergeFields.map((field) => Lineage.ref(row.table, row.rowId, field)),
@@ -791,14 +805,16 @@ export class Page {
     let at = 0;
     return {
       changes: sent.map(({ row, files }) => {
+        const { table, rowId } = row;
+        if (row.withheld === true) return { table, rowId, withheld: true as const };
         const { _id: _named, ...body } = record(row.fields) ?? {};
         const held = row.mergeFields.flatMap((field) => {
           const cap = caps[at++];
           return cap === undefined ? [] : [{ field, cap, upTo }];
         });
         return {
-          table: row.table,
-          rowId: row.rowId,
+          table,
+          rowId,
           fields: body,
           ...(files.length === 0 ? {} : { files }),
           ...(held.length === 0 ? {} : { caps: held }),
@@ -814,6 +830,12 @@ export class Page {
     const named = [];
     const prints = new Uint8Array(rows.length * 8);
     for (const [at, row] of rows.entries()) {
+      if (row.withheld === true) {
+        const print = withheldPrint(row.table, row.rowId);
+        prints.set(print, at * 8);
+        named.push({ print: Hex.encode(print), files: [] });
+        continue;
+      }
       const ids = new Set<string>();
       for (const reference of this.installation.walks.get(row.table)?.references(row.fields) ?? [])
         if (reference.tables.includes("_storage")) ids.add(reference.id);

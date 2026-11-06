@@ -1,7 +1,7 @@
 //! The pull lane: the scope a host publishes, and the page writes the rows lane stages for it,
 //! applied one at a time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::AuthoritativeRow;
 
@@ -137,12 +137,25 @@ impl PullLane {
                 })
                 .collect()
         };
-        let members = match &page.removed {
-            Some((removed, over)) => storage::Membership::Changed {
+        let withheld: Vec<storage::RemoteMember> = page
+            .changes
+            .iter()
+            .filter(|change| change.withheld)
+            .map(|change| storage::RemoteMember {
+                table: change.row.table.clone(),
+                server_document_id: change.row.id.clone(),
+            })
+            .collect();
+        let members = if let Some((removed, over)) = &page.removed {
+            storage::Membership::Changed {
                 removed: rows(removed),
                 over: std::sync::Arc::clone(over),
-            },
-            None => storage::Membership::Whole(rows(&page.members)),
+            }
+        } else {
+            let hidden = withheld.iter().collect::<BTreeSet<_>>();
+            let mut whole: Vec<storage::RemoteMember> = rows(&page.members);
+            whole.retain(|member| !hidden.contains(member));
+            storage::Membership::Whole(whole)
         };
         let pulled_at = session.clock.now_ms();
         // Every row in this result is authoritative as of the snapshot it was read at; a
@@ -154,6 +167,9 @@ impl PullLane {
         let mut holdings = Vec::with_capacity(page.changes.len());
         let mut projections = Vec::with_capacity(page.changes.len());
         for change in page.changes {
+            if change.withheld {
+                continue;
+            }
             holdings.push(storage::Holding {
                 member: storage::RemoteMember {
                     table: change.row.table.clone(),
@@ -177,6 +193,7 @@ impl PullLane {
         let write = storage::RemotePageWrite {
             subscription: subscription.to_owned(),
             members,
+            withheld,
             projections,
             holdings,
             files: page.files,
@@ -199,6 +216,7 @@ impl PullLane {
         payload: pull::PullResult,
         page: Option<String>,
     ) -> storage::ResultEntry {
+        let withheld = payload.withheld;
         let rows = payload
             .rows
             .into_iter()
@@ -209,13 +227,16 @@ impl PullLane {
                 keys: row.keys,
             })
             .collect();
-        storage::ResultEntry::new(
-            descriptor.result_cache_key.clone(),
-            position,
-            payload.skeleton,
-            rows,
-            page,
-        )
+        storage::ResultEntry {
+            withheld,
+            ..storage::ResultEntry::new(
+                descriptor.result_cache_key.clone(),
+                position,
+                payload.skeleton,
+                rows,
+                page,
+            )
+        }
     }
 
     /// Applies the next staged page write, unless a push is on the wire: a page write lands only

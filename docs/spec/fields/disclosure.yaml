@@ -17,31 +17,30 @@ Failed:
 
 Lazy:
   rule: >-
-    A field no run read, and the result does not return (Returned), replicates as a lazy manifest:
-    its `fieldRef` and capability and none of its value, so a page's work does not grow with it; no
-    run counts a read field empty.
-  from: [principles.Cost, principles.Deterministic]
+    A field no run read, and the result does not return (Returned), discloses nothing: its row is
+    not whole, so it is withheld (sync/pages.yaml, Unreturned), and a page's work does not grow with
+    it; no run counts a read field empty.
+  from: [sync/pages.Unreturned, principles.Cost, principles.Deterministic]
   checked: [lazy]
 
 Capability:
   rule: >-
-    A page discloses `{field, cap, upTo}` for each field of a row its run reads on that row or
-    returns with it (Returned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, field
+    A page discloses `{field, cap, upTo}` for each field of a row it returns (Returned;
+    sync/pages.yaml, Unreturned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, field
     and the page run's snapshot, never because the run read or returned the field on another row. A
     feed answers only rows committed at or below `upTo`, so losing access stops what a device can
     read at the last page it was given: it reads no later row, and no capability is refused for age,
-    a stale one simply reading what it named. A row the run read and did not return holds only what
-    the handler read of it, its other fields lazy manifests, nothing of them carried or named by the
-    result. On the device a first read of a key builds it in every row handed with it in one store read, a row
+    a stale one simply reading what it named. A row the run read and did not return is withheld: no
+    capability, manifest or value of it goes down. On the device a first read of a key builds it in every row handed with it in one store read, a row
     whose field the store lacks left to its own read, which alone refuses (Failed).
-  from: [principles.Authorization, principles.Cost]
+  from: [sync/pages.Unreturned, principles.Authorization, principles.Cost]
   checked: [disclosed]
 
 Returned:
   rule: >-
     A page's run on the deployment whose result holds a row it was handed with a top-level field
     the handler never read (no property read, spread or copy; a value the handler assigned is its
-    own) discloses that field as a read one, not a lazy manifest. A nested query's result is its
+    own) discloses that field as a read one. A nested query's result is its
     caller's data, so its run reads what it returns.
   from: [Accessors, Capability, principles.Cost, principles.Convex]
   checked: [unread]

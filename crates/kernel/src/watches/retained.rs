@@ -44,6 +44,8 @@ pub(super) struct Reading {
     /// The mapped local ids the device deleted, and the rows no mapping names.
     deleted: BTreeSet<String>,
     unmapped: usize,
+    /// docs/spec/queries/watches.yaml, Unreturned
+    edited: BTreeSet<String>,
 }
 
 fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
@@ -71,7 +73,17 @@ impl Reading {
             hosted: Vec::new(),
             deleted: BTreeSet::new(),
             unmapped: 0,
+            edited: BTreeSet::new(),
         };
+        if entry.withheld {
+            reading.edited = store
+                .remote()
+                .doc()
+                .withheld()?
+                .into_iter()
+                .map(|row| row.document_id)
+                .collect();
+        }
         for at in 0..reading.places.len() {
             let place = reading.places[at];
             let (table, id) = named(entry, place);
@@ -149,6 +161,17 @@ impl Reading {
         store: &EmbeddedStore,
         moved: &[RowKey],
     ) -> Result<(), StorageError> {
+        if entry.withheld {
+            for row in moved {
+                if store
+                    .remote()
+                    .doc()
+                    .is_withheld(&row.table, &row.document_id)?
+                {
+                    self.edited.insert(row.document_id.clone());
+                }
+            }
+        }
         let mut reached = Vec::new();
         for row in moved {
             reached.extend_from_slice(self.mapping(&row.document_id));
@@ -167,6 +190,20 @@ impl Reading {
             self.index();
         }
         Ok(())
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(super) fn moved(&mut self, store: &EmbeddedStore) -> Result<bool, StorageError> {
+        let mut held = Vec::new();
+        for id in &self.edited {
+            if hold(store, id)? == Hold::Free {
+                held.push(id.clone());
+            }
+        }
+        for id in held {
+            self.edited.remove(&id);
+        }
+        Ok(!self.edited.is_empty() || !self.deleted.is_empty())
     }
 
     /// Whether this result answers over the run that read with `foreign` and `misses` and returned

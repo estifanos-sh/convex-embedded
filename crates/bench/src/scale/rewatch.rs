@@ -525,6 +525,7 @@ fn torn_page(
         ..super::driver::disclosing(&holding)
     };
     let write = storage::RemotePageWrite {
+        withheld: Vec::new(),
         subscription,
         members: storage::Membership::Whole(vec![member]),
         projections: vec![projection],

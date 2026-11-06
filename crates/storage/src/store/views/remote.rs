@@ -62,7 +62,7 @@ impl Subscription<'_> {
                 let mut projection = AuthoritativeApplyResult::default();
                 let membered = txn.membership_snapshot_write(
                     subscription,
-                    Some((&Membership::Whole(Vec::new()), &[])),
+                    Some((&Membership::Whole(Vec::new()), &[], &[])),
                     false,
                     &ResultDisclosure::default(),
                     &mut projection,
@@ -544,6 +544,31 @@ impl RemoteDoc<'_> {
     /// took (docs/spec/principles.yaml, Cost).
     pub fn dirtied(&self, since: Option<i64>) -> Result<(i64, Vec<RowKey>), StorageError> {
         self.store.read(|txn| txn.dirty_since(since))
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub fn withheld(&self) -> Result<Vec<RowKey>, StorageError> {
+        self.store.read(|txn| {
+            let mut withheld = Vec::new();
+            for row in txn.dirty_since(Some(0))?.1 {
+                if txn.row_withheld(&row.table, &row.document_id)? {
+                    withheld.push(row);
+                }
+            }
+            Ok(withheld)
+        })
+    }
+
+    pub fn is_withheld(&self, table: &str, document_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.row_withheld(table, document_id))
+    }
+
+    pub fn named(&self, table: &str, hosted_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.withheld_row_held(&identity, table, hosted_id))
+        })
     }
 
     /// The row the server last accepted for a projected row, if it was ever projected.

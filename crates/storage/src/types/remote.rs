@@ -98,6 +98,8 @@ pub struct ResultEntry {
     pub page: Option<String>,
     /// A digest of the skeleton and the rows it splices in.
     pub skeleton_hash: Digest,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub withheld: bool,
 }
 
 /// A retained result as its digest, the SHA-256 of the record the store holds, and its entry
@@ -144,6 +146,7 @@ impl ResultEntry {
             rows,
             page,
             skeleton_hash,
+            withheld: false,
         }
     }
 
@@ -194,6 +197,7 @@ impl ResultEntry {
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
         record = record
             .flag(self.page.is_some())
+            .flag(self.withheld)
             .value(&self.skeleton)
             .count(self.rows.len());
         let (mut path, mut table) = ("", "");
@@ -273,6 +277,7 @@ impl ResultEntry {
         let mut last: Option<value::Value> = None;
         for mut part in parts {
             hash.fixed(&part.skeleton_hash);
+            first.withheld |= part.withheld;
             let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
                 return None;
             };
@@ -303,6 +308,7 @@ impl ResultEntry {
             rows: first.rows,
             page: None,
             skeleton_hash: hash.finish(),
+            withheld: first.withheld,
         })
     }
 
@@ -331,6 +337,7 @@ impl ResultEntry {
         values: &mut Values<'_>,
     ) -> Result<StoredPart, StorageError> {
         values.flag()?;
+        let withheld = values.flag()?;
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();
         let count = values.count()?;
@@ -364,6 +371,7 @@ impl ResultEntry {
             skeleton,
             rows,
             page: None,
+            withheld,
             skeleton_hash: values
                 .bytes()?
                 .try_into()
@@ -432,6 +440,19 @@ impl Fingerprint {
         print.copy_from_slice(&member.finish()[..8]);
         Self { print }
     }
+
+    #[must_use]
+    pub fn withheld(table: &str, id: &str) -> Self {
+        Self::new(
+            table,
+            id,
+            value::Object::from([
+                ("files", value::Value::Array(Vec::new())),
+                ("merge", value::Value::Array(Vec::new())),
+                ("plainHash", value::Value::String("withheld".to_owned())),
+            ]),
+        )
+    }
 }
 
 /// One indivisible page write: its projections, its membership and its retained result commit
@@ -440,6 +461,8 @@ impl Fingerprint {
 pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Membership,
+    /// docs/spec/sync/pages.yaml, Unreturned: none of them among `members` or `projections`.
+    pub withheld: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
     /// What the page holds under each row it carries.
     pub holdings: Vec<Holding>,

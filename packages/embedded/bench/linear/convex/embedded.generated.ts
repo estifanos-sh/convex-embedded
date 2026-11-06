@@ -169,6 +169,7 @@ export const embeddedManifest = {
     titled: { kind: "query", placement: "replicated", visibility: "public" },
     type: { kind: "mutation", placement: "replicated", visibility: "public" },
     typeAll: { kind: "mutation", placement: "replicated", visibility: "public" },
+    whole: { kind: "query", placement: "replicated", visibility: "public" },
   },
   papers: {
     arrange: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -329,6 +330,7 @@ export const embeddedManifest = {
     mark: { kind: "mutation", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     one: { kind: "query", placement: "replicated", visibility: "public" },
+    open: { kind: "query", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
     pair: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -338,6 +340,10 @@ export const embeddedManifest = {
     seedMany: { kind: "mutation", placement: "replicated", visibility: "public" },
     shown: { kind: "query", placement: "replicated", visibility: "public" },
     stagedSearch: { kind: "mutation", placement: "replicated", visibility: "public" },
+    stripped: { kind: "query", placement: "replicated", visibility: "public" },
+    stubs: { kind: "query", placement: "replicated", visibility: "public" },
+    tagged: { kind: "query", placement: "replicated", visibility: "public" },
+    titled: { kind: "query", placement: "replicated", visibility: "public" },
     twice: { kind: "mutation", placement: "replicated", visibility: "public" },
     window: { kind: "query", placement: "replicated", visibility: "public" },
   },
@@ -364,9 +370,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "f155f8caa95e88aaa8b92cef492888141462f5362a8d55ddec0e8a05ba44b4da";
+export const moduleGraphHash = "bf52868087bc6d14e10956cfe82f35d1fa2ebaf7c9b51bc90b522ae8077a8417";
 
-export const schemaHash = "b1ce88bc0ec2940ede790e9626ccda54b785f95a379fecae65b474e80dc266cf";
+export const schemaHash = "42353b7e5a99df9dd52f2d219bc23e06f06069ce3d0cb0fcc2c793c35c25cd39";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

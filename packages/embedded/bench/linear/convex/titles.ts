@@ -25,8 +25,7 @@ export const seed = replicated.mutation({
 /** Every title of every run: a device holding them all ranks over what the deployment's index holds. */
 export const list = replicated.query({
   args: {},
-  handler: async (ctx) =>
-    (await ctx.db.query("titles").collect()).map(({ run, n, title }) => ({ run, n, title })),
+  handler: async (ctx) => await ctx.db.query("titles").collect(),
 });
 
 /** The titles of `run` in `n` order, a page at a time: a note's blocks, each a collaborative text. */
@@ -60,6 +59,62 @@ export const shown = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .paginate(paginationOpts);
     return { ...read, page: read.page.filter(({ body }) => body === undefined) };
+  },
+});
+
+export const tagged = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return rows.filter(({ tags }) => tags?.includes("public"));
+  },
+});
+
+export const titled = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    return row?.title ?? null;
+  },
+});
+
+export const stubs = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return rows.map(({ _id, n }) => ({ _id, n, locked: true }));
+  },
+});
+
+export const stripped = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    for (const row of rows) delete row.body;
+    return rows;
+  },
+});
+
+export const open = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count);
+    return rows.filter(({ body }) => body === undefined);
   },
 });
 
@@ -213,9 +268,9 @@ export const retitle = replicated.mutation({
 
 /** Title `id`'s body, a plain column no index reads. */
 export const annotate = replicated.mutation({
-  args: { id: v.id("titles"), body: v.string() },
-  handler: async (ctx, { id, body }) => {
-    await ctx.db.patch(id, { body });
+  args: { id: v.id("titles"), body: v.string(), tags: v.optional(v.array(v.string())) },
+  handler: async (ctx, { id, body, tags }) => {
+    await ctx.db.patch(id, tags === undefined ? { body } : { body, tags });
     return null;
   },
 });

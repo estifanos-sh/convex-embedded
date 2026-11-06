@@ -93,6 +93,8 @@ pub(crate) enum Table {
     FieldDeferred = 105,
     RemoteHeldPrints = 103,
     ResultsLive = 104,
+    Withheld = 106,
+    WithheldByRow = 107,
 }
 
 impl Table {
@@ -106,7 +108,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 49] = [
+    pub(crate) const GENERATION: [Self; 51] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -114,6 +116,8 @@ impl Table {
         Self::DirtyHeadsBySeq,
         Self::Memberships,
         Self::MembershipsByRow,
+        Self::Withheld,
+        Self::WithheldByRow,
         Self::Subscriptions,
         Self::Results,
         Self::Replicas,
@@ -164,7 +168,7 @@ impl Table {
     /// they hold and the rows' lineages, scheduled jobs, uploads, stored files, page memberships and retained results; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 30] = [
+    pub(crate) const CARRIED: [Self; 32] = [
         Self::FieldMeta,
         Self::FieldCaps,
         Self::FieldDeferred,
@@ -186,6 +190,8 @@ impl Table {
         Self::FilesByCreated,
         Self::Memberships,
         Self::MembershipsByRow,
+        Self::Withheld,
+        Self::WithheldByRow,
         Self::Subscriptions,
         Self::Results,
         Self::ResultsByMember,

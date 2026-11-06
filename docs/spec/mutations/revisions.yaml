@@ -80,9 +80,10 @@ Made:
 
 Replicas:
   rule: >-
-    A deployment revision replicates like a row: a page reading a row's revisions (`list`, `get`)
-    discloses each it returns and re-runs on every change to them.
-  from: [principles.Authorization, sync/pages.Watch]
+    A deployment revision replicates like a row, whoever wrote it: a page reading a row's revisions
+    (`list`, `get`) holds each it returns whole and withholds the rest (sync/pages.yaml, Unreturned),
+    and re-runs on every change to them.
+  from: [principles.Authorization, sync/pages.Watch, sync/pages.Unreturned]
 
 Restore:
   rule: >-

@@ -4,7 +4,7 @@ import { Value } from "../client/value";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
 import { Writer } from "./writer";
-import type { Fingerprint } from "../../../../docs/spec/sync/pages.yaml";
+import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
 /** The digest of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
 export function hashValue(domain: Domain, value: unknown): string {
@@ -60,6 +60,11 @@ export function fingerprint(
     files,
   });
   return new Hasher(Domain.MEMBER).fixed(out.finish()).finish().subarray(0, 8);
+}
+
+/** {@link Unreturned} */
+export function withheldPrint(table: string, rowId: string): Uint8Array {
+  return fingerprint(table, rowId, "withheld", [], []);
 }
 
 /** `document` without `omitted`'s dotted paths: only the objects along a path are copied. */

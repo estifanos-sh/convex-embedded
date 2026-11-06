@@ -6,6 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { unbase64, unbase64url } from "../src/lib/base64";
+import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
 import { IndexKey } from "../src/server/key";
 import { Footprint } from "./linear/footprint";
@@ -13,19 +14,29 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
-import type { Sealed, Stand } from "../../../docs/spec/sync/pages.yaml";
+import type { Written as Answered } from "../../../docs/spec/mutations/settlement.yaml";
+import type { Unreturned } from "../../../docs/spec/queries/watches.yaml";
+import type { Sealed, Stand, Unreturned as Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
+const seedMany = makeFunctionReference<"mutation">("titles:seedMany");
 const annotate = makeFunctionReference<"mutation">("titles:annotate");
 const move = makeFunctionReference<"mutation">("titles:move");
+const edit = makeFunctionReference<"mutation">("titles:edit");
 const ids = makeFunctionReference<"query">("titles:ids");
 const shown = makeFunctionReference<"query">("titles:shown");
+const open = makeFunctionReference<"query">("titles:open");
+const redactions = ["tagged", "titled", "stubs", "stripped"].map((name) => ({
+  name,
+  reference: makeFunctionReference<"query">(`titles:${name}`),
+}));
 
 const SECRET = "alice's note body, which bob never reads";
 
 /** The `n` of the row `titles:shown` filters out of the end of its page: no other row holds it. */
 const HIDDEN = 7340033.25;
+
+const WIRE = 64;
 
 type Listed = { id: GenericId<"titles">; title: string }[];
 
@@ -46,12 +57,45 @@ interface Edge {
   rows: number;
 }
 
+interface Redaction {
+  name: string;
+  answered: boolean;
+  secret: number;
+  bodies: number;
+  held: boolean;
+}
+
+interface Window {
+  shown: number | undefined;
+  answers: number;
+  pending: boolean;
+  held: boolean;
+}
+
+interface Written {
+  secret: number;
+  reverted: number;
+  held: boolean;
+  blind: boolean;
+}
+
+interface Wire {
+  rows: number;
+  frames: number;
+  bytes: number;
+  withheld: number;
+  withheldBytes: number;
+}
+
+type Listing = { _id: GenericId<"titles">; title: string }[];
+
 /**
- * The `disclose` product check ({@link Written}), stage `mover`: Bob's device moves Alice's note
+ * The `disclose` product check ({@link Answered}), stage `mover`: Bob's device moves Alice's note
  * with `titles:move`, a blind `patch`; no push answer carries her body, and his lists keep the note
  * and end as the deployment holds them. Stage `edge` ({@link Sealed}): Bob's device holds
  * `titles:shown`, whose page ends at a row it filters out; no span bound or cursor it receives,
- * nor its page's cursors ({@link Stand}), hold that row's `n` or `_id`. Writes `PREFIX.backend.SCALE.disclose.json`.
+ * nor its page's cursors ({@link Stand}), hold that row's `n` or `_id`. Stages `redactions`,
+ * `window`, `written` and `wire`: {@link Withheld}, {@link Unreturned}. Writes `PREFIX.backend.SCALE.disclose.json`.
  */
 export class DiscloseCheck {
   constructor(private readonly setting: Setting) {}
@@ -122,6 +166,17 @@ export class DiscloseCheck {
 
     stage = "edge";
     const edge = await this.edge(run, bounded);
+    stage = "redactions";
+    const redacted = await this.redacted(run, bounded);
+    stage = "window";
+    const windowed = await this.windowed(run, bounded);
+    stage = "written";
+    const written = await this.written(run, bounded);
+    stage = "wire";
+    const wire = {
+      withheld: [await this.wire(run, ids, WIRE), await this.wire(run, ids, WIRE * 10)],
+      returned: [await this.wire(run, open, WIRE), await this.wire(run, open, WIRE * 10)],
+    };
     const ended = performance.now();
     clearTimeout(guard);
 
@@ -154,7 +209,28 @@ export class DiscloseCheck {
       failures.push(
         `edge: ${edge.answered} cursors of bob's page name the row the page filtered out`,
       );
+    if (edge.rows > 0) failures.push(`edge: bob received ${edge.rows} changes with the row's body`);
+    for (const { name, answered, secret, bodies, held } of redacted) {
+      if (!answered) failures.push(`${name}: the query did not answer`);
+      if (secret > 0) failures.push(`${name}: the frames carried ${secret} bytes of the body`);
+      if (bodies > 0) failures.push(`${name}: ${bodies} changes carried the row's body`);
+      if (held) failures.push(`${name}: the store holds a row no query returned whole`);
+    }
+    if (windowed.held) failures.push("window: the store holds the row the filter removed");
+    if (windowed.shown !== 9)
+      failures.push(`window: the page shows ${windowed.shown ?? "loading"} titles, not 9`);
+    if (windowed.answers > 0)
+      failures.push(`window: ${windowed.answers} answers offline after the local insert`);
+    if (!windowed.pending)
+      failures.push("window: the watch was not refused EMBEDDED_FIELD_PENDING after the insert");
+    if (written.secret > 0)
+      failures.push(`written: the frames carried ${written.secret} bytes of the body`);
+    if (written.reverted > 0)
+      failures.push(`written: ${written.reverted} answers restored the row bob's write edited`);
+    if (written.held) failures.push("written: the row leaving bob's query stayed in the store");
+    if (!written.blind) failures.push("written: the blind patch never left bob's list");
     console.log(`disclose: ${JSON.stringify({ mover, hosted, edge })}`);
+    console.log(`disclose: ${JSON.stringify({ redacted, windowed, written, wire })}`);
 
     const row: Row = {
       browser: "node",
@@ -174,6 +250,10 @@ export class DiscloseCheck {
       mover,
       hosted,
       edge,
+      redacted,
+      windowed,
+      written,
+      wire,
       check: {
         pass: failures.length === 0,
         failures,
@@ -235,6 +315,210 @@ export class DiscloseCheck {
     return { ...edge, seen: page?.page.length };
   }
 
+  private async redacted(
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Redaction[]> {
+    const { url, stores } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:redacted`;
+    await alice.mutation(seed, { run: of, n: 0, title: "a title" });
+    const [row] = ((await alice.query(ids, { run: of })) as Listed).map(({ id }) => id);
+    if (row === undefined) throw new Error("disclose: the seed made no redacted row");
+    await alice.mutation(annotate, { id: row, body: SECRET, tags: [] });
+    const out: Redaction[] = [];
+    for (const { name, reference } of redactions) {
+      const seen: Redaction = { name, answered: false, secret: 0, bodies: 0, held: false };
+      const device = new Replica(join(stores, `disclose-${run}-${name}.db`), url, {
+        taps: {
+          sent: () => undefined,
+          received: (text) => {
+            seen.secret += (text.split(SECRET).length - 1) * SECRET.length;
+            seen.bodies += DiscloseCheck.bodies(text, row);
+          },
+        },
+      });
+      await device.open(true);
+      seen.answered =
+        (await bounded(
+          name,
+          device.hold<unknown>(reference, { run: of }, () => true),
+        )) !== undefined;
+      await bounded(`${name} idle`, device.idle());
+      seen.held = await device.holds("titles", row);
+      await device.destroy();
+      out.push(seen);
+    }
+    return out;
+  }
+
+  private async windowed(
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Window> {
+    const { url, stores } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:window`;
+    await alice.mutation(seedMany, { run: of, n: 12, title: "windowed" });
+    const hidden = ((await alice.query(ids, { run: of })) as Listed)[2]?.id;
+    if (hidden === undefined) throw new Error("disclose: the seed made no windowed row");
+    await alice.mutation(annotate, { id: hidden, body: SECRET });
+    const args = { run: of, count: 10 };
+    const bob = new Replica(join(stores, `disclose-${run}-window.db`), url);
+    await bob.open(true);
+    const page = await bounded(
+      "bob's window",
+      bob.hold<Listing>(open, args, (answer) => answer.length > 0),
+    );
+    await bounded("bob's window idle", bob.idle());
+    const held = await bob.holds("titles", hidden);
+    await bob.online(false);
+    const seen: Window = { shown: page?.length, answers: 0, pending: false, held };
+    let inserted = false;
+    let stood = (): void => undefined;
+    let refused = (): void => undefined;
+    const standing = new Promise<true>((resolve) => {
+      stood = () => resolve(true);
+    });
+    const pending = new Promise<true>((resolve) => {
+      refused = () => resolve(true);
+    });
+    const stop = bob.watch<Listing>(
+      open,
+      args,
+      () => {
+        stood();
+        if (inserted) seen.answers += 1;
+      },
+      (error) => {
+        if (inserted && error instanceof EmbeddedError && error.code === "EMBEDDED_FIELD_PENDING")
+          refused();
+      },
+    );
+    await bounded("the window offline", standing);
+    inserted = true;
+    await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
+    seen.pending = (await bounded("the window's refusal", pending)) === true;
+    stop();
+    await bob.destroy();
+    return seen;
+  }
+
+  private async written(
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Written> {
+    const { url, stores } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:written`;
+    await alice.mutation(seedMany, { run: of, n: 2, title: "written" });
+    const [read, blind] = ((await alice.query(ids, { run: of })) as Listed).map(({ id }) => id);
+    if (read === undefined || blind === undefined)
+      throw new Error("disclose: the seed made no written rows");
+    const seen: Written = { secret: 0, reverted: 0, held: false, blind: false };
+    const bob = new Replica(join(stores, `disclose-${run}-written.db`), url, {
+      taps: {
+        sent: () => undefined,
+        received: (text) => {
+          seen.secret += (text.split(SECRET).length - 1) * SECRET.length;
+        },
+      },
+    });
+    await bob.open(true);
+    const args = { run: of, count: 10 };
+    await bounded(
+      "bob's rows",
+      bob.hold<Listing>(open, args, (answer) => answer.length === 2),
+    );
+    await bounded("bob's rows idle", bob.idle());
+    await bob.online(false);
+    await alice.mutation(annotate, { id: read, body: SECRET });
+    await alice.mutation(annotate, { id: blind, body: SECRET });
+    let edited = false;
+    const stop = bob.watch<Listing>(open, args, (answer) => {
+      const row = answer.find(({ _id }) => _id === read);
+      if (edited && row !== undefined && !row.title.startsWith("bob's ")) seen.reverted += 1;
+      seen.blind ||= edited && answer.every(({ _id }) => _id !== blind);
+    });
+    await bounded(
+      "bob's edit",
+      bob.mutation(edit, { id: read, pos: 0, remove: 0, text: "bob's " }),
+    );
+    await bounded("bob's move", bob.mutation(move, { id: blind, run: `${of}:moved` }));
+    edited = true;
+    await bob.online(true);
+    await bounded(
+      "bob's rows emptied",
+      bob.until<Listing>(open, args, (answer) => answer.length === 0),
+    );
+    await bounded("bob's writes", bob.idle());
+    seen.held = await bob.holds("titles", read);
+    stop();
+    await bob.destroy();
+    return seen;
+  }
+
+  private async wire(run: string, reference: typeof ids, rows: number): Promise<Wire | undefined> {
+    const { url, stores, settleMs } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:wire:${reference === ids ? "ids" : "open"}:${rows}`;
+    for (let from = 0; from < rows; from += WIRE)
+      await alice.mutation(seedMany, { run: of, n: WIRE, title: "wire", from });
+    const seen: Wire = { rows, frames: 0, bytes: 0, withheld: 0, withheldBytes: 0 };
+    const device = new Replica(join(stores, `disclose-${run}-wire-${of.length}-${rows}.db`), url, {
+      taps: {
+        sent: () => undefined,
+        received: (text) => {
+          seen.frames += 1;
+          seen.bytes += text.length;
+          DiscloseCheck.withheld(JSON.parse(text), seen);
+        },
+      },
+    });
+    await device.open(true);
+    const held = await Promise.race([
+      device.hold<unknown[]>(
+        reference,
+        reference === ids ? { run: of } : { run: of, count: rows },
+        (answer) => answer.length === rows,
+      ),
+      new Promise<undefined>((resolve) => setTimeout(resolve, settleMs)),
+    ]);
+    await device.destroy();
+    return held === undefined ? undefined : seen;
+  }
+
+  private static withheld(value: unknown, seen: Wire): void {
+    if (Array.isArray(value)) {
+      for (const item of value) DiscloseCheck.withheld(item, seen);
+      return;
+    }
+    const fields = record(value);
+    if (fields === undefined) return;
+    if (fields.withheld === true && typeof fields.rowId === "string") {
+      seen.withheld += 1;
+      seen.withheldBytes += JSON.stringify(fields).length;
+      return;
+    }
+    for (const field of Object.values(fields)) DiscloseCheck.withheld(field, seen);
+  }
+
+  private static bodies(text: string, id: string): number {
+    let count = 0;
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
+      }
+      const fields = record(value);
+      if (fields === undefined) return;
+      if (fields.rowId === id && fields.withheld !== true) count += 1;
+      for (const field of Object.values(fields)) visit(field);
+    };
+    visit(JSON.parse(text));
+    return count;
+  }
+
   /** Counts the span bounds and cursors frame `text` carries, and those naming the hidden row. */
   private static spans(
     text: string,
@@ -265,8 +549,9 @@ export class DiscloseCheck {
           field.includes(hidden)
         )
           edge.cursors += 1;
-        else if (key === "rowId" && field === hidden) edge.rows += 1;
-        else visit(field);
+        else if (key === "rowId" && field === hidden) {
+          if (fields.withheld !== true) edge.rows += 1;
+        } else visit(field);
       }
     };
     visit(JSON.parse(text));

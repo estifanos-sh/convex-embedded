@@ -119,6 +119,27 @@ Throws:
     it.
   from: [Online]
 
+Unreturned:
+  rule: >-
+    A held result with a withheld member (sync/pages.yaml, Unreturned) is that query's answer alone:
+    the device's own run sees none of its withheld rows, so such a watch is never covered and no run
+    of it answers. Online it answers the deployment's copy. Offline the result stands until a write
+    of this device moves what it read, a row a run of it reads or a row its page holds withheld that
+    no run reads, and is then refused `EMBEDDED_FIELD_PENDING` until the deployment's copy at or
+    after the write lands; online it holds its last answer meanwhile (Holds). Offline a query naming
+    by id a row a held page withholds is refused the same. A query that projects its rows thus goes
+    pending offline where one returning them whole runs again: the cost of holding only what
+    queries return.
+  from:
+    [
+      Holds,
+      sync/pages.Unreturned,
+      principles.Authorization,
+      principles.Deterministic,
+      principles.Typed,
+    ]
+  checked: [disclose, disclosed]
+
 OwnWrites:
   rule: >-
     A device's own write reads back at once, online and offline, before the deployment's copy lands,

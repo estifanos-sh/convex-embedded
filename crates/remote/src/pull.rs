@@ -22,6 +22,8 @@ pub struct PullChange {
     pub caps: Vec<(String, String, i64)>,
     /// docs/spec/fields/disclosure.yaml, Absent: the collaborative fields the page stripped.
     pub lazy: Vec<String>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub withheld: bool,
 }
 
 impl PullChange {
@@ -34,6 +36,23 @@ impl PullChange {
         let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
+        if wire.optional_boolean("withheld")? == Some(true) {
+            wire.only(&[])?;
+            return Ok(Self {
+                row: RowChange {
+                    op: RowChangeOp::Write,
+                    table,
+                    id: row_id,
+                    row: None,
+                },
+                plain_hash,
+                fingerprint,
+                files: Vec::new(),
+                caps: Vec::new(),
+                lazy: Vec::new(),
+                withheld: true,
+            });
+        }
         let Value::Object(mut fields) = wire.required("fields")? else {
             return Err(wire.invalid("fields", "an object"));
         };
@@ -56,6 +75,7 @@ impl PullChange {
             files: strings(wire.optional("files"), "a row's files")?,
             caps,
             lazy,
+            withheld: false,
         })
     }
 }
@@ -105,6 +125,14 @@ pub fn hashes(
     changes
         .iter()
         .map(|change| {
+            if change.get("withheld") == Some(&Value::Boolean(true)) {
+                let (Some(Value::String(table)), Some(Value::String(row_id))) =
+                    (change.get("table"), change.get("rowId"))
+                else {
+                    return Err(RemoteError::protocol("a page change names no row"));
+                };
+                return Ok((String::new(), storage::Fingerprint::withheld(table, row_id)));
+            }
             let Some(Value::Object(fields)) = change.get("fields") else {
                 return Err(RemoteError::protocol("a page change holds no fields"));
             };
@@ -203,6 +231,8 @@ pub struct PullResult {
     /// The deployment's digest of the part (`resultHash`); none for a part the device stands in
     /// for a page the deployment has not answered.
     pub hash: Option<String>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub withheld: bool,
 }
 
 /// A page's part of its query's result as an answer carries it.
@@ -409,6 +439,7 @@ impl PullPage {
             "result",
             "resultRows",
             "resultKeys",
+            "withheld",
             "resultHash",
         ])?;
         let changes = fields.array("changes")?;
@@ -444,6 +475,7 @@ impl PullPage {
                     None => PullResultRow::paged(&members, &keys(fields.present("resultKeys"))?),
                 },
                 hash: Some(fields.string("resultHash")?),
+                withheld: fields.optional_boolean("withheld")? == Some(true),
             }),
             None if stands => PullPart::Stands,
             None => {

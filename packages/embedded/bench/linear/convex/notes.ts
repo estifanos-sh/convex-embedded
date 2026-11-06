@@ -222,6 +222,12 @@ export const text = replicated.query({
   },
 });
 
+/** Note `id` whole, what a device's store holds of it. */
+export const whole = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
 /** The scalars the plain-text keystrokes of `run` removed, as the runs that stand removed them. */
 export const removals = replicated.query({
   args: { run: v.string() },

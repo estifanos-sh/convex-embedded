@@ -39,7 +39,7 @@ const Zero: Seen = { disclosed: 0, carried: 0 };
  * first row back whole with its title unread, `read` reads the first's title. Every
  * `embedded:pull` answer the device receives is counted for each row: the second row's title is
  * never disclosed at a seq nor carried, and offline a query of it is refused
- * `EMBEDDED_FIELD_PENDING` while the first's answers its text.
+ * `EMBEDDED_FIELD_PENDING`, as the first's is under `read`.
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.disclosed.json` and exits 1 when red.
@@ -95,13 +95,13 @@ export class DisclosedCheck {
         (title) => title,
         (error: unknown) => error,
       );
-      if (typeof shown !== "string")
-        failures.push(`${variant}: offline, the returned row's title answered ${String(shown)}`);
+      if (read ? !DisclosedCheck.pending(shown) : typeof shown !== "string")
+        failures.push(`${variant}: offline, the first row's title answered ${String(shown)}`);
       const withheld = await device.query(one, { id: second }).then(
         (title) => title,
         (error: unknown) => error,
       );
-      if (!(withheld instanceof EmbeddedError && withheld.code === "EMBEDDED_FIELD_PENDING"))
+      if (!DisclosedCheck.pending(withheld))
         failures.push(
           `${variant}: offline, the unreturned row's title answered ${JSON.stringify(String(withheld)).slice(0, 120)}, not EMBEDDED_FIELD_PENDING`,
         );
@@ -152,6 +152,10 @@ export class DisclosedCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  private static pending(answer: unknown): boolean {
+    return answer instanceof EmbeddedError && answer.code === "EMBEDDED_FIELD_PENDING";
   }
 
   /** Counts each row's title as the `embedded:pull` answers in frame `text` name it. */

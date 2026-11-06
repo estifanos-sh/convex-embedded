@@ -536,6 +536,10 @@ const spec: Spec | undefined =
 const returning = spec?.late === true ? 0 : 1;
 /** The field a check's keystrokes, reads and archives name: the plain text where its spec says. */
 const on: Record<string, boolean> = spec?.plain === true ? { plain: true } : {};
+
+/** The text a device holding a note whole shows of it: `notes:text`'s, from the row it stores. */
+const noted = (row: unknown): unknown =>
+  spec?.plain === true ? record(row)?.plain : record(record(row)?.body)?.text;
 if (browser !== undefined && built === undefined)
   throw new Error("browser devices need EMBEDDED_CHECKS_PAGE, the page bench/tabs.config.ts built");
 if (url === undefined || spec === undefined)
@@ -553,6 +557,7 @@ const flag = makeFunctionReference<"mutation">("notes:flag");
 const pad = makeFunctionReference<"mutation">("notes:pad");
 const list = makeFunctionReference<"query">("notes:list");
 const text = makeFunctionReference<"query">("notes:text");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
 const removals = makeFunctionReference<"query">("notes:removals");
@@ -1009,7 +1014,8 @@ async function device(index: number): Promise<void> {
           (note) =>
             new Promise<void>((ready) => {
               stops.push(
-                replica.watch(text, { id: ids[note]!, ...on }, (answer) => {
+                replica.watch(whole, { id: ids[note]! }, (row) => {
+                  const answer = noted(row);
                   if (typeof answer !== "string") return;
                   const at = now();
                   shown[note] = answer;
@@ -1223,7 +1229,7 @@ async function device(index: number): Promise<void> {
         }
       } else
         for (const note of into) {
-          values.push((await replica.query(text, { id: ids[note]!, ...on })) as string);
+          values.push(noted(await replica.query(whole, { id: ids[note]! })) as string);
           archives.push(...((await replica.query(archive, { id: ids[note]!, ...on })) as string[]));
         }
     } catch (error) {

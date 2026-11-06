@@ -277,6 +277,7 @@ fn head(full: bool) -> RowHead {
 
 fn result() -> ResultEntry {
     ResultEntry {
+        withheld: false,
         key: "result".to_owned(),
         position: "0001".to_owned(),
         skeleton: value(),
@@ -798,6 +799,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 keys.membership_write(IDENTITY, page, &member(id))?;
             }
         }
+        Table::Withheld => {
+            let page = keys.membership_enter(IDENTITY, "subscription")?;
+            keys.withheld_write(IDENTITY, page, &member("hosted"))?;
+        }
         Table::Results => {
             let entry = result();
             keys.result_write(
@@ -1013,6 +1018,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::ResultsLive
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
+        | Table::WithheldByRow
         | Table::RemoteSettledRows
         | Table::RemoteHeldPrints
         | Table::Subscriptions

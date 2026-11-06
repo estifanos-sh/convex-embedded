@@ -31,6 +31,7 @@ export const { replicated, revisions } = new Module({
       titled: "query",
       type: "mutation",
       typeAll: "mutation",
+      whole: "query",
     },
   },
 });

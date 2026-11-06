@@ -195,6 +195,7 @@ pub(crate) struct Tracker {
     pub(crate) waiting: bool,
     /// Whether the evaluation read what the local store could not answer by itself.
     pub(crate) foreign: bool,
+    pub(crate) unreturned: bool,
     pub(crate) misses: BTreeSet<String>,
 }
 
