@@ -54,7 +54,7 @@ interface Writes {
 
 /** One run of a case: how its keys were typed, what the blocks showed, and how long it took. */
 interface Run {
-  readonly pace: "fast" | "slow" | "awaiting" | (typeof HOLDS)[number];
+  readonly pace: "fast" | "slow" | "awaiting" | "unwritten" | (typeof HOLDS)[number];
   readonly got: readonly string[];
   readonly ms: number;
 }
@@ -415,7 +415,7 @@ export class EditorCheck {
     const holds =
       pace === "held"
         ? "documents:blocks"
-        : pace === "slow" || pace === "fast" || pace === "awaiting"
+        : pace === "slow" || pace === "fast" || pace === "awaiting" || pace === "unwritten"
           ? undefined
           : "documents:block";
     if (holds !== undefined) await this.hold(page, undefined);
@@ -425,6 +425,10 @@ export class EditorCheck {
     const written = first >= 0 && each.keys.slice(first).some((key) => key.length === 1);
     let holding = false;
     try {
+      if (pace === "unwritten") {
+        await this.hold(page, undefined, ["blocks:type"]);
+        holding = true;
+      }
       for (const key of each.keys) {
         if (holds !== undefined && !holding && INTENTS.has(key)) {
           await this.settled(device);
@@ -441,6 +445,7 @@ export class EditorCheck {
         if (pace === "awaiting" && holding && key.startsWith("Click:")) await this.answered(page);
         if (pace === "slow") await this.settled(device);
       }
+      if (pace === "unwritten") await this.answered(page);
       if (holding && pace === "refiled") {
         if (written) await this.ran(page);
         this.gate.resume();
@@ -658,7 +663,7 @@ export class EditorCheck {
     }, this.setting.settleMs);
   }
 
-  /** Answers the writes the `awaiting` pace held, as the click that came before they resolved is done. */
+  /** Answers the writes the `awaiting` or `unwritten` pace held, once the keys it holds them past are pressed. */
   private async answered(page: Page): Promise<void> {
     await page.evaluate(() => {
       const writes = globalThis.__editorHold?.writes;
@@ -785,7 +790,9 @@ export class EditorCheck {
 
 function holdsOf(each: Case | Flow): readonly Run["pace"][] {
   if (!("keys" in each)) return [];
-  return each.keys.some((key) => key.startsWith("Click:")) ? [...HOLDS, "awaiting"] : HOLDS;
+  return each.keys.some((key) => key.startsWith("Click:"))
+    ? [...HOLDS, "awaiting", "unwritten"]
+    : HOLDS;
 }
 
 async function press(page: Page, key: string): Promise<void> {

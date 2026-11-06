@@ -310,7 +310,7 @@ impl Watches {
     /// The run `run` of `watch` ended with `outcome`, `None` when the identity it reads as is not
     /// admitted: what it read reaches it from now on, and what it answers is published unless it
     /// is what the watch last published, or the watch holds its last answer and the commits it owes
-    /// while the run loads (docs/spec/queries/watches.yaml, Holds).
+    /// while the run loads for an answer of the deployment's (docs/spec/queries/watches.yaml, Holds).
     pub(crate) fn ran(
         &mut self,
         watch: Watch,
@@ -326,6 +326,7 @@ impl Watches {
         {
             return;
         }
+        let awaits = outcome.as_ref().is_some_and(|(_, _, reads)| !reads.waiting);
         let (shown, reads, kept) = match outcome {
             Some((done, value, reads)) => {
                 let kept = match &done {
@@ -361,7 +362,7 @@ impl Watches {
             let left = std::mem::replace(&mut entry.reads, reads);
             self.unshow(&left);
         }
-        if !self.holds(watch, &shown) {
+        if !(awaits && self.holds(watch, &shown)) {
             let publication = self.publication(watch, signed(self.version), shown);
             outbox.answer(watch, publication);
         }

@@ -84,24 +84,32 @@ Fields:
 Holds:
   rule: >-
     A hosted watch whose last answer is a value, or an error it answered while connected, keeps it,
-    online, while a run of it loads, whatever it waits for (the deployment's copy of what it reads,
-    a page whose end has not pinned, queries/pagination.yaml, Unpinned, or a collaborative field the
-    store cannot read yet, Fields; fields/feeds.yaml, Ahead), and answers once that lands, never
-    `undefined` between, as Convex's client keeps a query's result, value or error, until the
-    transition that moves it lands whole; one that has answered nothing yet loads. A write such a
-    run read resolves only once the watch answers at or after it (mutations/settlement.yaml,
-    Answered), as a Convex mutation resolves with the transition its queries show it in. A watch is
-    one query under one set of arguments, as Convex's query token is, so one opened under other
-    arguments has answered nothing.
+    online, while a run of it loads for an answer of the deployment's (its copy of what the run
+    reads, a page whose end has not pinned, queries/pagination.yaml, Unpinned, or a collaborative
+    field the store cannot read yet, Fields; fields/feeds.yaml, Ahead), and answers once that lands,
+    never `undefined` between, as Convex's client keeps a query's result, value or error, until the
+    transition that moves it lands whole; one that has answered nothing yet loads. Every write it
+    owes an answer for resolves only once it answers at or after the write
+    (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
+    queries show it in; the session ends that wait by the answer, a refusal, or a move off
+    `online`, which runs the watch again from the store. A run that met a file whose bytes are
+    pending, which a standing session may never read (files/hosted.yaml, Missing), and a run of an
+    identity not admitted wait for no answer of the deployment's: they load (files/reads.yaml,
+    Pending) and hold no write. A watch is one query under one set of arguments, as Convex's query
+    token is, so one opened under other arguments has answered nothing.
   from:
     [
       Online,
       Fields,
       Transition,
       mutations/settlement.Answered,
+      files/reads.Pending,
+      files/hosted.Missing,
       principles.Convex,
       principles.Deterministic,
+      principles.Events,
     ]
+  checked: [stored, editor]
 
 Throws:
   rule: >-

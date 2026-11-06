@@ -82,6 +82,25 @@ function failure(error: unknown): { code?: string; message: string } {
   return { message };
 }
 
+/**
+ * Where the split at `at` of `text` stands once the input shows `now`: what a click let the person
+ * type at it went into the block they still saw whole, before it.
+ */
+function cut(text: string, now: string, at: number): number {
+  let prefix = 0;
+  while (prefix < text.length && prefix < now.length && text[prefix] === now[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix + prefix < text.length &&
+    suffix + prefix < now.length &&
+    text[text.length - 1 - suffix] === now[now.length - 1 - suffix]
+  )
+    suffix++;
+  if (at < prefix) return at;
+  if (at > text.length - suffix) return at + now.length - text.length;
+  return now.length - suffix;
+}
+
 /** The marks of `text` at and after its UTF-16 offset `at`, counted from there. */
 function rest(text: string, marks: readonly Mark[], at: number): Mark[] {
   const cut = Array.from(text.slice(0, at)).length;
@@ -981,14 +1000,16 @@ export class Body implements Holder {
       : { type: "paragraph", props: paragraph };
     this.#moving(
       async () => {
+        const now = block.text;
+        const split = cut(text, now, at);
         const content = block.row.content;
-        const marks = content.text === text ? rest(text, content.marks, at) : [];
+        const marks = content.text === now ? rest(now, content.marks, split) : [];
         const created = this.#follow(
           await this.client.mutation(api.blocks.split, {
             id: block.id,
-            at,
+            at: split,
             next,
-            base: text,
+            base: now,
           }),
         );
         this.#reach(clicks, created, { start: 0, end: 0 });
@@ -996,7 +1017,7 @@ export class Body implements Holder {
           try {
             await this.client.mutation(api.blocks.edit, {
               id: created,
-              content: { text: text.slice(at), marks },
+              content: { text: now.slice(split), marks },
             });
           } catch (error) {
             this.failed(error);

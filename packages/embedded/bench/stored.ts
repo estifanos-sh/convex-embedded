@@ -24,6 +24,7 @@ import type { Pending } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
 import type { Downloads, Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
+import type { Holds } from "../../../docs/spec/queries/watches.yaml";
 
 /**
  * Local commits, each a pull, that a device whose downloads keep failing makes once it settles:
@@ -130,6 +131,9 @@ type Folder = {
  * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
  * `EMBEDDED_FIELD_PENDING` offline, `PULLS` local commits read none of their files again past one
  * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.
+ * In a step between, a device whose watch of `attachments:urls` answered a run's one URL meets a
+ * second file of that run whose download answers 404: each of `PULLS` local commits after it
+ * resolves, the watch answering no `null` ({@link Holds}).
  * In step 11 a device whose every transfer is refused at connect, uploads and downloads alike, as an
  * Android emulator's loopback refuses a backend's URL naming its host, holds a row naming a file the
  * deployment stored and places its own file by a device-only action calling `attachments:attach`
@@ -633,6 +637,51 @@ export class StoredCheck {
         failures.push(`${withholding} download: ${JSON.stringify(refusedDownloads[withholding])}`);
     }
 
+    stage = "held missing";
+    const heldRun = `${run}-held`;
+    await hosted.mutation(store, { run: heldRun, n: 0, bytes: of(0), type: "" });
+    let heldAsked: () => void = () => {};
+    const heldAsking = new Promise<void>((resolve) => {
+      heldAsked = resolve;
+    });
+    const holding = new Replica(join(stores, `stored-${run}-held`, "store.db"), url, {
+      withheld: () => heldAsked(),
+    });
+    await holding.open(true);
+    await holding.withhold("read");
+    const heldAnswers: Url[][] = [];
+    const unwatchHeld = holding.watch<Url[]>(urls, { run: heldRun }, (answer) =>
+      heldAnswers.push(answer),
+    );
+    await bounded(
+      "the held run's first URL",
+      holding
+        .until<Url[]>(
+          urls,
+          { run: heldRun },
+          (answer) => answer.length === 1 && answer.every(({ url }) => url !== null),
+        )
+        .then(() => {}),
+    );
+    await holding.withhold("missing");
+    await hosted.mutation(store, { run: heldRun, n: 1, bytes: of(1), type: "" });
+    await bounded("the held run's second file's download to answer missing", heldAsking);
+    let committed = 0;
+    await bounded(
+      `${PULLS} local commits while a watch that answered meets a missing file`,
+      (async () => {
+        for (let at = 0; at < PULLS; at += 1) {
+          await holding.mutation(jobs.jobsSchedule, { n: 1 });
+          committed += 1;
+        }
+      })(),
+    );
+    unwatchHeld();
+    await holding.destroy();
+    const heldMissing = { committed, answers: heldAnswers.length };
+    if (committed !== PULLS || heldAnswers.some((answer) => answer.some(({ url }) => url === null)))
+      failures.push(`held missing: ${JSON.stringify(heldMissing)}`);
+
     stage = "refused transfers";
     const refusedRun = `${run}-refused`;
     await hosted.mutation(store, { run: refusedRun, n: 0, bytes: of(0), type: "" });
@@ -838,6 +887,7 @@ export class StoredCheck {
       pending: pendingFiles,
       garbledUpload,
       refusedDownloads,
+      heldMissing,
       refusedTransfers,
       refusedBind,
       check: { pass: failures.length === 0, failures },
