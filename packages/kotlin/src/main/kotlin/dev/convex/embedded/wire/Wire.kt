@@ -122,8 +122,6 @@ data class Schema(val hash: String, val tables: List<dev.convex.embedded.wire.Ta
 
 data class IdentityState(val identityKey: String, val identity: dev.convex.embedded.wire.Value? = null)
 
-data class FieldPlace(val table: String, val id: String, val field: String)
-
 data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val source: String? = null)
 
 data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val source: String? = null, val sha256: String? = null)
@@ -937,19 +935,6 @@ internal fun readIdentityState(input: Reader): IdentityState {
   val f_identityKey = input.str()
   val f_identity = input.option { input.value() }
   return IdentityState(identityKey = f_identityKey, identity = f_identity)
-}
-
-internal fun writeFieldPlace(out: Writer, value: FieldPlace) {
-  out.str(value.table)
-  out.str(value.id)
-  out.str(value.field)
-}
-
-internal fun readFieldPlace(input: Reader): FieldPlace {
-  val f_table = input.str()
-  val f_id = input.str()
-  val f_field = input.str()
-  return FieldPlace(table = f_table, id = f_id, field = f_field)
 }
 
 internal fun writeFileMetadata(out: Writer, value: FileMetadata) {

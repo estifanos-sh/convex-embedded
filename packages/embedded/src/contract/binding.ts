@@ -181,7 +181,6 @@ export const BINDING_DECLARATION = {
     },
     Schema: { fields: { hash: "str", tables: "TableDef[]" } },
     IdentityState: { fields: { identityKey: "str", identity: "value?" } },
-    FieldPlace: { fields: { table: "str", id: "str", field: "str" } },
     FileMetadata: {
       fields: {
         storageId: "str",

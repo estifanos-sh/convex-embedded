@@ -861,15 +861,6 @@ impl IdentityState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FieldPlace {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-}
-
-impl FieldPlace {}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct FileMetadata {
     pub storage_id: String,
     pub sha256: String,

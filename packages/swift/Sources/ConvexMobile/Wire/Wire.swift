@@ -249,18 +249,6 @@ extension Wire {
     }
   }
 
-  struct FieldPlace {
-    var table: String
-    var id: String
-    var field: String
-
-    init(table: String, id: String, field: String) {
-      self.table = table
-      self.id = id
-      self.field = field
-    }
-  }
-
   struct FileMetadata {
     var storageId: String
     var sha256: String
@@ -1365,19 +1353,6 @@ extension Wire {
     let f_identityKey = try input.str()
     let f_identity = try input.option { try input.value() }
     return IdentityState(identityKey: f_identityKey, identity: f_identity)
-  }
-
-  static func writeFieldPlace(_ out: Writer, _ value: FieldPlace) throws {
-    out.str(value.table)
-    out.str(value.id)
-    out.str(value.field)
-  }
-
-  static func readFieldPlace(_ input: Reader) throws -> FieldPlace {
-    let f_table = try input.str()
-    let f_id = try input.str()
-    let f_field = try input.str()
-    return FieldPlace(table: f_table, id: f_id, field: f_field)
   }
 
   static func writeFileMetadata(_ out: Writer, _ value: FileMetadata) throws {

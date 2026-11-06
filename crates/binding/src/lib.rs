@@ -21,7 +21,6 @@ pub mod rows;
 mod store;
 
 pub use call::*;
-pub use store::places;
 pub use value::{Encoded, Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 impl Failure {

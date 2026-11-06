@@ -4,7 +4,7 @@
 use storage::{EmbeddedStore, StorageError};
 
 use crate::{
-    Bound, Failure, FieldPlace, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState,
+    Bound, Failure, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState,
     Page, PendingUpload, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
 };
 
@@ -400,15 +400,6 @@ impl From<storage::PendingUpload> for PendingUpload {
             updated_time: upload.updated_time,
         }
     }
-}
-
-/// The collaborative fields `places` name, as the store looks them up.
-#[must_use]
-pub fn places(places: Vec<FieldPlace>) -> Vec<(String, String, String)> {
-    places
-        .into_iter()
-        .map(|place| (place.table, place.id, place.field))
-        .collect()
 }
 
 impl TryFrom<storage::Page> for Page {

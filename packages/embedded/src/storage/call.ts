@@ -140,11 +140,6 @@ export interface IdentityState {
   identityKey: string;
   identity?: ConvexValue;
 }
-export interface FieldPlace {
-  table: string;
-  id: string;
-  field: string;
-}
 export interface FileMetadata {
   storageId: string;
   sha256: string;
