@@ -52,6 +52,11 @@ export function decodeCompletion(event: Record<string, unknown>): Completion | u
   };
 }
 
+export interface Tail {
+  readonly mean: number;
+  readonly max: number;
+}
+
 const mean = (values: readonly number[]): number =>
   values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
 
@@ -80,28 +85,15 @@ export class Settles {
     return this.#all.filter((run) => run.id === id && run.occ === undefined && !run.failed);
   }
 
-  ends(id: string, count: number): { first: number; last: number; ratio: number } {
-    const runs = this.committed(id).map(({ reads }) => reads);
-    const first = mean(runs.slice(0, count));
-    const last = mean(runs.slice(-count));
-    return { first, last, ratio: first === 0 ? 0 : last / first };
-  }
-
   get retried(): Completion[] {
     return this.#all.filter(({ id, occ }) => id === SETTLE && occ !== undefined);
   }
 
-  get empty(): number | undefined {
-    const empty = this.committed(SETTLE).filter(
-      ({ writes, calls }) => writes <= 1 && calls.length === 1 && calls[0] === "fields/fold",
-    );
-    return empty.length === 0 ? undefined : Math.max(...empty.map(({ reads }) => reads));
-  }
-
-  get looped(): Completion[] {
-    const empty = this.empty ?? 0;
+  /** {@link Control}: a retried attempt that handed a successor read past its slice. */
+  working(table: string): Completion[] {
     return this.retried.filter(
-      ({ occ, reads }) => occ?.table.endsWith("/fieldLog") === true && reads > empty,
+      ({ occ, calls }) =>
+        occ?.table.endsWith(`/${table}`) === true && calls.includes("fields/hand"),
     );
   }
 
@@ -132,13 +124,13 @@ export class Settles {
     return peak;
   }
 
-  get tail(): { mean: number; last: number; max: number } {
+  get tail(): Tail {
     const ats = this.committed(PUSH).map(({ at }) => at);
     const folds = this.committed(SETTLE).filter(({ writes }) => writes >= 2);
     const folded = folds.map(({ at }) => at);
     const tails = this.committed(PUSH).map(
       ({ start }) => after(ats, start) - after(ats, folds[after(folded, start) - 1]?.start ?? 0),
     );
-    return { mean: mean(tails), last: mean(tails.slice(-200)), max: Math.max(0, ...tails) };
+    return { mean: mean(tails), max: Math.max(0, ...tails) };
   }
 }

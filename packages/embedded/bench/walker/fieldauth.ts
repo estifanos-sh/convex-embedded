@@ -21,6 +21,7 @@ const give = makeFunctionReference<"mutation">("guarded:give");
 const row = makeFunctionReference<"query">("fieldlog:row");
 const control = makeFunctionReference<"query">("fieldlog:control");
 const outside = makeFunctionReference<"mutation">("fieldlog:outside");
+const kick = makeFunctionReference<"mutation">("fieldlog:kick");
 const outsideDelete = makeFunctionReference<"mutation">("fieldlog:outsideDelete");
 const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 const TABLE = "notes";
@@ -575,6 +576,10 @@ export class FieldAuth {
         held?.plain === author.text,
         `after an outside write the row holds ${held?.plain}, the state ${author.text}`,
       );
+      this.gate.check(
+        !(await this.gate.behind(author)),
+        "after an outside write a row waits in the log past the field's cursor",
+      );
       const standing: unknown = await this.gate.hosted.query(control, { field: author.ref });
       this.gate.check(
         (standing as { failure?: unknown } | null)?.failure === undefined,
@@ -583,6 +588,21 @@ export class FieldAuth {
       this.gate.check(
         held?.plain?.includes("from outside") === true,
         `the outside write did not stand: ${held?.plain}`,
+      );
+    }
+    {
+      const { id, author } = await this.#note("kicked after an outside write");
+      await this.gate.hosted.mutation(outside, { id, plain: "from outside, kicked" });
+      await this.gate.hosted.mutation(kick, {
+        table: TABLE,
+        rowId: id,
+        field: FIELD,
+        ref: author.ref,
+      });
+      await this.gate.idle();
+      this.gate.check(
+        !(await this.gate.behind(author)),
+        "a kicked settle after an outside write left a row in the log past the field's cursor",
       );
     }
     {

@@ -7,7 +7,7 @@ import {
   type MutationBuilder,
   type QueryBuilder,
 } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
 import type schema from "./schema";
@@ -235,6 +235,17 @@ export const grant = mutation({
     const upTo = ctx.meta.getSnapshotTs();
     const [cap] = await ctx.runQuery(components.embedded.fields.caps, { fields: [field], upTo });
     return { cap, upTo };
+  },
+});
+
+export const lagging = mutation({
+  args: { field: v.string(), kind: v.any() },
+  handler: async (ctx, { field, kind }) => {
+    const seen = await ctx.runQuery(components.embedded.fields.digest, { field });
+    const before = await ctx.runQuery(components.embedded.fields.control, { field });
+    if (seen === null || before === null) throw new ConvexError({ behind: false });
+    const answer = await ctx.runMutation(components.embedded.fields.fold, { field, kind, seen });
+    throw new ConvexError({ behind: answer.more || answer.term !== before.term });
   },
 });
 

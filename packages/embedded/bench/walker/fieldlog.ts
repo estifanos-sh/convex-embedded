@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -17,6 +17,7 @@ import { type Op, Ops, Row } from "../../src/sequence/fold/row";
 import { PENDING } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
 import { canonicalJson, hashValue } from "../../src/lib/hash";
+import { record } from "../../src/lib/record";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
@@ -53,6 +54,7 @@ const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const probe = makeFunctionReference<"mutation">("fieldlog:probe");
 const probed = makeFunctionReference<"query">("fieldlog:probed");
+const lagging = makeFunctionReference<"mutation">("fieldlog:lagging");
 
 const TABLE = "notes";
 const FIELD = "plain";
@@ -151,7 +153,7 @@ export class Author {
     public cap: string | undefined,
     readonly table = TABLE,
     readonly field = FIELD,
-    kind: Kind = { kind: "text" },
+    readonly kind: Kind = { kind: "text" },
     private readonly partition = EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     public upTo?: bigint,
     private readonly opener?: () => Promise<{
@@ -372,6 +374,7 @@ export class FieldLog {
   readonly hosted: ConvexHttpClient;
   epoch: string | null = null;
   readonly failures: string[] = [];
+  readonly known: string[] = [];
   readonly #marks: Marks;
   #runs = 0;
 
@@ -424,6 +427,8 @@ export class FieldLog {
     }
     FieldLog.print(`\n${gate.failures.length} failed`);
     for (const failure of gate.failures) FieldLog.print(`  FAILED ${failure}`);
+    FieldLog.print(`${gate.known.length} known red`);
+    for (const red of gate.known) FieldLog.print(`  KNOWN RED ${red}`);
     return gate.failures.length === 0;
   }
 
@@ -438,6 +443,41 @@ export class FieldLog {
 
   check(holds: boolean, what: string): void {
     if (!holds) this.fail(what);
+  }
+
+  red(lane: string, holds: boolean, what: string): void {
+    if (holds) return;
+    this.known.push(`(${lane}) ${what}`);
+    FieldLog.print(`  KNOWN RED (${lane}) ${what}`);
+  }
+
+  /** {@link Cursor} */
+  async behind(author: Author): Promise<boolean> {
+    try {
+      await this.hosted.mutation(lagging, { field: author.ref, kind: author.kind });
+    } catch (error) {
+      if (error instanceof ConvexError) return record(error.data)?.behind === true;
+      throw error;
+    }
+    throw new Error("the lagging probe committed");
+  }
+
+  /** {@link Cursor}, {@link Rendered} */
+  async converged(author: Author, label: string): Promise<void> {
+    this.check(
+      !(await this.behind(author)),
+      `${label}: a row waits in the log past the field's cursor`,
+    );
+    const whole = new Author(this, author.id, undefined, author.table, author.field, author.kind);
+    await whole.catchUp();
+    const held = (await this.hosted.query(row, { id: author.id })) as Record<
+      string,
+      unknown
+    > | null;
+    this.check(
+      held?.[author.field] === whole.text,
+      `${label}: the row holds ${String(held?.[author.field]).length} scalars, the whole log folds to ${whole.text.length}`,
+    );
   }
 
   #run(label: string): string {
@@ -657,6 +697,10 @@ export class FieldLog {
 
   async #same(author: Author, label: string): Promise<void> {
     await this.idle();
+    this.check(
+      !(await this.behind(author)),
+      `${label}: a row waits in the log past the field's cursor`,
+    );
     const held = (await this.hosted.query(row, { id: author.id })) as { plain?: string } | null;
     await author.catchUp();
     const want = author.text;
