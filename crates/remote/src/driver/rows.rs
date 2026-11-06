@@ -1259,8 +1259,9 @@ impl RowsLane {
             .collect::<Vec<_>>();
         for page_id in dormant {
             if let Some(mut page) = self.pages.get(&page_id).cloned() {
-                if self.unprinted.remove(&page_id) {
+                if self.unprinted.contains(&page_id) {
                     page.prints = Self::stored_prints(session, &page_id)?;
+                    self.unprinted.remove(&page_id);
                 }
                 self.landed.remove(&page_id);
                 self.hold(page_id, page);
@@ -1964,6 +1965,7 @@ impl RowsLane {
         self.pendings.clear();
         self.landed.clear();
         self.dormant.clear();
+        self.unprinted.clear();
         self.orphans.clear();
         self.rereading.clear();
         self.opening.clear();
@@ -3362,8 +3364,12 @@ impl RowsLane {
         let Some(held) = self.pages.get(&page_id) else {
             return Ok(());
         };
-        let members = held
-            .prints
+        let prints = if self.unprinted.contains(&page_id) {
+            Self::stored_prints(session, &page_id)?
+        } else {
+            Arc::clone(&held.prints)
+        };
+        let members = prints
             .iter()
             .map(|print| storage::RemoteMember {
                 table: print.table.to_string(),
@@ -3383,8 +3389,7 @@ impl RowsLane {
         let Some(held) = self.pages.get_mut(&page_id) else {
             return Ok(());
         };
-        let stale = held
-            .prints
+        let stale = prints
             .iter()
             .filter(|print| {
                 rows.is_empty() || rows.contains(&(print.table.to_string(), print.id.to_string()))

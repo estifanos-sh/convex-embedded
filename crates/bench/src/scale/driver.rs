@@ -532,6 +532,140 @@ fn refusing(dir: &Path, n: usize) -> Result<bool, String> {
     ))
 }
 
+fn pairing(
+    dir: &Path,
+    other: &Arc<RemoteSubscription>,
+) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+    let (store, entropy) = store(dir, "unprinted")?;
+    (|| {
+        prepare(&store, &schema())?;
+        let writer = sequence::Writer::replica(&value::Hex::encode(&store.replica().id()?));
+        store.fields().bind(writer)?;
+        store.fields().hold(&field_at(0), 5, Some([1; 16]))
+    })()
+    .map_err(|error| error.to_string())?;
+    (|| {
+        for (subscription, query) in [("page:s", listed()), ("page:t", Arc::clone(other))] {
+            let page = RemoteHeldPage {
+                subscription: subscription.to_owned(),
+                scope: query.key(),
+                function: query.pull_fn.clone(),
+                args: Value::Object(Object::new()),
+                position: String::new(),
+                answered: true,
+                cursor: None,
+                last: None,
+                result_key: query.result_cache_key.clone(),
+                prints: vec![storage::RemotePrint {
+                    print: [7; 8],
+                    table: Arc::from("notes"),
+                    id: Arc::from(super::store::convex_id(0)),
+                }]
+                .into(),
+                part: None,
+                owed: false,
+                seam: Some(Value::Object(
+                    std::iter::once(("at".to_owned(), Value::Float64(0.0))).collect(),
+                )),
+                closing: false,
+            };
+            let id = if subscription == "page:s" { "0" } else { "1" }.repeat(64);
+            store.remote().page().attempt().write(subscription, &id)?;
+            let holdings = vec![super::store::held_row(0)];
+            store.remote().held().write(
+                RemotePageWrite {
+                    subscription: subscription.to_owned(),
+                    members: storage::Membership::Whole(
+                        holdings
+                            .iter()
+                            .map(|holding| holding.member.clone())
+                            .collect(),
+                    ),
+                    projections: holdings.iter().map(disclosing).collect(),
+                    holdings,
+                    files: Vec::new(),
+                    received_time: 1,
+                    results: Vec::new(),
+                    kept: false,
+                    stands: false,
+                    observed: None,
+                    read_at: None,
+                },
+                &RemotePageReceipt { page_id: id },
+                &page,
+                &[],
+            )?;
+        }
+        Ok::<_, storage::StorageError>(())
+    })()
+    .map_err(|error| error.to_string())?;
+    Ok((store, entropy))
+}
+
+/// The rows a page's watch names as known, once the query it answers is subscribed, when a field
+/// it discloses was refused while the store held the page unprinted: the refused row is carried
+/// again, never named known (docs/spec/sync/pages.yaml, Fingerprint).
+fn unprinted(dir: &Path) -> Result<usize, String> {
+    let other = Arc::new(RemoteSubscription {
+        pull_fn: "notes:other".to_owned(),
+        pull_args: Value::Object(Object::new()),
+        result_cache_key: "notes:other".to_owned(),
+        cursor: None,
+        end: None,
+    });
+    let (store, entropy) = pairing(dir, &other)?;
+    let kept = Arc::clone(&store);
+    let (driver, socket) = scoped(store, entropy, vec![listed()])?;
+    let mut deployment = Deployment::new(driver, kept, socket);
+    deployment.rerunning = true;
+    deployment.drain()?;
+    let pushes = std::mem::take(&mut deployment.pushes);
+    if pushes.len() != 1 {
+        return Err(format!("{} pins were sent of 1", pushes.len()));
+    }
+    for (request, _) in pushes {
+        deployment.feed(&format!(
+            r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error","errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
+        ));
+    }
+    deployment.drain()?;
+    let unchanged = deployment
+        .watching
+        .iter()
+        .map(|(query, _)| (*query, Deployment::HOLDS.to_owned()))
+        .collect::<Vec<_>>();
+    deployment.transition(deployment.version.0, &unchanged);
+    deployment.drain()?;
+    let before = deployment.knowns.len();
+    super::rewatch::scoped(
+        &mut deployment,
+        10,
+        RemoteScope {
+            hold: vec![other],
+            release: Vec::new(),
+            leave: Vec::new(),
+        },
+    )?;
+    let named = deployment.knowns.split_off(before);
+    if named.is_empty() {
+        return Err("the subscribed query's page was not watched".to_owned());
+    }
+    Ok(named.into_iter().max().unwrap_or(0))
+}
+
+fn unprinted_gate(dir: &Path) -> Result<bool, String> {
+    let known = unprinted(dir)?;
+    Ok(report(
+        "unprinted: a refused field's row, the page woken",
+        "rows named known",
+        1,
+        as_i64(known),
+        as_i64(known),
+        "= 0",
+        known == 0,
+    ))
+}
+
 /// The bytes allocated taking one inbound frame of `n` bytes from the buffer it arrived in to the
 /// driver's answer: the host's decode of the frame and the driver's turn over it.
 fn framed(dir: &Path, n: usize) -> Result<u64, String> {
@@ -1422,6 +1556,8 @@ pub(super) struct Deployment {
     /// The page (by its number) whose next open answer names a table the device's schema does
     /// not hold.
     pub(super) tampered: Option<usize>,
+    /// The fingerprints each `rows` watch named known when it was put on the wire.
+    pub(super) knowns: Vec<usize>,
     /// The pushes on the wire and their pins, answered only by `commit`.
     pub(super) pushes: Vec<(u64, usize)>,
     /// The driver's last pending counts.
@@ -1478,6 +1614,7 @@ impl Deployment {
             withhold: None,
             foreign: None,
             tampered: None,
+            knowns: Vec::new(),
             pushes: Vec::new(),
             pending: None,
             answered: Vec::new(),
@@ -1799,6 +1936,8 @@ impl Deployment {
             .count()
     }
 
+    const HOLDS: &'static str = r#"{"holds":true}"#;
+
     /// A handler's refusal of a page's run.
     pub(super) const REFUSED: &'static str =
         r#"{"refused":"no","code":"EMBEDDED_INVALID_ARGUMENT"}"#;
@@ -1890,6 +2029,10 @@ impl Deployment {
                         Some("rows") => {
                             let id = format!("pg{}", request["at"]);
                             self.fetched = request.to_string().len();
+                            self.knowns.push(
+                                unbase64(request["known"]["$bytes"].as_str().unwrap_or("")).len()
+                                    / 8,
+                            );
                             if self.silent {
                             } else if self.refuses.contains(&id) {
                                 updates.push((query, Self::REFUSED.to_owned()));
@@ -2752,6 +2895,7 @@ fn followed(dir: &Path, n: usize) -> Result<bool, String> {
     );
     held &= watched(dir)?;
     held &= refusing(dir, n)?;
+    held &= unprinted_gate(dir)?;
     Ok(held)
 }
 
