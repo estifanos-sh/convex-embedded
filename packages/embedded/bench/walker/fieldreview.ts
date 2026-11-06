@@ -473,6 +473,11 @@ export class FieldReview {
       (named?.carried?.length ?? 0) === 0,
       "a Head at its own view carries a row its frontier does not name",
     );
+    const unsettled = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    gate.check(
+      unsettled?.plain === "base",
+      `a's row was settled when b read it: the row holds ${unsettled?.plain}`,
+    );
     await b.catchUp();
     print(`  b's feed before the settle runs: "${b.text}"`);
     gate.check(b.text.includes("from a"), "b's feed did not deliver a's rendered row");

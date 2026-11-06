@@ -1,7 +1,7 @@
 import type { Value } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 
-import { Id } from "../../src/sequence/id";
+import { Id, Writer } from "../../src/sequence/id";
 import { type Op, Row, Frontier } from "../../src/sequence/fold/row";
 import { canonicalJson } from "../../src/lib/hash";
 import { Kinds } from "../../src/server/kinds";
@@ -54,6 +54,7 @@ export class FieldFinish {
       ["declared: an empty, an omission, own rows over them", () => finish.declared()],
       ["collect: a deleted row's documents", () => finish.collect()],
       ["overflow: concurrent growth past a document", () => finish.overflow()],
+      ["narrowed: an answer carries the rows a narrowing settle holds", () => finish.narrowed()],
       ["unshown: a row a feed delivered never flips", () => finish.unshown()],
       ["lifetime: replaces past 2 MiB of history", () => finish.lifetime()],
       ["pinned: a silent writer holds the floor", () => finish.pinned()],
@@ -72,6 +73,17 @@ export class FieldFinish {
     record.fields = fields.map((held) => {
       const { writer, counter, stamp, ops } = Row.decode(new Uint8Array(held.row));
       const frontier = new Frontier([[author.writer, counter - 1]]);
+      return {
+        ...held,
+        row: new Row(writer, counter, stamp, frontier, ops).encode().slice().buffer,
+      };
+    });
+  }
+
+  static #authored(record: Record<string, unknown>, frontier: Frontier): void {
+    const fields = record.fields as Fields;
+    record.fields = fields.map((held) => {
+      const { writer, counter, stamp, ops } = Row.decode(new Uint8Array(held.row));
       return {
         ...held,
         row: new Row(writer, counter, stamp, frontier, ops).encode().slice().buffer,
@@ -126,10 +138,14 @@ export class FieldFinish {
   /**
    * A delete past a bury pass raises the floor, so a writer that never read the field writes below
    * it and its Head stands at what is shown ({@link Dead}): its frontier names the other writer's
-   * rendered row and the refused row before it.
+   * unsettled rows and the refused row before them.
    */
   async carried(): Promise<void> {
     const { gate } = this;
+    const names = (frontier: Frontier): string =>
+      frontier.entries.map(([writer, counter]) => `${writer.hex}:${counter}`).join(" ");
+    const rowsOf = (named: FieldAnswer | undefined): Row[] =>
+      (named?.carried ?? []).map((bytes) => Row.decode(new Uint8Array(bytes)));
     const answered = async (bound: "none" | "old" | "valid"): Promise<FieldAnswer | undefined> => {
       const a = await gate.note();
       const b = this.#second(a);
@@ -147,26 +163,88 @@ export class FieldFinish {
         () => [],
       );
       FieldFinish.#bound(flag, b);
+      const reader = this.#second(a);
       const answers = [
         ...(await b.send([flag])),
         ...(await b.send([b.whole("base from b", "carried-run")])),
       ];
+      if (bound === "valid") await reader.catchUp();
+      answers.push(...(await b.send([b.whole("base from b, twice", "carried-run-two")])));
       gate.check(
-        answers.map(({ outcome }) => outcome).join(",") === "none,merge",
+        answers.map(({ outcome }) => outcome).join(",") === "none,merge,merge",
         `b's refused and rendering rows answered ${answers.map(({ outcome }) => outcome).join(",")}`,
       );
       const fresh = this.#second(a);
       if (bound === "valid") await fresh.grant();
-      const record = fresh.record(
-        "notes:set",
-        () => ({ id: fresh.id, plain: `head ${bound}` }),
-        () => [],
-        "a digest no row of it matches",
-      );
-      if (bound === "valid") FieldFinish.#bound(record, fresh);
-      if (bound === "old") FieldFinish.#bound(record, fresh, old);
-      const [answer] = await fresh.send([record]);
+      const head = (plain: string): Record<string, unknown> => {
+        const record = fresh.record(
+          "notes:set",
+          () => ({ id: fresh.id, plain }),
+          () => [],
+          "a digest no row of it matches",
+        );
+        if (bound === "valid") FieldFinish.#bound(record, fresh);
+        if (bound === "old") FieldFinish.#bound(record, fresh, old);
+        return record;
+      };
+      const [answer] = await fresh.send([head(`head ${bound}`)]);
       gate.check(answer?.outcome === "head", `${bound} answered ${answer?.outcome}`);
+      const first = answer?.fields?.find(({ field }) => field === a.ref);
+      if (bound === "valid") {
+        const rows = rowsOf(first);
+        const at = rows.map(({ writer, counter }) => `${writer.hex}:${counter}`).join(",");
+        gate.check(
+          at === `${b.writer.hex}:2,${b.writer.hex}:3`,
+          `a Head below the floor carried ${at}, not b's two unsettled rows in log order`,
+        );
+        const bare = (first?.spent ?? []).map(
+          ({ writer, counter }) => `${new Writer(new Uint8Array(writer)).hex}:${counter}`,
+        );
+        gate.check(
+          bare.join(",") === `${b.writer.hex}:1`,
+          `the refused row before them went as ${bare.join(",")}`,
+        );
+        const standing =
+          first?.row === undefined ? undefined : Row.decode(new Uint8Array(first.row));
+        gate.check(
+          standing?.frontier.get(b.writer) === 3 &&
+            rows.map(({ frontier }) => frontier.get(b.writer)).join(",") === "0,2",
+          `the carried rows are closed under their frontiers: ${rows.map(({ frontier }) => names(frontier)).join(" | ")}`,
+        );
+        FieldLog.print(`  the Head's frontier ${names(standing?.frontier ?? new Frontier())}`);
+        const naming = head("head naming");
+        FieldFinish.#authored(naming, new Frontier([[b.writer, 2]]));
+        const [again] = await fresh.send([naming]);
+        const next = again?.fields?.find(({ field }) => field === a.ref);
+        const later = rowsOf(next).map(({ writer, counter }) => `${writer.hex}:${counter}`);
+        gate.check(again?.outcome === "head", `a Head naming b's row 2 answered ${again?.outcome}`);
+        gate.check(
+          later.join(",") === `${b.writer.hex}:3` && (next?.spent ?? []).length === 0,
+          `a Head authored on b's row 2 carried ${later.join(",")} and ${(next?.spent ?? []).length} bare counters, not b's row 3 alone`,
+        );
+        const own = reader.record(
+          "notes:set",
+          () => ({ id: reader.id, plain: "head own view" }),
+          () => [],
+          "a digest no row of it matches",
+        );
+        FieldFinish.#bound(own, reader);
+        const authored = Row.decode(
+          new Uint8Array((own.fields as Fields)[0]?.row ?? new ArrayBuffer(0)),
+        ).frontier;
+        const [read] = await reader.send([own]);
+        const kept = read?.fields?.find(({ field }) => field === a.ref);
+        const compiled = kept?.row === undefined ? undefined : Row.decode(new Uint8Array(kept.row));
+        gate.check(read?.outcome === "head", `a Head above the floor answered ${read?.outcome}`);
+        gate.check(
+          (kept?.carried ?? []).length === 0 &&
+            (kept?.spent ?? []).length === 0 &&
+            compiled !== undefined &&
+            compiled.frontier.equals(authored) &&
+            authored.get(b.writer) === 2,
+          `a Head above the floor carried ${(kept?.carried ?? []).length} and stood on ${names(compiled?.frontier ?? new Frontier())}, authored on ${names(authored)}`,
+        );
+      }
       await gate.hosted.mutation(release, {
         job,
         table: a.table,
@@ -180,7 +258,7 @@ export class FieldFinish {
       gate.check(held?.plain === a.text, `${bound}: the row and the first writer agree`);
       gate.check(held?.plain === b.text, `${bound}: the row and the second writer agree`);
       gate.check(held?.plain === fresh.text, `${bound}: the row and the Head's writer agree`);
-      return answer?.fields?.find(({ field }) => field === a.ref);
+      return first;
     };
     const none = await answered("none");
     gate.check(
@@ -193,16 +271,8 @@ export class FieldFinish {
       "a bound before the rows carries none of them",
     );
     const valid = await answered("valid");
-    const rows = (valid?.carried ?? []).map((bytes) => Row.decode(new Uint8Array(bytes)));
-    const spent = (valid?.spent ?? []).length;
-    gate.check(
-      rows.length === new Set(rows.map(({ counter }) => counter)).size,
-      "an answer carries each row once",
-    );
-    gate.check(rows.length > 0, "a valid capability carries the other writer's unsettled rows");
-    gate.check(spent === 1, "a refused row goes as a bare counter");
     FieldLog.print(
-      `  no capability 0 rows, an old bound 0 rows, valid ${rows.length} rows and ${spent} bare counters`,
+      `  no capability 0 rows, an old bound 0 rows, valid ${valid?.carried?.length ?? 0} rows and ${valid?.spent?.length ?? 0} bare counters`,
     );
   }
 
@@ -349,6 +419,90 @@ export class FieldFinish {
     gate.check(value?.plain === a.text, "the row and the first writer agree");
     gate.check(value?.plain === b.text, "the row and the second writer agree");
     FieldLog.print(`  the row holds ${value?.plain?.length} scalars after the flip`);
+  }
+
+  /** {@link Carried}, {@link Settled} */
+  async narrowed(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("x".repeat(BURIED))]);
+    await gate.idle();
+    await a.catchUp();
+    const base = "y".repeat(990_000);
+    await a.send([a.whole(base)]);
+    await gate.idle();
+    const b = this.#second(a);
+    const c = this.#second(a);
+    for (const device of [a, b, c]) await device.catchUp();
+    const fresh = this.#second(a);
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    const flag = b.record(
+      "notes:flag",
+      () => ({ run: "narrowed-flag" }),
+      () => [],
+    );
+    FieldFinish.#bound(flag, b);
+    const answers = (
+      await Promise.all([
+        a.send([a.whole(`${base}${"a".repeat(40_000)}`)]),
+        c.send([c.whole(`${"c".repeat(40_000)}${base}`)]),
+        b
+          .send([flag])
+          .then(async (held) => [
+            ...held,
+            ...(await b.send([b.whole(`${base}!`, "narrowed-run")])),
+          ]),
+      ])
+    ).flat();
+    gate.check(
+      answers
+        .map(({ outcome }) => outcome)
+        .sort()
+        .join(",") === "merge,merge,merge,none",
+      `a growth answered ${answers.map(({ outcome }) => outcome).join(",")}`,
+    );
+    await fresh.grant();
+    const record = fresh.record(
+      "notes:set",
+      () => ({ id: fresh.id, plain: "head narrowed" }),
+      () => [],
+      "a digest no row of it matches",
+    );
+    FieldFinish.#bound(record, fresh);
+    const [answer] = await fresh.send([record]);
+    gate.check(answer?.outcome === "head", `a Head below the floor answered ${answer?.outcome}`);
+    const named = answer?.fields?.find(({ field }) => field === a.ref);
+    const rows = (named?.carried ?? []).map((bytes) => Row.decode(new Uint8Array(bytes)));
+    const at = rows.map(({ writer, counter }) => `${writer.hex}:${counter}`).join(",");
+    const bare = (named?.spent ?? []).map(
+      ({ writer, counter }) => `${new Writer(new Uint8Array(writer)).hex}:${counter}`,
+    );
+    gate.check(
+      at === `${b.writer.hex}:2` && bare.join(",") === `${b.writer.hex}:1`,
+      `a Head carried ${at} and bare ${bare.join(",")}, not b's rendering row and the refused row before it`,
+    );
+    await gate.hosted.mutation(release, {
+      job,
+      table: a.table,
+      rowId: a.id,
+      field: a.field,
+      ref: a.ref,
+    });
+    await gate.idle();
+    const held = (await gate.hosted.query(control, { field: a.ref })) as { failure?: unknown };
+    gate.check(held.failure === undefined, `no wedge: ${String(held.failure)}`);
+    for (const device of [a, b, c, fresh]) await device.catchUp();
+    const value = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    for (const [label, device] of [
+      ["first", a],
+      ["second", b],
+      ["third", c],
+      ["Head's", fresh],
+    ] as const)
+      gate.check(value?.plain === device.text, `the row and the ${label} writer agree`);
+    FieldLog.print(
+      `  carried ${at} and ${bare.length} bare counters; the row holds ${value?.plain?.length} scalars`,
+    );
   }
 
   /** {@link Unshown} A takeover, kicked settles and a reader feeding while the settle narrows. */

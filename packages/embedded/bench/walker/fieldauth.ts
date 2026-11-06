@@ -506,7 +506,7 @@ export class FieldAuth {
       const unknown = new Id(victim, 5);
       const record = this.#with(
         author,
-        "",
+        "fine",
         "guarded:short",
         (counter) =>
           new Row(author.writer, counter, PENDING, new Frontier(), [
@@ -523,8 +523,13 @@ export class FieldAuth {
         plain?: string;
       } | null;
       this.gate.check(
-        held?.plain === "",
+        held?.plain === "fine",
         `a row naming an unknown id rendered ${held?.plain}, not what its handler wrote`,
+      );
+      await author.catchUp();
+      this.gate.check(
+        author.text === "fine",
+        `a row naming an unknown id left the field at "${author.text}", not its Head's write`,
       );
       print(`    a row naming an unknown id: ${answer?.outcome}, the row holds "${held?.plain}"`);
     }

@@ -321,10 +321,13 @@ Exit:
     A settle reads the control document and its owner's job off the transaction, with
     `useStaleSnapshot`, and exits when that job is live on a snapshot at or past its own: an owner live
     there commits after the row that woke this settle, so its unbounded read covers that row. A read off
-    the transaction meets no writer, so a settle with nothing to do takes no conflict. A stale snapshot
-    may predate the push that started the field and woke this settle, so a settle that finds no control
-    there reads it in the transaction and exits only when it is gone there too (Collected).
-  from: [Control, Idle, Snapshot, Collected]
+    the transaction meets no writer, so a settle that finds the control there takes no conflict. A
+    stale snapshot may predate the push that started the field and woke this settle, so a settle
+    that finds no control there reads it in the transaction and exits only when it is gone there too
+    (Collected). That read is in the settle's read set: a concurrent start of the field conflicts
+    with it and the settle runs again, finding the control. A settle that finds the control only
+    there takes its owner as failed, and a fold it duplicates is serialized by Control.
+  from: [Control, Idle, Snapshot, Collected, Started]
 
 Woken:
   rule: >-
