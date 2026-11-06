@@ -11,7 +11,7 @@ import { Caller, inserted } from "./fieldauth";
 import { Author, FieldLog } from "./fieldlog";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Carried } from "../../../../docs/spec/fields/merge.yaml";
-import type { Feed, Unplaced } from "../../../../docs/spec/fields/log.yaml";
+import type { Exit, Feed, Unplaced } from "../../../../docs/spec/fields/log.yaml";
 
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
@@ -33,6 +33,11 @@ const FIELD = "plain";
 const print = (line: string): void => {
   process.stdout.write(`${line}\n`);
 };
+
+interface Owned {
+  readonly term: number;
+  readonly job?: string;
+}
 
 interface Note {
   readonly id: string;
@@ -432,7 +437,7 @@ export class FieldReview {
     gate.check(gone, "the deleted row's field stayed");
   }
 
-  /** {@link Unplaced}, {@link Carried}, {@link Feed} */
+  /** {@link Unplaced}, {@link Carried}, {@link Feed}, {@link Exit} */
   async naming(): Promise<void> {
     const { gate } = this;
     const a = await gate.note();
@@ -444,6 +449,7 @@ export class FieldReview {
     await a.grant();
     await b.grant();
     const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    const owned = (await gate.hosted.query(control, { field: a.ref })) as Owned | null;
     const [deferred] = await a.send([a.whole("base, from a", "naming-run")]);
     print(`  a's rendering row, its settle held: ${deferred?.outcome}`);
     const bound = (record: Record<string, unknown>): Record<string, unknown> => ({
@@ -473,14 +479,18 @@ export class FieldReview {
       (named?.carried?.length ?? 0) === 0,
       "a Head at its own view carries a row its frontier does not name",
     );
-    const unsettled = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
-    gate.check(
-      unsettled?.plain === "base",
-      `a's row was settled when b read it: the row holds ${unsettled?.plain}`,
-    );
     await b.catchUp();
     print(`  b's feed before the settle runs: "${b.text}"`);
     gate.check(b.text.includes("from a"), "b's feed did not deliver a's rendered row");
+    await gate.idle();
+    const unsettled = (await gate.hosted.query(control, { field: a.ref })) as Owned | null;
+    print(
+      `  the control at the hold: term ${owned?.term}, job ${owned?.job}; once every wake ran: term ${unsettled?.term}, job ${unsettled?.job}`,
+    );
+    gate.check(
+      owned?.job !== undefined && unsettled?.term === owned.term && unsettled.job === owned.job,
+      `a's row was settled when b read it: a wake folded past the held owner, term ${owned?.term} to ${unsettled?.term}`,
+    );
     const [written] = await b.send([bound(b.whole(`${b.text}!`, "naming-run"))]);
     print(
       `  b's rendering record, whose frontier names a's unsettled row: ${written?.outcome} ${canonicalJson((written?.error ?? null) as Value)}`,
