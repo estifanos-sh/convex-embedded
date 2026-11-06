@@ -74,6 +74,8 @@ export class Block {
   #composing = false;
   /** A row a pending write or a composition kept from the input, the latest laid once it ends. */
   #owed = false;
+  /** The body holds back a newer row: the input is not laid over until the next read. */
+  #outdated = false;
 
   constructor(
     private readonly holder: Holder,
@@ -126,12 +128,19 @@ export class Block {
   };
 
   read(row: BlockRow): void {
-    if (row === this.#row) return;
-    this.#previous = this.#row._id;
-    this.#row = row;
-    if (!looks(this.look.get(), row))
-      this.look.write({ type: row.type, props: row.props, table: row.table });
+    if (row === this.#row && !this.#outdated) return;
+    this.#outdated = false;
+    if (row !== this.#row) {
+      this.#previous = this.#row._id;
+      this.#row = row;
+      if (!looks(this.look.get(), row))
+        this.look.write({ type: row.type, props: row.props, table: row.table });
+    }
     this.#relay();
+  }
+
+  outdated(): void {
+    this.#outdated = true;
   }
 
   /** The input changed: its text is written as the block's next edit, and returned. */
@@ -203,7 +212,7 @@ export class Block {
     const element = this.#element;
     if (element !== null && textOf(element) !== this.title.draft) return;
     const { content } = this.#row;
-    if (this.title.pending || this.title.failed || this.#composing) {
+    if (this.title.pending || this.title.failed || this.#composing || this.#outdated) {
       this.#owed = true;
       return;
     }

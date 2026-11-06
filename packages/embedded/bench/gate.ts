@@ -23,6 +23,8 @@ export class Gate {
   private readonly through = new Set<Socket>();
   /** Each dial `hang` holds, with the bytes the device sent on it. */
   private readonly held = new Map<Socket, Buffer[]>();
+  private readonly answering = new Map<Socket, Socket>();
+  private paused = false;
   private waiters: { count: number; resolve: () => void }[] = [];
   /** The dials the hop failed or held. */
   failures = 0;
@@ -79,6 +81,21 @@ export class Gate {
     }
   }
 
+  /** The hop keeps what the deployment sends until `resume`, carrying what the device sends. */
+  pause(): void {
+    this.paused = true;
+    for (const [outbound, inbound] of this.answering) {
+      outbound.unpipe(inbound);
+      outbound.pause();
+    }
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    for (const [outbound, inbound] of this.answering) outbound.pipe(inbound);
+  }
+
   /** The hop goes down: every connection it carries ends, and later dials fail by its fault. */
   lower(): void {
     this.up = false;
@@ -86,6 +103,7 @@ export class Gate {
     this.live.clear();
     this.through.clear();
     this.held.clear();
+    this.answering.clear();
   }
 
   close(): void {
@@ -116,9 +134,11 @@ export class Gate {
     }
     this.through.add(inbound);
     inbound.on("close", () => this.through.delete(inbound));
+    this.answering.set(outbound, inbound);
+    outbound.on("close", () => this.answering.delete(outbound));
     for (const chunk of sent) outbound.write(chunk);
     inbound.pipe(outbound);
-    outbound.pipe(inbound);
+    if (!this.paused) outbound.pipe(inbound);
     inbound.on("close", () => outbound.destroy());
     outbound.on("close", () => inbound.destroy());
   }

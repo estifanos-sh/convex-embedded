@@ -130,7 +130,7 @@ export class Body implements Holder {
   /** The blocks this device made, each watched for the id it is filed under once its insert settles. */
   readonly #made = new Map<
     BlockId,
-    { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
+    { stop: () => void; answer: () => BlockId | null | undefined; block?: Block; left?: true }
   >();
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
@@ -200,11 +200,8 @@ export class Body implements Holder {
     const readPages = (): void => {
       const { pages: read, status, error } = pages.snapshot;
       if (error !== undefined) return this.failed(error);
-      if (status === "CanLoadMore") {
-        pages.loadMore();
-        return;
-      }
-      if (status !== "Exhausted") return;
+      if (status === "CanLoadMore") pages.loadMore();
+      if (status !== "Exhausted") return this.#withheld();
       this.#paged(read);
     };
     this.#stops.push(pages.subscribe(readPages));
@@ -475,6 +472,12 @@ export class Body implements Holder {
     return focus === undefined || this.entry(focus.id) !== undefined;
   }
 
+  /** The pages answered a list the editor does not read yet: no block lays a row until the next. */
+  #withheld(): void {
+    this.#pages = undefined;
+    for (const block of this.#blocks.values()) block.outdated();
+  }
+
   /**
    * The pages as they answered: a keystroke edits one row of one page, which keeps every other row
    * and page, so only the pages that moved are read, and the list is laid out again only when a
@@ -526,8 +529,10 @@ export class Body implements Holder {
 
   /**
    * The rows as the editor shows them, taken once both reads answered: each from the pages' latest
-   * answer, never a copy kept from an earlier one, which the writes since would have outdated, and
-   * not while a shown block this device made has left them before its watch named its refiled row.
+   * answer, never a copy kept from an earlier one, which the writes since would have outdated.
+   * While a shown block this device made has left them before its watch named its refiled row, only
+   * the blocks the pages show under their own ids read theirs, and that block reads its row once
+   * named.
    */
   #read(): void {
     const order = this.#order;
@@ -535,8 +540,20 @@ export class Body implements Holder {
     if (order === undefined || pages === undefined) return;
     const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
     const held = new Set<BlockId>(rows.map((row) => row._id));
-    for (const [minted, made] of this.#made)
-      if (made.answer() === undefined && this.#blocks.has(minted) && !held.has(minted)) return;
+    const unnamed = [...this.#made].flatMap(([minted, made]) => {
+      const block = this.#blocks.get(minted);
+      return made.answer() === undefined &&
+        made.left === undefined &&
+        block !== undefined &&
+        !held.has(minted)
+        ? [block]
+        : [];
+    });
+    if (unnamed.length > 0) {
+      for (const block of unnamed) block.outdated();
+      for (const row of rows) this.#blocks.get(row._id)?.read(row);
+      return;
+    }
     const refiled = this.#refiled(held);
     for (const row of rows) {
       const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
@@ -595,6 +612,14 @@ export class Body implements Holder {
     const stop = query.onUpdate(() => this.#read());
     this.#made.set(id, { stop, answer: () => query.localQueryResult() });
     return id;
+  }
+
+  /** A block this device made left by its own write: the pages drop it with no refile to wait for. */
+  #left(id: BlockId): void {
+    const made = this.#made.get(id);
+    if (made === undefined) return;
+    made.left = true;
+    this.#read();
   }
 
   /** What the body held under `minted` now names `hosted`. */
@@ -935,6 +960,7 @@ export class Body implements Holder {
     this.#moving(
       async () => {
         await this.client.mutation(api.blocks.merge, { id: block.id, into: into.id });
+        this.#left(block.id);
         this.focus(into.id, { start: at, end: at });
       },
       () => this.#blocks.get(block.id) !== block,
@@ -949,6 +975,7 @@ export class Body implements Holder {
     this.#moving(
       async () => {
         await this.client.mutation(api.blocks.merge, { id: next.id, into: block.id });
+        this.#left(next.id);
         this.focus(block.id, { start: at, end: at });
       },
       () => this.#blocks.get(next.id) !== next,
@@ -1151,7 +1178,11 @@ export class Body implements Holder {
   remove(): void {
     const ids = this.chosen;
     this.selected.write(none);
-    if (ids.length > 0) void this.#run(() => this.client.mutation(api.blocks.remove, { ids }));
+    if (ids.length === 0) return;
+    void this.#run(async () => {
+      await this.client.mutation(api.blocks.remove, { ids });
+      for (const id of ids) this.#left(id);
+    });
   }
 
   /** Every selected block turned into `type`. */

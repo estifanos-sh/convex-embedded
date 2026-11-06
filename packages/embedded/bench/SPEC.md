@@ -520,7 +520,9 @@ the page settled (`slow`), and in the first round twice more with no pause, hold
 intent key the page's block answers until the device settled, so a new block first reaches the
 editor under its hosted id (`held`), or the editor's watch of where a block it made is filed until
 the pages hold only hosted ids and rendered them, so the block leaves the pages before that watch
-answers (`late`), a key pressed while an intent is in flight held and played where the
+answers (`late`), or that watch held as `late` holds it while the hop keeps the deployment's frames from the first intent key
+until a keystroke write ran, and the keystroke writes resolve only once the pages hold only hosted ids, so a block's refile
+reaches the pages while its keystroke is still written (`refiled`), a key pressed while an intent is in flight held and played where the
 intent leaves the caret; at rest, settled on the page's own events (its sync badge `Synced`, every
 block under its hosted id, the device idle), both paces show each case's texts, a drawn case's
 fast run what its slow run shows, and a case that reloads the same texts after the reload, five

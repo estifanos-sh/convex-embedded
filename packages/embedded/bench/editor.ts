@@ -16,7 +16,13 @@ import { Verdict } from "./verdict";
 
 declare global {
   var __editorHold:
-    | { query: string | undefined; owed: Set<() => void>; pages: Map<Answers, number> }
+    | {
+        query: string | undefined;
+        owed: Set<() => void>;
+        pages: Map<Answers, number>;
+        writes: Writes;
+        refiled(bound: number): Promise<void>;
+      }
     | undefined;
 }
 
@@ -37,9 +43,17 @@ interface Answers {
   onUpdate(listener: () => void): () => void;
 }
 
+/** The `refiled` pace's keystroke writes: whether their answers wait, and those that wait. */
+interface Writes {
+  held: boolean;
+  due: (() => void)[];
+  ran: Promise<void>;
+  answered: () => void;
+}
+
 /** One run of a case: how its keys were typed, what the blocks showed, and how long it took. */
 interface Run {
-  readonly pace: "fast" | "slow" | "held" | "late";
+  readonly pace: "fast" | "slow" | (typeof HOLDS)[number];
   readonly got: readonly string[];
   readonly ms: number;
 }
@@ -74,7 +88,7 @@ const DRAWN = 5;
 const DRAWN_KEYS = 12;
 const ALPHABET = ["x", "y", "z", "Enter", "Tab", "Shift+Tab", "Backspace", "ArrowUp", "Home"];
 const INTENTS = new Set(["Enter", "Tab", "Shift+Tab", "Backspace"]);
-const HOLDS = ["held", "late"] as const;
+const HOLDS = ["held", "late", "refiled"] as const;
 const MANY = Array.from({ length: 70 }, () => ["a", "Enter"]).flat();
 
 const FLOWS: readonly Flow[] = [
@@ -387,22 +401,38 @@ export class EditorCheck {
     const { page } = device;
     const { settleMs } = this.setting;
     const holds =
-      pace === "held" ? "documents:blocks" : pace === "late" ? "documents:block" : undefined;
+      pace === "held"
+        ? "documents:blocks"
+        : pace === "slow" || pace === "fast"
+          ? undefined
+          : "documents:block";
     if (holds !== undefined) await this.hold(page, undefined);
     await this.create(page);
     const from = performance.now();
+    const first = each.keys.findIndex((key) => INTENTS.has(key));
+    const written = first >= 0 && each.keys.slice(first).some((key) => key.length === 1);
     let holding = false;
-    for (const key of each.keys) {
-      if (holds !== undefined && !holding && INTENTS.has(key)) {
-        await this.settled(device);
-        await this.hold(page, holds);
-        holding = true;
+    try {
+      for (const key of each.keys) {
+        if (holds !== undefined && !holding && INTENTS.has(key)) {
+          await this.settled(device);
+          if (pace === "refiled") this.gate.pause();
+          await this.hold(page, holds, pace === "refiled");
+          holding = true;
+        }
+        await press(page, key);
+        if (pace === "slow") await this.settled(device);
       }
-      await press(page, key);
-      if (pace === "slow") await this.settled(device);
+      if (holding && pace === "refiled") {
+        if (written) await this.ran(page);
+        this.gate.resume();
+        await this.refiled(page);
+      }
+    } finally {
+      this.gate.resume();
     }
     if (holding) {
-      await this.settled(device, pace === "late");
+      await this.settled(device, pace !== "held");
       await this.hold(page, undefined);
     }
     await this.settled(device);
@@ -438,24 +468,65 @@ export class EditorCheck {
   }
 
   /**
-   * Holds the page's answers of `query` (the `held` and `late` paces, `SPEC.md`), or releases them
-   * (`undefined`), each listener a held watch owes called once.
+   * Holds the page's answers of `query` (the `held`, `late` and `refiled` paces, `SPEC.md`), with
+   * `writes` the answers of its keystroke writes too, or releases them (`undefined`), each listener
+   * a held watch owes and still listens with called once.
    */
-  private async hold(page: Page, query: string | undefined): Promise<void> {
+  private async hold(page: Page, query: string | undefined, writes = false): Promise<void> {
     await page.evaluate(
-      async ({ holding, bound }) => {
+      async ({ holding, bound, typing }) => {
         const client = globalThis.__convexEmbeddedDemoClient;
         if (client === undefined) throw new Error("the demo published no client");
         let hold = globalThis.__editorHold;
         if (hold === undefined) {
-          const held = {
+          const pages = new Map<Answers, number>();
+          const minted = (): string[] =>
+            [...pages.keys()].flatMap((watch) => {
+              const result = watch.localQueryResult();
+              if (typeof result !== "object" || result === null || !("page" in result)) return [];
+              const rows: unknown = result.page;
+              if (!Array.isArray(rows)) return [];
+              return rows.flatMap((row: unknown) =>
+                typeof row === "object" &&
+                row !== null &&
+                "_id" in row &&
+                typeof row._id === "string" &&
+                row._id.includes("|")
+                  ? [row._id]
+                  : [],
+              );
+            });
+          const held: NonNullable<typeof globalThis.__editorHold> = {
             query: undefined,
             owed: new Set<() => void>(),
-            pages: new Map<Answers, number>(),
+            pages,
+            writes: {
+              held: false,
+              due: [],
+              ran: Promise.resolve(),
+              answered: () => undefined,
+            },
+            refiled: (within: number) =>
+              new Promise<void>((resolve, reject) => {
+                const stops: (() => void)[] = [];
+                const timer = setTimeout(() => {
+                  for (const stop of stops) stop();
+                  reject(new Error(`the pages kept minted ids: ${minted().join(", ")}`));
+                }, within);
+                const check = (): void => {
+                  if (minted().length > 0) return;
+                  clearTimeout(timer);
+                  for (const stop of stops) stop();
+                  resolve();
+                };
+                for (const watch of pages.keys()) stops.push(watch.onUpdate(check));
+                check();
+              }),
           };
           hold = held;
           globalThis.__editorHold = held;
           const watchQuery = client.watchQuery.bind(client);
+          const mutation = client.mutation.bind(client);
           const named = Symbol.for("functionName");
           Object.defineProperty(client, "watchQuery", {
             value: (reference: FunctionReference<"query">, args: Record<string, Value>) => {
@@ -472,56 +543,52 @@ export class EditorCheck {
                     if (held.query === name) held.owed.add(listener);
                     else listener();
                   });
-                  if (name !== "documents:blocks") return stop;
-                  held.pages.set(watch, (held.pages.get(watch) ?? 0) + 1);
+                  const counted = name === "documents:blocks";
+                  if (counted) pages.set(watch, (pages.get(watch) ?? 0) + 1);
                   return () => {
                     stop();
-                    const left = (held.pages.get(watch) ?? 1) - 1;
-                    if (left > 0) held.pages.set(watch, left);
-                    else held.pages.delete(watch);
+                    held.owed.delete(listener);
+                    if (!counted) return;
+                    const left = (pages.get(watch) ?? 1) - 1;
+                    if (left > 0) pages.set(watch, left);
+                    else pages.delete(watch);
                   };
                 },
               };
             },
           });
+          Object.defineProperty(client, "mutation", {
+            value: (reference: FunctionReference<"mutation">, args: Record<string, Value>) => {
+              const run: Promise<unknown> = mutation(reference, args);
+              const { writes: owed } = held;
+              if (!owed.held || Reflect.get(reference, named) !== "blocks:type") return run;
+              return new Promise((resolve, reject) => {
+                const settle = (answer: () => void): void => {
+                  owed.answered();
+                  if (owed.held) owed.due.push(answer);
+                  else answer();
+                };
+                run.then(
+                  (value) => settle(() => resolve(value)),
+                  (error: unknown) => settle(() => reject(error)),
+                );
+              });
+            },
+          });
         }
         if (holding !== undefined) {
           hold.query = holding;
+          if (typing) {
+            let answered = (): void => undefined;
+            const ran = new Promise<void>((resolve) => {
+              answered = resolve;
+            });
+            hold.writes = { held: true, due: [], ran, answered };
+          }
           return;
         }
         if (hold.query === "documents:block") {
-          const pages = [...hold.pages.keys()];
-          const minted = (): string[] =>
-            pages.flatMap((watch) => {
-              const result = watch.localQueryResult();
-              if (typeof result !== "object" || result === null || !("page" in result)) return [];
-              const rows: unknown = result.page;
-              if (!Array.isArray(rows)) return [];
-              return rows.flatMap((row: unknown) =>
-                typeof row === "object" &&
-                row !== null &&
-                "_id" in row &&
-                typeof row._id === "string" &&
-                row._id.includes("|")
-                  ? [row._id]
-                  : [],
-              );
-            });
-          await new Promise<void>((resolve, reject) => {
-            const stops: (() => void)[] = [];
-            const timer = setTimeout(() => {
-              for (const stop of stops) stop();
-              reject(new Error(`the pages kept minted ids: ${minted().join(", ")}`));
-            }, bound);
-            const check = (): void => {
-              if (minted().length > 0) return;
-              clearTimeout(timer);
-              for (const stop of stops) stop();
-              resolve();
-            };
-            for (const watch of pages) stops.push(watch.onUpdate(check));
-            check();
-          });
+          await hold.refiled(bound);
           for (let frame = 0; frame < 2; frame += 1)
             await new Promise((resolve) => requestAnimationFrame(resolve));
         }
@@ -530,8 +597,35 @@ export class EditorCheck {
         hold.owed.clear();
         for (const listener of owed) listener();
       },
-      { holding: query, bound: this.setting.settleMs },
+      { holding: query, bound: this.setting.settleMs, typing: writes },
     );
+  }
+
+  /** Resolves once a keystroke write the `refiled` pace holds has run and answered its watches. */
+  private async ran(page: Page): Promise<void> {
+    await page.evaluate(async (bound) => {
+      const writes = globalThis.__editorHold?.writes;
+      if (writes === undefined) throw new Error("the page holds no writes");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        writes.ran,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("no held keystroke write ran")), bound);
+        }),
+      ]);
+      clearTimeout(timer);
+    }, this.setting.settleMs);
+  }
+
+  /** The writes the `refiled` pace held answer, in order, once the pages hold only hosted ids. */
+  private async refiled(page: Page): Promise<void> {
+    await page.evaluate(async (bound) => {
+      const hold = globalThis.__editorHold;
+      if (hold === undefined) throw new Error("the page holds no writes");
+      await hold.refiled(bound);
+      hold.writes.held = false;
+      for (const answer of hold.writes.due.splice(0)) answer();
+    }, this.setting.settleMs);
   }
 
   /** Walks `flow` at `pace`, the page settling after each step when slow, and what it read. */
