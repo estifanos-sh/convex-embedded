@@ -34,6 +34,7 @@ pub(super) struct Rows {
     dots: FxHashMap<(u32, u64), u32>,
     counters: Vec<BTreeSet<u64>>,
     spent: FxHashMap<Writer, u64>,
+    answered: FxHashMap<Writer, u64>,
     free: Vec<u32>,
     floor: Frontier,
     ground: u64,
@@ -159,6 +160,21 @@ impl Rows {
     pub(super) fn find(&self, writer: &Writer, counter: u64) -> Option<u32> {
         let slot = self.slots.get(writer)?;
         self.dots.get(&(*slot, counter)).copied()
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    pub(super) fn answered(&self, writer: &Writer) -> u64 {
+        let spent = self.spent.get(writer).copied().unwrap_or(0);
+        let answered = self.answered.get(writer).copied().unwrap_or(0);
+        spent.max(answered).max(self.floor.get(writer))
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    pub(super) fn answer(&mut self, frontier: &Frontier) {
+        for (writer, counter) in frontier.entries() {
+            let answered = self.answered.entry(*writer).or_insert(0);
+            *answered = (*answered).max(*counter);
+        }
     }
 
     pub(super) fn highest(&self, writer: &Writer) -> u64 {

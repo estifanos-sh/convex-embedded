@@ -97,6 +97,7 @@ type Standing = (u64, u32, u64);
 type Seat = (u64, u32, u64, u32);
 
 struct Held {
+    authored: bool,
     stamp: u64,
     order: u64,
     frontier: Frontier,
@@ -111,6 +112,8 @@ pub struct Fold {
     containers: BTreeMap<Path, Container>,
     held: BTreeMap<Dot, Held>,
     named: BTreeSet<(Id, u32, u64, u32, bool)>,
+    knowers: BTreeSet<(u32, u64, u32, u64)>,
+    out: BTreeSet<Dot>,
     reach: FxHashMap<u32, Vec<Path>>,
     lenses: Vec<Lens>,
     order: u64,
@@ -137,6 +140,8 @@ impl Fold {
             containers: BTreeMap::new(),
             held: BTreeMap::new(),
             named: BTreeSet::new(),
+            knowers: BTreeSet::new(),
+            out: BTreeSet::new(),
             reach: FxHashMap::default(),
             lenses: Vec::new(),
             order: 0,
@@ -293,37 +298,47 @@ impl Fold {
         if behind && removable.is_some() {
             return Err(Self::behind());
         }
-        let folded = if behind {
-            Err(Self::behind())
+        let slot = self.rows.slot(&row.writer);
+        let at = if removable == Some(true) && self.blocked((slot, row.counter), &row.frontier) {
+            None
         } else {
-            self.fold(
-                row.writer,
-                row.counter,
-                row.stamp,
-                &row.frontier,
-                &row.ops,
-                removable != Some(false),
-            )
+            let folded = if behind {
+                Err(Self::behind())
+            } else {
+                self.fold(
+                    row.writer,
+                    row.counter,
+                    row.stamp,
+                    &row.frontier,
+                    &row.ops,
+                    removable != Some(false),
+                )
+            };
+            match (folded, removable) {
+                (Ok(at), _) => Some(at),
+                (Err(_), None) => None,
+                (Err(error), Some(_)) => return Err(error),
+            }
         };
-        let at = match (folded, removable) {
-            (Ok(_), Some(false)) => return Ok(()),
-            (Ok(at), _) => Some(at),
-            (Err(_), None) => None,
-            (Err(error), Some(_)) => return Err(error),
-        };
-        let dot = (self.rows.slot(&row.writer), row.counter);
-        self.enroll(dot, &row.ops);
-        self.order += 1;
-        self.held.insert(
-            dot,
-            Held {
-                stamp: row.stamp,
-                order: self.order,
-                frontier: row.frontier.clone(),
-                ops: row.ops.clone(),
-                at,
-            },
-        );
+        if removable == Some(false) {
+            self.rows.answer(&row.frontier);
+        } else {
+            self.order += 1;
+            self.enter(
+                (slot, row.counter),
+                Held {
+                    authored: removable.is_none(),
+                    stamp: row.stamp,
+                    order: self.order,
+                    frontier: row.frontier.clone(),
+                    ops: row.ops.clone(),
+                    at,
+                },
+            );
+        }
+        if at.is_some() {
+            self.wake((slot, row.counter))?;
+        }
         Ok(())
     }
 
@@ -380,6 +395,120 @@ impl Fold {
         }
     }
 
+    fn enter(&mut self, dot: Dot, held: Held) {
+        self.enroll(dot, &held.ops);
+        for (writer, counter) in held.frontier.entries() {
+            let slot = self.rows.slot(writer);
+            if slot != dot.0 {
+                self.knowers.insert((slot, *counter, dot.0, dot.1));
+            }
+        }
+        if held.at.is_none() {
+            self.out.insert(dot);
+        }
+        self.held.insert(dot, held);
+    }
+
+    fn leave(&mut self, dot: Dot) -> Option<Held> {
+        let held = self.held.remove(&dot)?;
+        self.disenroll(dot, &held.ops);
+        for (writer, counter) in held.frontier.entries() {
+            if let Some(slot) = self.rows.known(writer) {
+                self.knowers.remove(&(slot, *counter, dot.0, dot.1));
+            }
+        }
+        self.out.remove(&dot);
+        Some(held)
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn blocked(&self, (slot, counter): Dot, frontier: &Frontier) -> bool {
+        let out = |slot: u32, writer: &Writer, through: u64| {
+            let answered = self.rows.answered(writer);
+            answered < through
+                && self
+                    .out
+                    .range((slot, answered + 1)..=(slot, through))
+                    .next()
+                    .is_some()
+        };
+        let own = self.rows.named(slot);
+        out(slot, own, counter.saturating_sub(1))
+            || frontier.entries().iter().any(|(writer, through)| {
+                self.rows
+                    .known(writer)
+                    .is_some_and(|other| other != slot && out(other, writer, *through))
+            })
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn waiters(&self, (slot, counter): Dot, folded: bool, into: &mut BTreeSet<Standing>) {
+        let mut add = |by: Dot| {
+            if let Some(held) = self.held.get(&by) {
+                if held.at.is_some() == folded && !held.authored {
+                    into.insert((held.order, by.0, by.1));
+                }
+            }
+        };
+        if folded {
+            for by in self.held.range((slot, counter + 1)..=(slot, u64::MAX)) {
+                add(*by.0);
+            }
+        } else {
+            for by in self.out.range((slot, counter + 1)..=(slot, u64::MAX)) {
+                add(*by);
+            }
+        }
+        for (.., by, on) in self
+            .knowers
+            .range((slot, counter, 0, 0)..=(slot, u64::MAX, u32::MAX, u64::MAX))
+        {
+            add((*by, *on));
+        }
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn wake(&mut self, dot: Dot) -> Result<(), Error> {
+        let mut jobs = BTreeSet::new();
+        self.waiters(dot, false, &mut jobs);
+        self.rejoin(&mut jobs)
+    }
+
+    fn rejoin(&mut self, jobs: &mut BTreeSet<Standing>) -> Result<(), Error> {
+        while let Some(key) = jobs.pop_first() {
+            let dot = (key.1, key.2);
+            self.rehold(dot, jobs)?;
+            if self.out.contains(&dot) && dot.1 > self.rows.answered(self.rows.named(dot.0)) {
+                self.hold_out(dot)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn hold_out(&mut self, dot: Dot) -> Result<(), Error> {
+        let mut taken = BTreeSet::new();
+        let mut queue = vec![dot];
+        while let Some(dot) = queue.pop() {
+            let mut next = BTreeSet::new();
+            self.waiters(dot, true, &mut next);
+            self.dependents(dot, &mut next);
+            for key in next {
+                let folded = self
+                    .held
+                    .get(&(key.1, key.2))
+                    .is_some_and(|held| held.at.is_some());
+                if folded && taken.insert(key) {
+                    queue.push((key.1, key.2));
+                }
+            }
+        }
+        for key in taken.iter().rev() {
+            self.take((key.1, key.2))?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/fields/merge.yaml, Ready
     #[must_use]
     pub fn ready(&self, row: &Row) -> bool {
@@ -408,8 +537,12 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Ready
-    pub fn spend(&mut self, writer: &Writer, counter: u64) {
+    pub fn spend(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
         self.rows.spend(writer, counter);
+        match self.rows.known(writer) {
+            Some(slot) => self.wake((slot, counter)),
+            None => Ok(()),
+        }
     }
 
     #[cold]
@@ -462,11 +595,11 @@ impl Fold {
         self.unposition(lens, at);
         self.rows.metas[at as usize].sum = Self::sum(&ops);
         let dot = (self.rows.metas[at as usize].writer, counter);
-        self.enroll(dot, &ops);
         self.order += 1;
-        self.held.insert(
+        self.enter(
             dot,
             Held {
+                authored: true,
                 stamp: PENDING,
                 order: self.order,
                 frontier: named,
@@ -593,10 +726,10 @@ impl Fold {
             return Err(Error::mismatch("a row settled that is not held"));
         };
         let dot = (self.rows.metas[at as usize].writer, counter);
-        let Some(held) = self.held.remove(&dot) else {
+        let Some(held) = self.leave(dot) else {
             return Err(Error::mismatch("a row settled that is not pending"));
         };
-        self.disenroll(dot, &held.ops);
+        self.rows.answer(&held.frontier);
         for (index, op) in held.ops.iter().enumerate() {
             if let (
                 Form::Delete { first, last } | Form::Mark { first, last, .. },
@@ -687,28 +820,24 @@ impl Fold {
         for key in jobs.iter().rev() {
             self.take((key.1, key.2))?;
         }
-        let dropped = self.held.remove(&replaced);
+        let dropped = self.leave(replaced);
         let stamp = dropped.as_ref().map_or(PENDING, |held| held.stamp);
-        if let Some(held) = dropped {
-            self.disenroll(replaced, &held.ops);
-        }
-        if let Some(row) = row {
-            self.enroll(replaced, &row.ops);
-            self.held.insert(
+        let authored = dropped.as_ref().is_some_and(|held| held.authored);
+        match row {
+            Some(row) => self.enter(
                 replaced,
                 Held {
+                    authored,
                     stamp,
                     order: first.0,
                     frontier: row.frontier.clone(),
                     ops: row.ops.clone(),
                     at: None,
                 },
-            );
+            ),
+            None => self.waiters(replaced, false, &mut jobs),
         }
-        while let Some(key) = jobs.pop_first() {
-            self.rehold((key.1, key.2), &mut jobs)?;
-        }
-        Ok(())
+        self.rejoin(&mut jobs)
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
@@ -817,15 +946,13 @@ impl Fold {
                 return Err(Error::mismatch("a row moved under a row still held"));
             }
         }
-        let Some(mut held) = self.held.remove(&replaced) else {
+        let Some(mut held) = self.leave(replaced) else {
             return Ok(());
         };
-        self.disenroll(replaced, &held.ops);
-        self.enroll(replaced, &row.ops);
         held.frontier.clone_from(&row.frontier);
         held.ops.clone_from(&row.ops);
         let at = held.at;
-        self.held.insert(replaced, held);
+        self.enter(replaced, held);
         if let Some(at) = at {
             self.rows.metas[at as usize].sum = Self::sum(&row.ops);
         }
@@ -957,6 +1084,7 @@ impl Fold {
         self.forget(at);
         if let Some(held) = self.held.get_mut(&dot) {
             held.at = None;
+            self.out.insert(dot);
         }
         Ok(())
     }
@@ -966,12 +1094,13 @@ impl Fold {
             return Ok(());
         };
         let (stamp, frontier, ops) = (held.stamp, held.frontier.clone(), held.ops.clone());
+        let blocked = !held.authored && self.blocked(dot, &frontier);
         let writer = *self.rows.named(dot.0);
         let ready = frontier
             .entries()
             .iter()
             .all(|(named, counter)| *named == writer || self.rows.highest(named) >= *counter);
-        if !ready || !self.returns(&ops) {
+        if !ready || blocked || !self.returns(&ops) {
             return Ok(());
         }
         let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true) else {
@@ -982,7 +1111,9 @@ impl Fold {
         if let Some(held) = self.held.get_mut(&dot) {
             held.at = Some(at);
             held.order = self.order;
+            self.out.remove(&dot);
         }
+        self.waiters(dot, false, jobs);
         let mut found = BTreeSet::new();
         self.dependents(dot, &mut found);
         for key in found {
@@ -1164,15 +1295,12 @@ impl Fold {
         };
         let dot = (slot, counter);
         let Some(at) = self.rows.find(writer, counter) else {
-            if let Some(held) = self.held.remove(&dot) {
-                self.disenroll(dot, &held.ops);
-            }
+            self.leave(dot);
             return Ok(());
         };
-        let Some(held) = self.held.remove(&dot) else {
+        let Some(held) = self.leave(dot) else {
             return Err(Error::mismatch("a row removed that was applied for good"));
         };
-        self.disenroll(dot, &held.ops);
         for (undo, op) in held.ops.iter().enumerate().rev() {
             if !self.unput(op, at, ordinal(undo)) {
                 return Err(Error::mismatch("a row removed under a row still held"));

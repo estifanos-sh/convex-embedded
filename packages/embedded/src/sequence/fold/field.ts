@@ -36,6 +36,7 @@ import type {
   Replaced,
   Resolved,
   Seed,
+  Withheld,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Diff as DiffLaw } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -54,6 +55,7 @@ export interface Held {
 }
 
 interface Holding {
+  readonly authored: boolean;
   readonly slot: number;
   readonly counter: number;
   readonly stamp: number;
@@ -147,6 +149,19 @@ const entries = (rows: Rows, register: Register, out: Bytes): void => {
   }
 };
 
+interface Knower {
+  readonly counter: number;
+  readonly slot: number;
+  readonly by: number;
+}
+
+const knowers = (a: Knower | undefined, b: Knower | undefined): number =>
+  (a?.counter ?? 0) - (b?.counter ?? 0) ||
+  (a?.slot ?? 0) - (b?.slot ?? 0) ||
+  (a?.by ?? 0) - (b?.by ?? 0);
+
+const counters = (a: number | undefined, b: number | undefined): number => (a ?? 0) - (b ?? 0);
+
 interface Naming {
   readonly by: string;
   readonly index: number;
@@ -160,6 +175,8 @@ export class Fold {
   readonly #held = new Map<string, Holding>();
   readonly #pending = new Map<number, Sorted<number>>();
   readonly #named = new Map<string, Map<string, Naming>>();
+  readonly #knowers = new Map<number, Sorted<Knower>>();
+  readonly #out = new Map<number, Sorted<number>>();
   readonly #reach = new Map<number, string[]>();
   readonly #lenses: Lens[] = [];
   #order = 0;
@@ -251,12 +268,16 @@ export class Fold {
     if (!this.ready(row) || (!removable && this.#waits(row)))
       mismatch("a row before a row its frontier names");
     if (row.counter <= this.#rows.highest(row.writer)) mismatch(BEHIND);
-    const at = this.#fold(row.writer, row.counter, row.stamp, row.frontier, row.ops, removable);
+    const slot = this.#rows.slot(row.writer);
+    const at =
+      removable && this.#blocked(slot, row.counter, row.frontier)
+        ? undefined
+        : this.#fold(row.writer, row.counter, row.stamp, row.frontier, row.ops, removable);
+    if (!removable) this.#rows.answer(row.frontier);
     if (removable) {
-      const slot = this.#rows.meta(at).writer;
-      this.#enroll(slot, row.counter, row.ops);
       this.#order += 1;
-      this.#hold({
+      this.#enter({
+        authored: false,
         slot,
         counter: row.counter,
         stamp: row.stamp,
@@ -266,6 +287,7 @@ export class Fold {
         at,
       });
     }
+    if (at !== undefined) this.#wake(slot, row.counter);
   }
 
   #fold(
@@ -331,6 +353,116 @@ export class Fold {
       });
   }
 
+  #enter(held: Holding): void {
+    this.#enroll(held.slot, held.counter, held.ops);
+    for (const [writer, counter] of held.frontier.entries) {
+      const slot = this.#rows.slot(writer);
+      if (slot === held.slot) continue;
+      let known = this.#knowers.get(slot);
+      if (known === undefined) {
+        known = new Sorted<Knower>(knowers);
+        this.#knowers.set(slot, known);
+      }
+      known.add({ counter, slot: held.slot, by: held.counter });
+    }
+    if (held.at === undefined) this.#outs(held.slot).add(held.counter);
+    this.#hold(held);
+  }
+
+  #leave(slot: number, counter: number): Holding | undefined {
+    const held = this.#held.get(dot(slot, counter));
+    if (held === undefined) return undefined;
+    this.#unhold(slot, counter);
+    this.#disenroll(slot, counter, held.ops);
+    for (const [writer, through] of held.frontier.entries) {
+      const known = this.#rows.known(writer);
+      if (known !== undefined)
+        this.#knowers.get(known)?.delete({ counter: through, slot, by: counter });
+    }
+    this.#out.get(slot)?.delete(counter);
+    return held;
+  }
+
+  #outs(slot: number): Sorted<number> {
+    let out = this.#out.get(slot);
+    if (out === undefined) {
+      out = new Sorted<number>(counters);
+      this.#out.set(slot, out);
+    }
+    return out;
+  }
+
+  /** {@link Withheld} */
+  #blocked(slot: number, counter: number, frontier: Frontier): boolean {
+    const out = (slot: number, writer: Writer, through: number): boolean => {
+      const answered = this.#rows.answered(writer);
+      if (answered >= through) return false;
+      for (const held of this.#out.get(slot)?.from(answered + 1) ?? []) return held <= through;
+      return false;
+    };
+    return (
+      out(slot, this.#rows.named(slot), counter - 1) ||
+      frontier.entries.some(([writer, through]) => {
+        const other = this.#rows.known(writer);
+        return other !== undefined && other !== slot && out(other, writer, through);
+      })
+    );
+  }
+
+  /** {@link Withheld} */
+  #waiters(slot: number, counter: number, folded: boolean, into: Jobs): void {
+    const add = (by: number, on: number): void => {
+      const held = this.#held.get(dot(by, on));
+      if (held !== undefined && (held.at !== undefined) === folded && !held.authored)
+        into.add(held);
+    };
+    const later = folded
+      ? (this.#pending.get(slot)?.from(counter + 1) ?? [])
+      : (this.#out.get(slot)?.from(counter + 1) ?? []);
+    for (const on of later) add(slot, on);
+    for (const knower of this.#knowers.get(slot)?.from({ counter, slot: 0, by: 0 }) ?? [])
+      add(knower.slot, knower.by);
+  }
+
+  /** {@link Withheld} */
+  #wake(slot: number, counter: number): void {
+    const jobs = new Jobs();
+    this.#waiters(slot, counter, false, jobs);
+    this.#rejoin(jobs);
+  }
+
+  #rejoin(jobs: Jobs): void {
+    for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
+      const held = this.#held.get(dot(job.slot, job.counter));
+      if (held === undefined) continue;
+      this.#rehold(held, jobs);
+      if (
+        held.at === undefined &&
+        this.#held.get(dot(job.slot, job.counter)) === held &&
+        job.counter > this.#rows.answered(this.#rows.named(job.slot))
+      )
+        this.#holdOut(held);
+    }
+  }
+
+  /** {@link Withheld} */
+  #holdOut(from: Holding): void {
+    const taken = new Jobs();
+    const queue: Holding[] = [from];
+    for (let held = queue.pop(); held !== undefined; held = queue.pop()) {
+      const next = new Jobs();
+      this.#waiters(held.slot, held.counter, true, next);
+      this.#dependents(held, next);
+      for (const job of next.ascending) {
+        const found = this.#held.get(dot(job.slot, job.counter));
+        if (found?.at === undefined || taken.has(job)) continue;
+        taken.add(job);
+        queue.push(found);
+      }
+    }
+    for (const job of [...taken.ascending].reverse()) this.#take(job);
+  }
+
   /** {@link Ready} */
   ready(row: Row): boolean {
     return row.frontier.entries.every(
@@ -371,6 +503,8 @@ export class Fold {
   /** {@link Ready} */
   spend(writer: Writer, counter: number): void {
     this.#rows.spend(writer, counter);
+    const slot = this.#rows.known(writer);
+    if (slot !== undefined) this.#wake(slot, counter);
   }
 
   /** {@link Resolved} */
@@ -409,9 +543,9 @@ export class Fold {
     this.#unposition(lens, at);
     const meta = this.#rows.meta(at);
     meta.sum = sum(ops);
-    this.#enroll(meta.writer, counter, ops);
     this.#order += 1;
-    this.#hold({
+    this.#enter({
+      authored: true,
       slot: meta.writer,
       counter,
       stamp: PENDING,
@@ -496,11 +630,9 @@ export class Fold {
     const at = this.#rows.find(writer, counter);
     if (at === undefined) return mismatch("a row settled that is not held");
     const meta = this.#rows.meta(at);
-    const key = dot(meta.writer, counter);
-    const held = this.#held.get(key);
+    const held = this.#leave(meta.writer, counter);
     if (held === undefined) return mismatch("a row settled that is not pending");
-    this.#unhold(meta.writer, counter);
-    this.#disenroll(meta.writer, counter, held.ops);
+    this.#rows.answer(held.frontier);
     for (const [index, op] of held.ops.entries()) {
       const form = op.form;
       const container = this.#containers.get(slot(op.path))?.container;
@@ -557,11 +689,11 @@ export class Fold {
       walked = jobs.after(walked);
     }
     for (const job of [...jobs.ascending].reverse()) this.#take(job);
-    this.#unhold(slotted, counter);
-    this.#disenroll(slotted, counter, first.ops);
-    if (row !== undefined) {
-      this.#enroll(slotted, counter, row.ops);
-      this.#hold({
+    this.#leave(slotted, counter);
+    if (row === undefined) this.#waiters(slotted, counter, false, jobs);
+    else
+      this.#enter({
+        authored: first.authored,
         slot: slotted,
         counter,
         stamp: first.stamp,
@@ -570,11 +702,7 @@ export class Fold {
         ops: row.ops,
         at: undefined,
       });
-    }
-    for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
-      const held = this.#held.get(dot(job.slot, job.counter));
-      if (held !== undefined) this.#rehold(held, jobs);
-    }
+    this.#rejoin(jobs);
   }
 
   /** {@link Replaced} */
@@ -650,11 +778,9 @@ export class Fold {
       if (Ops.minted(op) === 0) this.#unput(op, held.at, index);
       else if (!this.#unseat(op)) mismatch("a row moved under a row still held");
     }
-    this.#disenroll(first.slot, first.counter, first.ops);
-    this.#enroll(first.slot, first.counter, row.ops);
-    const key = dot(first.slot, first.counter);
+    this.#leave(first.slot, first.counter);
     const swapped: Holding = { ...first, frontier: row.frontier, ops: row.ops };
-    this.#held.set(key, swapped);
+    this.#enter(swapped);
     if (first.at !== undefined) this.#rows.meta(first.at).sum = sum(row.ops);
     for (const [was, index] of seats) {
       const held = was === first ? swapped : was;
@@ -714,6 +840,7 @@ export class Fold {
     }
     this.#forget(at);
     held.at = undefined;
+    this.#outs(held.slot).add(held.counter);
   }
 
   #rehold(held: Holding, jobs: Jobs): void {
@@ -721,7 +848,8 @@ export class Fold {
     const ready = held.frontier.entries.every(
       ([named, counter]) => named.hex === writer.hex || this.#rows.highest(named) >= counter,
     );
-    if (!ready || !this.#returns(held.ops)) return;
+    const blocked = !held.authored && this.#blocked(held.slot, held.counter, held.frontier);
+    if (!ready || blocked || !this.#returns(held.ops)) return;
     let at: number;
     try {
       at = this.#fold(writer, held.counter, held.stamp, held.frontier, held.ops, true);
@@ -733,6 +861,8 @@ export class Fold {
     this.#order += 1;
     held.at = at;
     held.order = this.#order;
+    this.#out.get(held.slot)?.delete(held.counter);
+    this.#waiters(held.slot, held.counter, false, jobs);
     const found = new Jobs();
     this.#dependents(held, found);
     for (const job of found.ascending) {
@@ -874,15 +1004,11 @@ export class Fold {
     const held = this.#held.get(key);
     const at = this.#rows.find(writer, counter);
     if (at === undefined) {
-      if (held !== undefined) {
-        this.#unhold(slotted, counter);
-        this.#disenroll(slotted, counter, held.ops);
-      }
+      this.#leave(slotted, counter);
       return;
     }
     if (held === undefined) return mismatch("a row removed that was applied for good");
-    this.#unhold(slotted, counter);
-    this.#disenroll(slotted, counter, held.ops);
+    this.#leave(slotted, counter);
     for (let undo = held.ops.length - 1; undo >= 0; undo--) {
       const op = held.ops[undo];
       if (op !== undefined && !this.#unput(op, at, undo))

@@ -5,7 +5,13 @@ import { WRITER, Writer } from "../id";
 import { Codec, type Writers } from "../v2/codec";
 import { Frontier } from "./row";
 import type { Work } from "./work";
-import type { Filter, Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
+import type {
+  Filter,
+  Pending,
+  Purged,
+  Seed,
+  Withheld,
+} from "../../../../../docs/spec/fields/merge.yaml";
 
 export const NONE = 0xffff_ffff;
 
@@ -102,6 +108,7 @@ export class Rows {
   readonly #dots = new Map<string, number>();
   readonly #counters: number[][] = [];
   readonly #spent = new Map<string, readonly [Writer, number]>();
+  readonly #answered = new Map<string, number>();
   readonly #free: number[] = [];
   #floor = new Frontier();
   #ground = 0;
@@ -121,10 +128,10 @@ export class Rows {
 
   static decode(reader: Reader, ids: Writers): Rows {
     const rows = new Rows();
-    const writer = rows.#slot(new Writer(new Uint8Array(WRITER)));
+    const writer = rows.slot(new Writer(new Uint8Array(WRITER)));
     const floor = readCounters(reader, ids);
     for (const [named, counter] of floor)
-      (rows.#counters[rows.#slot(named)] ?? missing()).push(counter);
+      (rows.#counters[rows.slot(named)] ?? missing()).push(counter);
     for (const [named, counter] of readCounters(reader, ids)) rows.spend(named, counter);
     rows.#ground = Codec.number(reader, "a stamp");
     rows.#metas.push({ writer, counter: 0, stamp: rows.#ground, sum: 0, pending: false });
@@ -154,7 +161,7 @@ export class Rows {
     return this.#slots.get(writer.hex);
   }
 
-  #slot(writer: Writer): number {
+  slot(writer: Writer): number {
     const held = this.#slots.get(writer.hex);
     if (held !== undefined) return held;
     const slot = this.#writers.length;
@@ -179,8 +186,23 @@ export class Rows {
     this.#spent.set(writer.hex, [writer, Math.max(this.#spent.get(writer.hex)?.[1] ?? 0, counter)]);
   }
 
+  /** {@link Withheld} */
+  answered(writer: Writer): number {
+    return Math.max(
+      this.#spent.get(writer.hex)?.[1] ?? 0,
+      this.#answered.get(writer.hex) ?? 0,
+      this.#floor.get(writer),
+    );
+  }
+
+  /** {@link Withheld} */
+  answer(frontier: Frontier): void {
+    for (const [writer, counter] of frontier.entries)
+      this.#answered.set(writer.hex, Math.max(this.#answered.get(writer.hex) ?? 0, counter));
+  }
+
   add(writer: Writer, counter: number, stamp: number): number {
-    const slot = this.#slot(writer);
+    const slot = this.slot(writer);
     const meta = { writer: slot, counter, stamp, sum: 0, pending: false };
     const freed = this.#free.pop();
     const row = freed ?? this.#metas.length;

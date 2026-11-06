@@ -125,6 +125,17 @@ Ready:
     cannot fold, are refused `EMBEDDED_INVARIANT`, never queued behind.
   from: [Fold, Replaced, principles.Typed]
 
+Withheld:
+  rule: >-
+    A held row out of the fold holds out with it its writer's later held rows and every held row
+    whose frontier names it, with what depends on them, so a fold never holds a row whose frontier
+    names a row it lacks. A counter spent, or at or below one a settled or applied row's frontier
+    names, holds out nothing, for the deployment has folded or spent it, and a row its reader
+    authored is never held out by another: its author saw the fold without that row, and the
+    deployment spends what it names before holding it. A withheld row returns, in the order rows
+    were held, once the row that held it out returns, is spent or is answered.
+  from: [Fold, Ready, Dependents, Unheld]
+
 Filter:
   rule: >-
     A view at frontier F is the fold filtered to the rows F names and the row being read or
@@ -193,9 +204,10 @@ Carried:
 
 Unheld:
   rule: >-
-    A row a replacement leaves out of the deployment's fold is refused: a committed row naming one
-    has the deployment spend that counter before it holds the row, as a device does from the bare
-    counter it carries. A committed row the fold still cannot hold settles refused with the closure
+    A row a replacement leaves out of the deployment's fold, naming what is gone, is refused; one
+    withheld only behind another row returns once that row is spent. A committed row naming a
+    withheld row, or a later row of its writer, has the deployment spend that counter before it
+    holds the row, as a device does from the bare counter it carries. A committed row the fold still cannot hold settles refused with the closure
     of that refusal, never applied later, and a row settled applied that a device cannot hold or
     fold is refused `EMBEDDED_INVARIANT`.
   from: [Refused, Ready, Pending, Carried]

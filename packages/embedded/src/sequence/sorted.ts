@@ -83,6 +83,19 @@ export class Sorted<K> {
     else this.#own(at).splice(slot, 1);
   }
 
+  /** The keys at or after `key`, in order. */
+  *from(key: K): Generator<K> {
+    let at = this.#bucket(key);
+    let held = this.#buckets.peek(at);
+    let slot = held === undefined ? 0 : this.#find(held.keys, key);
+    while (held !== undefined) {
+      yield* held.keys.slice(slot);
+      slot = 0;
+      at += 1;
+      held = this.#buckets.peek(at);
+    }
+  }
+
   get first(): K | undefined {
     return this.#buckets.peek(0)?.keys[0];
   }
