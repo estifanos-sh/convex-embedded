@@ -493,6 +493,16 @@ export class List {
     if (scope.lenses.length > 0) for (const item of dirty) this.#refresh(item, scope);
   }
 
+  bare(key: Id, row: number): boolean {
+    const item = this.#keys.get(key.key);
+    if (item === undefined) return true;
+    const held = this.items.get(item.key)?.[1];
+    const parent = held?.placements.find((placement) => placement.key.equals(key))?.parent;
+    const sequence = this.#sequences.get(slot(parent))?.positions;
+    const node = sequence?.find(key);
+    return sequence !== undefined && node !== undefined && sequence.bare(node, row);
+  }
+
   unplace(key: Id, [row, index]: readonly [number, number], first: boolean, scope: Scope): boolean {
     const { rows, work } = scope;
     const item = this.#keys.get(key.key);

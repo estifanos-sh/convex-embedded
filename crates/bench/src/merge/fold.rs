@@ -31,7 +31,7 @@
 //! - `fold lag <writers>...` counts the rows between a seed floor and the plain floor at typing rates;
 //! - `fold replay <trace.json>...` replays them, one line per call; `bench/walker.ts fold replay`
 //!   prints the same lines from the TypeScript port.
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use sequence::fold::{Fold, Form, Frontier, Op, Placed, Row, Side, Work, PENDING};
@@ -146,7 +146,8 @@ fn nodes(
 /// docs/spec/runtime/limits/fields.yaml, Depth, so only concurrent moves carry a tree past it.
 const TREE: usize = 4;
 
-/// The nesting the widened sweep writes, so concurrent moves carry trees past the bound.
+/// The nesting the gate's scaled histories and widened sweep write, so concurrent moves carry trees
+/// past the bound.
 const DEEP: usize = 6;
 
 /// The Positioned law's exact fold, with no headroom over `Fold::TOP`.
@@ -1177,6 +1178,7 @@ struct History {
     due: Vec<bool>,
     seeds: Vec<Seeded>,
     reopens: bool,
+    dropped: BTreeSet<usize>,
 }
 
 struct Seeded {
@@ -1283,6 +1285,7 @@ impl History {
             due: vec![false; writers + 1],
             seeds: Vec::new(),
             reopens: false,
+            dropped: BTreeSet::new(),
         }
     }
 
@@ -1315,6 +1318,7 @@ impl History {
                 }
                 _ => self.learn(device),
             }
+            self.restart();
             if self.reopens && self.random.below(64) == 0 {
                 self.reopen(device);
             }
@@ -1358,6 +1362,46 @@ impl History {
             self.settle(self.log.len() - self.settled);
             for device in 0..writers {
                 self.learn(device);
+            }
+            self.restart();
+        }
+    }
+
+    /// `fields_fold` keeps only a fold whose work returned; one that failed is built from its log.
+    fn restart(&mut self) {
+        for fold in std::mem::take(&mut self.dropped) {
+            if self.purged || self.seeded {
+                continue;
+            }
+            match fold.checked_sub(1) {
+                Some(at) => {
+                    self.reload(at);
+                }
+                None => self.rehead(),
+            }
+        }
+    }
+
+    fn rehead(&mut self) {
+        if !self.folds.renew(0, None) {
+            self.fail("the head could not renew".to_owned());
+            return;
+        }
+        for at in 0..self.log.len() {
+            let row = self.log[at].row.clone();
+            let replayed = if at < self.settled {
+                if self.log[at].applied == Some(true) {
+                    self.folds.apply(0, &row)
+                } else {
+                    self.folds.spend(0, &row.writer, row.counter)
+                }
+            } else {
+                self.log[at].root.is_some()
+                    || self.enter(&row)
+                    || self.unheld.contains(&(row.writer, row.counter))
+            };
+            if !replayed {
+                self.fail(format!("the head could not replay {}", row.counter));
             }
         }
     }
@@ -2082,6 +2126,25 @@ impl History {
         })
     }
 
+    fn enter(&mut self, row: &Row) -> bool {
+        let head = self.folds.all[0].frontier();
+        let mut spent = unheld(&self.folds.all[0], &row.writer, row.counter, &row.frontier);
+        for (writer, counter) in row.frontier.entries() {
+            if *writer != row.writer
+                && head.get(writer) < *counter
+                && self.index.contains_key(&(*writer, *counter))
+            {
+                spent.push((*writer, *counter));
+            }
+        }
+        for (writer, counter) in spent {
+            if !self.folds.spend(0, &writer, counter) {
+                self.fail("a fold could not spend a counter".to_owned());
+            }
+        }
+        self.folds.hold(0, row)
+    }
+
     fn commit(&mut self) {
         if self.flight.is_empty() {
             return;
@@ -2114,29 +2177,7 @@ impl History {
                 }
                 joined.push((entry.row.counter, join));
             }
-            if entry.root.is_none() {
-                let head = self.folds.all[0].frontier();
-                let mut spent = unheld(
-                    &self.folds.all[0],
-                    &entry.row.writer,
-                    entry.row.counter,
-                    &entry.row.frontier,
-                );
-                for (writer, counter) in entry.row.frontier.entries() {
-                    if *writer != entry.row.writer
-                        && head.get(writer) < *counter
-                        && self.index.contains_key(&(*writer, *counter))
-                    {
-                        spent.push((*writer, *counter));
-                    }
-                }
-                for (writer, counter) in spent {
-                    if !self.folds.spend(0, &writer, counter) {
-                        self.fail("a fold could not spend a counter".to_owned());
-                    }
-                }
-            }
-            if entry.root.is_none() && !self.folds.hold(0, &entry.row) {
+            if entry.root.is_none() && !self.enter(&entry.row) {
                 self.tally.unheld += 1;
                 self.unheld.insert((entry.row.writer, entry.row.counter));
             }
@@ -2298,6 +2339,7 @@ impl History {
             if self.folds.all[at + 1].pending(&writer, counter) {
                 if !self.folds.replace(at + 1, &writer, counter, None) {
                     self.fail(format!("device {at} could not drop its refused {counter}"));
+                    self.dropped.insert(at + 1);
                 }
                 let replaced = self.devices[at].own[index].ops.clone();
                 self.devices[at].rebase(counter, &replaced);
@@ -2326,6 +2368,7 @@ impl History {
         }
         if !self.folds.replace(at + 1, &writer, counter, Some(&row)) {
             self.fail(format!("device {at} could not replace {counter}"));
+            self.dropped.insert(at + 1);
         }
         if let Some(ordinal) = self.devices[at].ordinals.get(&(writer, counter)).copied() {
             self.devices[at].filed[ordinal] = Some(Filed::Held(row.clone()));
@@ -2545,6 +2588,7 @@ impl History {
             if pending {
                 if !self.folds.refuse(0, &writer, counter) {
                     self.fail(format!("the head could not refuse {counter}"));
+                    self.dropped.insert(0);
                 }
             } else if !self.folds.spend(0, &writer, counter) {
                 self.fail("a fold could not spend a counter".to_owned());
@@ -2598,13 +2642,20 @@ impl History {
             return;
         }
         self.tally.reopened += 1;
+        let before = self.folds.value(at + 1, None).encode();
+        if self.reload(at) && self.folds.value(at + 1, None).encode() != before {
+            self.tally.apart += 1;
+            self.fail(format!("device {at} reads apart once it reopens"));
+        }
+    }
+
+    fn reload(&mut self, at: usize) -> bool {
         let fold = at + 1;
         let writer = self.devices[at].writer;
         let filed: Vec<Filed> = self.devices[at].filed.iter().flatten().cloned().collect();
-        let before = self.folds.value(fold, None).encode();
         if !self.folds.renew(fold, None) {
             self.fail(format!("device {at} could not reopen"));
-            return;
+            return false;
         }
         let (mut waiting, mut held) = (Vec::new(), Vec::new());
         for logged in filed {
@@ -2626,16 +2677,14 @@ impl History {
             }
             if waiting.len() + held.len() == before {
                 self.fail(format!("device {at} reopens a row before what it names"));
-                return;
+                return false;
             }
         }
         if !self.folds.refold(fold) {
             self.fail(format!("device {at} could not refold"));
+            return false;
         }
-        if self.folds.value(fold, None).encode() != before {
-            self.tally.apart += 1;
-            self.fail(format!("device {at} reads apart once it reopens"));
-        }
+        true
     }
 
     fn replay(&mut self, fold: usize, logged: Filed, reader: &Writer, waiting: &mut Vec<Filed>) {
@@ -2792,6 +2841,7 @@ impl History {
             }
             if !self.folds.replace(fold, &held, counter, None) {
                 self.fail(format!("device {at} could not drop a refused row"));
+                self.dropped.insert(fold);
             }
             self.devices[at].answered(held, counter, filed);
             self.tally.replaced += 1;
@@ -2801,6 +2851,7 @@ impl History {
             && !self.folds.replace(fold, &held, counter, Some(&row))
         {
             self.fail(format!("device {at} could not swap a settled row"));
+            self.dropped.insert(fold);
         }
         if !self.folds.settle(fold, &held, counter, row.stamp) {
             self.fail(format!("device {at} could not settle {counter}"));
@@ -5470,6 +5521,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
             for scale in [1, 10] {
                 let seed = 7 + writers as u64;
                 let mut history = History::new(seed, steps * scale, writers, false, purged);
+                history.tree = DEEP;
                 history.run(steps * scale);
                 if purged {
                     agreed &= twin(&mut history, seed, steps * scale, writers);
@@ -5722,6 +5774,7 @@ fn swept_one(args: &[String]) -> Result<bool, Fail> {
 /// docs/spec/fields/merge.yaml, Purged
 fn twin(purged: &mut History, seed: u64, steps: u64, writers: usize) -> bool {
     let mut plain = History::new(seed, steps, writers, false, false);
+    plain.tree = purged.tree;
     plain.run(steps);
     twinned(&mut plain, purged, writers)
 }

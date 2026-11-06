@@ -21,7 +21,7 @@ import type { Placed } from "./positions";
 import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
 import { type Lens, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
 import type { Overlay } from "./stance";
-import { type Holds, Text } from "./text";
+import { type Cover, type Holds, Text } from "./text";
 import { View } from "./view";
 import { Work } from "./work";
 import type {
@@ -35,6 +35,7 @@ import type {
   Ready,
   Replaced,
   Resolved,
+  Rigid,
   Seed,
   Withheld,
 } from "../../../../../docs/spec/fields/merge.yaml";
@@ -67,6 +68,14 @@ interface Holding {
 }
 
 type Seat = readonly [Holding, number];
+
+interface Carry {
+  readonly path: string;
+  readonly was: Id | undefined;
+  readonly moved: boolean;
+  readonly now: Id | undefined;
+  readonly impure: boolean;
+}
 
 type Admit =
   | { readonly kind: "apply" }
@@ -328,13 +337,18 @@ export class Fold {
     if (behind && !restored) mismatch(BEHIND);
     const slot = this.#rows.slot(row.writer);
     let at: number | undefined;
-    if (!behind && (authored || applied || !this.#blocked(slot, row.counter, row.frontier)))
-      try {
-        at = this.#fold(row.writer, row.counter, row.stamp, row.frontier, row.ops, !applied);
-      } catch (error) {
-        if (!restored || !(error instanceof EmbeddedInvariantError) || !this.#gone(row.ops))
-          throw error;
-      }
+    if (!behind && (authored || applied || !this.#blocked(slot, row.counter, row.frontier))) {
+      const folded = this.#fold(
+        row.writer,
+        row.counter,
+        row.stamp,
+        row.frontier,
+        row.ops,
+        !applied,
+      );
+      if (typeof folded === "number") at = folded;
+      else if (!restored || !this.#gone(row.ops)) throw folded;
+    }
     const jobs = new Jobs();
     if (applied) this.#answer(row.frontier, jobs);
     else {
@@ -361,7 +375,7 @@ export class Fold {
     frontier: Frontier,
     ops: readonly Op[],
     pending: boolean,
-  ): number {
+  ): number | EmbeddedInvariantError {
     const at = this.#rows.add(writer, counter, stamp);
     const meta = this.#rows.meta(at);
     meta.sum = sum(ops);
@@ -376,6 +390,7 @@ export class Fold {
           if (done !== undefined) this.#unput(done, at, undo);
         }
         this.#forget(at);
+        if (error instanceof EmbeddedInvariantError) return error;
         throw error;
       }
       this.#put(op, seen, at, index, pending);
@@ -812,7 +827,8 @@ export class Fold {
         return;
       }
     }
-    const jobs = this.#closure(first);
+    const jobs = first.at === undefined ? new Jobs() : this.#closure(first);
+    jobs.add(first);
     const failed: unknown[] = [];
     for (const job of [...jobs.ascending].reverse())
       try {
@@ -954,8 +970,135 @@ export class Fold {
     return at < 0 ? undefined : this.#list(op.path.slice(0, at))?.placer(id);
   }
 
+  /** {@link Rigid} */
+  #carried(first: Holding, row: Row, seats: readonly Seat[]): Set<string> {
+    const own = dot(first.slot, first.counter);
+    const seated = new Set(
+      seats.map(([held, index]) => `${dot(held.slot, held.counter)}:${index}`),
+    );
+    const unchanged: Seat[] = [];
+    for (let index = 0; index < first.ops.length; index++)
+      if (!seated.has(`${own}:${index}`)) unchanged.push([first, index]);
+    const runs: Carry[] = [];
+    const starts = new Map<string, [number, number, number][]>();
+    const visit = ([held, index]: Seat, kept: boolean): void => {
+      const op = held.ops[index];
+      const run = op === undefined ? undefined : Ops.run(op);
+      if (op === undefined || run === undefined || op.form.kind !== "insert") return;
+      if (this.#text(op.path) === undefined) return;
+      const path = slot(op.path);
+      const now = dot(held.slot, held.counter) === own && !kept ? row.ops[index] : undefined;
+      const moved = now !== undefined && !Ops.same(now, op);
+      let impure = false;
+      if (kept)
+        for (const naming of this.#naming(op)) {
+          if (!naming.seated || naming.by === own) continue;
+          const standing = this.#held.get(naming.by);
+          impure = standing?.at !== undefined && !seated.has(`${naming.by}:${naming.index}`);
+          if (impure) break;
+        }
+      const group = `${path}|${run[0].writer.hex}`;
+      const spans = starts.get(group) ?? [];
+      starts.set(group, spans);
+      spans.push([run[0].clock, run[1].clock, runs.length]);
+      runs.push({
+        path,
+        was: Ops.anchor(op.form.side, op.form.left, op.form.right),
+        moved,
+        now:
+          moved && now?.form.kind === "insert"
+            ? Ops.anchor(now.form.side, now.form.left, now.form.right)
+            : undefined,
+        impure,
+      });
+    };
+    for (const seat of seats) visit(seat, false);
+    for (const seat of unchanged) visit(seat, true);
+    for (const spans of starts.values()) spans.sort((a, b) => a[0] - b[0]);
+    const find = (path: string, id: Id): number | undefined => {
+      const spans = starts.get(`${path}|${id.writer.hex}`) ?? [];
+      let [low, high] = [0, spans.length];
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if ((spans[middle]?.[0] ?? Infinity) <= id.clock) low = middle + 1;
+        else high = middle;
+      }
+      const span = spans[low - 1];
+      return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
+    };
+    const labels: (number | undefined)[] = runs.map(() => undefined);
+    for (let start = 0; start < runs.length; start++) {
+      const climbed: number[] = [];
+      let at = start;
+      let label: number;
+      for (;;) {
+        const known = labels[at];
+        if (known !== undefined) {
+          label = known;
+          break;
+        }
+        const held = runs[at];
+        const up =
+          held === undefined || held.moved || held.was === undefined
+            ? undefined
+            : find(held.path, held.was);
+        if (up === undefined || climbed.length >= runs.length) {
+          label = at;
+          break;
+        }
+        climbed.push(at);
+        at = up;
+      }
+      labels[at] = label;
+      for (const below of climbed) labels[below] = label;
+    }
+    const label = (path: string, id: Id): number | undefined => {
+      const at = find(path, id);
+      return at === undefined ? undefined : labels[at];
+    };
+    const spoiled = new Set<number>();
+    for (const [at, held] of runs.entries()) {
+      const under = labels[at];
+      if (held.impure && under !== undefined) spoiled.add(under);
+      if (!held.moved) continue;
+      for (const id of [held.was, held.now]) {
+        const landed = id === undefined ? undefined : label(held.path, id);
+        if (landed !== undefined) spoiled.add(landed);
+      }
+    }
+    const carried = new Set<string>();
+    for (const [held, index] of seats) {
+      if (dot(held.slot, held.counter) === own) continue;
+      const op = held.ops[index];
+      const form = op?.form;
+      if (op === undefined || form === undefined) continue;
+      if (form.kind !== "delete" && form.kind !== "mark") continue;
+      const path = slot(op.path);
+      const under = label(path, form.first);
+      if (under !== undefined && label(path, form.last) === under && !spoiled.has(under))
+        carried.add(`${dot(held.slot, held.counter)}:${index}`);
+    }
+    return carried;
+  }
+
   #reseat(first: Holding, row: Row, seats: readonly Seat[]): void {
-    for (const [held, index] of [...seats].reverse()) {
+    const carried = this.#carried(first, row, seats);
+    const kept = ([held, index]: Seat): boolean =>
+      carried.has(`${dot(held.slot, held.counter)}:${index}`);
+    const covers = new Map<string, Cover[]>();
+    for (const seat of seats) {
+      const [held, index] = seat;
+      const op = held.ops[index];
+      if (!kept(seat) || op === undefined || held.at === undefined) continue;
+      const path = slot(op.path);
+      const listed = covers.get(path) ?? [];
+      covers.set(path, listed);
+      listed.push([held.at, index]);
+    }
+    for (const held of covers.values()) held.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const seat of [...seats].reverse()) {
+      if (kept(seat)) continue;
+      const [held, index] = seat;
       const op = held.ops[index];
       if (op === undefined || held.at === undefined) continue;
       if (Ops.minted(op) === 0) this.#unput(op, held.at, index);
@@ -965,15 +1108,29 @@ export class Fold {
     const swapped: Holding = { ...first, frontier: row.frontier, ops: row.ops };
     this.#enter(swapped);
     if (first.at !== undefined) this.#rows.meta(first.at).sum = sum(row.ops);
-    for (const [was, index] of seats) {
+    for (const seat of seats) {
+      if (kept(seat)) continue;
+      const [was, index] = seat;
       const held = was === first ? swapped : was;
       const op = held.ops[index];
       if (op === undefined || held.at === undefined) continue;
       this.work.reseated += 1;
       if (Ops.minted(op) === 0)
         this.#put(op, this.#rows.knows(held.frontier, held.at), held.at, index, true);
-      else this.#settleSeat(op, held.at, index);
+      else this.#settleSeat(op, [held.at, index], covers.get(slot(op.path)) ?? []);
     }
+  }
+
+  #bare(op: Op, row: number): boolean {
+    const container = this.#containers.get(slot(op.path))?.container;
+    const form = op.form;
+    if (form.kind === "insert" && container?.kind === "text")
+      return container.text.bare(form.first, Array.from(form.text).length, row);
+    if (form.kind === "place" && container?.kind === "list")
+      return form.values.every((_, offset) => container.list.bare(form.first.add(offset), row));
+    if (form.kind === "move" && container?.kind === "list")
+      return container.list.bare(form.key, row);
+    return true;
   }
 
   #unseat(op: Op): boolean {
@@ -988,16 +1145,15 @@ export class Fold {
     return false;
   }
 
-  #settleSeat(op: Op, row: number, index: number): void {
+  #settleSeat(op: Op, [row, index]: Cover, carried: readonly Cover[]): void {
     const container = this.#containers.get(slot(op.path))?.container;
     const scope: Scope = { rows: this.#rows, lenses: this.#lenses, work: this.work };
     const form = op.form;
     if (form.kind === "insert" && container?.kind === "text")
       container.text.reseat(
         [form.left, form.right, form.side],
-        form.first,
-        Array.from(form.text).length,
-        [row, index],
+        [form.first, Array.from(form.text).length],
+        [[row, index], carried],
         this.#holding,
         scope,
       );
@@ -1016,6 +1172,7 @@ export class Fold {
     const held = this.#held.get(dot(job.slot, job.counter));
     if (held?.at === undefined) return;
     const { at, ops } = held;
+    if (!ops.every((op) => this.#bare(op, at))) mismatch("a row removed under a row still held");
     for (let undo = ops.length - 1; undo >= 0; undo--) {
       const op = ops[undo];
       if (op !== undefined && !this.#unput(op, at, undo))
@@ -1027,15 +1184,11 @@ export class Fold {
   }
 
   #rehold(held: Holding, jobs: Jobs): void {
+    if (held.at !== undefined) return;
     if (!this.#returns(held, held.frontier) || this.#gone(held.ops)) return;
     const writer = this.#rows.named(held.slot);
-    let at: number;
-    try {
-      at = this.#fold(writer, held.counter, held.stamp, held.frontier, held.ops, true);
-    } catch (error) {
-      if (error instanceof EmbeddedInvariantError) return;
-      throw error;
-    }
+    const at = this.#fold(writer, held.counter, held.stamp, held.frontier, held.ops, true);
+    if (typeof at !== "number") return;
     this.work.reheld += 1;
     this.#order += 1;
     held.at = at;

@@ -189,6 +189,16 @@ Replaced:
     would hold had it held its rows afresh.
   from: [Dependents, Answered, Fold]
 
+Rigid:
+  rule: >-
+    A replaced row's insert that moves takes what stands on it through anchors along, so the items
+    beneath it keep their order among themselves. A held delete or mark of another row whose two
+    ends stand beneath one such moved insert, or beneath one held run that does not move, encloses
+    the same items after the move, and keeps its covers on them rather than leaving and returning,
+    unless a moved insert's anchor before or after the move stands beneath that same insert or run,
+    or a held row outside the move stands on an unchanged insert of the replaced row there.
+  from: [Replaced, fields/conflicts.Seat]
+
 Answered:
   rule: >-
     A push answer carries each row's stamp and, where the committed ops or frontier differ from those

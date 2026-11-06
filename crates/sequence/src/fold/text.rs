@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
+use crate::error::Error;
 use crate::id::Id;
 use crate::v2::codec::Writers;
 use crate::v2::Rendered;
@@ -187,12 +188,15 @@ impl Text {
         }
     }
 
-    fn enlist(&mut self, node: u32, covers: &[Cover]) {
+    fn enlist(&mut self, node: u32, covers: &[Cover]) -> Result<(), Error> {
         for cover in covers {
-            if let Some(range) = self.ranges.get_mut(cover) {
-                range.covered.push(node);
-            }
+            self.ranges
+                .get_mut(cover)
+                .ok_or_else(|| Error::mismatch("a cover over a dot with no range"))?
+                .covered
+                .push(node);
         }
+        Ok(())
     }
 
     fn own(&mut self, node: u32, dot: (u32, u32)) {
@@ -207,12 +211,13 @@ impl Text {
         }
     }
 
-    fn cover(&mut self, node: u32, cover: Cover) {
+    fn cover(&mut self, node: u32, cover: Cover) -> Result<(), Error> {
         let covers = self.covers.entry(node).or_default();
         if let Err(at) = covers.binary_search(&cover) {
             covers.insert(at, cover);
-            self.enlist(node, &[cover]);
+            self.enlist(node, &[cover])?;
         }
+        Ok(())
     }
 
     fn covering(&self, node: u32) -> Vec<Cover> {
@@ -229,19 +234,20 @@ impl Text {
             .collect()
     }
 
-    fn spread(&mut self, (start, len): (u32, u32), work: &mut Work) {
+    fn spread(&mut self, (start, len): (u32, u32), work: &mut Work) -> Result<(), Error> {
         if self.covers.is_empty() {
-            return;
+            return Ok(());
         }
         let (before, after) = self.pos.neighbours((start, len), work);
         let shared = self.shared(before, after);
         if shared.is_empty() {
-            return;
+            return Ok(());
         }
         for node in start..start + len {
             self.covers.insert(node, shared.clone());
-            self.enlist(node, &shared);
+            self.enlist(node, &shared)?;
         }
+        Ok(())
     }
 
     fn refreshed(&mut self, rows: &Rows, at: usize, seen: &Seen, node: u32, work: &mut Work) {
@@ -298,7 +304,7 @@ impl Text {
         (row, index): (u32, u32),
         holds: &Holds<'_>,
         scope: &mut Scope<'_>,
-    ) {
+    ) -> Result<(), Error> {
         let len = u32::try_from(text.chars().count()).unwrap_or(NONE);
         let left = left.and_then(|id| self.pos.find(id)).unwrap_or(ROOT);
         let right = right.and_then(|id| self.pos.find(id)).unwrap_or(NONE);
@@ -310,7 +316,7 @@ impl Text {
             self.scalars[(start + offset) as usize] = scalar;
         }
         self.touch(row, start, len);
-        self.spread((start, len), scope.work);
+        self.spread((start, len), scope.work)?;
         for (at, lens) in scope.lenses.iter().enumerate() {
             if !lens.seen.knows(scope.rows, row) {
                 let Self { pos, shifts, .. } = self;
@@ -323,6 +329,7 @@ impl Text {
                 self.spanned(node, &dots, (row, index), holds, scope);
             }
         }
+        Ok(())
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
@@ -379,33 +386,44 @@ impl Text {
         true
     }
 
+    /// docs/spec/fields/merge.yaml, Rigid
     pub(super) fn reseat(
         &mut self,
         (left, right, side): (Option<&Id>, Option<&Id>, Side),
-        first: &Id,
-        len: u32,
-        minter: (u32, u32),
+        (first, len): (&Id, u32),
+        (minter, carried): ((u32, u32), &[Cover]),
         holds: &Holds<'_>,
         scope: &mut Scope<'_>,
-    ) {
+    ) -> Result<(), Error> {
         let left = left.and_then(|id| self.pos.find(id)).unwrap_or(ROOT);
         let right = right.and_then(|id| self.pos.find(id)).unwrap_or(NONE);
         self.pos
             .reseat((left, right, side), first, len, true, scope.work);
         let Some(start) = self.pos.find(first) else {
-            return;
+            return Ok(());
         };
         let (before, after) = self.pos.neighbours((start, len), scope.work);
         let shared = self.shared(before, after);
         for node in start..start + len {
-            for cover in self.covers.remove(&node).unwrap_or_default() {
-                if !shared.contains(&cover) {
-                    self.left(node, cover, holds, scope.rows);
+            let was = self.covers.remove(&node).unwrap_or_default();
+            let mut covers = shared.clone();
+            for cover in &was {
+                if carried.binary_search(cover).is_ok() {
+                    if let Err(at) = covers.binary_search(cover) {
+                        covers.insert(at, *cover);
+                    }
+                } else if shared.binary_search(cover).is_err() {
+                    self.left(node, *cover, holds, scope.rows);
                 }
             }
-            if !shared.is_empty() {
-                self.covers.insert(node, shared.clone());
-                self.enlist(node, &shared);
+            let fresh: Vec<Cover> = shared
+                .iter()
+                .filter(|cover| was.binary_search(cover).is_err())
+                .copied()
+                .collect();
+            self.enlist(node, &fresh)?;
+            if !covers.is_empty() {
+                self.covers.insert(node, covers);
             }
             self.spanned(node, &shared, minter, holds, scope);
             if self.deleters.contains_key(&node) {
@@ -413,6 +431,7 @@ impl Text {
             }
             self.refresh(node, scope);
         }
+        Ok(())
     }
 
     fn left(&mut self, node: u32, (by, index): (u32, u32), holds: &Holds<'_>, rows: &Rows) {
@@ -513,6 +532,15 @@ impl Text {
             .map(|node| self.pos.nodes[node as usize].row)
     }
 
+    /// Whether `uninsert` takes the run whole: every child of its nodes is `row`'s, taken first.
+    pub(super) fn bare(&self, first: &Id, len: u32, row: u32) -> bool {
+        (0..len).all(|offset| {
+            self.pos
+                .find(&first.add(offset))
+                .is_none_or(|node| self.pos.bare(node, row))
+        })
+    }
+
     pub(super) fn uninsert(&mut self, first: &Id, len: u32, work: &mut Work) -> bool {
         for offset in (0..len).rev() {
             let Some(node) = self.pos.find(&first.add(offset)) else {
@@ -550,17 +578,18 @@ impl Text {
         (row, index, pending): (u32, u32, bool),
         holds: &Holds<'_>,
         scope: &mut Scope<'_>,
-    ) {
+    ) -> Result<(), Error> {
         self.open((row, index));
         for node in self.range(first, last, scope.work) {
             if pending {
-                self.cover(node, (row, index));
+                self.cover(node, (row, index))?;
             }
             if seen.knows(scope.rows, self.pos.nodes[node as usize].row) {
                 self.strike(node, (row, index), scope);
                 self.remarks(node, (row, index), holds, scope.rows);
             }
         }
+        Ok(())
     }
 
     pub(super) fn undelete(
@@ -597,12 +626,12 @@ impl Text {
         (key, value): (&str, Option<&Value>),
         (row, index, pending): (u32, u32, bool),
         scope: &mut Scope<'_>,
-    ) {
+    ) -> Result<(), Error> {
         let key: Arc<str> = Arc::from(key);
         self.open((row, index));
         for node in self.range(first, last, scope.work) {
             if pending {
-                self.cover(node, (row, index));
+                self.cover(node, (row, index))?;
             }
             if self.visible(scope.rows, seen, node) {
                 self.own(node, (row, index));
@@ -614,6 +643,7 @@ impl Text {
                     .push(scope.rows, row, index, value.cloned());
             }
         }
+        Ok(())
     }
 
     pub(super) fn unmark(&mut self, rows: &Rows, (row, index): (u32, u32), work: &mut Work) {

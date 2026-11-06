@@ -759,6 +759,19 @@ impl Positions {
         self.release(node);
     }
 
+    pub(super) fn bare(&self, node: u32, row: u32) -> bool {
+        let held = &self.nodes[node as usize];
+        [held.left, held.right].into_iter().all(|mut child| {
+            while child != NONE {
+                if self.nodes[child as usize].row != row {
+                    return false;
+                }
+                child = self.nodes[child as usize].next;
+            }
+            true
+        })
+    }
+
     pub(super) fn leaf(&self, node: u32) -> bool {
         let node = &self.nodes[node as usize];
         node.left == NONE && node.right == NONE

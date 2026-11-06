@@ -1,5 +1,7 @@
 import type { Value } from "convex/values";
 
+import { EmbeddedInvariantError } from "../../lib/error";
+
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Rendered } from "../diff";
@@ -19,6 +21,7 @@ import type {
   Pending,
   Purged,
   Replaced,
+  Rigid,
   Seed,
 } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -182,7 +185,12 @@ export class Text {
   }
 
   #enlist(node: number, covers: readonly Cover[]): void {
-    for (const [row, index] of covers) this.#ranges.get(`${row}:${index}`)?.covered.push(node);
+    for (const [row, index] of covers) {
+      const range = this.#ranges.get(`${row}:${index}`);
+      if (range === undefined)
+        throw new EmbeddedInvariantError("sequence: a cover over a dot with no range");
+      range.covered.push(node);
+    }
   }
 
   #own(node: number, [row, index]: Cover): void {
@@ -316,11 +324,11 @@ export class Text {
     return true;
   }
 
+  /** {@link Rigid} */
   reseat(
     [left, right, side]: readonly [Id | undefined, Id | undefined, Side],
-    first: Id,
-    length: number,
-    minter: Cover,
+    [first, length]: readonly [Id, number],
+    [minter, carried]: readonly [Cover, readonly Cover[]],
     holds: Holds,
     scope: Scope,
   ): void {
@@ -340,13 +348,19 @@ export class Text {
     const [before, after] = this.pos.neighbours(start, length, scope.work);
     const shared = this.#shared(before, after);
     for (let node = start; node < start + length; node++) {
-      for (const cover of this.#covers.get(node) ?? [])
-        if (!seat(shared, cover)[1]) this.#left(node, cover, holds, scope.rows);
+      const was = this.#covers.get(node) ?? [];
       this.#covers.delete(node);
-      if (shared.length > 0) {
-        this.#covers.set(node, [...shared]);
-        this.#enlist(node, shared);
-      }
+      const covers = [...shared];
+      for (const cover of was)
+        if (seat(carried, cover)[1]) {
+          const [at, found] = seat(covers, cover);
+          if (!found) covers.splice(at, 0, cover);
+        } else if (!seat(shared, cover)[1]) this.#left(node, cover, holds, scope.rows);
+      this.#enlist(
+        node,
+        shared.filter((cover) => !seat(was, cover)[1]),
+      );
+      if (covers.length > 0) this.#covers.set(node, covers);
       this.#spanned(node, shared, minter, holds, scope);
       if (this.#deleters.has(node)) this.pos.show(node, false, scope.work);
       this.#refresh(node, scope);
@@ -428,6 +442,14 @@ export class Text {
   minter(id: Id): number | undefined {
     const node = this.pos.find(id);
     return node === undefined ? undefined : this.pos.node(node).row;
+  }
+
+  bare(first: Id, length: number, row: number): boolean {
+    for (let offset = 0; offset < length; offset++) {
+      const node = this.pos.find(first.add(offset));
+      if (node !== undefined && !this.pos.bare(node, row)) return false;
+    }
+    return true;
   }
 
   uninsert(first: Id, length: number, work: Work): boolean {

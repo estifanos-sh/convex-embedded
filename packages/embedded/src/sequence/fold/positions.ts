@@ -471,6 +471,14 @@ export class Positions {
     this.#release(node);
   }
 
+  bare(node: number, row: number): boolean {
+    const held = this.node(node);
+    for (let child of [held.left, held.right])
+      for (; child !== NONE; child = this.node(child).next)
+        if (this.node(child).row !== row) return false;
+    return true;
+  }
+
   leaf(node: number): boolean {
     const held = this.node(node);
     return held.left === NONE && held.right === NONE;

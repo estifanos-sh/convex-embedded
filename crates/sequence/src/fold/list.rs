@@ -635,6 +635,23 @@ impl List {
         }
     }
 
+    pub(super) fn bare(&self, key: &Id, row: u32) -> bool {
+        let Some(item) = self.keys.get(key) else {
+            return true;
+        };
+        let parent = self.items.get(item).and_then(|held| {
+            held.placements
+                .iter()
+                .find(|placement| placement.key == *key)
+                .and_then(|placement| placement.parent)
+        });
+        self.sequences.get(&parent).is_some_and(|sequence| {
+            sequence
+                .find(key)
+                .is_some_and(|node| sequence.bare(node, row))
+        })
+    }
+
     pub(super) fn unplace(
         &mut self,
         key: &Id,
