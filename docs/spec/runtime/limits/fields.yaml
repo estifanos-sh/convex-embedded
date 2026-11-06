@@ -20,8 +20,9 @@ Depth:
     A write that leaves a tree's node nested past Convex's 16 levels of document nesting, counting
     the document's object, each key of the field's path, and each node's object and `children`
     array (7 levels of tree for a tree at a document's top key), is `limitExceeded` and lands
-    nothing, checked on authoring against the whole fold, the deployment's head in its compile, so
-    no committed tree renders past it.
+    nothing, checked on authoring against the whole fold, the deployment's head in its compile, and
+    again by each settle on the render it commits (fields/log.yaml, Judged), so no committed tree
+    renders past it.
   from: [Fits, runtime/limits/documents.Document, principles.OnePath]
 
 Logged:

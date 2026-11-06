@@ -133,6 +133,7 @@ struct Render<'a> {
     containers: &'a BTreeMap<Path, Container>,
     seen: &'a Seen,
     work: &'a mut Work,
+    bound: usize,
 }
 
 fn ordinal(at: usize) -> u32 {
@@ -1518,6 +1519,20 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Filter
     pub fn value(&mut self, frontier: Option<&Frontier>) -> Result<Value, Error> {
+        let value = self.render(frontier, Limits::DOCUMENT_NESTING)?;
+        if self.level.saturating_sub(1) + value.nesting() > Limits::DOCUMENT_NESTING {
+            return Err(Self::deep());
+        }
+        Ok(value)
+    }
+
+    /// docs/spec/runtime/limits/fields.yaml, Depth, unbounded, for a harness to measure.
+    #[cfg(feature = "bench")]
+    pub fn rendered(&mut self, frontier: Option<&Frontier>) -> Result<Value, Error> {
+        self.render(frontier, usize::MAX)
+    }
+
+    fn render(&mut self, frontier: Option<&Frontier>, bound: usize) -> Result<Value, Error> {
         if frontier.is_some_and(|frontier| self.rows.below(frontier, None)) {
             return Err(Self::beneath_floor());
         }
@@ -1530,15 +1545,12 @@ impl Fold {
             containers: &self.containers,
             seen: &seen,
             work: &mut self.work,
+            bound,
         };
-        let value = render
+        Ok(render
             .container(&self.kind, &mut Vec::new(), self.level.saturating_sub(1))?
             .0
-            .unwrap_or(Value::Null);
-        if self.level.saturating_sub(1) + value.nesting() > Limits::DOCUMENT_NESTING {
-            return Err(Self::deep());
-        }
-        Ok(value)
+            .unwrap_or(Value::Null))
     }
 
     /// docs/spec/runtime/limits/fields.yaml, Depth
@@ -1575,6 +1587,7 @@ impl Fold {
                 containers,
                 seen: &Seen::all(),
                 work,
+                bound: Limits::DOCUMENT_NESTING,
             };
             for item in items {
                 let level = base + 2 * list.level(&item, render.work);
@@ -2300,7 +2313,7 @@ impl Render<'_> {
         path: &mut Path,
         depth: usize,
     ) -> Result<(Option<Value>, bool), Error> {
-        if depth > Limits::DOCUMENT_NESTING {
+        if depth > self.bound {
             return Err(Fold::deep());
         }
         let containers = self.containers;
@@ -2406,7 +2419,7 @@ impl Render<'_> {
         parent: Option<&Id>,
         depth: usize,
     ) -> Result<Value, Error> {
-        if depth > Limits::DOCUMENT_NESTING {
+        if depth > self.bound {
             return Err(Fold::deep());
         }
         let mut ids = Vec::new();

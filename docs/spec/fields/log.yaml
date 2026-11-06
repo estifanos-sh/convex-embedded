@@ -318,6 +318,18 @@ Settled:
     the counter. A later row naming it is spent over or flips in its turn. So concurrent growth past a document ends at the row that crossed it, typed, and never wedges.
   from: [Control, Bounded, Rendered, Refused, Unshown, principles.NoLoss]
 
+Judged:
+  rule: >-
+    A settle judges depth on the render it commits, the rows settled through the row it folds, not
+    on the head's whole fold: a row's compile met rows not yet settled, and a move among them that
+    flattened a tree can still flip, leaving the row's own move nested past Depth. A row whose fold
+    carries that render past Depth fails it as any Convex limit does and flips refused, its later
+    namers spent over or flipped in their turn, so the move that deepens is refused, never the
+    committed render, and the head at rest renders within Depth. A view between settles, or a
+    device's fold of rows read out of writer order or holding its own pending rows, can still
+    render past it until the rows it lacks arrive; its read is then `limitExceeded`.
+  from: [Settled, runtime/limits/fields.Depth, principles.NoLoss]
+
 Unshown:
   rule: >-
     A row flips only while it is not shown and a feed delivers only rows it shows, so no device ever

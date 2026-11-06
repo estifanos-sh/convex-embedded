@@ -19,8 +19,9 @@
 //!   at older frontiers, purged, dropped and replaced;
 //! - `fold enclosed [out.json]` holds a row out at a reopen inside its writer's later delete;
 //! - `fold inverted [out.json]` answers a held row's right origin to before its left origin;
-//! - `fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [out.json]` runs one
-//!   seed of the gate's sweeps and prints its failures;
+//! - `fold crossed [out.json]` folds a placement and a move of its right origin in both orders;
+//! - `fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [deep] [out.json]`
+//!   runs one seed of the gate's sweeps and prints its failures;
 //! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened]` writes a history's calls on
 //!   every fold; `cycles` is the gate's second sweep, eight nodes and nearly every row a move;
 //!   `seeded` reloads every fold from a snapshot at its seed floor, and must author its plain twin;
@@ -36,7 +37,7 @@ use std::rc::Rc;
 use sequence::fold::{Fold, Form, Frontier, Op, Placed, Row, Side, Work, PENDING};
 use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
 use serde_json::{json, Value as Json};
-use value::{Object, Value};
+use value::{Limits, Object, Value};
 
 use super::sim::short;
 
@@ -145,6 +146,12 @@ fn nodes(
 /// docs/spec/runtime/limits/fields.yaml, Depth, so only concurrent moves carry a tree past it.
 const TREE: usize = 4;
 
+/// The nesting the widened sweep writes, so concurrent moves carry trees past the bound.
+const DEEP: usize = 6;
+
+/// Two levels of headroom over `Fold::TOP`, for the Positioned law's exact fold.
+const WIDE: usize = 0;
+
 fn levels(value: Option<&Value>, level: usize, out: &mut HashMap<Id, (usize, usize)>) -> usize {
     let mut spans = 0;
     for node in value.and_then(Value::as_array).unwrap_or_default() {
@@ -158,12 +165,12 @@ fn levels(value: Option<&Value>, level: usize, out: &mut HashMap<Id, (usize, usi
     spans
 }
 
-fn under(view: &Value, held: &[(Id, Option<Id>)], span: usize) -> Vec<Id> {
+fn under(view: &Value, held: &[(Id, Option<Id>)], span: usize, tree: usize) -> Vec<Id> {
     let mut at = HashMap::new();
     levels(view.get("nodes"), 1, &mut at);
     held.iter()
         .map(|(id, _)| *id)
-        .filter(|id| at.get(id).is_some_and(|(level, _)| level + span <= TREE))
+        .filter(|id| at.get(id).is_some_and(|(level, _)| level + span <= tree))
         .collect()
 }
 
@@ -184,7 +191,7 @@ fn span(view: &Value, id: &Id) -> usize {
 }
 
 #[expect(clippy::too_many_lines, reason = "one generator per field")]
-fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
+fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<Edit> {
     let path = vec![key(field)];
     let roll = random.below(100);
     let change = match field {
@@ -287,7 +294,7 @@ fn edit(random: &mut Random, view: &Value, field: &str) -> Option<Edit> {
             let mut children = HashMap::new();
             nodes(view.get("nodes"), None, &mut held, &mut children);
             let parent = |random: &mut Random, span: usize| {
-                let nests = under(view, &held, span);
+                let nests = under(view, &held, span, tree);
                 match random.index(nests.len() + 1) {
                     0 => None,
                     at => Some(nests[at - 1]),
@@ -393,7 +400,7 @@ fn rearranged(random: &mut Random, items: &mut Vec<Value>, fresh: Value) {
 }
 
 #[expect(clippy::too_many_lines, reason = "one rewrite per field")]
-fn rewritten(random: &mut Random, view: &Value) -> Value {
+fn rewritten(random: &mut Random, view: &Value, tree: usize) -> Value {
     let Value::Object(fields) = view else {
         return view.clone();
     };
@@ -458,7 +465,7 @@ fn rewritten(random: &mut Random, view: &Value) -> Value {
                     fresh.insert("children", Value::Array(Vec::new()));
                     if random.below(2) == 0 && items.len() > 1 {
                         let moved = random.index(items.len());
-                        if 1 + spanned(&items[moved]) > TREE {
+                        if 1 + spanned(&items[moved]) > tree {
                             continue;
                         }
                         let moved = items.remove(moved);
@@ -527,18 +534,18 @@ fn plain(value: &Value) -> Value {
     }
 }
 
-fn written(random: &mut Random, view: &Value) -> Vec<Edit> {
+fn written(random: &mut Random, view: &Value, tree: usize) -> Vec<Edit> {
     let mut fields: Vec<&str> = FIELDS.to_vec();
     let mut out = Vec::new();
     for _ in 0..=random.below(3) {
         let field = fields.swap_remove(random.index(fields.len()));
-        out.extend(edit(random, view, field));
+        out.extend(edit(random, view, field, tree));
     }
     out
 }
 
 /// docs/spec/fields/conflicts.yaml, Reflowed
-fn moved(random: &mut Random, view: &Value) -> Vec<Edit> {
+fn moved(random: &mut Random, view: &Value, tree: usize) -> Vec<Edit> {
     let mut held = Vec::new();
     let mut children = HashMap::new();
     nodes(view.get("nodes"), None, &mut held, &mut children);
@@ -558,7 +565,7 @@ fn moved(random: &mut Random, view: &Value) -> Vec<Edit> {
                 id,
             }
         } else {
-            let nests = under(view, &held, span(view, &id));
+            let nests = under(view, &held, span(view, &id), tree);
             let to = match random.index(nests.len() + 1) {
                 0 => None,
                 at => Some(nests[at - 1]),
@@ -574,6 +581,16 @@ fn moved(random: &mut Random, view: &Value) -> Vec<Edit> {
         }
     };
     vec![Edit { path, change }]
+}
+
+fn treed(row: &Row) -> bool {
+    row.ops.iter().any(|op| {
+        matches!(Kind::at(&schema(), &op.path), Some(Kind::Tree(_)))
+            && matches!(
+                op.form,
+                sequence::fold::Form::Place { .. } | sequence::fold::Form::Move { .. }
+            )
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -728,6 +745,7 @@ struct Folds {
     seated: bool,
     reads: Work,
     read: u64,
+    oracle: Oracle,
 }
 
 #[derive(Default)]
@@ -907,7 +925,8 @@ impl Folds {
     }
 
     fn value(&mut self, fold: usize, frontier: Option<&Frontier>) -> Value {
-        self.read(fold, frontier).unwrap_or(Value::Null)
+        let read = self.read(fold, frontier);
+        measured(&mut self.all[fold], frontier, read, &mut self.oracle)
     }
 
     /// docs/spec/fields/cost.yaml, Read
@@ -920,6 +939,38 @@ impl Folds {
         self.read += 1;
         value
     }
+}
+
+/// docs/spec/runtime/limits/fields.yaml, Depth: a refusal reads as its unbounded render.
+fn measured(
+    fold: &mut Fold,
+    frontier: Option<&Frontier>,
+    read: Result<Value, sequence::Error>,
+    oracle: &mut Oracle,
+) -> Value {
+    match read {
+        Ok(value) => value,
+        Err(sequence::Error::Limit(_)) => {
+            let before = fold.work;
+            let rendered = fold.rendered(frontier);
+            fold.work = before;
+            oracle.refused += 1;
+            match rendered {
+                Ok(value) if Fold::TOP - 1 + value.nesting() > Limits::DOCUMENT_NESTING => value,
+                rendered => {
+                    oracle.shallow += 1;
+                    rendered.unwrap_or(Value::Null)
+                }
+            }
+        }
+        Err(_) => Value::Null,
+    }
+}
+
+#[derive(Default)]
+struct Oracle {
+    refused: u64,
+    shallow: u64,
 }
 
 type Viewed = (Writer, u64, Option<Rc<[u8]>>);
@@ -1046,6 +1097,7 @@ enum Root {
     Deep,
     Bound,
     Halve,
+    Render,
 }
 
 #[derive(Clone)]
@@ -1075,6 +1127,7 @@ struct Tally {
     equal: u64,
     stale: u64,
     viewed: u64,
+    unverified: u64,
     purges: u64,
     failures: Vec<String>,
     checked: u64,
@@ -1105,14 +1158,17 @@ struct History {
     tally: Tally,
     purged: bool,
     floor: Frontier,
+    committed: Frontier,
     items: usize,
     index: HashMap<(Writer, u64), usize>,
     unheld: HashSet<(Writer, u64)>,
     quiet: bool,
     cycles: bool,
     seeded: bool,
+    floors: bool,
     paused: bool,
     grouped: bool,
+    tree: usize,
     ground: Option<Vec<u8>>,
     due: Vec<bool>,
     seeds: Vec<Seeded>,
@@ -1194,6 +1250,7 @@ impl History {
                 seated: !purged,
                 reads: Work::default(),
                 read: 0,
+                oracle: Oracle::default(),
             },
             devices,
             log: Vec::new(),
@@ -1205,14 +1262,17 @@ impl History {
             tally: Tally::default(),
             purged,
             floor: Frontier::default(),
+            committed: Frontier::default(),
             items: 0,
             index: HashMap::new(),
             unheld: HashSet::new(),
             quiet: false,
             cycles: false,
             seeded: false,
+            floors: false,
             paused: false,
             grouped: false,
+            tree: TREE,
             ground: None,
             due: vec![false; writers + 1],
             seeds: Vec::new(),
@@ -1230,7 +1290,8 @@ impl History {
             if self.paused && [steps / 4, steps / 2, steps * 3 / 4].contains(&step) {
                 self.drain();
             }
-            if self.seeded && [steps / 4, steps / 2, steps * 3 / 4].contains(&step) {
+            if (self.seeded || self.floors) && [steps / 4, steps / 2, steps * 3 / 4].contains(&step)
+            {
                 self.seed();
             }
             if let Some(device) = offline {
@@ -1320,14 +1381,15 @@ impl History {
         let views: Vec<Frontier> = latest.into_values().map(|(_, frontier)| frontier).collect();
         let met = Frontier::meet(&views);
         let mut start: BTreeMap<Writer, u64> = met.entries().iter().copied().collect();
-        for entry in &self.log[self.settled..] {
+        let flying = || self.flight.iter().flat_map(|(_, built)| built);
+        for entry in self.log[self.settled..].iter().chain(flying()) {
             if let Some(counter) = start.get_mut(&entry.row.writer) {
                 *counter = (*counter).min(entry.row.counter - 1);
             }
         }
         let start = Frontier::new(start.into_iter().filter(|(_, at)| *at > 0).collect());
         let mut rows: HashMap<Writer, BTreeMap<u64, &Frontier>> = HashMap::new();
-        for entry in &self.log {
+        for entry in self.log.iter().chain(flying()) {
             if entry.applied != Some(false) {
                 rows.entry(entry.row.writer)
                     .or_default()
@@ -1335,11 +1397,16 @@ impl History {
             }
         }
         let writers: Vec<Writer> = rows.keys().copied().collect();
+        let read: std::cell::RefCell<HashMap<Writer, u64>> = std::cell::RefCell::default();
         let (floor, reads, meets) = lowered(&start, &writers, &|writer, counter| {
-            rows.get(writer)?
-                .range(counter + 1..)
-                .next()
+            let mut read = read.borrow_mut();
+            let through = read.insert(*writer, counter).unwrap_or(u64::MAX);
+            let above: Vec<Frontier> = rows
+                .get(writer)?
+                .range(counter + 1..=through.max(counter))
                 .map(|(_, frontier)| (*frontier).clone())
+                .collect();
+            (!above.is_empty()).then(|| Frontier::meet(&above))
         });
         let mut refused: HashMap<Writer, u64> = HashMap::new();
         for entry in &self.log {
@@ -1545,9 +1612,9 @@ impl History {
             Err(_) => Value::Null,
         };
         let edits = if self.cycles {
-            moved(&mut self.random, &view)
+            moved(&mut self.random, &view, self.tree)
         } else {
-            written(&mut self.random, &view)
+            written(&mut self.random, &view, self.tree)
         };
         let skip = u64::from(self.random.below(8) == 0);
         let device = &mut self.devices[at];
@@ -1639,15 +1706,17 @@ impl History {
         }
     }
 
-    fn exactly(&self, frontier: &Frontier, built: &[Committed]) -> Value {
-        self.exact(frontier, built)
-            .and_then(|mut fold| fold.value(None).ok())
-            .unwrap_or(Value::Null)
+    fn exactly(&mut self, frontier: &Frontier, built: &[Committed]) -> Value {
+        let Some(mut fold) = self.exact(frontier, built, Fold::TOP) else {
+            return Value::Null;
+        };
+        let read = fold.value(None);
+        measured(&mut fold, None, read, &mut self.folds.oracle)
     }
 
     /// docs/spec/fields/merge.yaml, Ready
-    fn exact(&self, frontier: &Frontier, built: &[Committed]) -> Option<Fold> {
-        let mut fold = Fold::new(schema(), Fold::TOP);
+    fn exact(&self, frontier: &Frontier, built: &[Committed], level: usize) -> Option<Fold> {
+        let mut fold = Fold::new(schema(), level);
         let known = |row: &Row| row.counter <= frontier.get(&row.writer);
         let mut queue = Vec::new();
         for (at, entry) in self.log.iter().enumerate() {
@@ -1677,7 +1746,7 @@ impl History {
         edits: &[Edit],
     ) -> Result<Option<Vec<u8>>, sequence::Error> {
         self.tally.viewed += 1;
-        let Some(mut exact) = self.exact(frontier, built) else {
+        let Some(mut exact) = self.exact(frontier, built, WIDE) else {
             return Ok(None);
         };
         match exact.author(Some(frontier), dot, mint, edits) {
@@ -1719,18 +1788,32 @@ impl History {
             let frontier = self.closed(at, &named, &built);
             let tainted = self.tainted(&own.view, &built) || own.reordered || frontier != named;
             let roll = self.random.below(100);
-            if roll < 5 {
+            let covers = !(self.seeded || self.floors)
+                || self
+                    .floor
+                    .entries()
+                    .iter()
+                    .all(|(held, counter)| *held == writer || frontier.get(held) >= *counter);
+            // docs/spec/fields/log.yaml, Dead
+            if roll < 5 || !covers {
                 let frontier = self.folds.all[0].frontier();
-                let value = self.folds.value(0, Some(&frontier));
+                let read = self.folds.read(0, Some(&frontier));
+                let value = read.as_ref().map_or(Value::Null, Clone::clone);
+                let shown = measured(
+                    &mut self.folds.all[0],
+                    Some(&frontier),
+                    read,
+                    &mut self.folds.oracle,
+                );
                 if self.tally.heads.is_multiple_of(self.stride) {
                     self.tally.checked += 1;
-                    if value.encode() != self.exactly(&frontier, &built).encode() {
+                    if shown.encode() != self.exactly(&frontier, &built).encode() {
                         self.fail(format!(
                             "B(F) of a Head of {at}/{counter} is not the fold of F"
                         ));
                     }
                 }
-                let edits = written(&mut self.random, &value);
+                let edits = written(&mut self.random, &value, self.tree);
                 let head = Writer::head(writer, counter);
                 let wanted = self.tally.heads.is_multiple_of(self.stride).then(|| {
                     self.viewed(&frontier, &built, (&writer, counter), (&head, 0), &edits)
@@ -1745,10 +1828,14 @@ impl History {
                     .folds
                     .author(0, &frontier, (&writer, counter), (&head, 0), &edits);
                 let deep = matches!(ops, Err(sequence::Error::Limit(_)));
-                if let Some(Ok(wanted)) = wanted.filter(|_| !deep) {
-                    if wanted != ops.as_deref().ok().map(Op::bytes) {
-                        self.fail(format!("a Head of {at}/{counter} parts from the fold of F"));
+                match wanted {
+                    Some(Ok(wanted)) if !deep => {
+                        if wanted != ops.as_deref().ok().map(Op::bytes) {
+                            self.fail(format!("a Head of {at}/{counter} parts from the fold of F"));
+                        }
                     }
+                    Some(Err(_)) if !deep => self.tally.unverified += 1,
+                    _ => {}
                 }
                 plus(
                     &mut self.tally.resolve,
@@ -1824,10 +1911,14 @@ impl History {
                 .folds
                 .author(0, &frontier, (&writer, counter), (&writer, clock), &edits);
             let deep = matches!(ops, Err(sequence::Error::Limit(_)));
-            if let Some(Ok(wanted)) = wanted.filter(|_| !deep) {
-                if wanted != ops.as_deref().ok().map(Op::bytes) {
-                    self.fail(format!("{at}/{counter} resolved apart from the fold of F"));
+            match wanted {
+                Some(Ok(wanted)) if !deep => {
+                    if wanted != ops.as_deref().ok().map(Op::bytes) {
+                        self.fail(format!("{at}/{counter} resolved apart from the fold of F"));
+                    }
                 }
+                Some(Err(_)) if !deep => self.tally.unverified += 1,
+                _ => {}
             }
             if deep {
                 self.deep(
@@ -1910,12 +2001,14 @@ impl History {
         for entry in built.iter().filter(|entry| entry.root.is_none()) {
             whole.raise(entry.row.writer, entry.row.counter);
         }
-        let refused = self.exact(&whole, built).is_some_and(|mut fold| {
-            matches!(
-                fold.author(Some(frontier), dot, mint, edits),
-                Err(sequence::Error::Limit(_))
-            )
-        });
+        let refused = self
+            .exact(&whole, built, Fold::TOP)
+            .is_some_and(|mut fold| {
+                matches!(
+                    fold.author(Some(frontier), dot, mint, edits),
+                    Err(sequence::Error::Limit(_))
+                )
+            });
         if !refused {
             self.fail(format!(
                 "{at}/{} is refused at depth by the head alone",
@@ -2269,6 +2362,13 @@ impl History {
             if self.log[at].root.is_none() && self.random.below(100) == 0 {
                 self.log[at].root = Some(Root::Halve);
             }
+            if self.log[at].root.is_none()
+                && treed(&row)
+                && self.folds.all[0].holds(&row.writer, row.counter)
+                && self.renders(Some(&row)).is_err()
+            {
+                self.log[at].root = Some(Root::Render);
+            }
             let before = self.folds.all[0].work;
             let applied = self.finish(at, &row);
             plus(
@@ -2277,6 +2377,13 @@ impl History {
             );
             self.tally.settled += 1;
             self.log[at].applied = Some(applied);
+            self.committed.raise(row.writer, row.counter);
+            if applied && treed(&row) && self.renders(None).is_err() {
+                self.fail(format!(
+                    "a settle of {} commits a render past its depth",
+                    row.counter
+                ));
+            }
             if applied {
                 self.items += usize::try_from(minted).unwrap_or(0);
                 self.tally.rows += 1;
@@ -2291,6 +2398,19 @@ impl History {
             }
         }
         self.settled = end;
+    }
+
+    /// docs/spec/fields/log.yaml, Judged
+    fn renders(&mut self, row: Option<&Row>) -> Result<(), sequence::Error> {
+        let mut committed = self.committed.clone();
+        if let Some(row) = row {
+            committed.raise(row.writer, row.counter);
+        }
+        let fold = &mut self.folds.all[0];
+        let before = fold.work;
+        let read = fold.value(Some(&committed));
+        fold.work = before;
+        read.map(|_| ())
     }
 
     fn finish(&mut self, at: usize, row: &Row) -> bool {
@@ -2616,7 +2736,7 @@ impl History {
         let index = self.folds.all.len();
         let mut fold = Fold::new(schema(), Fold::TOP);
         let pending = Writer::replica("fold pending");
-        let edits = written(&mut self.random, &Value::Null);
+        let edits = written(&mut self.random, &Value::Null, self.tree);
         let authored = fold
             .author(
                 Some(&Frontier::default()),
@@ -2694,7 +2814,7 @@ impl History {
             view.raise(writer, counter - 1);
             let read = self.folds.read(0, Some(&view));
             let unread = matches!(read, Err(sequence::Error::Limit(_)));
-            let target = rewritten(&mut self.random, &read.unwrap_or(Value::Null));
+            let target = rewritten(&mut self.random, &read.unwrap_or(Value::Null), self.tree);
             let written = (!unread).then(|| {
                 self.folds
                     .write(0, &view, (&writer, counter, clock), &target)
@@ -2704,7 +2824,7 @@ impl History {
                 None | Some(Err(sequence::Error::Limit(_))) => {
                     deep += 1;
                     let whole = self.folds.all[0].frontier();
-                    let refused = self.exact(&whole, &[]).is_some_and(|mut fold| {
+                    let refused = self.exact(&whole, &[], Fold::TOP).is_some_and(|mut fold| {
                         let read = settled
                             .iter()
                             .all(|row| fold.apply(row).is_ok())
@@ -2783,7 +2903,10 @@ impl History {
     fn checks(&mut self, orders: usize) -> Json {
         self.audit();
         let head = self.folds.all[0].shape();
-        let value = self.folds.read(0, None).map(|value| value.encode());
+        if matches!(self.folds.read(0, None), Err(sequence::Error::Limit(_))) {
+            self.fail("the head ends rendered past its depth".to_owned());
+        }
+        let value = self.folds.value(0, None).encode();
         let mut converged = 0;
         if !self.purged && self.folds.all[0].items() != self.items {
             let items = self.folds.all[0].items();
@@ -2794,15 +2917,8 @@ impl History {
         }
         let compact = self.purged || self.seeded;
         for at in 0..self.devices.len() {
-            let purged = compact;
-            let fold = &mut self.folds.all[at + 1];
-            let read = fold.value(None).map(|value| value.encode());
-            let agreed = match (&read, &value) {
-                (Ok(read), Ok(value)) => read == value,
-                (Err(sequence::Error::Limit(_)), Err(sequence::Error::Limit(_))) => true,
-                _ => false,
-            };
-            if (purged || fold.shape() == head) && agreed {
+            let agreed = self.folds.value(at + 1, None).encode() == value;
+            if (compact || self.folds.all[at + 1].shape() == head) && agreed {
                 converged += 1;
             } else {
                 self.fail(format!("device {at} parts from the head"));
@@ -2814,6 +2930,29 @@ impl History {
             .filter(|entry| entry.applied == Some(true))
             .map(|entry| entry.row.clone())
             .collect();
+        let views: Vec<Frontier> = if compact {
+            applied[applied.len() / 2..]
+                .iter()
+                .step_by((applied.len() / 8).max(1))
+                .map(|row| self.closure(&row.frontier))
+                .filter(|view| {
+                    self.floor
+                        .entries()
+                        .iter()
+                        .all(|(writer, counter)| view.get(writer) >= *counter)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for view in &views {
+            let shown = self.folds.value(0, Some(view)).encode();
+            for at in 0..self.devices.len() {
+                if self.folds.value(at + 1, Some(view)).encode() != shown {
+                    self.fail(format!("device {at} reads apart from the head at a view"));
+                }
+            }
+        }
         let settled: Vec<(Row, bool)> = self.log[..self.settled]
             .iter()
             .map(|entry| (entry.row.clone(), entry.applied == Some(true)))
@@ -2900,6 +3039,7 @@ impl History {
             "unread": self.tally.unread,
             "bound": roots(Root::Bound),
             "halve": roots(Root::Halve),
+            "render": roots(Root::Render),
         });
         let closure = self.order(&logged).is_some_and(|order| {
             let mut fold = Fold::new(schema(), Fold::TOP);
@@ -2928,6 +3068,13 @@ impl History {
             self.fail("the refused set is not the closure of its roots".to_owned());
         }
         let closing = self.closing(&applied);
+        let oracle = &self.folds.oracle;
+        if oracle.shallow > 0 {
+            let shallow = oracle.shallow;
+            self.fail(format!("{shallow} reads refused at depth render within it"));
+        }
+        let oracle =
+            json!({ "refused": self.folds.oracle.refused, "shallow": self.folds.oracle.shallow });
         let reads = per(&self.folds.reads, self.folds.read);
         let tally = &self.tally;
         let mut devices = Work::default();
@@ -2956,6 +3103,8 @@ impl History {
             "rebuilt": { "replies": tally.rebuilt, "equal": tally.equal, "stale": tally.stale },
             "reopened": { "times": tally.reopened, "apart": tally.apart },
             "viewed": tally.viewed,
+            "unverified": tally.unverified,
+            "oracle": oracle,
             "purged": self.purged,
             "purges": tally.purges,
             "unheld": tally.unheld,
@@ -2963,6 +3112,7 @@ impl History {
             "closing": closing,
             "filters": tally.checked,
             "closed": format!("{closed}/{}", applied.len().div_ceil(stride)),
+            "views": views.len(),
             "orders": format!("{folded}/{orders}"),
             "arrived": arrived,
             "early": early,
@@ -3098,6 +3248,7 @@ fn dependents(out: Option<&String>) -> Result<bool, Fail> {
         seated: false,
         reads: Work::default(),
         read: 0,
+        oracle: Oracle::default(),
     };
     let mut agreed = true;
     for (at, standing) in standings.iter().enumerate() {
@@ -3607,6 +3758,7 @@ fn cleared(out: Option<&String>) -> Result<bool, Fail> {
         seated: false,
         reads: Work::default(),
         read: 0,
+        oracle: Oracle::default(),
     };
     let mut agreed = true;
     let cells = [
@@ -3693,6 +3845,7 @@ fn enclosed(out: Option<&String>) -> Result<bool, Fail> {
         seated: false,
         reads: Work::default(),
         read: 0,
+        oracle: Oracle::default(),
     };
     let (head, live, reopened) = (0, 1, 2);
     let mut agreed = folds.apply(live, &base) && folds.hold(live, &carried);
@@ -3862,6 +4015,7 @@ fn inverted(out: Option<&String>) -> Result<bool, Fail> {
         seated: false,
         reads: Work::default(),
         read: 0,
+        oracle: Oracle::default(),
     };
     let (device, fresh) = (0, 1);
     let mut agreed = true;
@@ -3892,6 +4046,92 @@ fn inverted(out: Option<&String>) -> Result<bool, Fail> {
     println!(
         "{}",
         json!({ "inverted": "an answer that reseats a held row's right origin before its left", "equal": equal, "agreed": agreed })
+    );
+    if let (Some(out), Some(trace)) = (out, folds.trace.take()) {
+        let json = json!({
+            "folds": 2,
+            "writers": trace.writers.iter().map(|writer| hex(&writer.0)).collect::<Vec<_>>(),
+            "rows": trace.rows,
+            "events": trace.events,
+        });
+        std::fs::write(out, json.to_string())?;
+    }
+    Ok(agreed)
+}
+
+/// docs/spec/fields/conflicts.yaml, Seat
+fn crossed(out: Option<&String>) -> Result<bool, Fail> {
+    let kind = schema();
+    let (base, one, two) = (
+        Writer::replica("fold crossed base"),
+        Writer::replica("fold crossed placer"),
+        Writer::replica("fold crossed mover"),
+    );
+    let node = || object(&[("children", Value::Array(Vec::new()))]);
+    let first = scripted(&kind, &[], (base, 1, 1), None, &|root| {
+        root.insert(
+            "nodes".to_owned(),
+            Value::Array(vec![node(), node(), node()]),
+        );
+    })?;
+    let nodes = |root: &Object| -> Vec<Value> {
+        root.get("nodes")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .to_vec()
+    };
+    let placed = scripted(&kind, &[&first], (one, 1, 2), None, &|root| {
+        let mut held = nodes(root);
+        held.insert(1, node());
+        root.insert("nodes".to_owned(), Value::Array(held));
+    })?;
+    let moved = scripted(&kind, &[&first], (two, 1, 3), None, &|root| {
+        let mut held = nodes(root);
+        let origin = held.remove(1);
+        held.insert(0, origin);
+        root.insert("nodes".to_owned(), Value::Array(held));
+    })?;
+    let mut folds = Folds {
+        all: vec![
+            Fold::new(kind.clone(), Fold::TOP),
+            Fold::new(kind, Fold::TOP),
+        ],
+        trace: out.map(|_| Trace::default()),
+        seats: Seats::default(),
+        seated: true,
+        reads: Work::default(),
+        read: 0,
+        oracle: Oracle::default(),
+    };
+    let mut agreed = true;
+    for (fold, rows) in [
+        (0, [&first, &placed, &moved]),
+        (1, [&first, &moved, &placed]),
+    ] {
+        for row in rows {
+            agreed &= folds.apply(fold, row);
+        }
+    }
+    let value = folds.value(0, None);
+    let mut start = Fold::new(schema(), Fold::TOP);
+    let made = start.apply(&first).is_ok();
+    let three = ids(start
+        .value(None)
+        .ok()
+        .as_ref()
+        .and_then(|root| root.get("nodes")));
+    let order = ids(value.get("nodes"));
+    let fourth = order.iter().find(|id| !three.contains(id)).copied();
+    let landed = made
+        && three.len() == 3
+        && fourth.is_some_and(|x| order == [three[1], three[0], x, three[2]]);
+    let equal = value.encode() == folds.value(1, None).encode()
+        && folds.all[0].shape() == folds.all[1].shape();
+    let seated = folds.seats.checked > 0 && folds.seats.failed == 0;
+    let agreed = agreed && equal && seated && landed;
+    println!(
+        "{}",
+        json!({ "crossed": "a placement concurrent with a move of its right origin", "equal": equal, "landed": landed, "seats": format!("{}/{}", folds.seats.checked - folds.seats.failed, folds.seats.checked), "agreed": agreed })
     );
     if let (Some(out), Some(trace)) = (out, folds.trace.take()) {
         let json = json!({
@@ -4313,6 +4553,7 @@ fn outnamed(out: Option<&String>) -> Result<bool, Fail> {
         seated: false,
         reads: Work::default(),
         read: 0,
+        oracle: Oracle::default(),
     };
     let mut agreed = true;
     for authored in [false, true] {
@@ -4513,12 +4754,14 @@ fn nested() -> bool {
 
 /// docs/spec/runtime/limits/fields.yaml, Depth
 fn deepest() -> Result<bool, Fail> {
-    let top = deep(Kind::Tree(Box::new(Kind::Map(Vec::new()))), None, 7)?;
-    let mapped = deep(schema(), Some("nodes"), 6)?;
-    Ok(top && mapped)
+    let tree = || Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let top = deep(tree(), None, 7, Fold::TOP)?;
+    let mapped = deep(schema(), Some("nodes"), 6, Fold::TOP)?;
+    let routed = deep(tree(), None, 6, Fold::TOP + 1)?;
+    Ok(top && mapped && routed)
 }
 
-fn deep(kind: Kind, under: Option<&str>, levels: usize) -> Result<bool, Fail> {
+fn deep(kind: Kind, under: Option<&str>, levels: usize, level: usize) -> Result<bool, Fail> {
     let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
     let writer = Writer::replica("fold deepest");
     let empty = || object(&[("children", Value::Array(Vec::new()))]);
@@ -4527,7 +4770,7 @@ fn deep(kind: Kind, under: Option<&str>, levels: usize) -> Result<bool, Fail> {
         Some(name) => (object(&[(name, nodes)]), vec![key(name)]),
         None => (nodes, Vec::new()),
     };
-    let mut fold = Fold::new(kind, Fold::TOP);
+    let mut fold = Fold::new(kind, level);
     fold.write(None, (&writer, 1), (&writer, 7), &written)
         .map_err(fail)?;
     fold.settle(&writer, 1, 1).map_err(fail)?;
@@ -4567,7 +4810,7 @@ fn deep(kind: Kind, under: Option<&str>, levels: usize) -> Result<bool, Fail> {
     let agreed = refused && kept;
     println!(
         "{}",
-        json!({ "deepest": levels, "under": under, "refused": refused, "kept": kept, "agreed": agreed })
+        json!({ "deepest": levels, "under": under, "level": level, "refused": refused, "kept": kept, "agreed": agreed })
     );
     Ok(agreed)
 }
@@ -4848,6 +5091,7 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
         seated: false,
         reads: Work::default(),
         read: 0,
+        oracle: Oracle::default(),
     };
     let writer = Writer::replica("fold unwritten");
     let note = |other: &str| ("note", Value::String(other.to_owned()));
@@ -5089,6 +5333,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= outnamed(None)?;
     agreed &= enclosed(None)?;
     agreed &= inverted(None)?;
+    agreed &= crossed(None)?;
     agreed &= nested();
     agreed &= deepest()?;
     agreed &= tombstone()?;
@@ -5130,7 +5375,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                 let (mut reopened, mut apart) = (0, 0);
                 let mut seeds = Vec::new();
                 for seed in 1..=SWEPT {
-                    let mut history = sweep(seed, writers, (purged, cycles, seeded), false);
+                    let mut history = sweep(seed, writers, (purged, cycles, seeded), false, TREE);
                     history.checks(10);
                     agreed &= history.tally.failures.is_empty();
                     failed.extend(
@@ -5175,7 +5420,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
             if !purged {
                 let mut failed = Vec::new();
                 for seed in 1..=SWEPT {
-                    let mut history = grouping(seed, steps, writers, false);
+                    let mut history = grouping(seed, steps, writers, false, TREE);
                     history.checks(10);
                     agreed &= history.tally.failures.is_empty();
                     failed.extend(
@@ -5192,8 +5437,67 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                 );
             }
         }
+        if writers <= 3 {
+            let failed = widened(writers);
+            agreed &= failed.is_empty();
+            println!(
+                "{}",
+                json!({ "writers": writers, "widened": WIDENED, "tree": DEEP, "grouped": [200, 300, 400], "cycles": SWEEP, "failed": failed })
+            );
+        }
     }
     Ok(agreed)
+}
+
+const WIDENED: u64 = 300;
+
+fn widened(writers: usize) -> Vec<String> {
+    let runs: Vec<(u64, Option<u64>)> = (1..=WIDENED)
+        .flat_map(|seed| [Some(200), Some(300), Some(400), None].map(|steps| (seed, steps)))
+        .collect();
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let chunk = runs.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "every thread spawns before any joins"
+        )]
+        let handles: Vec<_> = runs
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut failed = Vec::new();
+                    for (seed, steps) in part {
+                        let mut history = match steps {
+                            Some(steps) => grouping(*seed, *steps, writers, false, DEEP),
+                            None => sweep(*seed, writers, (false, true, false), false, DEEP),
+                        };
+                        history.checks(10);
+                        let run = steps.map_or_else(
+                            || format!("{seed} cycles"),
+                            |steps| format!("{seed} grouped {steps}"),
+                        );
+                        failed.extend(
+                            history
+                                .tally
+                                .failures
+                                .iter()
+                                .map(|failure| format!("{run}: {failure}")),
+                        );
+                    }
+                    failed
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| vec!["a widened run panicked".to_owned()])
+            })
+            .collect()
+    })
 }
 
 fn sweep(
@@ -5201,8 +5505,10 @@ fn sweep(
     writers: usize,
     (purged, cycles, seeded): (bool, bool, bool),
     traced: bool,
+    tree: usize,
 ) -> History {
     let mut history = History::new(seed, SWEEP, writers, traced, purged);
+    history.tree = tree;
     history.quiet = seed.is_multiple_of(2);
     history.cycles = cycles;
     history.seeded = seeded;
@@ -5213,6 +5519,8 @@ fn sweep(
         let mut plain = History::new(seed, SWEEP, writers, false, false);
         plain.quiet = history.quiet;
         plain.cycles = cycles;
+        plain.floors = true;
+        plain.tree = tree;
         plain.paused = history.paused;
         plain.run(SWEEP);
         twinned(&mut plain, &mut history, writers);
@@ -5220,9 +5528,10 @@ fn sweep(
     history
 }
 
-fn grouping(seed: u64, steps: u64, writers: usize, traced: bool) -> History {
+fn grouping(seed: u64, steps: u64, writers: usize, traced: bool, tree: usize) -> History {
     let mut history = History::new(seed, steps, writers, traced, false);
     history.grouped = true;
+    history.tree = tree;
     history.cycles = seed.is_multiple_of(2);
     history.seeded = seed.is_multiple_of(3);
     history.run(steps);
@@ -5230,6 +5539,8 @@ fn grouping(seed: u64, steps: u64, writers: usize, traced: bool) -> History {
         let mut plain = History::new(seed, steps, writers, false, false);
         plain.grouped = true;
         plain.cycles = history.cycles;
+        plain.floors = true;
+        plain.tree = tree;
         plain.run(steps);
         twinned(&mut plain, &mut history, writers);
     }
@@ -5238,10 +5549,11 @@ fn grouping(seed: u64, steps: u64, writers: usize, traced: bool) -> History {
 
 fn swept_one(args: &[String]) -> Result<bool, Fail> {
     let [writers, seed, rest @ ..] = args else {
-        return Err("usage: fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [out.json]".into());
+        return Err("usage: fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [deep] [out.json]".into());
     };
     let (writers, seed): (usize, u64) = (writers.parse()?, seed.parse()?);
     let has = |form: &str| rest.iter().any(|held| held == form);
+    let tree = if has("deep") { DEEP } else { TREE };
     let out = rest.iter().find(|held| {
         std::path::Path::new(held)
             .extension()
@@ -5252,13 +5564,14 @@ fn swept_one(args: &[String]) -> Result<bool, Fail> {
             .iter()
             .find_map(|held| held.parse::<u64>().ok())
             .ok_or("a grouped sweep's steps")?;
-        grouping(seed, steps, writers, out.is_some())
+        grouping(seed, steps, writers, out.is_some(), tree)
     } else {
         sweep(
             seed,
             writers,
             (has("purged"), has("cycles"), has("seeded")),
             out.is_some(),
+            tree,
         )
     };
     let line = history.checks(10);
@@ -6500,6 +6813,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "cleared" => cleared(rest.first()),
         Some((command, rest)) if command == "enclosed" => enclosed(rest.first()),
         Some((command, rest)) if command == "inverted" => inverted(rest.first()),
+        Some((command, rest)) if command == "crossed" => crossed(rest.first()),
         Some((command, rest)) if command == "trace" => trace(rest),
         Some((command, rest)) if command == "sweep" => swept_one(rest),
         Some((command, rest)) if command == "seed" => seed_floors(rest),
@@ -6511,7 +6825,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | enclosed [out.json] | inverted [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

@@ -253,11 +253,12 @@ Seed:
     writer's entry excepted, so what it covers is a strict prefix in stamp order and one sentinel
     row (the floor's), stamped the prefix's highest, stands for all of it. A frontier that does not
     name the floor, or a stamp at or below that, is refused; a row at or below the floor is held. A
-    seed floor is lowered from the meet of every frontier still in use by a worklist: a writer's
-    frontiers only grow, so of its rows above its floor only the lowest unrefused can lower another,
-    and that row is met in, skipping its own entry, and the writers it lowers are read again; a
-    floor only falls, so no row is read twice, and the reads are at most the rows between the last
-    seed floor and that meet, the meets at most what those rows' frontiers hold. It advances only
+    seed floor is lowered from the meet of every frontier still in use, rows a push is committing
+    among them, by a worklist: a Head names the head's view, more than its writer's later rows can,
+    so each unrefused row of a writer above its floor is met in, skipping its own entry, and the
+    writers it lowers are read again, from their new floor up to their old; a floor only falls, so
+    no row is read twice, and the reads are at most the rows above the floor it ends at, the meets
+    at most what those rows' frontiers hold. It advances only
     when such a cut exists: under a rolling lag, every row missing another writer's last, none does,
     and it stays where it is until every writer has been idle for one round trip at once. A row at
     the floor can name a refused counter above it, and only as a run directly above the floor, for
