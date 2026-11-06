@@ -526,7 +526,7 @@ editor under its hosted id (`held`), or the editor's watch of where a block it m
 the pages hold only hosted ids and rendered them, so the block leaves the pages before that watch
 answers (`late`), or that watch held as `late` holds it while the hop keeps the deployment's frames from the first intent key
 until a keystroke write ran, and the keystroke writes resolve only once the pages hold only hosted ids, so a block's refile
-reaches the pages while its keystroke is still written (`refiled`), a key pressed while an intent is in flight held and played where the
+reaches the pages while its keystroke is still written (`refiled`), or, in a case that clicks a block, the answers of the split and merge writes until the click is done, so the click lands while the intent awaits and the keys typed before it still reach their block (`awaiting`), a key pressed while an intent is in flight held and played where the
 intent leaves the caret; at rest, settled on the page's own events (its sync badge `Synced`, every
 block under its hosted id, the device idle), both paces show each case's texts, a drawn case's
 fast run what its slow run shows, and a case that reloads the same texts after the reload, five

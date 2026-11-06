@@ -133,8 +133,10 @@ const EditorPane = memo(
       };
       const away = (event: PointerEvent): void => {
         if (event.target instanceof Node && listRef.current?.contains(event.target)) {
-          body.caret(undefined);
-          body.release();
+          if (event.target instanceof Element && event.target.closest("[contenteditable]")) {
+            body.release();
+            body.caret(undefined);
+          }
           return;
         }
         if (event.target instanceof Element && event.target.closest("[data-editor-popup]")) return;

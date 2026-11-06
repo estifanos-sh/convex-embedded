@@ -149,6 +149,10 @@ export class Body implements Holder {
    * fast typist's next keys follow the Enter instead of landing in the block they left.
    */
   #held: Stroke[] | undefined;
+  /** Keys held when a click took the caret: played where their intent lands, the caret then given back. */
+  #owed: { keys: Stroke[]; at: { id: BlockId; caret: Caret } | undefined } | undefined;
+  /** The times the caret went back to the person: an intent begun before one does not take it. */
+  #clicks = 0;
   /**
    * What tells a resolved intent's rows have reached the editor: a write can resolve before the
    * page watch delivers it, and a held key decides by the row it lands on.
@@ -244,6 +248,7 @@ export class Body implements Holder {
   }
 
   attached(block: Block): void {
+    if (this.#owed?.at?.id === block.id) this.#play();
     const focus = this.#focus;
     if (focus?.id !== block.id || block.element?.isConnected !== true) return;
     this.#focus = undefined;
@@ -268,8 +273,44 @@ export class Body implements Holder {
   }
 
   release(): void {
+    this.#clicks++;
+    const keys = this.#held;
+    if (keys !== undefined && keys.length > 0)
+      this.#owed = { keys: [...(this.#owed?.keys ?? []), ...keys], at: this.#focus ?? this.#caret };
     this.#focus = undefined;
     this.#held = undefined;
+  }
+
+  #reach(clicks: number, id: BlockId, caret: Caret): void {
+    if (clicks === this.#clicks) this.focus(id, caret);
+    else if (this.#owed !== undefined) this.#owed.at = { id, caret };
+  }
+
+  #play(): void {
+    const owed = this.#owed;
+    if (owed === undefined || this.#awaiting || this.#landing !== undefined) return;
+    const { at } = owed;
+    const block =
+      at === undefined || this.entry(at.id) === undefined ? undefined : this.#blocks.get(at.id);
+    if (block !== undefined && block.element?.isConnected !== true) return;
+    this.#owed = undefined;
+    const person = this.#typing();
+    const back = person?.caret;
+    if (block !== undefined && at !== undefined) {
+      this.#caret = at;
+      block.focus(at.caret);
+    }
+    this.#held = owed.keys;
+    this.#replay();
+    const rest = this.#holding;
+    if (rest !== undefined) {
+      this.#clicks++;
+      this.#held = undefined;
+      if (rest.length > 0) this.#owed = { keys: rest, at: this.#caret };
+    }
+    if (block === undefined || person === undefined || back === undefined) return;
+    this.#caret = { id: person.id, caret: back };
+    person.focus(back);
   }
 
   /**
@@ -460,6 +501,7 @@ export class Body implements Holder {
    */
   #settled(): void {
     this.#landing = undefined;
+    this.#play();
     const focus = this.#focus;
     if (focus === undefined || this.entry(focus.id) === undefined) {
       this.#focus = undefined;
@@ -473,7 +515,7 @@ export class Body implements Holder {
 
   /** Whether the caret an intent asked for is placed, or its block is in the list to place it in. */
   get #placed(): boolean {
-    const focus = this.#focus;
+    const focus = this.#focus ?? this.#owed?.at;
     return focus === undefined || this.entry(focus.id) !== undefined;
   }
 
@@ -642,6 +684,7 @@ export class Body implements Holder {
     if (this.#focus?.id === minted) this.#focus = { ...this.#focus, id: hosted };
     if (this.#caret?.id === minted) this.#caret = { ...this.#caret, id: hosted };
     if (this.#carried?.id === minted) this.#carried = { ...this.#carried, id: hosted };
+    if (this.#owed?.at?.id === minted) this.#owed.at = { ...this.#owed.at, id: hosted };
     if (this.#anchor === minted) this.#anchor = hosted;
     if (this.#collapsed.delete(minted)) this.#collapsed.add(hosted);
     const slash = this.slash.get();
@@ -929,6 +972,7 @@ export class Body implements Holder {
       return;
     }
     const at = caret.start;
+    const clicks = this.#clicks;
     const next = lists.has(row.type)
       ? {
           type: row.type,
@@ -947,7 +991,7 @@ export class Body implements Holder {
             base: text,
           }),
         );
-        this.focus(created, { start: 0, end: 0 });
+        this.#reach(clicks, created, { start: 0, end: 0 });
         if (marks.length > 0) {
           try {
             await this.client.mutation(api.blocks.edit, {
@@ -972,11 +1016,12 @@ export class Body implements Holder {
     const into = this.previous(block.id);
     if (into === undefined) return;
     const at = into.text.length;
+    const clicks = this.#clicks;
     this.#moving(
       async () => {
         await this.client.mutation(api.blocks.merge, { id: block.id, into: into.id });
         this.#left(block.id);
-        this.focus(into.id, { start: at, end: at });
+        this.#reach(clicks, into.id, { start: at, end: at });
       },
       () => this.#blocks.get(block.id) !== block,
     );
@@ -987,11 +1032,12 @@ export class Body implements Holder {
     const next = this.following(block.id);
     if (next === undefined) return;
     const at = block.text.length;
+    const clicks = this.#clicks;
     this.#moving(
       async () => {
         await this.client.mutation(api.blocks.merge, { id: next.id, into: block.id });
         this.#left(next.id);
-        this.focus(block.id, { start: at, end: at });
+        this.#reach(clicks, block.id, { start: at, end: at });
       },
       () => this.#blocks.get(next.id) !== next,
     );

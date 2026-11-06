@@ -43,9 +43,10 @@ interface Answers {
   onUpdate(listener: () => void): () => void;
 }
 
-/** The `refiled` pace's keystroke writes: whether their answers wait, and those that wait. */
+/** The writes a pace holds the answers of: the mutations it names, whether their answers wait, and those that wait. */
 interface Writes {
   held: boolean;
+  names: readonly string[];
   due: (() => void)[];
   ran: Promise<void>;
   answered: () => void;
@@ -53,7 +54,7 @@ interface Writes {
 
 /** One run of a case: how its keys were typed, what the blocks showed, and how long it took. */
 interface Run {
-  readonly pace: "fast" | "slow" | (typeof HOLDS)[number];
+  readonly pace: "fast" | "slow" | "awaiting" | (typeof HOLDS)[number];
   readonly got: readonly string[];
   readonly ms: number;
 }
@@ -89,6 +90,7 @@ const DRAWN_KEYS = 12;
 const ALPHABET = ["x", "y", "z", "Enter", "Tab", "Shift+Tab", "Backspace", "ArrowUp", "Home"];
 const INTENTS = new Set(["Enter", "Tab", "Shift+Tab", "Backspace"]);
 const HOLDS = ["held", "late", "refiled"] as const;
+const AWAITED = ["blocks:split", "blocks:merge"];
 const MANY = Array.from({ length: 70 }, () => ["a", "Enter"]).flat();
 
 const FLOWS: readonly Flow[] = [
@@ -112,6 +114,11 @@ const CASES: readonly Case[] = [
     want: ["ab", "xyzQc"],
   },
   { name: "split-click", keys: ["a", "b", "Enter", "Click:0", "End", "x"], want: ["abx", ""] },
+  {
+    name: "split-click-keys",
+    keys: ["a", "b", "Enter", "c", "d", "Click:0", "End", "x"],
+    want: ["abx", "cd"],
+  },
   {
     name: "split-text",
     keys: ["a", "b", "c", "ArrowLeft", "Enter", "x", "y", "z"],
@@ -235,7 +242,7 @@ export class EditorCheck {
         const slow = await this.typed(device, each, "slow", round, failures);
         stage = `${each.name} fast round ${round}`;
         const fast = await this.typed(device, each, "fast", round, failures);
-        const holds = round === 0 && "keys" in each ? HOLDS : [];
+        const holds = round === 0 ? holdsOf(each) : [];
         const held: Run[] = [];
         for (const pace of holds) {
           stage = `${each.name} ${pace} round ${round}`;
@@ -265,7 +272,7 @@ export class EditorCheck {
       reports.push({ name: each.name, keys, wrong, runs });
       const ms = runs.map((run) => Math.round(run.ms));
       console.log(
-        `editor ${this.browser} ${each.name}: wrong ${wrong}/${(each.want === undefined ? ROUNDS : 2 * ROUNDS) + ("keys" in each ? HOLDS.length : 0)}, ${runs.length} runs, ms ${ms.join(" ")}`,
+        `editor ${this.browser} ${each.name}: wrong ${wrong}/${(each.want === undefined ? ROUNDS : 2 * ROUNDS) + holdsOf(each).length}, ${runs.length} runs, ms ${ms.join(" ")}`,
       );
     }
     clearTimeout(guard);
@@ -404,7 +411,7 @@ export class EditorCheck {
     const holds =
       pace === "held"
         ? "documents:blocks"
-        : pace === "slow" || pace === "fast"
+        : pace === "slow" || pace === "fast" || pace === "awaiting"
           ? undefined
           : "documents:block";
     if (holds !== undefined) await this.hold(page, undefined);
@@ -418,10 +425,16 @@ export class EditorCheck {
         if (holds !== undefined && !holding && INTENTS.has(key)) {
           await this.settled(device);
           if (pace === "refiled") this.gate.pause();
-          await this.hold(page, holds, pace === "refiled");
+          await this.hold(page, holds, pace === "refiled" ? ["blocks:type"] : []);
+          holding = true;
+        }
+        if (pace === "awaiting" && !holding && INTENTS.has(key)) {
+          await this.settled(device);
+          await this.hold(page, undefined, AWAITED);
           holding = true;
         }
         await press(page, key);
+        if (pace === "awaiting" && holding && key.startsWith("Click:")) await this.answered(page);
         if (pace === "slow") await this.settled(device);
       }
       if (holding && pace === "refiled") {
@@ -473,9 +486,13 @@ export class EditorCheck {
    * `writes` the answers of its keystroke writes too, or releases them (`undefined`), each listener
    * a held watch owes and still listens with called once.
    */
-  private async hold(page: Page, query: string | undefined, writes = false): Promise<void> {
+  private async hold(
+    page: Page,
+    query: string | undefined,
+    writes: readonly string[] = [],
+  ): Promise<void> {
     await page.evaluate(
-      async ({ holding, bound, typing }) => {
+      async ({ holding, bound, owing }) => {
         const client = globalThis.__convexEmbeddedDemoClient;
         if (client === undefined) throw new Error("the demo published no client");
         let hold = globalThis.__editorHold;
@@ -503,6 +520,7 @@ export class EditorCheck {
             pages,
             writes: {
               held: false,
+              names: [],
               due: [],
               ran: Promise.resolve(),
               answered: () => undefined,
@@ -562,7 +580,8 @@ export class EditorCheck {
             value: (reference: FunctionReference<"mutation">, args: Record<string, Value>) => {
               const run: Promise<unknown> = mutation(reference, args);
               const { writes: owed } = held;
-              if (!owed.held || Reflect.get(reference, named) !== "blocks:type") return run;
+              const name: unknown = Reflect.get(reference, named);
+              if (!owed.held || typeof name !== "string" || !owed.names.includes(name)) return run;
               return new Promise((resolve, reject) => {
                 const settle = (answer: () => void): void => {
                   owed.answered();
@@ -577,14 +596,14 @@ export class EditorCheck {
             },
           });
         }
-        if (holding !== undefined) {
-          hold.query = holding;
-          if (typing) {
+        if (holding !== undefined || owing.length > 0) {
+          if (holding !== undefined) hold.query = holding;
+          if (owing.length > 0) {
             let answered = (): void => undefined;
             const ran = new Promise<void>((resolve) => {
               answered = resolve;
             });
-            hold.writes = { held: true, due: [], ran, answered };
+            hold.writes = { held: true, names: owing, due: [], ran, answered };
           }
           return;
         }
@@ -594,11 +613,13 @@ export class EditorCheck {
             await new Promise((resolve) => requestAnimationFrame(resolve));
         }
         hold.query = undefined;
+        hold.writes.held = false;
+        for (const answer of hold.writes.due.splice(0)) answer();
         const owed = [...hold.owed];
         hold.owed.clear();
         for (const listener of owed) listener();
       },
-      { holding: query, bound: this.setting.settleMs, typing: writes },
+      { holding: query, bound: this.setting.settleMs, owing: writes },
     );
   }
 
@@ -616,6 +637,16 @@ export class EditorCheck {
       ]);
       clearTimeout(timer);
     }, this.setting.settleMs);
+  }
+
+  /** Answers the writes the `awaiting` pace held, as the click that came before they resolved is done. */
+  private async answered(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const writes = globalThis.__editorHold?.writes;
+      if (writes === undefined) throw new Error("the page holds no writes");
+      writes.held = false;
+      for (const answer of writes.due.splice(0)) answer();
+    });
   }
 
   /** The writes the `refiled` pace held answer, in order, once the pages hold only hosted ids. */
@@ -731,6 +762,11 @@ export class EditorCheck {
       { bound: settleMs, shown: minted },
     );
   }
+}
+
+function holdsOf(each: Case | Flow): readonly Run["pace"][] {
+  if (!("keys" in each)) return [];
+  return each.keys.some((key) => key.startsWith("Click:")) ? [...HOLDS, "awaiting"] : HOLDS;
 }
 
 async function press(page: Page, key: string): Promise<void> {
