@@ -56,6 +56,24 @@ impl Doc<'_> {
         })
     }
 
+    /// The documents of `table` that `ids` names, in that order, as a result the deployment
+    /// returned holds them, each with the merge fields under its top-level `keys` rendered (every
+    /// one when `keys` is empty); an id no row holds is left out.
+    /// docs/spec/fields/disclosure.yaml, Manifest
+    pub fn returned(
+        &self,
+        table: &str,
+        ids: &[String],
+        keys: &[String],
+    ) -> Result<Documents, StorageError> {
+        self.store.snapshot(|txn| {
+            Ok(Documents {
+                page: txn.doc_rows_returned(table, ids, keys)?,
+                unnamed: txn.unnamed(),
+            })
+        })
+    }
+
     /// The value of the top-level key `root` of each row `rows` names by id and creation time,
     /// in that order, with the merge `fields` under it rendered: what a query's handler builds on
     /// its first read of the key. The row `read` names is the one the handler read: a field it

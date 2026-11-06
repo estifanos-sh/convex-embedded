@@ -37,6 +37,7 @@ import { ResetCheck } from "./reset";
 import { RestoreCheck } from "./restore";
 import { TiesCheck } from "./ties";
 import { WatchCheck } from "./watch";
+import { CopiedCheck } from "./copied";
 import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
 import { HostedListCheck } from "./hostedlist";
@@ -107,6 +108,7 @@ import type {
   Release,
   Withheld,
 } from "../../../docs/spec/sync/pages.yaml";
+import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
 import type { Refused as PinRefused } from "../../../docs/spec/fields/pins.yaml";
 import type { Join } from "../../../docs/spec/mutations/nested.yaml";
@@ -238,6 +240,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `forged`: forged pushes refused before their run, writing nothing (`forged.ts`).
  * - `basezero`: {@link Empty}: a device's offline first write of an optional field another device
  *   set since, its version 0 never held or collected, merges (`basezero.ts`).
+ * - `copied`: {@link Manifest} online: two watches reading the deployment's copy of a page of
+ *   blocks back, while it and the devices type, insert and reconnect, never answer a row missing
+ *   a required collaborative field (`copied.ts`).
  * - `letgo`: a field of a row a device inserted offline is let go once its insert settles and
  *   its record merges, in one session or reopened, so the deployment holds no pin of it (`letgo.ts`).
  * - `pushes`: a device's pushes write what it changed: a session that reads pages and writes
@@ -518,6 +523,7 @@ const SPECS: Record<string, Spec> = {
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
   basezero: { devices: 2, notes: 0, into: one },
+  copied: { devices: 2, notes: 0, into: one },
   letgo: { devices: 1, notes: 0, into: one },
   pushes: { devices: 1, notes: 0, into: one },
   inserts: { devices: 1, notes: 0, into: one },
@@ -828,6 +834,8 @@ if (workload === "search") {
   ).run();
 } else if (workload === "ties") {
   await new TiesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "copied") {
+  await new CopiedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "watch") {
   await new WatchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refused") {

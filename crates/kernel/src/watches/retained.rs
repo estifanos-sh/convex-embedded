@@ -401,7 +401,8 @@ impl<'a> Retained<'a> {
         returns: Option<&Walk>,
     ) -> Result<Option<Value>, StorageError> {
         let mut root = self.entry.skeleton.clone();
-        let mut by_table: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut by_read: BTreeMap<(&str, &[String]), Vec<String>> = BTreeMap::new();
+        let mut occurrences: BTreeMap<(&str, &[String], String), usize> = BTreeMap::new();
         let mut locals = Vec::with_capacity(self.entry.rows.len());
         for row in &self.entry.rows {
             let Some(local) = self.local(&row.table, &row.row_id)? else {
@@ -410,15 +411,19 @@ impl<'a> Retained<'a> {
                     row.table, row.row_id
                 )));
             };
-            by_table
-                .entry(row.table.as_str())
-                .or_default()
-                .push(local.id.clone());
+            let read = (row.table.as_str(), row.keys.as_slice());
+            let count = occurrences
+                .entry((read.0, read.1, local.id.clone()))
+                .or_default();
+            if *count == 0 {
+                by_read.entry(read).or_default().push(local.id.clone());
+            }
+            *count += 1;
             locals.push(local.id);
         }
-        let mut documents: BTreeMap<(&str, String), Object> = BTreeMap::new();
-        for (table, ids) in &by_table {
-            let read = self.store.doc().read(table, ids, None, false)?;
+        let mut documents: BTreeMap<(&str, &[String], String), Object> = BTreeMap::new();
+        for ((table, keys), ids) in &by_read {
+            let read = self.store.doc().returned(table, ids, keys)?;
             self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
             let page = read.page;
             let names = self.store.doc().names(page.shape)?;
@@ -426,12 +431,23 @@ impl<'a> Retained<'a> {
                 StorageError::Invariant(format!("a page of {table}: {refusal}"))
             })? {
                 if let Some(id) = document.get("_id").and_then(Value::as_str) {
-                    documents.insert((table, id.to_owned()), document);
+                    documents.insert((table, keys, id.to_owned()), document);
                 }
             }
         }
         for (row, local) in self.entry.rows.iter().zip(locals) {
-            let document = match documents.remove(&(row.table.as_str(), local.clone())) {
+            let at = (row.table.as_str(), row.keys.as_slice(), local);
+            let last = occurrences.get_mut(&at).is_none_or(|count| {
+                *count -= 1;
+                *count == 0
+            });
+            let found = if last {
+                documents.remove(&at)
+            } else {
+                documents.get(&at).cloned()
+            };
+            let local = at.2;
+            let document = match found {
                 Some(document) => Value::Object(document),
                 None => self
                     .store

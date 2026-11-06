@@ -12,7 +12,8 @@ pub(super) enum Reader {
     Caller,
     Whole,
     Store,
-    /// A row beside the one a handler read: a field it lacks refuses uncounted.
+    /// A row beside the one a handler read, or one the deployment's copy returns: a field it
+    /// lacks refuses uncounted.
     Beside,
 }
 

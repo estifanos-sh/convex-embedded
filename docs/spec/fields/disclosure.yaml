@@ -204,10 +204,12 @@ Manifest:
     A query reading a manifest-only field loads while connected, its page disclosing it (a call is a
     watch's first answer), and a query of the device alone that caught the refusal and returned loads
     as one that threw it, showing no stand-in that later swaps; offline it is refused
-    `EMBEDDED_FIELD_PENDING`. An absent field is not manifest-only: a query reading it answers it
-    absent and never loads; nor is one with a shown value (Shown).
+    `EMBEDDED_FIELD_PENDING`. The deployment's copy a watch reads back loads alike while a field of
+    a row it returns is one the device holds no state of, a manifest or no meta at all, never
+    answering the row without it. An absent field is not manifest-only: a query reading it answers
+    it absent and never loads; nor is one with a shown value (Shown).
   from: [Absent, principles.Deterministic, principles.Typed]
-  checked: [unread]
+  checked: [unread, copied]
 
 Forwarded:
   rule: >-

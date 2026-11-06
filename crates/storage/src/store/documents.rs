@@ -527,7 +527,13 @@ impl Txn<'_> {
         early: bool,
     ) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(table)?;
-        let (shape, rows) = self.doc_records(&runtime, ids, fields, early)?;
+        let reader = match fields {
+            None => super::dirty::Reader::Whole,
+            Some(_) if early => super::dirty::Reader::Store,
+            Some(_) => super::dirty::Reader::Caller,
+        };
+        let fields = page_merge_fields(&runtime.def, fields);
+        let (shape, rows) = self.doc_records(&runtime, ids, &fields, reader)?;
         Ok(Page {
             shape,
             rows: rows.finish(),
@@ -535,21 +541,46 @@ impl Txn<'_> {
         })
     }
 
-    /// The shape of `runtime`'s rows and the rows `ids` names in it, each with the collaborative
-    /// fields [`Self::doc_rows_by_id`] renders spliced in.
+    /// docs/spec/fields/disclosure.yaml, Manifest
+    pub(super) fn doc_rows_returned(
+        &self,
+        table: &str,
+        ids: &[String],
+        keys: &[String],
+    ) -> Result<Page, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let fields: Vec<crate::types::MergeFieldDef> = runtime
+            .def
+            .merge_fields
+            .iter()
+            .filter(|field| {
+                keys.is_empty()
+                    || field
+                        .field
+                        .split('.')
+                        .next()
+                        .is_some_and(|root| keys.iter().any(|key| key == root))
+            })
+            .cloned()
+            .collect();
+        let (shape, rows) =
+            self.doc_records(&runtime, ids, &fields, super::dirty::Reader::Beside)?;
+        Ok(Page {
+            shape,
+            rows: rows.finish(),
+            next: None,
+        })
+    }
+
+    /// The shape of `runtime`'s rows and the rows `ids` names in it, each with its collaborative
+    /// `fields` as `reader` renders them spliced in.
     fn doc_records(
         &self,
         runtime: &TableRuntime,
         ids: &[String],
-        named: Option<&[String]>,
-        early: bool,
+        fields: &[crate::types::MergeFieldDef],
+        reader: super::dirty::Reader,
     ) -> Result<(u32, Records), StorageError> {
-        let reader = match named {
-            None => super::dirty::Reader::Whole,
-            Some(_) if early => super::dirty::Reader::Store,
-            Some(_) => super::dirty::Reader::Caller,
-        };
-        let fields = page_merge_fields(&runtime.def, named);
         debug_assert!(Ident::decode(&runtime.def.name).is_ok());
         let data = &runtime.layout.data;
         let mut rows = Records::default();
@@ -568,7 +599,7 @@ impl Txn<'_> {
         })?;
         for (id, doc) in ids.iter().zip(docs) {
             let Some(doc) = doc else { continue };
-            let set = self.rendered(&runtime.def, &fields, id, reader)?;
+            let set = self.rendered(&runtime.def, fields, id, reader)?;
             data.row_with(&mut rows, id, doc.creation_time(), doc.data(), &set)?;
         }
         Ok((self.store().shape_id(data), rows))

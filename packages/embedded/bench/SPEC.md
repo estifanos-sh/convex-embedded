@@ -402,7 +402,12 @@ never loading or a note without it; last, its write of a note its run reads a pl
 which a hosted client set meanwhile, is Head'ed with no follow, and it archives exactly one
 revision, docs/spec/fields/base.yaml, Empty, docs/spec/fields/disclosure.yaml, Absent and Receipt,
 docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, Lag,
-`bench/basezero.ts`), `collect` (a
+`bench/basezero.ts`), `copied` (two devices watch one paper's page of blocks while the deployment
+and one device insert and type blocks, the other types into all of them, the deployment then
+inserts empty blocks it and the second device type into at once, and both devices reconnect three
+times while the two type on: no answer either watch hands back holds a block without its content,
+the deployment's copy loading while the device holds no state of a field of a row it returns,
+docs/spec/fields/disclosure.yaml, Manifest, `bench/copied.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `sweep` (hosted mutations insert 512 blocks of a paper and then 5,120, each
