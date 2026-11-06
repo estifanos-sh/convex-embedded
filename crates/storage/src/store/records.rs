@@ -825,10 +825,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 ),
                 (
                     crate::keyspace::results::Stamp::default(),
-                    crate::keyspace::results::Stamp {
-                        valid: Some(7),
-                        live: true,
-                    },
+                    crate::keyspace::results::Stamp::new(Some(7), true),
                 ),
             )?;
         }

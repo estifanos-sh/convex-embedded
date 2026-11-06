@@ -33,7 +33,8 @@
 //! `left`: `n` watched queries left, then held again: no page closes or opens, each watch stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
 //! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing);
-//! a leave costs what it leaves, whatever later pages wait orphaned.
+//! a leave costs what it leaves, whatever later pages wait orphaned, and commits once: the parts
+//! it stops and the partition's last valid transition (docs/spec/queries/pagination.yaml, Complete).
 //!
 //! `rehold`: a query left and held again while a re-run of another page is on the wire, its watch
 //! never let go between: its page lands again by the watch's next answer.
@@ -1281,8 +1282,8 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
             "store commits of the leave",
             usize::try_from(small.commits).unwrap_or(usize::MAX),
             usize::try_from(large.commits).unwrap_or(usize::MAX),
-            "= 0",
-            small.commits == 0 && large.commits == 0,
+            "= 1",
+            small.commits == 1 && large.commits == 1,
         ),
         (
             "left: opens on hold again",

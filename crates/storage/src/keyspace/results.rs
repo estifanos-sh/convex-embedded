@@ -29,11 +29,26 @@ const LIVE: u8 = 1;
 /// docs/spec/queries/pagination.yaml, Complete
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Stamp {
-    pub(crate) valid: Option<i64>,
-    pub(crate) live: bool,
+    valid: Option<i64>,
+    live: bool,
 }
 
 impl Stamp {
+    pub(crate) const fn new(valid: Option<i64>, live: bool) -> Self {
+        Self {
+            valid,
+            live: live && valid.is_some(),
+        }
+    }
+
+    pub(crate) const fn valid(self) -> Option<i64> {
+        self.valid
+    }
+
+    pub(crate) const fn live(self) -> bool {
+        self.live
+    }
+
     fn through(self, confirmed: Option<i64>) -> Option<i64> {
         self.valid.map(|valid| {
             confirmed
@@ -55,7 +70,7 @@ fn read_digest(bytes: &[u8]) -> Option<Digested> {
                 live.first() == Some(&LIVE),
             )
         });
-    Some((*digest, Stamp { valid, live }))
+    Some((*digest, Stamp::new(valid, live)))
 }
 
 /// docs/spec/queries/pagination.yaml, Complete
@@ -225,10 +240,7 @@ impl Keys<'_> {
                         &digest,
                         (
                             stamp,
-                            Stamp {
-                                valid: stamp.valid.map(|at| at.max(*valid)),
-                                live: false,
-                            },
+                            Stamp::new(stamp.valid.map(|at| at.max(*valid)), false),
                         ),
                     )?;
                 }
@@ -241,13 +253,7 @@ impl Keys<'_> {
                         identity,
                         (key, position),
                         &digest,
-                        (
-                            stamp,
-                            Stamp {
-                                live: true,
-                                ..stamp
-                            },
-                        ),
+                        (stamp, Stamp::new(stamp.valid, true)),
                     )?;
                 }
             }

@@ -69,18 +69,12 @@ impl Txn<'_> {
         if let Some((_, stamp)) = held.filter(|(held, _)| *held == digest) {
             let after = entry.unheld(&holds);
             self.driver.keys(&mut |keys| {
-                if stamp.valid.is_none() && landed.is_some() {
+                if stamp.valid().is_none() && landed.is_some() {
                     keys.result_digest_write(
                         &identity,
                         (&entry.key, &entry.position),
                         &digest,
-                        (
-                            stamp,
-                            Stamp {
-                                valid: landed,
-                                live: false,
-                            },
-                        ),
+                        (stamp, Stamp::new(landed, false)),
                     )?;
                 }
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
@@ -95,10 +89,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         let before_stamp = held.map_or_default(|(_, stamp)| stamp);
-        let stamp = Stamp {
-            valid: landed,
-            live: landed.is_some() && before_stamp.live,
-        };
+        let stamp = Stamp::new(landed, before_stamp.live());
         let mut before = match held {
             Some(_) => self
                 .driver
