@@ -141,7 +141,7 @@ export class List {
   readonly #current = new Map<string, Place>();
   readonly #touched = new Map<number, Id[]>();
   readonly #stances: Stance[] = [];
-  #dropped = 0;
+  readonly #dropped = new Set<string>();
 
   constructor(readonly tree: boolean) {}
 
@@ -164,7 +164,6 @@ export class List {
 
   /** {@link Seed} */
   encode(out: Bytes, ids: Writers): void {
-    out.count(this.length);
     out.bool(this.#sequences.has(slot(undefined)));
     const queue: (Id | undefined)[] = [undefined];
     for (let at = 0; at < queue.length; at++) {
@@ -218,7 +217,6 @@ export class List {
 
   static decode(reader: Reader, ids: Writers, tree: boolean): List {
     const out = new List(tree);
-    const total = reader.count();
     const queue: (Id | undefined)[] = reader.bool() ? [undefined] : [];
     let index = 0;
     for (let at = 0; at < queue.length; at++) {
@@ -242,8 +240,8 @@ export class List {
         if (item !== undefined) queue.push(item);
         index += 1;
       }
+      for (const key of hidden) if (!out.#keys.has(key.key)) out.#dropped.add(key.key);
     }
-    out.#dropped = Math.max(total - out.#keys.size, 0);
     return out;
   }
 
@@ -252,11 +250,11 @@ export class List {
   }
 
   fresh(key: Id): boolean {
-    return !this.#keys.has(key.key) && !this.items.has(key.key);
+    return !this.#keys.has(key.key) && !this.items.has(key.key) && !this.#dropped.has(key.key);
   }
 
   get length(): number {
-    return this.#keys.size + this.#dropped;
+    return this.#keys.size + this.#dropped.size;
   }
 
   forget(row: number): void {

@@ -39,7 +39,7 @@ import type {
   Withheld,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
-import type { Diff as DiffLaw } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Diff as DiffLaw, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 type Container =
   | { readonly kind: "text"; readonly text: Text }
@@ -1021,7 +1021,7 @@ export class Fold {
   value(frontier: Frontier | undefined): Value {
     if (frontier !== undefined && this.#rows.below(frontier, undefined)) mismatch(BENEATH);
     const seen = frontier === undefined ? Seen.all() : this.#rows.seen(frontier, NONE);
-    const value = this.#render(seen, this.kind, [], 0) ?? null;
+    const [value = null] = this.#render(seen, this.kind, [], 0);
     if (nesting(value) > LIMITS.valueNesting) deep();
     return value;
   }
@@ -1554,9 +1554,17 @@ export class Fold {
     });
   }
 
-  #render(seen: Seen, kind: Kind, path: Step[], depth: number): Value | undefined {
-    const value = this.#rendered(seen, kind, path, depth);
-    return value !== undefined && this.#omitted(seen, kind, path, value) ? undefined : value;
+  /** {@link Unwritten} */
+  #render(
+    seen: Seen,
+    kind: Kind,
+    path: Step[],
+    depth: number,
+  ): readonly [Value | undefined, boolean] {
+    const [value, reached] = this.#rendered(seen, kind, path, depth);
+    return value !== undefined && this.#omitted(seen, kind, path, value)
+      ? [undefined, reached]
+      : [value, reached];
   }
 
   #omitted(seen: Seen, kind: Kind, path: Step[], value: Value): boolean {
@@ -1570,64 +1578,70 @@ export class Fold {
     return empty !== undefined && Values.equal(value, empty);
   }
 
-  #rendered(seen: Seen, kind: Kind, path: Step[], depth: number): Value | undefined {
+  #rendered(
+    seen: Seen,
+    kind: Kind,
+    path: Step[],
+    depth: number,
+  ): readonly [Value | undefined, boolean] {
     if (depth > LIMITS.valueNesting) deep();
     const held = this.#containers.get(slot(path))?.container;
     const rows = this.#rows;
     const last = path.at(-1);
     const field = last !== undefined && "key" in last;
     if (field && kind.kind !== "map" && !View.reached(held, rows, seen, this.work))
-      return undefined;
+      return [undefined, false];
     switch (kind.kind) {
       case "text":
       case "rich":
-        return (held?.kind === "text" ? held.text : new Text()).value(
-          rows,
-          seen,
-          kind.kind === "rich",
-          this.work,
-        );
+        return [
+          (held?.kind === "text" ? held.text : new Text()).value(
+            rows,
+            seen,
+            kind.kind === "rich",
+            this.work,
+          ),
+          true,
+        ];
       case "count":
-        return held?.kind === "count" ? held.count.value(rows, seen, this.work) : 0;
+        return [held?.kind === "count" ? held.count.value(rows, seen, this.work) : 0, true];
       case "cell": {
         const value = held?.kind === "cell" ? held.cell.value(rows, seen, this.work) : undefined;
-        return value ?? (path.length === 0 ? null : undefined);
+        return [value ?? (path.length === 0 ? null : undefined), true];
       }
       case "set":
-        return held?.kind === "set" ? held.set.members(rows, seen, this.work) : [];
+        return [held?.kind === "set" ? held.set.members(rows, seen, this.work) : [], true];
       case "map": {
         const out: { [key: string]: Value } = {};
         if (held?.kind === "map") held.map.plain(rows, seen, this.work, out);
-        for (const [name, nested] of kind.fields) {
+        let nested = false;
+        for (const [name, each] of kind.fields) {
           path.push({ key: name });
-          const value = this.#render(seen, nested, path, depth + 1);
+          const [value, reached] = this.#render(seen, each, path, depth + 1);
           path.pop();
+          nested ||= reached;
           if (value !== undefined) out[name] = value;
         }
         if (
           field &&
           Object.keys(out).length === 0 &&
-          !View.renders(this.#containers, slot, [rows, seen], path, kind, this.work)
+          !nested &&
+          !View.reached(held, rows, seen, this.work)
         )
-          return undefined;
-        return out;
+          return [undefined, false];
+        return [out, true];
       }
       case "list":
       case "tree": {
-        if (held?.kind !== "list") return [];
+        if (held?.kind !== "list") return [[], true];
         const overlay = held.list.overlay(rows, seen, this.work);
-        return this.#items(
-          seen,
-          [held.list, kind.item],
-          overlay,
-          new Map(),
-          path,
-          undefined,
-          depth + 1,
-        );
+        return [
+          this.#items(seen, [held.list, kind.item], overlay, new Map(), path, undefined, depth + 1),
+          true,
+        ];
       }
       case "value":
-        return null;
+        return [null, true];
     }
   }
 
@@ -1653,7 +1667,7 @@ export class Fold {
         continue;
       }
       path.push({ item: id });
-      const rendered = this.#render(seen, each, path, depth + 1);
+      const [rendered] = this.#render(seen, each, path, depth + 1);
       path.pop();
       const value = rendered ?? null;
       const children = list.tree

@@ -1327,6 +1327,7 @@ impl Fold {
         };
         let value = render
             .container(&self.kind, &mut Vec::new(), 0)?
+            .0
             .unwrap_or(Value::Null);
         if value.nesting() > Limits::VALUE_NESTING {
             return Err(Self::deep());
@@ -2016,12 +2017,13 @@ impl Fold {
 }
 
 impl Render<'_> {
+    /// docs/spec/fields/kinds.yaml, Unwritten
     fn container(
         &mut self,
         kind: &Kind,
         path: &mut Path,
         depth: usize,
-    ) -> Result<Option<Value>, Error> {
+    ) -> Result<(Option<Value>, bool), Error> {
         if depth > Limits::VALUE_NESTING {
             return Err(Fold::deep());
         }
@@ -2031,7 +2033,7 @@ impl Render<'_> {
         let (rows, seen) = (self.rows, self.seen);
         let reached = |work: &mut Work| held.is_some_and(|held| held.reached(rows, seen, work));
         if field && !matches!(kind, Kind::Map(_)) && !reached(self.work) {
-            return Ok(None);
+            return Ok((None, false));
         }
         let value = match kind {
             Kind::Text | Kind::Rich => {
@@ -2057,7 +2059,7 @@ impl Render<'_> {
                 match value {
                     Some(value) => value.clone(),
                     None if path.is_empty() => Value::Null,
-                    None => return Ok(None),
+                    None => return Ok((None, true)),
                 }
             }
             Kind::Set => Value::Array(match held {
@@ -2069,19 +2071,19 @@ impl Render<'_> {
                 if let Some(Container::Map(map)) = held {
                     map.plain(self.rows, self.seen, self.work, &mut out);
                 }
+                let mut nested_reached = false;
                 for (name, nested) in fields {
                     path.push(Step::Key(name.clone()));
-                    let value = self.container(nested, path, depth + 1);
+                    let rendered = self.container(nested, path, depth + 1);
                     path.pop();
-                    if let Some(value) = value? {
+                    let (value, reached) = rendered?;
+                    nested_reached |= reached;
+                    if let Some(value) = value {
                         out.insert(name.as_str(), value);
                     }
                 }
-                if field
-                    && out.is_empty()
-                    && !Container::renders(containers, (rows, seen), path, Some(kind), self.work)
-                {
-                    return Ok(None);
+                if field && out.is_empty() && !nested_reached && !reached(self.work) {
+                    return Ok((None, false));
                 }
                 Value::Object(out)
             }
@@ -2095,7 +2097,7 @@ impl Render<'_> {
             },
             Kind::Value => Value::Null,
         };
-        Ok((!self.omitted(kind, path, &value)).then_some(value))
+        Ok(((!self.omitted(kind, path, &value)).then_some(value), true))
     }
 
     fn omitted(&mut self, kind: &Kind, path: &[Step], value: &Value) -> bool {
@@ -2158,7 +2160,7 @@ impl Render<'_> {
             path.push(Step::Item(id));
             let value = self.container(each, path, depth + 1);
             path.pop();
-            let mut value = value?.unwrap_or(Value::Null);
+            let mut value = value?.0.unwrap_or(Value::Null);
             let children = if list.tree {
                 Some(self.items(list, each, overlay, memo, path, Some(&id), depth + 2)?)
             } else {

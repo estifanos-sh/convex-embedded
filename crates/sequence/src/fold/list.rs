@@ -71,7 +71,7 @@ pub(super) struct List {
     current: FxHashMap<Id, Place>,
     touched: FxHashMap<u32, Vec<Id>>,
     stances: Vec<Stance>,
-    dropped: usize,
+    dropped: FxHashSet<Id>,
 }
 
 fn look<'a>(
@@ -147,7 +147,7 @@ impl List {
             current: FxHashMap::default(),
             touched: FxHashMap::default(),
             stances: Vec::new(),
-            dropped: 0,
+            dropped: FxHashSet::default(),
         }
     }
 
@@ -172,7 +172,6 @@ impl List {
 
     /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
-        out.u64(self.len() as u64);
         out.bool(self.sequences.contains_key(&None));
         let mut queue = VecDeque::from([None]);
         while let Some(parent) = queue.pop_front() {
@@ -259,7 +258,6 @@ impl List {
         tree: bool,
     ) -> Result<Self, Refusal> {
         let mut out = Self::new(tree);
-        let total = usize::try_from(reader.u64()?).unwrap_or(usize::MAX);
         let mut queue = VecDeque::new();
         if reader.bool()? {
             queue.push_back(None);
@@ -295,8 +293,9 @@ impl List {
                 }
                 index += 1;
             }
+            out.dropped
+                .extend(hidden.into_iter().filter(|key| !out.keys.contains_key(key)));
         }
-        out.dropped = total.saturating_sub(out.keys.len());
         Ok(out)
     }
 
@@ -307,11 +306,11 @@ impl List {
     }
 
     pub(super) fn fresh(&self, key: &Id) -> bool {
-        !self.keys.contains_key(key) && !self.items.contains_key(key)
+        !self.keys.contains_key(key) && !self.items.contains_key(key) && !self.dropped.contains(key)
     }
 
     pub(super) fn len(&self) -> usize {
-        self.keys.len() + self.dropped
+        self.keys.len() + self.dropped.len()
     }
 
     pub(super) fn forget(&mut self, row: u32) {

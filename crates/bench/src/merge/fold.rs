@@ -3244,6 +3244,128 @@ fn crowded() -> bool {
 }
 
 /// docs/spec/fields/merge.yaml, Seed
+fn tombstone() -> Result<bool, Fail> {
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let (w, v) = (
+        Writer::replica("fold tombstone w"),
+        Writer::replica("fold tombstone v"),
+    );
+    let mut plain = Fold::new(schema());
+    let row = |fold: &mut Fold, writer: Writer, counter: u64, edits: &[Edit]| {
+        let frontier = fold.frontier();
+        let ops = fold
+            .author(
+                Some(&frontier),
+                (&writer, counter),
+                (&writer, counter * 1000),
+                edits,
+            )
+            .map_err(fail)?;
+        fold.settle(&writer, counter, counter).map_err(fail)?;
+        Ok::<Vec<Op>, Fail>(ops)
+    };
+    let objects = vec![Value::Object(Object::new()), Value::Object(Object::new())];
+    row(
+        &mut plain,
+        w,
+        1,
+        &[Edit {
+            path: vec![key("items")],
+            change: Change::Place {
+                parent: None,
+                rank: 0,
+                values: objects,
+            },
+        }],
+    )?;
+    let first = ids(plain.value(None).map_err(fail)?.get("items"))
+        .first()
+        .copied()
+        .ok_or("an item")?;
+    let moved = |at: u32, rank: u32| Edit {
+        path: vec![key("items")],
+        change: Change::Move {
+            from: None,
+            at,
+            to: None,
+            rank,
+            id: first,
+        },
+    };
+    let tomb = row(&mut plain, w, 2, &[moved(0, 1)])?
+        .iter()
+        .find_map(|op| match &op.form {
+            Form::Move { key, .. } => Some(*key),
+            _ => None,
+        })
+        .ok_or("a move")?;
+    row(&mut plain, w, 3, &[moved(1, 0)])?;
+    let mut seeded = Fold::decode(schema(), &plain.encode().map_err(fail)?).map_err(fail)?;
+    let mut scratch = Fold::new(schema());
+    let mut ops = row(
+        &mut scratch,
+        v,
+        1,
+        &[Edit {
+            path: vec![key("items")],
+            change: Change::Place {
+                parent: None,
+                rank: 0,
+                values: vec![Value::Object(Object::new())],
+            },
+        }],
+    )?;
+    if let Some(Form::Place { first: minted, .. }) = ops.first_mut().map(|op| &mut op.form) {
+        *minted = tomb;
+    }
+    let minting = Row {
+        writer: v,
+        counter: 1,
+        stamp: 4,
+        frontier: plain.frontier(),
+        ops,
+    };
+    let refused = (
+        plain.apply(&minting).is_err(),
+        seeded.apply(&minting).is_err(),
+    );
+    let agreed = refused == (true, true);
+    println!(
+        "{}",
+        json!({ "tombstone": "a minted id equal to a moved item's old key", "refused": [refused.0, refused.1], "agreed": agreed })
+    );
+    Ok(agreed)
+}
+
+/// docs/spec/fields/kinds.yaml, Unwritten
+fn nested() -> bool {
+    const DEPTH: usize = 3;
+    const TEXT: usize = 200;
+    let writer = Writer::replica("fold nested");
+    let mut kind = Kind::Map(vec![("t".to_owned(), Kind::Text)]);
+    let mut written = object(&[("t", Value::String("x".repeat(TEXT)))]);
+    for name in ["c", "b", "a"].into_iter().take(DEPTH) {
+        kind = Kind::Map(vec![(name.to_owned(), kind)]);
+        written = object(&[(name, written)]);
+    }
+    let mut fold = Fold::new(kind);
+    let wrote = fold
+        .write(None, (&writer, 1), (&writer, 1), &written)
+        .is_ok();
+    let before = fold.work.rendered;
+    let value = fold.value(Some(&Frontier::default()));
+    let rendered = fold.work.rendered - before;
+    let agreed = wrote
+        && value.is_ok_and(|value| value == Value::Object(Object::new()))
+        && rendered <= TEXT as u64;
+    println!(
+        "{}",
+        json!({ "nested": DEPTH, "text": TEXT, "rendered": rendered, "agreed": agreed })
+    );
+    agreed
+}
+
+/// docs/spec/fields/merge.yaml, Seed
 #[expect(clippy::too_many_lines, reason = "one table of retired rows")]
 fn retirings() -> Result<bool, Fail> {
     let kind = schema();
@@ -3751,6 +3873,8 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= cycled()?;
     agreed &= crowded();
     agreed &= heldout()?;
+    agreed &= nested();
+    agreed &= tombstone()?;
     for writers in writers {
         let writers: usize = writers.parse()?;
         for purged in [false, true] {
