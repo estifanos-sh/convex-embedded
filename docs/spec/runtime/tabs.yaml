@@ -43,9 +43,10 @@ Leave:
     watches leave without a drop (sync/pages.yaml, Closing). Only the application's own unwatch
     drops a query. A worker's end reaches the leader behind every frame it sent, for a lock's
     release can reach the leader before frames posted ahead of it: an ending follower posts `ended`
-    last on its pair and lets its lock go once the leader answered it or died, a released lock has
-    the leader post `ended` on the pair itself, and the leader lets go of the worker only on
-    hearing that frame.
+    last on its pair, or on the door while its attach is unanswered, for the leader hears a pair
+    only once it admits the worker, and lets its lock go once the leader answered it, reset the
+    term or died; a released lock has the leader post `ended` on the pair itself, and the leader
+    lets go of the worker only on hearing that frame.
   from: [Leader, principles.Deterministic, principles.NoLoss]
   checked: [failover, carried]
 

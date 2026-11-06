@@ -110,8 +110,9 @@ export class Coordinator {
   private promotion: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
   private readonly closing = new Once();
-  /** The leader let go of this worker once it ran all the worker sent ({@link Leave}). */
-  private readonly parted = Promise.withResolvers<void>();
+  /** The newest term whose leader let go of this worker ({@link Leave}). */
+  private released: Term | undefined;
+  private parting: { term: Term; done: PromiseWithResolvers<void> } | undefined;
   private closeRequestId: number | undefined;
 
   /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
@@ -239,10 +240,7 @@ export class Coordinator {
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
-      void this.erase().then(
-        () => this.post({ id: request.id, op: "result" }),
-        (error: unknown) => this.refuse(request.id, toError(error)),
-      );
+      this.wipes(request.id);
       return;
     }
     // A follower's page asks the leader it follows; the runner this worker leads with must
@@ -264,6 +262,14 @@ export class Coordinator {
       held.sent = true;
       this.state.leader.handle(this.runner, request);
     } else if (this.state.kind === "follower" && !this.resetting) this.forward(held);
+  }
+
+  private wipes(id: number): void {
+    this.pending.delete(id);
+    void this.erase().then(
+      () => this.post({ id, op: "result" }),
+      (error: unknown) => this.refuse(id, toError(error)),
+    );
   }
 
   /**
@@ -368,12 +374,16 @@ export class Coordinator {
   private carry(): Held[] {
     const carried: Held[] = [];
     const install = this.install;
-    if (install !== undefined && !this.pending.has(install.request.id)) carried.push(install);
+    const asked = Array.from(this.pending.values());
+    const cut = asked.findIndex(({ request, sent }) => request.op === "reset" && !sent);
+    const due = cut < 0 ? asked : asked.slice(0, cut);
+    const waiting = install !== undefined && !this.pending.has(install.request.id);
+    if (install !== undefined && waiting) carried.push(install);
     for (const open of this.watches.values())
       if (!this.pending.has(open.id)) carried.push({ request: open, sent: false });
-    for (const held of this.pending.values()) carried.push({ ...held });
-    if (install !== undefined) install.sent = true;
-    for (const held of this.pending.values()) held.sent = true;
+    for (const held of due) carried.push({ ...held });
+    if (install !== undefined && (waiting || due.includes(install))) install.sent = true;
+    for (const held of due) held.sent = true;
     return carried;
   }
 
@@ -408,7 +418,10 @@ export class Coordinator {
   }
 
   private readonly message = (message: Message): void => {
-    if (message.op === "ended" && message.workerId === this.workerId) return this.parted.resolve();
+    if (message.op === "resetting") this.release(message.term);
+    if (message.op === "ended" && message.workerId === this.workerId) {
+      return this.release(message.term);
+    }
     if (this.closing.started) return;
     switch (message.op) {
       case "seek": {
@@ -667,6 +680,13 @@ export class Coordinator {
       await current.attach(this.runner, this.carry(), { carries: true, held: this.held, reset });
       this.started(runtime.runner.local.configured);
       this.post({ op: "attached" });
+      const asked = Array.from(this.pending.values()).find(
+        ({ request, sent }) => request.op === "reset" && !sent,
+      );
+      if (asked !== undefined) {
+        asked.sent = true;
+        this.wipes(asked.request.id);
+      }
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);
       if (
@@ -741,10 +761,22 @@ export class Coordinator {
 
   /** {@link Leave} */
   private part(): Promise<void> {
-    if (this.state.kind !== "follower" && this.state.kind !== "attaching") return Promise.resolve();
-    const { term } = this.state;
-    this.inbox?.send({ op: "ended", term, workerId: this.workerId });
-    return Promise.race([this.parted.promise, this.hold(term.leaderId, () => undefined)]);
+    const { state } = this;
+    if (state.kind !== "follower" && state.kind !== "attaching") return Promise.resolve();
+    const { term } = state;
+    if (this.released !== undefined && sameTerm(this.released, term)) return Promise.resolve();
+    const done = Promise.withResolvers<void>();
+    this.parting = { done, term };
+    const ended: Message = { op: "ended", term, workerId: this.workerId };
+    if (state.kind === "follower") this.inbox?.send(ended);
+    else this.knock(ended);
+    return Promise.race([done.promise, this.hold(term.leaderId, () => undefined)]);
+  }
+
+  private release(term: Term): void {
+    this.released = term;
+    if (this.parting !== undefined && sameTerm(term, this.parting.term))
+      this.parting.done.resolve();
   }
 
   /** {@link Leave} */

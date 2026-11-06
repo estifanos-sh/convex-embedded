@@ -48,6 +48,7 @@ class Tasks {
 class Channels {
   private readonly open = new Map<string, Set<Handle>>();
   private readonly held = new Map<string, Array<() => void>>();
+  private deferred: { part: string; sends: Array<() => void> } | undefined;
   frames = 0;
 
   constructor(readonly tasks: Tasks) {}
@@ -72,8 +73,20 @@ class Channels {
       }
     };
     const waiting = this.held.get(from.owner);
-    if (waiting === undefined) send();
-    else waiting.push(send);
+    if (waiting !== undefined) waiting.push(send);
+    else if (this.deferred !== undefined && from.name.includes(this.deferred.part))
+      this.deferred.sends.push(send);
+    else send();
+  }
+
+  defer(part: string): void {
+    this.deferred = { part, sends: [] };
+  }
+
+  release(): void {
+    const sends = this.deferred?.sends ?? [];
+    this.deferred = undefined;
+    for (const send of sends) send();
   }
 
   drop(handle: Handle): void {
@@ -414,6 +427,10 @@ class Thread {
 
   constructor(private readonly world: World) {}
 
+  get alive(): boolean {
+    return !this.ended;
+  }
+
   addEventListener(type: string, callback: (event: never) => void): void {
     if (type === "message") this.message.add(callback as (event: { data: WorkerResponse }) => void);
   }
@@ -504,7 +521,7 @@ class Thread {
         this.core = new Core(this.world.disk, this.world.tasks);
         return this.core.runtime;
       },
-      async () => undefined,
+      async () => this.world.erasing,
     );
     void this.coordinator.start();
   }
@@ -524,6 +541,7 @@ class Tab {
   readonly opened: Promise<void>;
   private readonly owner: string;
   private warn: ((event: { preventDefault(): void }) => void) | undefined;
+  closed = false;
 
   constructor(
     private readonly world: World,
@@ -579,6 +597,11 @@ class Tab {
     for (const thread of this.threads) thread.kill();
   }
 
+  reset(): Promise<void> {
+    this.world.spawning = this;
+    return this.client.reset();
+  }
+
   async sign(): Promise<void> {
     this.world.disk.sourced.add(String(Reflect.get(this.runner, "client")));
     await this.runner.identity.set({ token: async () => null, change: () => undefined });
@@ -591,6 +614,7 @@ class Tab {
   }
 
   post(count: number): void {
+    this.world.spawning = this;
     const start = this.writes.length;
     for (let at = start; at < start + count; at += 1) {
       const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
@@ -607,6 +631,7 @@ class Tab {
   }
 
   call(count: number): void {
+    this.world.spawning = this;
     const start = this.writes.length;
     for (let at = start; at < start + count; at += 1) {
       const write: Write = { name: `${this.name}:${at}`, outcome: "pending" };
@@ -623,6 +648,7 @@ class Tab {
   }
 
   fire(type: string): void {
+    this.world.spawning = this;
     this.listeners.get(type)?.();
   }
 
@@ -648,6 +674,7 @@ class World {
   readonly disk = new Disk();
   readonly threads = new Map<string, Thread>();
   spawning: Tab | undefined;
+  erasing: Promise<void> = Promise.resolve();
   readonly tabs: Tab[] = [];
   readonly left = { unwarned: 0 };
 
@@ -679,6 +706,7 @@ class World {
       receipts: 0,
       unwarned: this.left.unwarned,
       unsourced: this.disk.unsourced,
+      lingering: 0,
     };
     for (const tab of this.tabs) {
       for (const write of tab.writes) {
@@ -690,6 +718,10 @@ class World {
       }
     }
     counted.receipts = this.disk.receipts.size;
+    for (const tab of this.tabs)
+      counted.lingering += tab.threads.filter(
+        (thread, at) => thread.alive && (tab.closed || at < tab.threads.length - 1),
+      ).length;
     return counted;
   }
 }
@@ -702,6 +734,7 @@ interface Counted {
   receipts: number;
   unwarned: number;
   unsourced: number;
+  lingering: number;
 }
 
 const suspend = (tab: Tab): void => tab.fire("pagehide");
@@ -717,6 +750,7 @@ const GATED = [
   "receipts",
   "unwarned",
   "unsourced",
+  "lingering",
 ] as const;
 
 async function carried(tabs: number, n: number, committed: number, unseen: boolean) {
@@ -1139,7 +1173,7 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       world.disk.held = 1;
       leader.die();
       await world.tasks.quiet();
-      await page.client.reset();
+      await page.reset();
       const counted = await world.tally();
       return { ...counted, lost: 0, indeterminate: 0 };
     },
@@ -1158,7 +1192,7 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       await world.tasks.quiet();
       page.fire("focus");
       await world.tasks.quiet();
-      await page.client.reset();
+      await page.reset();
       const counted = await world.tally();
       return { ...counted, lost: 0, indeterminate: 0 };
     },
@@ -1213,6 +1247,63 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       world.channels.let(older.id);
       await world.tasks.quiet();
       resume(page);
+      return world.tally();
+    },
+  ],
+  [
+    "a follower closes before its leader has heard it attach",
+    async () => {
+      const world = new World();
+      await world.tab("a");
+      world.channels.defer("door");
+      const page = new Tab(world, "b");
+      world.tabs.push(page);
+      page.opened.catch(() => undefined);
+      await world.tasks.quiet();
+      suspend(page);
+      page.closed = true;
+      await world.tasks.quiet();
+      world.channels.release();
+      return world.tally();
+    },
+  ],
+  [
+    "a follower closes while its leader resets",
+    async () => {
+      const world = new World();
+      const leader = await world.tab("a");
+      const page = await world.tab("b");
+      const erased = Promise.withResolvers<void>();
+      world.erasing = erased.promise;
+      void leader.reset().catch(() => undefined);
+      await world.tasks.quiet();
+      suspend(page);
+      page.closed = true;
+      await world.tasks.quiet();
+      erased.resolve();
+      return world.tally();
+    },
+  ],
+  [
+    "a write called as its leader page resets",
+    async (n) => {
+      const world = new World();
+      const page = await world.tab("a");
+      void page.reset().catch(() => undefined);
+      page.call(n);
+      return world.tally();
+    },
+  ],
+  [
+    "a write called as its resumed page resets",
+    async (n) => {
+      const world = new World();
+      const page = await world.tab("a");
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      void page.reset().catch(() => undefined);
+      page.call(n);
       return world.tally();
     },
   ],

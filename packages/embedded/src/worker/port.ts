@@ -308,7 +308,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.request(link, frame);
   }
 
-  protected request(link: L, frame: Frame): Promise<unknown> {
+  protected request(link: L, frame: Frame, queued = false): Promise<unknown> {
     if (link.ended) return Promise.reject(link.ended);
     return new Promise((resolve, reject) => {
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
@@ -322,7 +322,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         resolve,
       };
       this.pending.set(request.id, pending);
-      this.post(pending);
+      if (!queued || link.sent === true) this.post(pending);
     });
   }
 
@@ -401,7 +401,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       held.push({ request: install.request, sent: false });
     }
     for (const pending of this.pending.values()) {
-      if (pending.link !== link || !pending.kept) continue;
+      if (pending.link !== link || !(pending.kept || pending.request.op === "reset")) continue;
       held.push({ request: pending.request, sent: pending.posted });
       pending.posted = true;
     }

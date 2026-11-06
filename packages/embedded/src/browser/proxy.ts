@@ -204,9 +204,14 @@ export class WorkerRunner extends PortRunner<Link> {
    * the page deletes the files itself, and the next `open` starts fresh.
    */
   reset(): Promise<void> {
-    const link = this.serving;
-    if (link !== undefined && this.error === undefined)
-      return this.request(link, { op: "reset" }).then(() => undefined);
+    const link = this.link;
+    if (
+      link !== undefined &&
+      link.ended === undefined &&
+      this.error === undefined &&
+      this.state === "active"
+    )
+      return this.request(link, { op: "reset" }, true).then(() => undefined);
     return this.erase(this.nextId);
   }
 
