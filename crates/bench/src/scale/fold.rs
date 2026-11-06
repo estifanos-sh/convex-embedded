@@ -47,7 +47,9 @@ use super::store::convex_id;
 use crate::fixture::fresh;
 use crate::HEAP;
 
-const NOTES: &str = "notes";
+pub(super) const NOTES: &str = "notes";
+pub(super) const BODY: &str = "body";
+pub(super) const KINDS: &str = "kinds";
 const OUTLINES: &str = "outlines";
 const OUTLINE: &str = "outline";
 const NOTE: &str = "note";
@@ -55,7 +57,6 @@ const PAGES: &str = "pages";
 const DOC: &str = "doc";
 const CARDS: &str = "cards";
 const SUMMARY: &str = "summary";
-const BODY: &str = "body";
 const TITLE: &str = "title";
 const REVISIONS: &str = "__e_revisions";
 
@@ -70,7 +71,7 @@ fn invariant(said: String) -> Failed {
     StorageError::Unsatisfiable(said)
 }
 
-fn schema() -> StoreSchema {
+pub(super) fn schema() -> StoreSchema {
     let table = |name: &str, merge_fields| {
         std::sync::Arc::new(TableDef {
             name: name.to_owned(),
@@ -137,6 +138,7 @@ fn schema() -> StoreSchema {
                 }],
             ),
             table(PAGES, vec![text(DOC, false)]),
+            table(KINDS, super::fielded::kinds()),
             table(
                 OUTLINES,
                 vec![
@@ -181,15 +183,15 @@ fn schema() -> StoreSchema {
 }
 
 /// One queued record as the deployment read it.
-struct Sent {
+pub(super) struct Sent {
     mutation: String,
     seq: i64,
-    row: Option<Row>,
+    pub(super) row: Option<Row>,
 }
 
-struct Device {
-    store: EmbeddedStore,
-    path: String,
+pub(super) struct Device {
+    pub(super) store: EmbeddedStore,
+    pub(super) path: String,
     table: &'static str,
     field: &'static str,
     id: String,
@@ -203,7 +205,7 @@ impl Device {
         Self::open_on(dir, label, NOTES, BODY)
     }
 
-    fn open_on(
+    pub(super) fn open_on(
         dir: &Path,
         label: &str,
         table: &'static str,
@@ -259,7 +261,7 @@ impl Device {
         EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)
     }
 
-    fn reopen(self) -> Result<Self, Failed> {
+    pub(super) fn reopen(self) -> Result<Self, Failed> {
         let Self {
             store,
             path,
@@ -285,7 +287,7 @@ impl Device {
         })
     }
 
-    fn place(&self) -> (String, String, String) {
+    pub(super) fn place(&self) -> (String, String, String) {
         (
             self.table.to_owned(),
             self.id.clone(),
@@ -303,7 +305,7 @@ impl Device {
         self.put(patch)
     }
 
-    fn put(&mut self, patch: Object) -> Result<Sent, Failed> {
+    pub(super) fn put(&mut self, patch: Object) -> Result<Sent, Failed> {
         let write = RunWrite::Patch {
             table: self.table.to_owned(),
             id: self.id.clone(),
@@ -315,7 +317,7 @@ impl Device {
     }
 
     /// Inserts a row under the minted id `id`, which the device's writes then name.
-    fn insert(&mut self, id: String, row: Object) -> Result<Sent, Failed> {
+    pub(super) fn insert(&mut self, id: String, row: Object) -> Result<Sent, Failed> {
         let write = RunWrite::Insert {
             table: self.table.to_owned(),
             id: id.clone(),
@@ -433,7 +435,7 @@ impl Device {
         Ok(settled.projection.reroots)
     }
 
-    fn merged(&self, sent: &Sent) -> Result<(), Failed> {
+    pub(super) fn merged(&self, sent: &Sent) -> Result<(), Failed> {
         self.answer(
             sent,
             SettledRows::Stamped {
@@ -449,7 +451,7 @@ impl Device {
     }
 
     /// docs/spec/mutations/revisions.yaml, Origin
-    fn rejected(&self, sent: &Sent) -> Result<(), Failed> {
+    pub(super) fn rejected(&self, sent: &Sent) -> Result<(), Failed> {
         self.store
             .remote()
             .settlement()
@@ -549,7 +551,7 @@ impl Device {
         })
     }
 
-    fn value(&self) -> Result<Option<Value>, Failed> {
+    pub(super) fn value(&self) -> Result<Option<Value>, Failed> {
         let Some(Value::Object(row)) = self.store.doc().image(self.table, &self.id)? else {
             return Err(invariant("the row is gone".to_owned()));
         };
@@ -577,7 +579,7 @@ impl Device {
     }
 }
 
-fn stamped(row: &Row, stamp: u64) -> Row {
+pub(super) fn stamped(row: &Row, stamp: u64) -> Row {
     Row {
         writer: row.writer,
         counter: row.counter,

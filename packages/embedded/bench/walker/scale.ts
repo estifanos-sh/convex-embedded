@@ -6,9 +6,11 @@
  * `run.ts --race scale` reads it.
  */
 import { FilesCost } from "./files";
+import { ListCost } from "./lists";
 import { OverlapCost } from "./overlaps";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
+import { WriteCost } from "./writes";
 
 interface Gate {
   readonly item: string;
@@ -59,6 +61,73 @@ export class Scale {
       small: SlotsCost.run(100_000),
       large: SlotsCost.run(1_000_000),
     });
+    gates.push(
+      {
+        item: "Q6",
+        name: "sweeps",
+        unit: "order reads and elements stepped",
+        n: 600,
+        small: ListCost.sweeps(600),
+        large: ListCost.sweeps(6_000),
+      },
+      {
+        item: "Q8",
+        name: "members",
+        unit: "values decoded",
+        n: 500,
+        small: ListCost.members(500),
+        large: ListCost.members(5_000),
+      },
+      {
+        item: "Q15",
+        name: "tree clones",
+        unit: "elements stepped",
+        n: 600,
+        small: ListCost.trees(600),
+        large: ListCost.trees(6_000),
+      },
+      {
+        item: "Q16",
+        name: "containers",
+        unit: "sibling slots read a page asked for",
+        n: 600,
+        small: ListCost.containers(600),
+        large: ListCost.containers(6_000),
+      },
+      {
+        item: "Q17",
+        name: "plain appends",
+        unit: "keys spelled",
+        n: 800,
+        small: ListCost.appends(800),
+        large: ListCost.appends(8_000),
+      },
+      {
+        item: "Q3",
+        name: "text write",
+        unit: "code units read per 100 scalars",
+        n: 20_000,
+        small: WriteCost.device(20_000),
+        large: WriteCost.device(200_000),
+      },
+      {
+        item: "Q7",
+        name: "assigns",
+        unit: "key comparisons past the bounds check's",
+        n: 100,
+        small: WriteCost.assigns(100),
+        large: WriteCost.assigns(1_000),
+      },
+      {
+        item: "Q9",
+        name: "settle",
+        unit: "order reads and elements stepped",
+        n: 200,
+        small: ListCost.settle(200),
+        large: ListCost.settle(2_000),
+        bound: 20,
+      },
+    );
     for (const [name, run] of [
       ["overlaps", OverlapCost.assign],
       ["reopened", OverlapCost.reopened],

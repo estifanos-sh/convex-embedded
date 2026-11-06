@@ -6,26 +6,6 @@
 //! larger store misses more often, which costs a constant an operation. Each gate prints one
 //! `gate` line, which `bench/run.ts --race scale` reads.
 //!
-//! - `drain` (audit 1): one push window (`batch` of 256 and its `send`) with `n` records pending.
-//! - `page` (2): a 32-entry feed page of another writer's entries with `n` records pending.
-//! - `pending read` (2): a read with `n` records pending and nothing moved since the last, the
-//!   floor under `remote`; its peak is held linear, since each record grows the text it reads.
-//! - `remote` (2): an answer page and the field's next read with `n` records pending: another
-//!   writer's 32 entries apart from them (`remote apply`), or the device's own oldest record placed
-//!   (`own apply`), in allocations; the read's peak is held linear, as `pending read`'s is. The
-//!   pages the answer reads and those one more keystroke reads after it are flat (a field opens at
-//!   its top), and the read reads no order page (docs/spec/storage/fields/open.md, Tops). The answer's peak is
-//!   held flat on a text of 50,000 scalars with 500 and 5,000 pending, and with 500 pending on one
-//!   of 500,000 (`answer peak by length`), for it reaches only the rows its entries name.
-//! - `feed entry` (2): a keystroke's answer on a text of `n` scalars (100,000 and 1,000,000), in
-//!   allocations, bytes allocated, peak bytes and pages read, all flat: an answer reads the pages
-//!   its entries name, never the text (docs/spec/storage/fields/open.md, Paths). The keystrokes are spread over
-//!   the text, since a view row's size is drawn by its keys' hashes: one place samples one row,
-//!   which may hold a few leaves at one length and `BUDGET` bytes at the other. Alone as
-//!   `scale feed <dir>`; `scale rich <dir>` runs it on a text with marks (`rich feed entry`), 64
-//!   of three keys spread over it and one around each keystroke, which an answer reaches by one
-//!   stab of the mark view, never every mark.
-//! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
 //!   (`order("desc").first()`), stored rows it patched read by one key (`withIndex` `eq`, `first`).
@@ -42,10 +22,6 @@
 //! - `settle-k` (S8): one push of `n` inserted rows, each then patched by a later push, refused,
 //!   counted in allocations: a settlement decodes the queued push and finds each row's image once,
 //!   so it costs `n` times what a row costs (held linear, not flat).
-//! - `settle-late` (S8e): a feed page landing the Heads of `n` records answered merged, each
-//!   archived from the after-image the store kept, counted in allocations beside the same page for
-//!   records answered Head, which archive none: the archive costs `n` times what a record costs
-//!   (held linear, not flat).
 //! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
 //!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
 //!   it is flat in the row.
@@ -53,41 +29,18 @@
 //!   pulled, counted in the bytes the store's files grow: a known row rewrites no head and leaves
 //!   no tombstone of a record it never held, so the settlement writes what its own row costs.
 //!   Alone as `scale settles <dir>` with the other settlement gates.
-//! - `queued per keystroke` (B1): `k` keystrokes typed offline into a small field of one row
-//!   whose document is large, each a replicated mutation the store queues, counted in the bytes
-//!   the store holds a keystroke once they are queued: a queued write holds what it changed, so a
-//!   keystroke holds well under the document. `outbox per keystroke` counts the same writes in
-//!   the outbox's files (docs/spec/storage/outbox.md, Append), at `k` and `10k` keystrokes and at a
-//!   document of `d` and `10d` bytes: a call holds what its write changed against its row's base.
 //! - `held row` (B4, B8): one page holding `n` rows, its retained result splicing each in, counted
 //!   in the bytes the store holds a row once it lands: a row's document, its id mapping and head,
 //!   its page membership and its place in the result, so a row costs the same at any `n`.
 //! - `pending row` (B7): `n` rows one offline mutation inserted, counted in the bytes the store
 //!   holds a row once its push is queued: the row, its pending head and revision and its share of
 //!   the push, each state a flag and each digest raw, so a row costs the same at any `n`.
-//! - `place` (10): where a pending record writes a field, with `n` records pending.
-//! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
-//!   within its command bound), a field's share.
 //! - `queue` (7): one scheduled job leased and completed after `n` were, counted in the entries the
 //!   engine's scans step onto.
 //! - `churn` (B3): `n` scheduled jobs run to the end and past Convex's retention of a finished job,
 //!   counted in the bytes the store holds.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
-//! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
-//!   and writing it back with the item after it. The write law costs a write by the value it is
-//!   handed (docs/spec/fields/cost.yaml, Linear), so its allocations and its peak are held linear,
-//!   not flat; the record it authors, what the store persists and the replica sends, is held flat.
-//!   `count append` is the same with a count incremented: a value that does not grow, read from the
-//!   overlay the store keeps with its `n` records pending, so its read and write and its peak are
-//!   flat (docs/spec/storage/fields/cost.md, Reopen).
-//! - `backlog`: `n` rows inserted offline, each a text field with its record pending, then one
-//!   more. What the store holds once they are written and the peak of the one more are flat: a
-//!   field leaves when its operation ends, so memory is what in-flight work reads, never the
-//!   backlog (docs/spec/storage/fields/cost.md, Resident). What is held is counted beside the
-//!   engine's memtables and block cache, which fill to their budgets whatever the store holds.
-//!   Both sizes fold the log at least once: the engine keeps the folded log's file for the next
-//!   (docs/spec/storage/maintenance.md, Recycle), an object of its own beside the segment.
 
 use std::path::Path;
 

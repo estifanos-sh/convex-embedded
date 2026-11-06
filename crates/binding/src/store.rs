@@ -4,8 +4,8 @@
 use storage::{EmbeddedStore, StorageError};
 
 use crate::{
-    Bound, Failure, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState,
-    Page, PendingUpload, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
+    Bound, Failure, FileMetadata, FileStoreInput, Handler, IdMapping, IdentityState, Page,
+    PendingUpload, ReadSpec, Scalar, ScheduledJob, Schema, Walk,
 };
 
 impl From<StorageError> for Failure {

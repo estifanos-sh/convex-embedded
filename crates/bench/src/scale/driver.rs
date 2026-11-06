@@ -60,6 +60,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use remote::driver::Part;
 use remote::page::Span;
 use remote::sync::{
     FunctionResult, LogLinesMessage, ServerMessage, StateModification, StateVersion, SyncClient,
@@ -2127,6 +2128,7 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
 fn followed(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let mut held = watched(dir)?;
+    held &= residents(dir)?;
     let at = |count: u64| as_i64(usize::try_from(count).unwrap_or(usize::MAX));
     let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
     held &= report(
@@ -2200,7 +2202,6 @@ fn followed(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// A store of `n` queued pushes, each inserting its own row.
 fn crowded(
     dir: &Path,
     name: &str,
@@ -2228,7 +2229,6 @@ fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
         .ok_or_else(|| "the push did not settle".to_owned())
 }
 
-/// `n` fields a page discloses and a capability grants, none of them written here.
 fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
     let ids: Vec<String> = (1..=n).map(super::store::convex_id).collect();
     store.remote().page().write(storage::RemotePageWrite {
@@ -2660,6 +2660,42 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         early == 0 && after,
     );
     Ok(held)
+}
+
+fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
+    let (store, entropy) = store(dir, &format!("resident-{n}"))?;
+    prepare(&store, &schema()).map_err(|error| error.to_string())?;
+    let before = HEAP.thread().live;
+    let mut deployment = entered(store, entropy, n)?;
+    deployment.drain()?;
+    deployment.moved()?;
+    let live = HEAP.thread().live - before;
+    let per = as_i64(n);
+    let parts = [Part::Rows, Part::Feeds, Part::Client, Part::Scope].map(|part| {
+        let kept = HEAP.thread().live;
+        deployment.driver.shed(part);
+        (kept - HEAP.thread().live) / per
+    });
+    Ok((live / per, parts))
+}
+
+fn residents(dir: &Path) -> Result<bool, String> {
+    let n = 50;
+    let ((small, few), (large, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
+    for (held, [rows, feeds, client, scope]) in [(n, few), (10 * n, many)] {
+        println!(
+            "H4 at {held}: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B an entry"
+        );
+    }
+    Ok(report(
+        "held subscriptions: resident",
+        "live bytes an entry",
+        n,
+        small,
+        large,
+        "<= 2x",
+        large <= 2 * small.max(1),
+    ))
 }
 
 fn held(dir: &Path) -> Result<bool, String> {

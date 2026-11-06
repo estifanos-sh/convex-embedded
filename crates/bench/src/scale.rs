@@ -1,9 +1,9 @@
 //! The quadratics gates and cost laws, each counted at `n` and `10n` and printed as the `gate`
 //! lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
-//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in, and the
-//!   kept overlay's parity with a fold of its records (`parity.rs`), and its composite kinds'
-//!   answers and parity against a deployment (`composite.rs`, alone as `composite <dir>`);
+//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in;
+//! - `fielded`: a field's cost under what the device holds (`fielded.rs`), with `<dir>` as `store`;
+//!   `feed` and `rich` its feed alone, `fold <dir>` the field log's own laws (`fold.rs`);
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `order`: the device's index order against Convex's over drawn values of every type
 //!   (`order.rs`), with `<dir>` as `store`;
@@ -16,12 +16,11 @@
 //!   (`walk.rs`); a table, not a gate;
 //! - `lsm`: the LSM's memtable range deletions, deletions' weight, the deletions a queue and an
 //!   index churn leave, and the entries a scan parses (`lsm.rs`);
-//! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a field the
-//!   device let go of, asked for again (`reopened.rs`), a reopened store's held pages
-//!   watched again (`rewatch.rs`), a reopened store's first turns (`launch.rs`), a write applied
-//!   beside a page the store refused (`refusal.rs`), a write committed nanoseconds after the time
-//!   every page answered at (`commits.rs`), a record Head'ed in a field it does not write
-//!   (`headwait.rs`), and a write its answer does not carry (`blind.rs`, alone as `blind`);
+//! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a
+//!   reopened store's held pages watched again (`rewatch.rs`), a reopened store's first turns
+//!   (`launch.rs`), a write applied beside a page the store refused (`refusal.rs`), a write
+//!   committed nanoseconds after the time every page answered at (`commits.rs`), and a write its
+//!   answer does not carry (`blind.rs`, alone as `blind`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -71,6 +70,8 @@ pub(crate) mod edited;
 mod engine;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod failover;
+#[cfg(not(target_arch = "wasm32"))]
+mod fielded;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 pub(crate) mod floor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -259,10 +260,15 @@ fn verdict(
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm a harness")]
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
         Some("store") => stores(args, &|dir| store::run(dir, reverse(args))),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("fielded") => stores(args, &|dir| {
+            verdict(fielded::run(dir), "a field gate is not held")
+        }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("search") => stores(args, &search::run),
         #[cfg(not(target_arch = "wasm32"))]
@@ -302,6 +308,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("driver") => driver::run(),
         #[cfg(not(target_arch = "wasm32"))]
         Some("fold") => fold::run(&args[1..]),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(kind @ ("feed" | "rich")) => stores(args, &|dir| {
+            verdict(
+                fielded::feeds(dir, kind == "rich"),
+                "a feed gate is not held",
+            )
+        }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("launch") => stores(args, &|dir| {
             verdict(
@@ -348,7 +361,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
             );
             ExitCode::FAILURE
         }
