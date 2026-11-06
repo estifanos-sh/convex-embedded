@@ -827,6 +827,11 @@ export class List {
     for (const item of dirty) this.#refresh(item, scope);
   }
 
+  placer(item: Id): number | undefined {
+    return this.items.get(item.key)?.[1].placements.find((placement) => placement.key.equals(item))
+      ?.row;
+  }
+
   minter(parent: Id | undefined, id: Id): number | undefined {
     const positions = this.#sequences.get(slot(parent))?.positions;
     const node = positions?.find(id);

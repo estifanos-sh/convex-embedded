@@ -1139,6 +1139,15 @@ impl List {
         }
     }
 
+    pub(super) fn placer(&self, item: &Id) -> Option<u32> {
+        self.items
+            .get(item)?
+            .placements
+            .iter()
+            .find(|placement| placement.key == *item)
+            .map(|placement| placement.row)
+    }
+
     pub(super) fn minter(&self, parent: Option<&Id>, id: &Id) -> Option<u32> {
         let sequence = self.sequences.get(&parent.copied())?;
         sequence

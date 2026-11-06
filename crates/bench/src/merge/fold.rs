@@ -3919,6 +3919,78 @@ fn restored() -> Result<bool, Fail> {
     Ok(agreed)
 }
 
+/// An answer whose frontier names a held-out row holds its row out as a reopened fold does.
+/// docs/spec/fields/merge.yaml, Withheld
+fn outnamed() -> Result<bool, Fail> {
+    let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
+    let (other, gone, holder, own) = (
+        Writer::replica("fold outnamed other"),
+        Writer::replica("fold outnamed gone"),
+        Writer::replica("fold outnamed holder"),
+        Writer::replica("fold outnamed own"),
+    );
+    let row = |scratch: &mut Fold, (writer, counter, stamp): (Writer, u64, u64), change: Change| {
+        let frontier = scratch.frontier();
+        let ops = scratch
+            .author(
+                Some(&frontier),
+                (&writer, counter),
+                (&writer, counter * 1000),
+                &[Edit {
+                    path: vec![key("body")],
+                    change,
+                }],
+            )
+            .map_err(fail)?;
+        scratch.settle(&writer, counter, stamp).map_err(fail)?;
+        Ok::<Row, Fail>(Row {
+            writer,
+            counter,
+            stamp,
+            frontier,
+            ops,
+        })
+    };
+    let mut named = Fold::new(schema());
+    let base = row(&mut named, (other, 1, 1), typed(0, "abcd"))?;
+    let lost = row(&mut named, (gone, 1, 2), typed(2, "Z"))?;
+    let out = row(&mut named, (gone, 2, 3), typed(3, "Y"))?;
+    let mut apart = Fold::new(schema());
+    apart.apply(&base).map_err(fail)?;
+    let carried = row(&mut apart, (holder, 1, 4), typed(0, "Q"))?;
+    let answer = Row {
+        frontier: named.frontier(),
+        ..carried.clone()
+    };
+    let mut live = Fold::new(schema());
+    live.apply(&base).map_err(fail)?;
+    live.hold(&carried).map_err(fail)?;
+    live.hold(&lost).map_err(fail)?;
+    live.hold(&out).map_err(fail)?;
+    live.replace(&gone, 1, None).map_err(fail)?;
+    live.spend(&gone, 1).map_err(fail)?;
+    let held = live.pending(&gone, 2) && !live.holds(&gone, 2);
+    live.replace(&holder, 1, Some(&answer)).map_err(fail)?;
+    let mut reopened = Fold::new(schema());
+    reopened.apply(&base).map_err(fail)?;
+    reopened.spend(&gone, 1).map_err(fail)?;
+    reopened.restore(&out, &own).map_err(fail)?;
+    reopened.restore(&answer, &own).map_err(fail)?;
+    reopened.refold().map_err(fail)?;
+    let withheld = [
+        live.pending(&holder, 1) && !live.holds(&holder, 1),
+        reopened.pending(&holder, 1) && !reopened.holds(&holder, 1),
+    ];
+    let equal =
+        live.value(None).map_err(fail)?.encode() == reopened.value(None).map_err(fail)?.encode();
+    let agreed = held && withheld == [true, true] && equal;
+    println!(
+        "{}",
+        json!({ "outnamed": "an answer whose frontier names a held-out row, then a reopen", "held": held, "withheld": withheld, "equal": equal, "agreed": agreed })
+    );
+    Ok(agreed)
+}
+
 /// docs/spec/fields/kinds.yaml, Commands
 fn crowded() -> bool {
     let writer = Writer::replica("fold crowded");
@@ -4629,6 +4701,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     agreed &= woken()?;
     agreed &= carried()?;
     agreed &= restored()?;
+    agreed &= outnamed()?;
     agreed &= enclosed(None)?;
     agreed &= nested();
     agreed &= deepest()?;
@@ -5973,6 +6046,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "gate" => gate(rest),
         Some((command, _)) if command == "restored" => restored(),
+        Some((command, _)) if command == "outnamed" => outnamed(),
         Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "write" => writes(rest),
         Some((command, rest)) if command == "dependents" => dependents(rest.first()),

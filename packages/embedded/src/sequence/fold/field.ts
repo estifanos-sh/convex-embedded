@@ -352,7 +352,17 @@ export class Fold {
       }
       this.#put(op, seen, at, index, pending);
     }
+    if (!pending) this.#settled(at, ops);
     return at;
+  }
+
+  #settled(at: number, ops: readonly Op[]): void {
+    for (const [index, op] of ops.entries()) {
+      const kind = op.form.kind;
+      const container = this.#containers.get(slot(op.path))?.container;
+      if ((kind === "delete" || kind === "mark") && container?.kind === "text")
+        container.text.settled([at, index]);
+    }
   }
 
   #forget(at: number): void {
@@ -700,12 +710,7 @@ export class Fold {
     if (held === undefined) return mismatch("a row settled that is not pending");
     const jobs = new Jobs();
     this.#answer(held.frontier, jobs);
-    for (const [index, op] of held.ops.entries()) {
-      const form = op.form;
-      const container = this.#containers.get(slot(op.path))?.container;
-      if ((form.kind === "delete" || form.kind === "mark") && container?.kind === "text")
-        container.text.settled(form.first, form.last, [at, index], this.work);
-    }
+    this.#settled(at, held.ops);
     meta.pending = false;
     if (meta.stamp !== stamp) {
       const landing: (() => void)[] = [];
@@ -757,7 +762,7 @@ export class Fold {
       const seated = this.#seats(first, row);
       if (seated !== undefined) {
         this.#reseat(first, row, seated.seats);
-        if (seated.above) this.#raise(first);
+        if (seated.above !== undefined) this.#raise(seated.above);
         return;
       }
     }
@@ -787,6 +792,7 @@ export class Fold {
     while (walked !== undefined) {
       const reached = this.#held.get(dot(walked.slot, walked.counter));
       if (reached !== undefined) {
+        this.work.walked += 1 + reached.ops.reduce((minted, op) => minted + Ops.minted(op), 0);
         const found = new Jobs();
         this.#dependents(reached, found);
         for (const job of found.ascending)
@@ -798,8 +804,8 @@ export class Fold {
   }
 
   /** {@link Replaced} */
-  #raise(first: Standing): void {
-    for (const job of this.#closure(first).ascending) {
+  #raise(closure: Jobs): void {
+    for (const job of closure.ascending) {
       this.#order += 1;
       const held = this.#held.get(dot(job.slot, job.counter));
       if (held !== undefined) held.order = this.#order;
@@ -807,8 +813,8 @@ export class Fold {
   }
 
   /** {@link Replaced} */
-  #seats(first: Holding, row: Row): { seats: Seat[]; above: boolean } | undefined {
-    if (first.at === undefined || !this.ready(row)) return undefined;
+  #seats(first: Holding, row: Row): { seats: Seat[]; above: Jobs | undefined } | undefined {
+    if (first.at === undefined || !this.#returns(first, row.frontier)) return undefined;
     const moved = !first.frontier.equals(row.frontier);
     const seats = new Map<string, Seat>();
     const work: Seat[] = [];
@@ -819,7 +825,7 @@ export class Fold {
       seats.set(key, found);
       work.push(found);
     };
-    let above = false;
+    const above: Holding[] = [];
     const length = Math.max(first.ops.length, row.ops.length);
     for (let index = 0; index < length; index++) {
       const was = first.ops[index];
@@ -833,9 +839,15 @@ export class Fold {
         const held = minting || Ops.minted(now) > 0;
         if (held && (was === undefined || !Ops.sameMint(was, now))) return undefined;
         if (!this.#admits(now, held)) return undefined;
-        if (!this.#beneath(now, first)) above = true;
+        this.#above(now, first, above);
       } else if (minting) return undefined;
       seat(first, index);
+    }
+    let closure: Jobs | undefined;
+    if (above.length > 0) {
+      closure = this.#closure(first);
+      const raised = closure;
+      if (above.some((minter) => raised.has(minter))) return undefined;
     }
     for (let next = work.pop(); next !== undefined; next = work.pop()) {
       const [held, index] = next;
@@ -854,29 +866,36 @@ export class Fold {
         ([a, at], [b, bt]) =>
           a.order - b.order || a.slot - b.slot || a.counter - b.counter || at - bt,
       ),
-      above,
+      above: closure,
     };
   }
 
-  #beneath(op: Op, first: Holding): boolean {
-    const container = this.#containers.get(slot(op.path))?.container;
-    let below = true;
+  /** {@link Replaced} */
+  #above(op: Op, first: Holding, into: Holding[]): void {
     Ops.names(op, (id, seated) => {
-      if (!seated) return;
-      const row =
-        container?.kind === "text"
-          ? container.text.minter(id)
-          : container?.kind === "list"
-            ? container.list.minter(Ops.parent(op), id)
-            : undefined;
+      const row = this.#minter(op, id, seated);
       if (row === undefined) return;
       const meta = this.#rows.meta(row);
       const key = dot(meta.writer, meta.counter);
       if (key === dot(first.slot, first.counter)) return;
       const minter = this.#held.get(key);
-      if (minter !== undefined && minter.order >= first.order) below = false;
+      if (minter !== undefined && minter.order >= first.order) into.push(minter);
     });
-    return below;
+  }
+
+  #minter(op: Op, id: Id, seated: boolean): number | undefined {
+    if (seated) {
+      const container = this.#containers.get(slot(op.path))?.container;
+      return container?.kind === "text"
+        ? container.text.minter(id)
+        : container?.kind === "list"
+          ? container.list.minter(Ops.parent(op), id)
+          : undefined;
+    }
+    const list = this.#list(op.path);
+    if (list?.items.has(id.key) === true) return list.placer(id);
+    const at = op.path.findIndex((step) => "item" in step && step.item.key === id.key);
+    return at < 0 ? undefined : this.#list(op.path.slice(0, at))?.placer(id);
   }
 
   #reseat(first: Holding, row: Row, seats: readonly Seat[]): void {
@@ -952,12 +971,8 @@ export class Fold {
   }
 
   #rehold(held: Holding, jobs: Jobs): void {
+    if (!this.#returns(held, held.frontier) || this.#gone(held.ops)) return;
     const writer = this.#rows.named(held.slot);
-    const ready = held.frontier.entries.every(
-      ([named, counter]) => named.hex === writer.hex || this.#rows.highest(named) >= counter,
-    );
-    const blocked = !held.authored && this.#blocked(held.slot, held.counter, held.frontier);
-    if (!ready || blocked || this.#gone(held.ops)) return;
     let at: number;
     try {
       at = this.#fold(writer, held.counter, held.stamp, held.frontier, held.ops, true);
@@ -978,6 +993,17 @@ export class Fold {
       this.#take(job);
       jobs.add(job);
     }
+  }
+
+  /** {@link Withheld} */
+  #returns(held: Holding, frontier: Frontier): boolean {
+    const writer = this.#rows.named(held.slot);
+    return (
+      frontier.entries.every(
+        ([named, counter]) => named.hex === writer.hex || this.#rows.highest(named) >= counter,
+      ) &&
+      (held.authored || !this.#blocked(held.slot, held.counter, frontier))
+    );
   }
 
   /** {@link Replaced} */
@@ -1339,7 +1365,15 @@ export class Fold {
       const key = slot(op.path);
       const paths = this.#reach.get(row);
       if (paths === undefined) this.#reach.set(row, [key]);
-      else if (paths.at(-1) !== key) paths.push(key);
+      else {
+        let [low, high] = [0, paths.length];
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if ((paths[middle] ?? "") < key) low = middle + 1;
+          else high = middle;
+        }
+        if (paths[low] !== key) paths.splice(low, 0, key);
+      }
     }
     const scope: Scope = { rows, lenses: this.#lenses, work };
     switch (form.kind) {
@@ -1453,12 +1487,10 @@ export class Fold {
           undone = container.text.uninsert(form.first, Array.from(form.text).length, work);
         break;
       case "delete":
-        if (container.kind === "text")
-          container.text.undelete([form.first, form.last], [row, index], this.#holding, scope);
+        if (container.kind === "text") container.text.undelete([row, index], this.#holding, scope);
         break;
       case "mark":
-        if (container.kind === "text")
-          container.text.unmark(rows, form.first, form.last, [row, index], work);
+        if (container.kind === "text") container.text.unmark(rows, [row, index], work);
         break;
       case "place":
         if (container.kind === "list")

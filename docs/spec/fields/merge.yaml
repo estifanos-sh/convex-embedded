@@ -169,10 +169,12 @@ Dependents:
 
 Replaced:
   rule: >-
-    A held row is replaced in place. An answer minting every id the row minted, by the same op at
-    the same index, moves just the ops that differ, those its frontier reads again and the ops
-    standing where they stood, whatever else it changes: they leave in reverse of the order rows
-    were held, each node keeping its handle, and return in that order, a node re-reading the held
+    A held row is replaced in place. An answer its row would return under, minting every id the
+    row minted, by the same op at the same index, and naming no id minted by what stands on the
+    row, moves just the ops that differ, those its frontier reads again and the ops standing where
+    they stood, whatever else it changes: they leave in reverse of the order rows were held, a
+    delete or mark taking off what it struck or marked rather than walking the span its ends now
+    enclose, each node keeping its handle, and return in that order, a node re-reading the held
     ranges either side of it and what no longer spans it taken off; one naming what was held after
     it then rises, with what stands on it, above every held row, for a row's held order stays above
     what it stands on, its rows left where they are. Any other

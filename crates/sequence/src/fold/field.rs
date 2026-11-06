@@ -326,7 +326,11 @@ impl Fold {
             );
             match folded {
                 Ok(at) => Some(at),
-                Err(_) if restored.is_some() && self.gone(&row.ops) => None,
+                Err(Error::Mismatch(_) | Error::Missing(_))
+                    if restored.is_some() && self.gone(&row.ops) =>
+                {
+                    None
+                }
                 Err(error) => return Err(error),
             }
         };
@@ -376,7 +380,20 @@ impl Fold {
             }
             self.put(op, &seen, at, ordinal(op_at), pending);
         }
+        if !pending {
+            self.settled(at, ops);
+        }
         Ok(at)
+    }
+
+    fn settled(&mut self, at: u32, ops: &[Op]) {
+        for (index, op) in ops.iter().enumerate() {
+            if let (Form::Delete { .. } | Form::Mark { .. }, Some(Container::Text(text))) =
+                (&op.form, self.containers.get_mut(&op.path))
+            {
+                text.settled((at, ordinal(index)));
+            }
+        }
     }
 
     fn forget(&mut self, at: u32) {
@@ -802,15 +819,7 @@ impl Fold {
         };
         let mut jobs = BTreeSet::new();
         self.answer(&held.frontier, &mut jobs);
-        for (index, op) in held.ops.iter().enumerate() {
-            if let (
-                Form::Delete { first, last } | Form::Mark { first, last, .. },
-                Some(Container::Text(text)),
-            ) = (&op.form, self.containers.get_mut(&op.path))
-            {
-                text.settled((first, last), (at, ordinal(index)), &mut self.work);
-            }
-        }
+        self.settled(at, &held.ops);
         self.rows.metas[at as usize].pending = false;
         if self.rows.metas[at as usize].stamp != stamp {
             let mut lifted = Vec::new();
@@ -891,8 +900,8 @@ impl Fold {
         if let Some(row) = row {
             if let Some((seats, above)) = self.seats(replaced, first, row) {
                 self.reseat(replaced, row, &seats)?;
-                if above {
-                    self.raise(first);
+                if let Some(above) = above {
+                    self.raise(&above);
                 }
                 return Ok(());
             }
@@ -922,11 +931,15 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
-    fn closure(&self, first: Standing) -> BTreeSet<Standing> {
+    fn closure(&mut self, first: Standing) -> BTreeSet<Standing> {
         let mut jobs = BTreeSet::from([first]);
         let mut walked = first;
         loop {
             let mut found = BTreeSet::new();
+            self.work.walked += self
+                .held
+                .get(&(walked.1, walked.2))
+                .map_or(0, |held| 1 + held.ops.iter().map(Op::minted).sum::<u64>());
             self.dependents((walked.1, walked.2), &mut found);
             jobs.extend(found.into_iter().filter(|key| {
                 self.held
@@ -948,8 +961,8 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
-    fn raise(&mut self, first: Standing) {
-        for key in self.closure(first) {
+    fn raise(&mut self, closure: &BTreeSet<Standing>) {
+        for key in closure {
             self.order += 1;
             if let Some(held) = self.held.get_mut(&(key.1, key.2)) {
                 held.order = self.order;
@@ -958,14 +971,19 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
-    fn seats(&self, replaced: Dot, first: Standing, row: &Row) -> Option<(BTreeSet<Seat>, bool)> {
+    fn seats(
+        &mut self,
+        replaced: Dot,
+        first: Standing,
+        row: &Row,
+    ) -> Option<(BTreeSet<Seat>, Option<BTreeSet<Standing>>)> {
         let held = self.held.get(&replaced)?;
-        if held.at.is_none() || !self.ready(row) {
+        if held.at.is_none() || !self.returns(replaced, held.authored, &row.frontier) {
             return None;
         }
         let moved = held.frontier != row.frontier;
         let mut seats = BTreeSet::new();
-        let mut above = false;
+        let mut above = Vec::new();
         for index in 0..ordinal(held.ops.len().max(row.ops.len())) {
             let seat = (first.0, first.1, first.2, index);
             let (was, now) = (held.ops.get(index as usize), row.ops.get(index as usize));
@@ -992,9 +1010,24 @@ impl Fold {
             if admitted.is_err() {
                 return None;
             }
-            above |= now.is_some_and(|now| !self.beneath(now, first.0, replaced));
+            if let Some(now) = now {
+                self.above(now, first.0, replaced, &mut above);
+            }
             seats.insert(seat);
         }
+        let closure = if above.is_empty() {
+            None
+        } else {
+            let closure = self.closure(first);
+            let cycles = above.iter().any(|dot| {
+                self.standing(*dot)
+                    .is_some_and(|standing| closure.contains(&standing))
+            });
+            if cycles {
+                return None;
+            }
+            Some(closure)
+        };
         let mut walked = None;
         while let Some(seat) = match walked {
             Some(walked) => seats
@@ -1034,31 +1067,49 @@ impl Fold {
                 }
             });
         }
-        Some((seats, above))
+        Some((seats, closure))
     }
 
-    fn beneath(&self, op: &Op, order: u64, replaced: Dot) -> bool {
-        let mut below = true;
+    /// docs/spec/fields/merge.yaml, Replaced
+    fn above(&self, op: &Op, order: u64, replaced: Dot, into: &mut Vec<Dot>) {
         op.names(&mut |id, seated| {
-            if !seated {
-                return;
-            }
-            let row = match self.containers.get(&op.path) {
-                Some(Container::Text(held)) => held.minter(&id),
-                Some(Container::List(held)) => held.minter(op.parent(), &id),
-                _ => None,
-            };
-            let Some(meta) = row.map(|row| self.rows.metas[row as usize]) else {
+            let Some(meta) = self
+                .minter(op, &id, seated)
+                .map(|row| self.rows.metas[row as usize])
+            else {
                 return;
             };
             let dot = (meta.writer, meta.counter);
-            below &= dot == replaced
-                || self
+            if dot != replaced
+                && self
                     .held
                     .get(&dot)
-                    .is_none_or(|minter| minter.order < order);
+                    .is_some_and(|minter| minter.order >= order)
+            {
+                into.push(dot);
+            }
         });
-        below
+    }
+
+    fn minter(&self, op: &Op, id: &Id, seated: bool) -> Option<u32> {
+        if seated {
+            return match self.containers.get(&op.path) {
+                Some(Container::Text(held)) => held.minter(id),
+                Some(Container::List(held)) => held.minter(op.parent(), id),
+                _ => None,
+            };
+        }
+        if let Some(list) = self
+            .list(&op.path)
+            .filter(|list| list.items.contains_key(id))
+        {
+            return list.placer(id);
+        }
+        let at = op
+            .path
+            .iter()
+            .position(|step| matches!(step, Step::Item(item) if item == id))?;
+        self.list(&op.path[..at])?.placer(id)
     }
 
     fn reseat(&mut self, replaced: Dot, row: &Row, seats: &BTreeSet<Seat>) -> Result<(), Error> {
@@ -1223,17 +1274,14 @@ impl Fold {
             return Ok(());
         };
         let (stamp, frontier, ops) = (held.stamp, held.frontier.clone(), held.ops.clone());
-        let blocked = !held.authored && self.blocked(dot, &frontier);
-        let writer = *self.rows.named(dot.0);
-        let ready = frontier
-            .entries()
-            .iter()
-            .all(|(named, counter)| *named == writer || self.rows.highest(named) >= *counter);
-        if !ready || blocked || self.gone(&ops) {
+        if !self.returns(dot, held.authored, &frontier) || self.gone(&ops) {
             return Ok(());
         }
-        let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true) else {
-            return Ok(());
+        let writer = *self.rows.named(dot.0);
+        let at = match self.fold(writer, dot.1, stamp, &frontier, &ops, true) {
+            Ok(at) => at,
+            Err(Error::Mismatch(_) | Error::Missing(_)) => return Ok(()),
+            Err(error) => return Err(error),
         };
         self.work.reheld += 1;
         self.order += 1;
@@ -1251,6 +1299,16 @@ impl Fold {
             }
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn returns(&self, dot: Dot, authored: bool, frontier: &Frontier) -> bool {
+        let writer = self.rows.named(dot.0);
+        frontier
+            .entries()
+            .iter()
+            .all(|(named, counter)| named == writer || self.rows.highest(named) >= *counter)
+            && (authored || !self.blocked(dot, frontier))
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
@@ -1754,8 +1812,8 @@ impl Fold {
         };
         if matches!(container, Container::Text(_) | Container::List(_)) {
             let paths = reach.entry(row).or_default();
-            if paths.last() != Some(&op.path) {
-                paths.push(op.path.clone());
+            if let Err(at) = paths.binary_search(&op.path) {
+                paths.insert(at, op.path.clone());
             }
         }
         let mut scope = Scope { rows, lenses, work };
@@ -1907,12 +1965,12 @@ impl Fold {
             (Form::Insert { first, text, .. }, Container::Text(held)) => {
                 held.uninsert(first, ordinal(text.chars().count()), scope.work)
             }
-            (Form::Delete { first, last }, Container::Text(held)) => {
-                held.undelete((first, last), (row, index), &holds, &mut scope);
+            (Form::Delete { .. }, Container::Text(held)) => {
+                held.undelete((row, index), &holds, &mut scope);
                 true
             }
-            (Form::Mark { first, last, .. }, Container::Text(held)) => {
-                held.unmark(rows, (first, last), (row, index), scope.work);
+            (Form::Mark { .. }, Container::Text(held)) => {
+                held.unmark(rows, (row, index), scope.work);
                 true
             }
             (Form::Place { first, values, .. }, Container::List(held)) => {
