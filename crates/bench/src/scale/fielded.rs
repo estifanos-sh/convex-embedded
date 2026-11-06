@@ -548,10 +548,31 @@ fn texts(dir: &Path) -> Result<bool, Failed> {
     Ok(held)
 }
 
+/// docs/spec/sync/push.yaml, Batch
+const WINDOW: usize = 256;
+
 fn drained(dir: &Path, n: usize) -> Result<u64, Failed> {
     let (landed, _) = offline(dir, &format!("fielded-drain-{n}"), &text(), 100, n)?;
-    let (usage, went) = HEAP.measure(|| landed.device.store.remote().envelope().after(None));
-    went?;
+    let queue = landed.device.store.remote().envelope();
+    let fields = landed.device.store.fields();
+    let (usage, read) = HEAP.measure(|| -> Result<usize, Failed> {
+        let mut previous: Option<(i64, String)> = None;
+        let mut read = 0;
+        while read < WINDOW {
+            let after = previous.as_ref().map(|(seq, id)| (*seq, id.as_str()));
+            let Some(item) = queue.after(after)? else {
+                break;
+            };
+            fields.landing(&item.push)?;
+            previous = Some((item.push.commit_seq, item.push.mutation_id));
+            read += 1;
+        }
+        Ok(read)
+    });
+    let read = read?;
+    if read != WINDOW {
+        return Err(failed(format!("{read} envelopes were queued of {WINDOW}")));
+    }
     Ok(usage.blocks)
 }
 

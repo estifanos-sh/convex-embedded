@@ -722,7 +722,6 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
 
 /// The pages a deployment served, under the span its read's group named each by, which a page's
 /// `rows` read names again (docs/spec/sync/pages.yaml, Watch).
-#[cfg(feature = "device")]
 #[derive(Default, Clone)]
 pub(super) struct Served {
     pages: BTreeMap<String, serde_json::Value>,
@@ -748,7 +747,6 @@ fn rerun_moved(standing: Vec<(u64, String)>) -> Result<Vec<(u64, String)>, Strin
         .collect()
 }
 
-#[cfg(feature = "device")]
 impl Served {
     /// What `named`, a group's page or a span's arguments, names of its page's span.
     fn key(named: &serde_json::Value) -> String {
@@ -811,6 +809,7 @@ impl Served {
         self.standing.clear();
     }
 
+    #[cfg(feature = "device")]
     /// The `rows` subscription `query` the device let go of.
     pub(super) fn remove(&mut self, query: u64) {
         self.spans.retain(|(span, _)| *span != query);
@@ -836,6 +835,7 @@ impl Served {
             .collect()
     }
 
+    #[cfg(feature = "device")]
     /// The `rows` read `query`'s answer once `changed`, what changed in its page, is taken in.
     pub(super) fn change(&mut self, query: u64, changed: &str) -> Result<String, String> {
         let changed = serde_json::from_str(changed).map_err(|error| error.to_string())?;
@@ -3001,6 +3001,7 @@ pub(crate) fn run() -> ExitCode {
     let ran = held(&dir).and_then(|held| {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)?;
+        let reopened = super::reopened::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
         let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;
@@ -3013,6 +3014,7 @@ pub(crate) fn run() -> ExitCode {
             && held
             && dispatched
             && begun
+            && reopened
             && rewatched
             && standing
             && launched

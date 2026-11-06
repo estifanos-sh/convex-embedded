@@ -97,6 +97,8 @@ mod remoteloss;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod reopen;
 #[cfg(not(target_arch = "wasm32"))]
+mod reopened;
+#[cfg(not(target_arch = "wasm32"))]
 mod rewatch;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rows;
