@@ -260,11 +260,13 @@ Convex holds every stored document to its schema.
 With the application's functions and a partition, a queued push the outbox lacks is appended, each
 live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
 each other live call of the partition the store lacks is queued again in written order as a push of
-no device run.
+no device run, under its mutation id, whichever way the store came to stand in the partition, the
+deployment's identity answer included.
 
 ## Replay
 
-A replayed call reads its ids through every rename; each row it inserted gets a newly minted id,
+A call whose commit a corrupt end lost answers as its replay settles (storage/end.md, Watches). A
+replayed call reads its ids through every rename; each row it inserted gets a newly minted id,
 recorded as a rename, and each hosted row an image names takes the id this store gives it, the one a disclosing page binds.
 
 ## Validator

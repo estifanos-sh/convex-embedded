@@ -11,7 +11,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
-use remote::{Ending, RemoteConfig, RemoteError, RemotePending, TickEvent};
+use remote::push::RejectionCode;
+use remote::{
+    Ending, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemotePending, TickEvent,
+};
 use storage::Queued;
 use value::{Entropy, Time};
 
@@ -408,6 +412,9 @@ impl Core {
                         for (table, id) in &settlement.mapped {
                             self.hosted.mapped(table, id);
                         }
+                        let at = self.watches.sequence();
+                        self.outbox
+                            .replayed(&settlement.mutation_id, refusal(settlement), at);
                     }
                     _ => {}
                 }
@@ -449,12 +456,14 @@ impl Core {
             }
             self.outbox.effect(&CoreEffect::Tick { tick: tick.into() });
         }
+        let before = self.calls.moves();
         for negotiation in identities {
             self.identified(negotiation);
         }
         if refused.is_some() {
             self.signed_out(refused);
         }
+        self.entered(before);
         if exit.is_some() {
             self.hosted.ended();
         }
@@ -715,4 +724,24 @@ fn diagnosed() -> Failure {
         "EMBEDDED_REPLICATION",
         "Remote pull result could not be applied. Replication is blocked until the authoritative result changes.",
     )
+}
+
+/// docs/spec/storage/end.md, Watches
+fn refusal(settlement: &RemoteMutationSettlement) -> Option<CoreAnswer> {
+    let RemoteMutationOutcome::Rejected(code) = settlement.outcome else {
+        return None;
+    };
+    if matches!(code, RejectionCode::Reclaimed) {
+        return Some(crate::hosted::indeterminate());
+    }
+    let failure = settlement.cause.as_ref().map_or_else(
+        || Failure::coded(code.as_str(), code.as_str()),
+        |cause| {
+            Failure::coded(
+                cause.code.as_deref().unwrap_or(code.as_str()),
+                cause.message.clone(),
+            )
+        },
+    );
+    Some(failed(&failure))
 }

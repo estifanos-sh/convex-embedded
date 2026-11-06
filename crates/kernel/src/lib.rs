@@ -211,6 +211,8 @@ pub struct Core {
     /// The watches taken while the pack an install names is placed or set up, routed once it is
     /// installed: only its functions tell the deployment's queries from the device's.
     unrouted: Vec<CoreInput<'static>>,
+    #[cfg(feature = "bench")]
+    corrupting: Option<u32>,
 }
 
 struct Opened {
@@ -342,6 +344,8 @@ impl Core {
             scope: Scope::default(),
             authors: BTreeMap::new(),
             authoring: BTreeMap::new(),
+            #[cfg(feature = "bench")]
+            corrupting: None,
             setup: None,
             #[cfg(unix)]
             served: None,
@@ -582,6 +586,9 @@ impl Core {
                 && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
             {
                 self.phase = Phase::Closing;
+                if self.closed {
+                    self.outbox.end_replays(&failed(&indeterminate().into()));
+                }
             }
             self.step(now)
         };
@@ -791,6 +798,23 @@ impl Core {
     #[cfg(feature = "bench")]
     pub fn corrupted(&self) {
         self.store.corrupted();
+    }
+
+    /// Ends the store instance as `corrupted` does once `commits` more mutations have committed.
+    #[cfg(feature = "bench")]
+    pub const fn corrupt_after(&mut self, commits: u32) {
+        self.corrupting = Some(commits);
+    }
+
+    #[cfg(feature = "bench")]
+    fn committed(&mut self) {
+        if let Some(left) = &mut self.corrupting {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                self.corrupting = None;
+                self.store.corrupted();
+            }
+        }
     }
 
     /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
@@ -1075,7 +1099,7 @@ impl Core {
                     call,
                     CoreAnswer::Committed { at: signed(at) },
                     at,
-                    On::Device,
+                    On::Device(None),
                 );
             }
             CoreInput::Flush { call } => self.asked.flushes.push(call),

@@ -1,5 +1,6 @@
 //! `blind`: a held row (`wrote`, `left` as it was) or a row the device inserted that no page lists
-//! (`minted`), patched and answered by nothing (docs/spec/mutations/settlement.yaml, Written).
+//! (`minted`), patched and answered by nothing (docs/spec/mutations/settlement.yaml, Written), or
+//! written twice (`twice`: docs/spec/sync/pages.yaml, Applied).
 
 use std::path::Path;
 
@@ -151,6 +152,57 @@ fn minted(dir: &Path, n: usize) -> Result<(Option<String>, Option<String>), Stri
     Ok((kept, title(&deployment, &hosted)?))
 }
 
+fn twice(dir: &Path, n: usize) -> Result<(Option<String>, Option<String>), String> {
+    let mut deployment = watching(dir, &format!("blind-twice-{n}"), n, None)?;
+    answered(&mut deployment, None);
+    deployment.drain()?;
+    patch(&deployment, "first", "r0", "one")?;
+    send(&mut deployment, "first")?;
+    let first = deployment.version.1 + 10;
+    deployment.commit_at(&answer("", ""), first);
+    deployment.drain()?;
+    patch(&deployment, "second", "r0", "two")?;
+    let (Some(lagging), Some(split)) = (deployment.watch("pg0"), deployment.watch("pg1")) else {
+        return Err("the pages are not watched".to_owned());
+    };
+    deployment.silent = true;
+    deployment.transition_to(
+        deployment.version.0,
+        &[
+            (lagging, Deployment::page(Some("pg0"), 0, "c", "one")),
+            (split, r#"{"split":true}"#.to_owned()),
+        ],
+        first,
+    );
+    deployment.drain()?;
+    send(&mut deployment, "second")?;
+    let second = first + 10;
+    deployment.commit_at(&answer("", ""), second);
+    deployment.drain()?;
+    deployment.unpark()?;
+    deployment.transition_to(deployment.version.0, &[], second);
+    deployment.drain()?;
+    let kept = title(&deployment, "r0")?;
+    let watch = deployment.watch("pg0").ok_or("the page is not watched")?;
+    let answered = Deployment::page(Some("pg0"), 0, "d", "x")
+        .replace(r#""body":"x""#, r#""body":"x","title":"two""#);
+    deployment.transition_to(deployment.version.0, &[(watch, answered)], second + 1);
+    deployment.drain()?;
+    let holds = deployment
+        .store
+        .remote()
+        .settled()
+        .holds("notes", "r0")
+        .map_err(|error| error.to_string())?;
+    Ok((
+        kept,
+        (!holds)
+            .then(|| title(&deployment, "r0"))
+            .transpose()?
+            .flatten(),
+    ))
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let new = Some("new".to_owned());
@@ -191,5 +243,27 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             ended(&ran) == 1 && ended(&ran_m) == 1,
         );
     }
+    let two = Some("two".to_owned());
+    let (ran, ran_m) = (twice(dir, n)?, twice(dir, 10 * n)?);
+    let kept = |(kept, _): &(Option<String>, Option<String>)| i64::from(*kept == two);
+    let released = |(_, released): &(Option<String>, Option<String>)| i64::from(*released == two);
+    holds &= report(
+        "blind: twice: a page answered below the second write leaves it held",
+        "rows kept",
+        n,
+        kept(&ran),
+        kept(&ran_m),
+        "= 1",
+        kept(&ran) == 1 && kept(&ran_m) == 1,
+    );
+    holds &= report(
+        "blind: twice: answered past the second write, the row is released as it",
+        "rows released",
+        n,
+        released(&ran),
+        released(&ran_m),
+        "= 1",
+        released(&ran) == 1 && released(&ran_m) == 1,
+    );
     Ok(holds)
 }

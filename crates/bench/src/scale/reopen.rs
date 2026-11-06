@@ -16,8 +16,8 @@
 //!   corrupt are answered by the reopened, emptied core and none is refused
 //!   (docs/spec/storage/end.md, Corrupt).
 //! - `commits held across a corrupt end`: `n` commits held for a watch when the engine finds the
-//!   store corrupt settle as indeterminate, never committed, once the store is emptied
-//!   (docs/spec/storage/end.md, Watches).
+//!   store corrupt settle as indeterminate, never committed, once the store is emptied, and those
+//!   whose push the outbox replays as the replay settles (docs/spec/storage/end.md, Watches).
 //! - `turns while stopping`: the turns from the end until the restored watch publishes, while an
 //!   action sleeps `n` ms: the stopping core idles until the action's wake, its suspended watch
 //!   owing no turn.
@@ -28,6 +28,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Replay, Reply, WatchC
 use value::{Object, Value};
 
 use super::device::{id, request, watch_args, Driven, Played};
+use super::scheduled::args;
 
 enum Seen {
     Settle(u32, bool),
@@ -387,6 +388,69 @@ fn lost(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     ))
 }
 
+/// Held replays answered indeterminate though applied, committed though refused, or not at all.
+fn replayed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64, u64), String> {
+    let mut driven = Driven::opened(pack, &dir.join(format!("replayed-{n}")), true, &|_| Ok(()))?;
+    let mut played = super::scheduled::Played::default();
+    played.exchange(&mut driven)?;
+    let runs = ["applied", "refused"];
+    let watches = (1..)
+        .zip(runs)
+        .map(|(at, run)| {
+            watch(
+                at,
+                "deferred:read",
+                &args(&[("run", Value::String(run.to_owned()))]),
+                false,
+            )
+        })
+        .collect();
+    driven.drive(watches)?;
+    played.exchange(&mut driven)?;
+    driven.core.corrupt_after(2 * n);
+    let mut calls = Vec::new();
+    let mut inputs = Vec::new();
+    for run in runs {
+        for _ in 0..n {
+            let call = driven.next_call();
+            calls.push((call, run));
+            inputs.push(CoreInput::Call {
+                call,
+                request: request(
+                    CallKind::Mutation,
+                    "deferred:plain",
+                    &args(&[("run", Value::String(run.to_owned()))]),
+                ),
+            });
+        }
+    }
+    driven.drive(inputs)?;
+    played.exchange(&mut driven)?;
+    for run in runs {
+        let replayed = played.records(run);
+        if replayed != usize::try_from(n).unwrap_or(usize::MAX) {
+            return Err(format!(
+                "{replayed} replays of {run} reached the deployment of {n}"
+            ));
+        }
+    }
+    let (mut unknown, mut claimed, mut unanswered) = (0, 0, 0);
+    for (call, run) in calls {
+        match driven.settled(call) {
+            None => unanswered += 1,
+            Some(CoreAnswer::Failed { failure })
+                if run == "applied"
+                    && failure.code.as_deref() == Some("EMBEDDED_COMMIT_INDETERMINATE") =>
+            {
+                unknown += 1;
+            }
+            Some(CoreAnswer::Returned { .. }) if run == "refused" => claimed += 1,
+            Some(_) => {}
+        }
+    }
+    Ok((unknown, claimed, unanswered))
+}
+
 fn count(counted: usize) -> u64 {
     u64::try_from(counted).unwrap_or(u64::MAX)
 }
@@ -457,6 +521,29 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
         small,
         large,
     );
+    let (small, large) = (replayed(pack, dir, n)?, replayed(pack, dir, 10 * n)?);
+    for (name, unit, small, large) in [
+        (
+            "replays applied across a corrupt end",
+            "held replicated mutations answered indeterminate though the replay committed",
+            small.0,
+            large.0,
+        ),
+        (
+            "replays refused across a corrupt end",
+            "held replicated mutations answered committed though the replay was refused",
+            small.1,
+            large.1,
+        ),
+        (
+            "replays unanswered across a corrupt end",
+            "held replicated mutations left unanswered once every replay settled",
+            small.2,
+            large.2,
+        ),
+    ] {
+        pass &= super::none("R7", name, unit, u64::from(n), small, large);
+    }
     Ok(pass)
 }
 

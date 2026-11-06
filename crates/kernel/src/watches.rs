@@ -243,6 +243,10 @@ impl Watches {
         signed(self.version)
     }
 
+    pub(crate) const fn sequence(&self) -> u64 {
+        self.version
+    }
+
     fn again(&mut self, watch: Watch) {
         if self.watched.contains_key(&watch) {
             self.queued.insert(watch);

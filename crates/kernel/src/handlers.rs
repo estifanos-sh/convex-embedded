@@ -177,6 +177,7 @@ impl From<Fault> for Refused {
 pub(crate) struct Commit {
     pub(crate) change: WatchChange,
     pub(crate) scheduled: bool,
+    pub(crate) pushed: Option<String>,
 }
 
 impl Ran {
@@ -1114,6 +1115,9 @@ impl Handlers {
             }
         };
         let now_ms = cx.now.now_ms();
+        let (pushed, checkpoints) = state.replay.take().map_or((None, Vec::new()), |replay| {
+            (Some(replay.mutation_id), replay.checkpoints)
+        });
         let (files, file_deletes) = state.effects.files_kept();
         let effects = RunEffects {
             schedules: state.effects.schedules.take(),
@@ -1125,10 +1129,7 @@ impl Handlers {
                 now_ms,
             }),
             uploads: state.effects.uploads,
-            checkpoints: state
-                .replay
-                .take()
-                .map_or_else(Vec::new, |replay| replay.checkpoints),
+            checkpoints,
         };
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
         let commit_ts = pending(&value);
@@ -1159,7 +1160,11 @@ impl Handlers {
         Ran {
             done: Done::Returned(bytes),
             reads: None,
-            commit: Some(Commit { change, scheduled }),
+            commit: Some(Commit {
+                change,
+                scheduled,
+                pushed,
+            }),
             value: (!resolved).then_some(value),
             loading: false,
             unheld: false,
@@ -1713,6 +1718,7 @@ impl Handlers {
                 rows: Vec::new(),
             },
             scheduled: true,
+            pushed: None,
         });
         Ok(Value::String(job.job_id))
     }
@@ -1733,6 +1739,7 @@ impl Handlers {
                 rows: Vec::new(),
             },
             scheduled: true,
+            pushed: None,
         });
         Ok(Value::Null)
     }
@@ -1794,6 +1801,7 @@ impl Handlers {
                 rows: Vec::new(),
             },
             scheduled: false,
+            pushed: None,
         });
         Ok(Value::String(written.storage_id))
     }

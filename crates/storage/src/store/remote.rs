@@ -1499,10 +1499,13 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.settled_through(&identity, through, limit))?;
         for (at, table, hosted) in &due {
-            self.driver.keys(&mut |keys| {
+            let newer = self.driver.keys(&mut |keys| {
                 keys.settled_delete(&identity, *at, table, hosted)?;
-                Ok(())
+                keys.settled_holds(&identity, table, hosted)
             })?;
+            if newer {
+                continue;
+            }
             let member = RemoteMember {
                 table: table.clone(),
                 server_document_id: hosted.clone(),

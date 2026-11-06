@@ -74,7 +74,7 @@ impl Played {
     }
 
     /// Answers every frame the core sent until it sends none.
-    fn exchange(&mut self, driven: &mut Driven) -> Result<(), String> {
+    pub(super) fn exchange(&mut self, driven: &mut Driven) -> Result<(), String> {
         loop {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
@@ -102,6 +102,13 @@ impl Played {
             }
             driven.drive(replies)?;
         }
+    }
+
+    pub(super) fn records(&self, run: &str) -> usize {
+        self.pushed
+            .iter()
+            .filter(|pushed| pushed.args["run"] == run)
+            .count()
     }
 
     fn mint(&mut self) -> String {

@@ -13,9 +13,8 @@ use crate::fan::Fan;
 use crate::journal::REPLAYED;
 
 /// Where a settled commit was made: in the device's store, or on the deployment, which answered it.
-#[derive(Clone, Copy)]
 pub(crate) enum On {
-    Device,
+    Device(Option<String>),
     Deployment,
 }
 
@@ -30,6 +29,9 @@ pub struct Outbox {
     /// The settlements of commits some watch still owes an answer for, in the order of their
     /// sequences.
     held: VecDeque<(u64, u32, CoreAnswer, On)>,
+    pushed: BTreeMap<String, bool>,
+    /// docs/spec/storage/end.md, Watches
+    replays: BTreeMap<String, (u32, CoreAnswer)>,
     /// The core's own watches whose first answer settles a query call, by the watch, with the call.
     firsts: BTreeMap<u32, u32>,
     /// The core's own watches that answered their call, which the core lets go of.
@@ -104,6 +106,9 @@ impl Outbox {
         if self.oldest.keys().next().is_none_or(|oldest| *oldest > at) {
             self.settle(call, answer);
         } else {
+            if let On::Device(Some(mutation)) = &on {
+                self.pushed.insert(mutation.clone(), false);
+            }
             self.held.push_back((at, call, answer, on));
         }
     }
@@ -248,9 +253,12 @@ impl Outbox {
             if self.oldest.keys().next().is_some_and(|oldest| oldest <= at) {
                 break;
             }
-            let Some((_, call, answer, _)) = self.held.pop_front() else {
+            let Some((_, call, answer, on)) = self.held.pop_front() else {
                 break;
             };
+            if let On::Device(Some(mutation)) = on {
+                self.pushed.remove(&mutation);
+            }
             self.settle(call, answer);
         }
     }
@@ -258,8 +266,10 @@ impl Outbox {
     /// docs/spec/storage/end.md, Watches
     pub(crate) fn pay_all(&mut self, ended: &CoreAnswer) {
         self.lose(ended);
+        self.end_replays(ended);
         self.owed.clear();
         self.oldest.clear();
+        self.pushed.clear();
         while let Some((_, call, answer, _)) = self.held.pop_front() {
             self.settle(call, answer);
         }
@@ -267,10 +277,34 @@ impl Outbox {
 
     /// docs/spec/storage/end.md, Watches
     pub(crate) fn lose(&mut self, ended: &CoreAnswer) {
-        for (_, _, answer, on) in &mut self.held {
-            if matches!(on, On::Device) {
-                answer.clone_from(ended);
+        let held = std::mem::take(&mut self.held);
+        for (at, call, mut answer, on) in held {
+            match &on {
+                On::Device(Some(mutation)) if self.pushed.get(mutation) == Some(&false) => {
+                    self.pushed.remove(mutation);
+                    self.replays.insert(mutation.clone(), (call, answer));
+                    continue;
+                }
+                On::Device(None) => answer.clone_from(ended),
+                On::Device(Some(_)) | On::Deployment => {}
             }
+            self.held.push_back((at, call, answer, on));
+        }
+    }
+
+    /// docs/spec/storage/end.md, Watches
+    pub(crate) fn replayed(&mut self, mutation: &str, refusal: Option<CoreAnswer>, at: u64) {
+        if let Some(settled) = self.pushed.get_mut(mutation) {
+            *settled = true;
+        }
+        if let Some((call, answer)) = self.replays.remove(mutation) {
+            self.settle_at(call, refusal.unwrap_or(answer), at, On::Deployment);
+        }
+    }
+
+    pub(crate) fn end_replays(&mut self, ended: &CoreAnswer) {
+        for (call, _) in std::mem::take(&mut self.replays).into_values() {
+            self.settle(call, ended.clone());
         }
     }
 

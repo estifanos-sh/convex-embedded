@@ -405,7 +405,10 @@ impl Core {
                 }
                 self.replication.owe();
                 let at = self.watches.commit(&commit.change, &mut self.outbox);
-                self.outbox.settle_at(call, answer, at, On::Device);
+                self.outbox
+                    .settle_at(call, answer, at, On::Device(commit.pushed));
+                #[cfg(feature = "bench")]
+                self.committed();
             }
             None => self.outbox.settle(call, answer),
         }
