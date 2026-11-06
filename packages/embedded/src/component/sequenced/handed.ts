@@ -1,0 +1,45 @@
+import { Tail, type Tailed } from "./tail";
+import { View } from "./view";
+import type { Delta } from "../../../../../docs/spec/fields/log.yaml";
+
+/** {@link Delta}: the tail a push holds, which each call's answer raises and never replaces. */
+export class Handed {
+  readonly #rows = new Map<string, Tailed["rows"][number]>();
+  readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
+  readonly #covered = new View();
+  readonly #fixed = new View();
+  readonly #shown = new View();
+  #digest: string | undefined;
+
+  constructor(private readonly base?: Tailed) {
+    if (base !== undefined) this.#raise(base);
+  }
+
+  #raise({ covered, fixed, shown, digest }: Tailed): void {
+    for (const [view, bytes] of [
+      [this.#covered, covered],
+      [this.#fixed, fixed],
+      [this.#shown, shown],
+    ] as const)
+      for (const [writer, counter] of View.decode(bytes).held) view.raise(writer, counter);
+    if (digest !== undefined) this.#digest = digest;
+  }
+
+  merge(delta: Tailed): this {
+    this.#raise(delta);
+    for (const row of delta.rows) this.#rows.set(Tail.key(row), row);
+    for (const listed of delta.lists ?? []) this.#lists.set(listed.slot, listed);
+    return this;
+  }
+
+  get wire(): Tailed {
+    return {
+      covered: this.#covered.bytes,
+      fixed: this.#fixed.bytes,
+      shown: this.#shown.bytes,
+      ...(this.#digest === undefined ? {} : { digest: this.#digest }),
+      rows: [...(this.base?.rows ?? []), ...this.#rows.values()],
+      lists: [...(this.base?.lists ?? []), ...this.#lists.values()],
+    };
+  }
+}

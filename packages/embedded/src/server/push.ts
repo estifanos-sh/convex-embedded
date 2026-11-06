@@ -9,7 +9,7 @@ import {
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import { Lineage } from "../component/sequenced/lineage";
-import { Tail, type Tailed } from "../component/sequenced/tail";
+import { Handed } from "../component/sequenced/handed";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, currentRuntime } from "../contract/wire";
@@ -180,7 +180,7 @@ export class Push {
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
     let reclaimed: number | undefined;
     const written = new Map<string, { table: string; rowId: string }>();
-    const tails = new Map<string, Tailed>();
+    const tails = new Map<string, Handed>();
     const woken = new Set<string>();
     const result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
     const answer = (held: RecordAnswer): void => {
@@ -283,7 +283,7 @@ export class Push {
                   written: [...written.values()],
                   tails: [...refs].flatMap((field) => {
                     const tail = tails.get(field);
-                    return tail === undefined ? [] : [{ field, tail }];
+                    return tail === undefined ? [] : [{ field, tail: tail.wire }];
                   }),
                   woken: [...refs].filter((field) => woken.has(field)),
                   named: lineages.known(),
@@ -308,7 +308,7 @@ export class Push {
         lineages.hand(known, numbers);
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
         for (const { field, tail } of read) {
-          tails.set(field, Tail.merge(tails.get(field), tail));
+          tails.set(field, (tails.get(field) ?? new Handed()).merge(tail));
           if (!named.has(field)) unnamed.add(field);
         }
         for (const field of moved) woken.add(field);

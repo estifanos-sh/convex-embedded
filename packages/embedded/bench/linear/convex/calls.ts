@@ -1,3 +1,5 @@
+import { View } from "../../../src/component/sequenced/view";
+
 /**
  * Bench-only: each call a deployment mutation makes into a component as a line of its function
  * log, with its argument and result JSON lengths (a result of -1 threw) and the part of each the
@@ -15,6 +17,7 @@ export class Calls {
   static readonly MARK = "embedded-bench-call";
   static readonly COMPONENT = "_reference/childComponent/";
   static readonly RUN = "embedded-bench-run";
+  static readonly SHOWN = "embedded-bench-shown";
 
   static mark(this: void, target: string): string {
     return target.startsWith(Calls.COMPONENT) ? Calls.MARK : Calls.RUN;
@@ -36,6 +39,39 @@ export class Calls {
     for (const [key, held] of Object.entries(value))
       sum += key === "tail" || key === "tails" ? JSON.stringify(held).length : Calls.#tails(held);
     return sum;
+  }
+
+  static #sum(this: void, bytes: unknown): number {
+    const encoded = typeof bytes === "object" && bytes !== null ? Reflect.get(bytes, "$bytes") : "";
+    if (typeof encoded !== "string") return 0;
+    return View.decode(Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0)).buffer).held.reduce(
+      (sum, [, counter]) => sum + counter,
+      0,
+    );
+  }
+
+  /** Each tail within `value` as `field=shown/covered/fixed:rows`, the counters its views sum to. */
+  static #bounds(this: void, value: unknown, field = "", out: string[] = []): string[] {
+    if (typeof value === "string" && /^[[{]/.test(value)) {
+      try {
+        return Calls.#bounds(JSON.parse(value), field, out);
+      } catch {
+        return out;
+      }
+    }
+    if (typeof value !== "object" || value === null) return out;
+    const own = Reflect.get(value, "field");
+    const named = typeof own === "string" ? own : field;
+    const shown: unknown = Reflect.get(value, "shown");
+    if (shown !== undefined && Reflect.get(value, "covered") !== undefined) {
+      const rows: unknown = Reflect.get(value, "rows");
+      out.push(
+        `${named.slice(-8)}=${Calls.#sum(shown)}/${Calls.#sum(Reflect.get(value, "covered"))}/${Calls.#sum(Reflect.get(value, "fixed"))}:${Array.isArray(rows) ? rows.length : 0}`,
+      );
+      return out;
+    }
+    for (const held of Object.values(value)) Calls.#bounds(held, named, out);
+    return out;
   }
 
   /** The documents and bytes its transaction has read so far. */
@@ -109,6 +145,14 @@ export class Calls {
             Calls.#tails(result),
             ...(target.startsWith(Calls.COMPONENT) ? [] : await Calls.#spent(raw, syscalls)),
           );
+          if (target.startsWith(Calls.COMPONENT))
+            console.log(
+              Calls.SHOWN,
+              target.slice(Calls.COMPONENT.length),
+              Calls.#bounds(called).join(" "),
+              "->",
+              Calls.#bounds(result).join(" "),
+            );
           return result;
         }
       }

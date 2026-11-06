@@ -94,23 +94,33 @@ export interface Spent {
   results: number;
   largest: number;
   threw: number;
+  shown: string[];
 }
 
-const crossed = (event: Record<string, unknown>): { sizes: number[][]; threw: number } => {
+const crossed = (
+  event: Record<string, unknown>,
+): { sizes: number[][]; threw: number; shown: string[] } => {
   const sizes: number[][] = [];
+  const shown: string[] = [];
   let threw = 0;
   for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
     const messages: unknown =
       typeof line === "object" && line !== null ? Reflect.get(line, "messages") : undefined;
     if (!Array.isArray(messages) || messages.length < 5) continue;
     const head = String(messages[0]);
+    if (head === "embedded-bench-shown") {
+      shown.push(
+        `${String(messages[1])}: ${String(messages[2])} ${String(messages[3])} ${String(messages[4])}`,
+      );
+      continue;
+    }
     if (!head.includes("embedded-bench-call") && !head.includes("embedded-bench-run")) continue;
     const args = Number(messages[3]);
     const result = Number(messages[4]);
     if (result < 0) threw += 1;
     sizes.push([args, Math.max(0, result)]);
   }
-  return { sizes, threw };
+  return { sizes, threw, shown };
 };
 
 const name = (event: Record<string, unknown>): string => {
@@ -482,8 +492,10 @@ export class FieldLog {
         results: 0,
         largest: 0,
         threw: 0,
+        shown: [],
       };
-      const { sizes, threw } = crossed(event);
+      const { sizes, threw, shown } = crossed(event);
+      held.shown.push(...shown);
       for (const [args = 0, result = 0] of sizes) {
         held.arguments += args;
         held.results += result;

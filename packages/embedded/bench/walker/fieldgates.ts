@@ -8,7 +8,11 @@ import { Minted } from "../../src/lib/minted";
 import { Frontier as Seen, Row } from "../../src/sequence/fold/row";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
+import { Handed } from "../../src/component/sequenced/handed";
+import { Tail as Tailing } from "../../src/component/sequenced/tail";
+import { Writer } from "../../src/sequence/id";
 import { Author, FieldLog, type Spent } from "./fieldlog";
+import { TailCost } from "./tailcost";
 import type {
   Adopted,
   Listed,
@@ -61,6 +65,8 @@ export class FieldGates {
       ["lists: 8 and 32 list records in one push past as many stored", () => gates.lists()],
       ["carry: 8 and 32 list records in one push past 256 stored", () => gates.carry()],
       ["ceiling: 400 KB cells past a held backlog until a push refuses", () => gates.ceiling()],
+      ["raised: a record writes a field unnamed between two that name it", () => gates.raised()],
+      ["tailcost: codec calls and map writes a record spends at 8 and 32", () => gates.cost()],
     ];
   }
 
@@ -492,6 +498,80 @@ export class FieldGates {
       ref: a.ref,
     });
     await gate.idle();
+  }
+
+  /** {@link Delta}: the codec calls and map writes a record's steps spend, at 8 and 32 records. */
+  async cost(): Promise<void> {
+    const { lines, flat } = TailCost.lines();
+    for (const line of lines) print(line);
+    this.gate.check(flat, "tailcost: a push or replay step costs more a record at 32 than at 8");
+  }
+
+  /** {@link Delta}: a record that writes a field it does not name leaves the bounds its push held. */
+  async raised(): Promise<void> {
+    const { gate } = this;
+    const writer = Writer.replica(randomBytes(16).toString("hex"));
+    const named = new Tailing();
+    named.logged(new Row(writer, 1, 0, new Seen([]), []), 1, false, true);
+    const merged = new Handed().merge(named.delta).merge(new Tailing().delta);
+    const raised = Tailing.decode(merged.wire);
+    print(
+      `  shown after the naming record ${named.shown.get(writer.hex)}, after the unnamed record's empty tail merged ${raised.shown.get(writer.hex)}`,
+    );
+    gate.check(
+      raised.shown.get(writer.hex) === 1,
+      `raised: the unnamed record's tail lowered shown from 1 to ${raised.shown.get(writer.hex)}`,
+    );
+    const a = await gate.note();
+    await a.send([a.whole("abcdefgh", a.run)]);
+    await gate.idle();
+    await a.catchUp();
+    const insert = (rank: number, text: string) =>
+      a.edits([{ path: [], change: { kind: "insert", rank, text } }], a.run);
+    const first = insert(8, "1");
+    const side = {
+      ...a.record(
+        "notes:setRun",
+        () => ({ id: a.id, plain: "side", run: a.run }),
+        () => [],
+      ),
+      fields: [],
+    };
+    const records = [first, side, insert(0, "3")];
+    const spent = await gate.spent(async () => {
+      const answers = await a.send(records);
+      print(`  answers ${answers.map(({ outcome }) => outcome).join(", ")}`);
+    });
+    const pushed = spent.get("embedded:push");
+    const lines = pushed?.shown ?? [];
+    for (const line of lines) print(`  ${line}`);
+    const seen = new Map<string, number>();
+    let regressed = 0;
+    for (const line of lines) {
+      const [handed = "", held = ""] = line.slice(line.indexOf(":") + 1).split("->");
+      for (const [list, check] of [
+        [handed, true],
+        [held, false],
+      ] as const)
+        for (const part of list.trim().split(" ")) {
+          const [field = "", counts = ""] = part.split("=");
+          const shown = Number(counts.split("/")[0]);
+          if (field === "" || Number.isNaN(shown)) continue;
+          if (check && shown < (seen.get(field) ?? 0)) regressed += 1;
+          if (!check) seen.set(field, Math.max(seen.get(field) ?? 0, shown));
+        }
+    }
+    await gate.idle();
+    await a.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    print(
+      `  calls handed a tail whose shown fell below an earlier answer's: ${regressed}; the row holds ${JSON.stringify(held?.plain)}, the log ${JSON.stringify(a.text)}`,
+    );
+    gate.check(regressed === 0, `raised: ${regressed} calls were handed a tail with shown lowered`);
+    gate.check(
+      held?.plain === a.text,
+      `raised: the row ${JSON.stringify(held?.plain)} and the log ${JSON.stringify(a.text)} differ`,
+    );
   }
 
   /** {@link Frontier} */

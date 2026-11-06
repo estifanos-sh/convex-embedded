@@ -18,6 +18,7 @@ import type {
 
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
+import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { currentRuntime } from "../contract/wire";
 import { Domain } from "../lib/domain";
@@ -379,12 +380,13 @@ export class Mutation {
   /** {@link Delta}: what this record added to the tails its push handed it. */
   static #fresh(
     this: void,
-    viewed: ReadonlyMap<string, Tailed> | undefined,
+    viewed: ReadonlyMap<string, Handed> | undefined,
     pushed: readonly { field: string; tail: Tailed }[],
   ): { field: string; tail: Tailed }[] {
     const out = new Map(viewed);
-    for (const { field, tail } of pushed) out.set(field, Tail.merge(out.get(field), tail));
-    return [...out].map(([field, tail]) => ({ field, tail }));
+    for (const { field, tail } of pushed)
+      out.set(field, (out.get(field) ?? new Handed()).merge(tail));
+    return [...out].map(([field, tail]) => ({ field, tail: tail.wire }));
   }
 
   /** {@link Deferred} */

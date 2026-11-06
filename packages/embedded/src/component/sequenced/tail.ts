@@ -1,5 +1,6 @@
 import { type Infer, v } from "convex/values";
 
+import { Hex } from "../../lib/digest";
 import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
@@ -29,9 +30,17 @@ export type Tailed = Infer<typeof tailValidator>;
 
 const at = ({ ts, seq }: { readonly ts: bigint; readonly seq: number }): string => `${ts}:${seq}`;
 
+const encoded = ({ row, ts, seq, refused }: Logged): Tailed["rows"][number] => ({
+  row: Bytes.buffer(row.encode()),
+  ts,
+  seq,
+  ...(refused ? { refused: true as const } : {}),
+});
+
 /** {@link TailLaw} */
 export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
+  readonly #added = new Map<string, Logged>();
   readonly lists: Map<string, readonly Listed[]>;
   readonly seeds = new Map<string, Promise<Stored>>();
   readonly #given = new Map<string, boolean>();
@@ -56,8 +65,8 @@ export class Tail {
     this.#shown = shown;
     this.#digest = digest;
     for (const logged of rows) {
-      this.#hold(logged);
       this.#given.set(at(logged), logged.refused);
+      this.#hold(logged);
     }
   }
 
@@ -66,6 +75,9 @@ export class Tail {
     const held = this.#rows.get(writer) ?? new Map<number, Logged>();
     held.set(logged.row.counter, logged);
     this.#rows.set(writer, held);
+    const id = `${writer}:${logged.row.counter}`;
+    if (this.#given.get(at(logged)) === logged.refused) this.#added.delete(id);
+    else this.#added.set(id, logged);
   }
 
   get #all(): Logged[] {
@@ -95,47 +107,39 @@ export class Tail {
       fixed: this.#fixed.bytes,
       shown: this.#shown.bytes,
       ...(this.#digest === undefined ? {} : { digest: this.#digest }),
-      rows: this.#all.map(({ row, ts, seq, refused }) => ({
-        row: Bytes.buffer(row.encode()),
-        ts,
-        seq,
-        ...(refused ? { refused: true as const } : {}),
-      })),
+      rows: this.#all.map(encoded),
       lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
     };
   }
 
   /** {@link Delta}: what this call added to the tail it was handed. */
   get delta(): Tailed {
-    const { rows, lists, ...views } = this.wire;
     return {
-      ...views,
-      rows: rows.filter((held) => this.#given.get(at(held)) !== (held.refused === true)),
-      lists: lists?.filter(({ slot }) => !this.#listed.has(slot)) ?? [],
+      covered: this.#covered.bytes,
+      fixed: this.#fixed.bytes,
+      shown: this.#shown.bytes,
+      ...(this.#digest === undefined ? {} : { digest: this.#digest }),
+      rows: [...this.#added.values()].map(encoded),
+      lists: [...this.lists]
+        .filter(([slot]) => !this.#listed.has(slot))
+        .map(([slot, rows]) => ({ slot, rows: [...rows] })),
     };
   }
 
-  /** {@link Delta}: `held` with what a call it was handed to added. */
-  static merge(this: void, held: Tailed | undefined, delta: Tailed): Tailed {
-    if (held === undefined) return delta;
-    const rows = new Map(held.rows.map((row) => [at(row), row]));
-    for (const row of delta.rows) rows.set(at(row), row);
-    const lists = new Map((held.lists ?? []).map((listed) => [listed.slot, listed]));
-    for (const listed of delta.lists ?? []) lists.set(listed.slot, listed);
-    return {
-      ...delta,
-      ...(delta.digest === undefined && held.digest !== undefined ? { digest: held.digest } : {}),
-      rows: [...rows.values()],
-      lists: [...lists.values()],
-    };
+  static key(this: void, held: { readonly ts: bigint; readonly seq: number }): string {
+    return at(held);
   }
 
   /** {@link Delta}: the bounds, digest and `writer`'s last row a write that does not compile reads. */
   static slim(this: void, held: Tailed, writer: string): Tailed {
     const { covered, fixed, shown, digest, rows } = held;
-    const last = [...rows]
-      .sort((a, b) => -Log.order(a, b))
-      .find(({ row }) => Row.decode(Bytes.of(row)).writer.hex === writer);
+    const mine = Hex.decode(writer);
+    let last: Tailed["rows"][number] | undefined;
+    for (const candidate of rows) {
+      const bytes = Bytes.of(candidate.row);
+      if (mine === undefined || mine.some((byte, index) => bytes[index] !== byte)) continue;
+      if (last === undefined || Log.order(last, candidate) < 0) last = candidate;
+    }
     return {
       covered,
       fixed,

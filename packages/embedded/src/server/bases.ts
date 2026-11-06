@@ -13,7 +13,8 @@ import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
 import { type Cut, Cuts } from "../component/sequenced/cut";
-import { Tail, type Tailed } from "../component/sequenced/tail";
+import { Handed } from "../component/sequenced/handed";
+import type { Tailed } from "../component/sequenced/tail";
 import { Lineage } from "../component/sequenced/lineage";
 import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
@@ -68,8 +69,8 @@ export class Bases {
   readonly #based = new Map<string, Promise<Based>>();
   readonly #written: ReadonlySet<string>;
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
-  readonly #tails: Map<string, Tailed>;
-  readonly #fresh = new Map<string, Tailed>();
+  readonly #tails: Map<string, Handed>;
+  readonly #fresh = new Map<string, Handed>();
   #entered: boolean;
   readonly #joined: boolean;
   #unmetered = Meter.UNREAD;
@@ -91,7 +92,7 @@ export class Bases {
   ) {
     this.#entered = entered;
     this.#joined = entered;
-    this.#tails = new Map(tails.map(({ field, tail }) => [field, tail]));
+    this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
       this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
@@ -140,19 +141,19 @@ export class Bases {
 
   /** {@link TailLaw} */
   get tails(): { field: string; tail: Tailed }[] {
-    return [...this.#tails].map(([field, tail]) => ({ field, tail }));
+    return [...this.#tails].map(([field, tail]) => ({ field, tail: tail.wire }));
   }
 
   /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
-  get fresh(): ReadonlyMap<string, Tailed> {
+  get fresh(): ReadonlyMap<string, Handed> {
     return this.#fresh;
   }
 
   #take(ref: string, delta: Tailed): Tailed {
-    this.#fresh.set(ref, Tail.merge(this.#fresh.get(ref), delta));
-    const held = Tail.merge(this.#tails.get(ref), delta);
+    this.#fresh.set(ref, (this.#fresh.get(ref) ?? new Handed()).merge(delta));
+    const held = (this.#tails.get(ref) ?? new Handed()).merge(delta);
     this.#tails.set(ref, held);
-    return held;
+    return held.wire;
   }
 
   get fields(): readonly RecordField[] {
@@ -245,7 +246,7 @@ export class Bases {
     const named = this.#fields.get(key(table, rowId))?.find((held) => held.field === field);
     if (named?.row === undefined) return [];
     const { ref, after, row } = named;
-    const tail = this.#tails.get(ref);
+    const tail = this.#tails.get(ref)?.wire;
     const view = this.#kept(
       await this.#read({
         field: ref,
@@ -283,7 +284,7 @@ export class Bases {
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
     const { table, rowId, field, ref, after, row, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
-    const tail = this.#tails.get(ref);
+    const tail = this.#tails.get(ref)?.wire;
     const args = {
       field: ref,
       kind,
