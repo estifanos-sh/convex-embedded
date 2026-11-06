@@ -13,6 +13,7 @@ import type {
   Position,
   Unnamed,
 } from "../../../docs/spec/queries/pagination.yaml";
+import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Refused, Unheld } from "../../../docs/spec/queries/watches.yaml";
 import type { Cost } from "../../../docs/spec/sync/pages.yaml";
 
@@ -65,6 +66,7 @@ type Json = Record<string, unknown>;
  * store offline, its socket down, where the hook asks the first page again and the second at the
  * first's `continueCursor`. The device then deletes two rows of the first page and inserts three
  * above it: after each, the two pages answer a gapless in-order prefix of the rows, no row in both.
+ * Online again and idle ({@link Written}), they still do, the two deleted rows never back.
  *
  * Then `tilings` ({@link Complete}): one store retains `TILINGS` first pages of other `numItems`,
  * then, after the deployment inserts rows above them, a newer one; reopened offline, a first page
@@ -316,7 +318,7 @@ export class WatchCheck {
       );
       if (two.page.length === 0 || rows.join(",") !== prefix.join(","))
         reloadFailures.push(
-          `after ${wrote} offline, the reloaded pages answered [${one.page.map((row) => row.n).join(",")}] and [${two.page.map((row) => row.n).join(",")}], not a prefix of [${expected.join(",")}]`,
+          `after ${wrote}, the reloaded pages answered [${one.page.map((row) => row.n).join(",")}] and [${two.page.map((row) => row.n).join(",")}], not a prefix of [${expected.join(",")}]`,
         );
     };
     for (const n of [1, 2]) {
@@ -324,12 +326,15 @@ export class WatchCheck {
       expected.splice(expected.indexOf(n), 1);
     }
     await tiled(
-      "deleting two rows of the first page",
+      "deleting two rows of the first page offline",
       (rows) => !rows.includes(1) && !rows.includes(2),
     );
     await reopened.mutation(seed, { run: cut, count: 3, bytes: BODY, from: -3 });
     expected.unshift(-3, -2, -1);
-    await tiled("inserting three rows above it", (rows) => rows.includes(-3));
+    await tiled("inserting three rows above it offline", (rows) => rows.includes(-3));
+    await reopened.online(true);
+    await reopened.idle();
+    await tiled("going online again", () => true);
     await reopened.close();
 
     const tiling = `${run}:tilings`;

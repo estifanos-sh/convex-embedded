@@ -412,7 +412,9 @@ export function App(): ReactElement {
                   Loading more
                 </div>
               ) : null}
-              <div ref={loadMoreRef} className="documentListEnd" aria-hidden="true" />
+              {/* Keyed: Redact flattens the rows into this list, so an unkeyed sibling after them is
+                  matched by its index and remounts whenever their count changes. */}
+              <div key="end" ref={loadMoreRef} className="documentListEnd" aria-hidden="true" />
             </div>
 
             {appError ? (

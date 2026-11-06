@@ -246,8 +246,13 @@ impl<'a> Rows<'a> {
             .map(|insert| ((insert.table.as_str(), insert.id.as_str()), insert.ordinal))
             .collect();
         let mut written = BTreeMap::new();
+        // docs/spec/mutations/settlement.yaml, Written
         for (table, row_id) in &queued.local_images {
-            if let Some(hosted) = hosted_id_of(store, table, row_id)? {
+            let hosted = match value::RowId::decode(row_id) {
+                Some(value::RowId::Hosted { .. }) => Some(row_id.clone()),
+                _ => hosted_id_of(store, table, row_id)?,
+            };
+            if let Some(hosted) = hosted {
                 written
                     .entry(hosted)
                     .or_insert((table.as_str(), row_id.as_str()));

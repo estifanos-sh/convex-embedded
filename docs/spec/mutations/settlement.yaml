@@ -45,6 +45,14 @@ Answered:
     answer follows, on every runner, a browser leader's followers included.
   from: [principles.Deterministic]
 
+Written:
+  rule: >-
+    An applied answer settles each row the deployment's run wrote over the row its push wrote,
+    whether the device minted that row's id or holds it under its hosted id, so a row the run
+    deleted leaves the device and is never restored from the deployment's last answer before it.
+  from: [Answered, principles.NoLoss, principles.Deterministic]
+  checked: [watch]
+
 Urls:
   rule: >-
     A host delivering an answer after minting its files' local URLs holds every settlement released
