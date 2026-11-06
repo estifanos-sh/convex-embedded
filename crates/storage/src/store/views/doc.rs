@@ -48,6 +48,23 @@ impl Doc<'_> {
         })
     }
 
+    /// The documents of `table` that `ids` names, in that order, as a result the deployment
+    /// returned holds them under their top-level `keys` (every key when `keys` is empty); an id
+    /// no row holds is left out (docs/spec/fields/disclosure.yaml, Manifest).
+    pub fn returned(
+        &self,
+        table: &str,
+        ids: &[String],
+        keys: &[String],
+    ) -> Result<Documents, StorageError> {
+        self.store.snapshot(|txn| {
+            Ok(Documents {
+                page: txn.doc_rows_returned(table, ids, keys)?,
+                unnamed: txn.unnamed(),
+            })
+        })
+    }
+
     /// Of each of `ids` by each of `fields`, row by row, whether a page stripped the field of the
     /// row and the device holds no value of it (docs/spec/fields/disclosure.yaml, Absent).
     pub fn held(

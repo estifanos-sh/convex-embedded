@@ -136,8 +136,9 @@ impl Txn<'_> {
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time, in
-    /// that order. A row a page stripped of one of `fields` is `Pending`, and only the row `read`
-    /// names refuses it (docs/spec/fields/disclosure.yaml, Absent).
+    /// that order. A row a page stripped of one of `fields`, or lacking a required one, is
+    /// `Pending`, and only the row `read` names refuses it (docs/spec/fields/disclosure.yaml,
+    /// Absent).
     pub(super) fn doc_built(
         &self,
         table: &str,
@@ -162,19 +163,41 @@ impl Txn<'_> {
                 }
             }
         }
+        let required = fields.iter().find(|field| {
+            runtime
+                .def
+                .merge_fields
+                .iter()
+                .any(|def| def.field == **field && !def.optional)
+        });
+        let mut lacking = None;
         let mut out = Vec::with_capacity(rows.len());
         self.documents_run(&runtime, &identity, &mut |documents| {
             documents.found(rows, &mut |found, at, bytes| {
-                if stripped.contains(found.id(&found.hits[at])) {
+                let id = found.id(&found.hits[at]);
+                if stripped.contains(id) {
                     out.push(Built::Pending);
                     return Ok(true);
                 }
                 let (mut picked, _) = data.pick(bytes, &[root])?;
-                out.push(picked.remove(root).map_or(Built::Absent, Built::Held));
+                out.push(match (picked.remove(root), required) {
+                    (Some(value), _) => Built::Held(value),
+                    (None, None) => Built::Absent,
+                    (None, Some(field)) => {
+                        if read == Some(id) {
+                            lacking = Some((id.to_owned(), field));
+                        }
+                        Built::Pending
+                    }
+                });
                 Ok(true)
             })?;
             Ok(())
         })?;
+        if let Some((id, field)) = lacking {
+            self.fields_met();
+            return Err(super::fields::pending(table, &id, field));
+        }
         Ok(out)
     }
 

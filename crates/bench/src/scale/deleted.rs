@@ -26,6 +26,10 @@
 //! - `empty page not done`: a list whose first page the deployment answers holding no row and not
 //!   done, as a filter that skipped every row its read took does, answers not done and opens one
 //!   page, never a second pinned at the range's end (docs/spec/queries/pagination.yaml, Short).
+//! - `required field unheld`: a list over notes whose rich text no page carried or named, so the
+//!   store holds no state of a required field, answers no untyped refusal: online it loads or
+//!   answers the deployment's copy, and reopened offline its run is refused
+//!   `EMBEDDED_FIELD_PENDING` (docs/spec/fields/disclosure.yaml, Absent).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -54,6 +58,8 @@ struct Deployment {
     socket: u32,
     /// Whether every page holds no row, its read skipping each.
     filtered: bool,
+    /// Whether a page's notes carry their plain text alone and name no other field.
+    bare: bool,
     opens: usize,
 }
 
@@ -67,6 +73,7 @@ impl Deployment {
             seen: 0,
             socket: 0,
             filtered,
+            bare: false,
             opens: 0,
         }
     }
@@ -145,17 +152,16 @@ impl Deployment {
         token.strip_prefix('s')?.parse().ok()
     }
 
-    /// The note `at`'s fields as a page discloses them: `ready` whole, with its capability, the
-    /// others stripped (docs/spec/fields/disclosure.yaml, Manifest).
-    fn disclosed(at: usize, ready: &str) -> String {
+    /// The note `at`'s fields as a page discloses them: `ready` whole, with its capability, and
+    /// `lazy` stripped (docs/spec/fields/disclosure.yaml, Manifest).
+    fn disclosed(at: usize, ready: &str, lazy: &[&str]) -> String {
         let value = if ready == "body" {
             r#"{"text":"","marks":[]}"#
         } else {
             r#""""#
         };
-        let lazy = ["body", "plain", "doc"]
+        let lazy = lazy
             .iter()
-            .filter(|field| **field != ready)
             .map(|field| format!(r#""{field}""#))
             .collect::<Vec<_>>()
             .join(",");
@@ -170,7 +176,7 @@ impl Deployment {
         let id = Self::id(at);
         format!(
             r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}",{}}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
-            Self::disclosed(at, "plain"),
+            Self::disclosed(at, "plain", &["body", "doc"]),
         )
     }
 
@@ -187,7 +193,11 @@ impl Deployment {
                 format!(
                     r#"{{"table":"notes","rowId":"{}",{}}}"#,
                     Self::id(*at),
-                    Self::disclosed(*at, "body")
+                    if self.bare {
+                        Self::disclosed(*at, "plain", &["doc"])
+                    } else {
+                        Self::disclosed(*at, "body", &["plain", "doc"])
+                    }
                 )
             })
             .collect::<Vec<_>>();
@@ -307,6 +317,7 @@ struct Device {
     /// The last answer the core published for each watch.
     published: BTreeMap<u32, Option<CoreAnswer>>,
     shown: BTreeMap<u32, Vec<Result<usize, String>>>,
+    answers: BTreeMap<u32, Vec<Option<CoreAnswer>>>,
     faults: Vec<String>,
 }
 
@@ -326,6 +337,7 @@ impl Device {
             call: 0,
             published: BTreeMap::new(),
             shown: BTreeMap::new(),
+            answers: BTreeMap::new(),
             faults: Vec::new(),
         };
         let install = device.next();
@@ -426,6 +438,7 @@ impl Device {
                             .entry(watch)
                             .or_default()
                             .push(Self::count(answer.as_ref()));
+                        self.answers.entry(watch).or_default().push(answer.clone());
                         self.published.insert(watch, answer);
                     }
                     CoreEffect::Trace { span, error } => {
@@ -579,6 +592,89 @@ fn short(pack: &str, dir: &Path, n: usize) -> Result<(Option<bool>, usize), Stri
     Ok((device.done(1), deployment.opens))
 }
 
+/// The list's answers over notes no page carried the rich text of nor named it stripped: each
+/// connected, then the last reopened offline.
+fn bare(
+    pack: &str,
+    dir: &Path,
+    n: usize,
+) -> Result<(Vec<Option<CoreAnswer>>, Option<CoreAnswer>), String> {
+    let path = dir.join(format!("bare-{n}"));
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let placed = place(pack, &path.join("pack"))?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut deployment = Deployment::new(n, false);
+    deployment.bare = true;
+    let online = {
+        let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
+        device.watch(1, "notes:list", &mut deployment)?;
+        device
+            .core
+            .close(now(device.step + 1))
+            .map_err(|error| error.to_string())?;
+        device.answers.remove(&1).unwrap_or_default()
+    };
+    let mut device = Device::open(&db, &placed.root, &mut deployment, false)?;
+    device.watch(1, "notes:list", &mut deployment)?;
+    Ok((online, device.published.remove(&1).flatten()))
+}
+
+/// Whether the list over notes holding no state of a required field answered no untyped refusal,
+/// and offline `EMBEDDED_FIELD_PENDING`.
+fn unheld(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
+    const PENDING: &str = "EMBEDDED_FIELD_PENDING";
+    let code = |answer: &CoreAnswer| match answer {
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Some(
+            failure
+                .code
+                .clone()
+                .unwrap_or_else(|| format!("untyped {}", failure.message)),
+        ),
+        _ => None,
+    };
+    let mut counts = [0_u64; 2];
+    let mut named = Vec::new();
+    for (at, size) in [n, 10 * n].into_iter().enumerate() {
+        let (online, offline) = bare(pack, dir, usize::try_from(size).unwrap_or(usize::MAX))?;
+        let thrown = online
+            .iter()
+            .flatten()
+            .filter_map(code)
+            .filter(|code| code != PENDING)
+            .count();
+        let last = offline.as_ref().and_then(code);
+        counts[at] =
+            u64::try_from(thrown).unwrap_or(u64::MAX) + u64::from(last.as_deref() != Some(PENDING));
+        named.push(format!(
+            "online {}, offline {}",
+            online
+                .iter()
+                .map(|answer| answer.as_ref().map_or_else(
+                    || "loading".to_owned(),
+                    |answer| code(answer).unwrap_or_else(|| "answered".to_owned())
+                ))
+                .collect::<Vec<_>>()
+                .join(" > "),
+            last.unwrap_or_else(|| "no refusal".to_owned())
+        ));
+    }
+    let pass = counts == [0, 0];
+    println!(
+        "{}",
+        super::gate(
+            "L5",
+            "required field unheld",
+            &format!("untyped or missing refusals ({})", named.join("; ")),
+            (n, 10 * n),
+            (counts[0], counts[1]),
+            "= 0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 fn unstale(
     id: &str,
     name: &str,
@@ -724,7 +820,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             opened
         )
     );
-    if listed && linear && opened && woken {
+    let unheld = match unheld(pack, &dir, n) {
+        Ok(unheld) => unheld,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if listed && linear && opened && woken && unheld {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

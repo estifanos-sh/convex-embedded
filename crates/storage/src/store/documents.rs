@@ -496,6 +496,49 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/fields/disclosure.yaml, Manifest
+    pub(super) fn doc_rows_returned(
+        &self,
+        table: &str,
+        ids: &[String],
+        keys: &[String],
+    ) -> Result<Page, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let data = &runtime.layout.data;
+        let fields: Vec<&crate::types::MergeFieldDef> = runtime
+            .def
+            .merge_fields
+            .iter()
+            .filter(|field| keys.is_empty() || keys.contains(&field.field))
+            .collect();
+        let names: Vec<&str> = fields.iter().map(|field| field.field.as_str()).collect();
+        let mut lacking = Vec::new();
+        let mut rows = Records::default();
+        self.documents(&runtime, |documents| {
+            documents.visit(ids, &mut |id, creation_time, bytes| {
+                if !names.is_empty() {
+                    let (picked, _) = data.pick(bytes, &names)?;
+                    for field in &fields {
+                        if picked.get(&field.field).is_none() {
+                            lacking.push((id.to_owned(), *field));
+                        }
+                    }
+                }
+                data.row(&mut rows, id, creation_time, bytes).map(drop)
+            })
+        })?;
+        for (id, field) in lacking {
+            if !field.optional || self.fields_stripped(table, &id, &field.field)? {
+                return Err(super::fields::pending(table, &id, &field.field));
+            }
+        }
+        Ok(Page {
+            shape: self.store().shape_id(data),
+            rows: rows.finish(),
+            next: None,
+        })
+    }
+
     /// The newest commit timestamp the store has allocated or seen the deployment answer at:
     /// every row it holds carries a `db.vars.commitTs` at or below it, and the next commit that
     /// allocates one allocates past it.

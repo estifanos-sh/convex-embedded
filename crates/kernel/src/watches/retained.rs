@@ -423,7 +423,7 @@ impl<'a> Retained<'a> {
         }
         let mut documents: BTreeMap<(&str, &[String], String), Object> = BTreeMap::new();
         for ((table, keys), ids) in &by_read {
-            let read = self.store.doc().read(table, ids)?;
+            let read = self.store.doc().returned(table, ids, keys)?;
             self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
             let page = read.page;
             let names = self.store.doc().names(page.shape)?;
