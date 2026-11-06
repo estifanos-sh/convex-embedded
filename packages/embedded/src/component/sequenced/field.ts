@@ -71,6 +71,7 @@ class UnplacedRow extends ConvexError<{ code: string; message: string }> {
 
 export class Field {
   #viewing: Ids | undefined;
+  #folded: Container[] | undefined;
   readonly #read = new Map<string, Logged[]>();
   readonly #lists: Read = new Map();
 
@@ -164,7 +165,7 @@ export class Field {
 
   /** {@link Dead} */
   get #deleted(): number {
-    return (this.root?.containers ?? []).reduce(
+    return (this.#folded ?? this.root?.containers ?? []).reduce(
       (sum, { entries }) =>
         sum + entries.reduce((held, { n, live, vis }) => held + (live ?? n) - vis, 0),
       0,
@@ -650,12 +651,13 @@ export class Field {
     );
     await Promise.all(garbage.flatMap((id) => Field.#gone(db, id)));
     const last = slice.at(-1);
+    this.#folded = [...containers.values()];
     await db.patch("fieldRoots", root._id, {
       upTo: last === undefined ? root.upTo : { ts: last.ts, seq: last.seq },
       state: keep.bytes,
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
-      containers: [...containers.values()],
+      containers: this.#folded,
       ...(floor.same(this.floor) ? {} : { floor: floor.bytes }),
     });
     const above = new View(after.past(keep).map(([writer, , high]) => [writer, high] as const));

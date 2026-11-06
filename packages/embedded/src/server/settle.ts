@@ -185,7 +185,8 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           { ref },
           { useStaleSnapshot: true },
         );
-        const { owner } = view;
+        const owner =
+          view.owner ?? (await ctx.runQuery(component.fields.control, { field: ref }))?.owner;
         if (owner === undefined) return null;
         const mine = term !== undefined && term === view.term;
         if (!mine && view.live && view.snapshot >= ctx.meta.getSnapshotTs()) return null;

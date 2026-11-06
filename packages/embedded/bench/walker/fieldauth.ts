@@ -12,6 +12,7 @@ import { PENDING } from "../../src/sequence/fold/rows";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Author, type FieldLog } from "./fieldlog";
 import type { Authorization } from "../../../../docs/spec/principles.yaml";
+import type { Unplaced } from "../../../../docs/spec/fields/log.yaml";
 
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
@@ -181,7 +182,7 @@ export const inserted = (tail: Tail): string =>
     .flatMap(({ form }) => (form.kind === "insert" ? [form.text] : []))
     .join("");
 
-/** {@link Authorization} */
+/** {@link Authorization}, {@link Unplaced} */
 export class FieldAuth {
   readonly #alice: Caller;
   readonly #bob: Caller;
@@ -514,11 +515,18 @@ export class FieldAuth {
       );
       const [answer] = await author.send([record]);
       this.gate.check(
-        answer?.outcome === "rejected",
+        answer?.outcome === "head",
         `a row naming an unknown id answered ${answer?.outcome}`,
       );
-      print(`    a row naming an unknown id: ${answer?.outcome}`);
       await this.gate.idle();
+      const held = (await this.gate.hosted.query(row, { id: author.id })) as {
+        plain?: string;
+      } | null;
+      this.gate.check(
+        held?.plain === "",
+        `a row naming an unknown id rendered ${held?.plain}, not what its handler wrote`,
+      );
+      print(`    a row naming an unknown id: ${answer?.outcome}, the row holds "${held?.plain}"`);
     }
   }
 

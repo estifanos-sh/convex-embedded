@@ -25,6 +25,7 @@ const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const collected = makeFunctionReference<"query">("fieldlog:collected");
 const create = makeFunctionReference<"mutation">("notes:create");
 const LIFETIME_TEXT = 64_000;
+const BURIED = 20_000;
 
 type Fields = { table: string; rowId: string; field: string; row: ArrayBuffer; digest: string }[];
 
@@ -122,53 +123,63 @@ export class FieldFinish {
     FieldLog.print(`  ${answer?.outcome}, the answer's frontier names b at ${named}`);
   }
 
-  /** Concurrent growth past a document keeps the settle narrowing, so the rows stay unsettled. */
+  /**
+   * A delete past a bury pass raises the floor, so a writer that never read the field writes below
+   * it and its Head stands at what is shown ({@link Dead}): its frontier names the other writer's
+   * rendered row and the refused row before it.
+   */
   async carried(): Promise<void> {
     const { gate } = this;
     const answered = async (bound: "none" | "old" | "valid"): Promise<FieldAnswer | undefined> => {
       const a = await gate.note();
       const b = this.#second(a);
-      const c = this.#second(a);
-      const base = "x".repeat(990_000);
-      await a.send([a.whole(base)]);
+      await a.send([a.whole("x".repeat(BURIED))]);
       await gate.idle();
-      for (const held of [a, b, c]) await held.catchUp();
+      await a.catchUp();
+      await a.send([a.whole("base")]);
+      await gate.idle();
+      for (const held of [a, b]) await held.catchUp();
       const old = a.upTo;
+      const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
       const flag = b.record(
         "notes:flag",
         () => ({ run: "carried-flag" }),
         () => [],
       );
       FieldFinish.#bound(flag, b);
-      const rendering = b.whole(`${base}!`, "carried-run");
-      const answers = (
-        await Promise.all([
-          a.send([a.whole(`${base}${"a".repeat(40_000)}`)]),
-          c.send([c.whole(`${"c".repeat(40_000)}${base}`)]),
-          b.send([flag]).then(async (held) => [...held, ...(await b.send([rendering]))]),
-        ])
-      ).flat();
+      const answers = [
+        ...(await b.send([flag])),
+        ...(await b.send([b.whole("base from b", "carried-run")])),
+      ];
       gate.check(
-        answers.every(({ outcome }) => outcome === "merge" || outcome === "none"),
-        `a growth answered ${answers.map(({ outcome }) => outcome).join(",")}`,
+        answers.map(({ outcome }) => outcome).join(",") === "none,merge",
+        `b's refused and rendering rows answered ${answers.map(({ outcome }) => outcome).join(",")}`,
       );
-      if (bound === "valid") await a.grant();
-      const record = a.record(
+      const fresh = this.#second(a);
+      if (bound === "valid") await fresh.grant();
+      const record = fresh.record(
         "notes:set",
-        () => ({ id: a.id, plain: `head ${bound}` }),
+        () => ({ id: fresh.id, plain: `head ${bound}` }),
         () => [],
         "a digest no row of it matches",
       );
-      if (bound === "valid") FieldFinish.#bound(record, a);
-      if (bound === "old") FieldFinish.#bound(record, a, old);
-      const [answer] = await a.send([record]);
+      if (bound === "valid") FieldFinish.#bound(record, fresh);
+      if (bound === "old") FieldFinish.#bound(record, fresh, old);
+      const [answer] = await fresh.send([record]);
       gate.check(answer?.outcome === "head", `${bound} answered ${answer?.outcome}`);
+      await gate.hosted.mutation(release, {
+        job,
+        table: a.table,
+        rowId: a.id,
+        field: a.field,
+        ref: a.ref,
+      });
       await gate.idle();
-      for (const held of [a, b, c]) await held.catchUp();
+      for (const held of [a, b, fresh]) await held.catchUp();
       const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
       gate.check(held?.plain === a.text, `${bound}: the row and the first writer agree`);
       gate.check(held?.plain === b.text, `${bound}: the row and the second writer agree`);
-      gate.check(held?.plain === c.text, `${bound}: the row and the third writer agree`);
+      gate.check(held?.plain === fresh.text, `${bound}: the row and the Head's writer agree`);
       return answer?.fields?.find(({ field }) => field === a.ref);
     };
     const none = await answered("none");

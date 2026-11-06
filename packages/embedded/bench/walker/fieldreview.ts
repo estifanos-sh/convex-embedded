@@ -10,6 +10,8 @@ import schema from "../linear/convex/schema";
 import { Caller, inserted } from "./fieldauth";
 import { Author, FieldLog } from "./fieldlog";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Carried } from "../../../../docs/spec/fields/merge.yaml";
+import type { Feed, Unplaced } from "../../../../docs/spec/fields/log.yaml";
 
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
@@ -430,6 +432,7 @@ export class FieldReview {
     gate.check(gone, "the deleted row's field stayed");
   }
 
+  /** {@link Unplaced}, {@link Carried}, {@link Feed} */
   async naming(): Promise<void> {
     const { gate } = this;
     const a = await gate.note();
@@ -466,7 +469,13 @@ export class FieldReview {
     print(
       `  b's Head: ${first?.outcome}, its answer carries ${named?.carried?.length ?? 0} rows, b holds "${b.text}"`,
     );
-    gate.check((named?.carried?.length ?? 0) === 1, "a capability's answer carries a's row");
+    gate.check(
+      (named?.carried?.length ?? 0) === 0,
+      "a Head at its own view carries a row its frontier does not name",
+    );
+    await b.catchUp();
+    print(`  b's feed before the settle runs: "${b.text}"`);
+    gate.check(b.text.includes("from a"), "b's feed did not deliver a's rendered row");
     const [written] = await b.send([bound(b.whole(`${b.text}!`, "naming-run"))]);
     print(
       `  b's rendering record, whose frontier names a's unsettled row: ${written?.outcome} ${canonicalJson((written?.error ?? null) as Value)}`,

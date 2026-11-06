@@ -321,8 +321,10 @@ Exit:
     A settle reads the control document and its owner's job off the transaction, with
     `useStaleSnapshot`, and exits when that job is live on a snapshot at or past its own: an owner live
     there commits after the row that woke this settle, so its unbounded read covers that row. A read off
-    the transaction meets no writer, so a settle with nothing to do takes no conflict.
-  from: [Control, Idle, Snapshot]
+    the transaction meets no writer, so a settle with nothing to do takes no conflict. A stale snapshot
+    may predate the push that started the field and woke this settle, so a settle that finds no control
+    there reads it in the transaction and exits only when it is gone there too (Collected).
+  from: [Control, Idle, Snapshot, Collected]
 
 Woken:
   rule: >-
@@ -394,12 +396,12 @@ Dead:
     costs follows what is live and never the field's lifetime. Dead pages are written by any
     fold that rewrites them and by a bury step inside the settle, one slice of 64 pages, past a
     cursor on the root, started when the scalars deleted but not dead are twice what the last pass
-    left plus a page, so a floor a silent writer pins costs a linear total. A row whose frontier
-    does not cover the floor is not read at its frontier: its write is a Head. The floor stands on
-    the root, meeting the frontier of each device writer's latest logged row with the state; the
-    deployment's writer reads head and pins nothing. A writer that never returns pins the floor, and
-    what it pins counts toward Bounded: nothing ends its pin but a reset, for no event says a device
-    is gone and elapsed time decides nothing.
+    left plus a page, counted as the fold that deleted them leaves them, so a floor a silent writer
+    pins costs a linear total. A row whose frontier does not cover the floor is not read at its
+    frontier: its write is a Head. The floor stands on the root, meeting the frontier of each device
+    writer's latest logged row with the state; the deployment's writer reads head and pins nothing.
+    A writer that never returns pins the floor, and what it pins counts toward Bounded: nothing ends
+    its pin but a reset, for no event says a device is gone and elapsed time decides nothing.
   from: [fields/merge.Floor, Bounded, principles.Cost]
 
 Listed:
