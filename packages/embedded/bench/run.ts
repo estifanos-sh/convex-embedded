@@ -891,7 +891,7 @@ const backendRace = async (
     const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
       cwd: project,
       env: workspace.environment(backend.env),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "inherit"],
     });
     const logged = new Set<Writable>();
     const land = (chunk: Buffer): void => {
@@ -899,7 +899,6 @@ const backendRace = async (
       for (const wake of logged) if (wake.writableLength === 0) wake.write(Buffer.of(0));
     };
     logs.stdout.on("data", land);
-    logs.stderr.on("data", land);
     try {
       const env = workspace.environment({
         ...flags({

@@ -18,8 +18,8 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_since(key, known))
     }
 
-    pub fn prefixed(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| txn.result_prefixed(prefix))
+    pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| txn.result_latest(prefix, except))
     }
 
     pub fn delete(&self, key: &str) -> Result<(), StorageError> {

@@ -23,17 +23,25 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.result_since(&identity, key, known))
     }
 
-    pub(super) fn result_prefixed(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
+    pub(super) fn result_latest(
+        &self,
+        prefix: &str,
+        except: &str,
+    ) -> Result<Option<String>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.results_prefixed(&identity, prefix))
+            .keys(&mut |keys| keys.results_latest(&identity, prefix, except))
     }
 
-    /// Writes one part of a result, the one `entry.position` names; whether it changed.
-    /// A part whose stored record has the same digest is unchanged, and is not read at all. The
-    /// rows the part it replaces kept are let go of either way (docs/spec/queries/pagination.yaml,
-    /// Keep).
-    pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+    /// Writes one part of a result, the one `entry.position` names, landed at `landed`; whether
+    /// it changed. A part whose stored record has the same digest is unchanged, and is not read
+    /// at all. The rows the part it replaces kept are let go of either way
+    /// (docs/spec/queries/pagination.yaml, Keep).
+    pub(crate) fn result_write(
+        &self,
+        entry: &ResultEntry,
+        landed: i64,
+    ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let holds = self.result_held(entry)?;
         let record = entry.record(Record::default(), &holds).into_bytes();
@@ -45,9 +53,17 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.result_kept(&identity, &entry.key, &entry.position))?;
         let part = entry.part();
-        if held == Some(digest) {
+        if let Some((_, before)) = held.filter(|(held, _)| *held == digest) {
             let after = entry.unheld(&holds);
             self.driver.keys(&mut |keys| {
+                if landed > before {
+                    keys.result_digest_write(
+                        &identity,
+                        (&entry.key, &entry.position),
+                        &digest,
+                        landed,
+                    )?;
+                }
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
                 for member in &kept {
                     keys.result_kept_write(&identity, &entry.key, &entry.position, member, false)?;
@@ -70,7 +86,12 @@ impl Txn<'_> {
         let after = entry.unheld(&holds);
         let mut record = Some(record);
         self.driver.keys(&mut |keys| {
-            keys.result_write(&identity, entry, record.take().unwrap_or_default(), &digest)?;
+            keys.result_write(
+                &identity,
+                entry,
+                (record.take().unwrap_or_default(), &digest),
+                landed,
+            )?;
             keys.result_left_delete(&identity, &entry.key, &entry.position)?;
             for member in &kept {
                 keys.result_kept_write(&identity, &entry.key, &entry.position, member, false)?;

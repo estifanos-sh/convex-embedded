@@ -26,6 +26,8 @@ const paged = makeFunctionReference<"query">("watch:paged");
 const BODY = 200;
 /** The rows of the page the `split` step splits, as `usePaginatedQuery` splits a page. */
 const SPLIT = 10;
+/** The older tilings the `tilings` step retains beside the newest, each another `numItems`. */
+const TILINGS = 7;
 
 type Page = {
   page: { n: number }[];
@@ -63,6 +65,10 @@ type Json = Record<string, unknown>;
  * store offline, its socket down, where the hook asks the first page again and the second at the
  * first's `continueCursor`. The device then deletes two rows of the first page and inserts three
  * above it: after each, the two pages answer a gapless in-order prefix of the rows, no row in both.
+ *
+ * Then `tilings` ({@link Complete}): one store retains `TILINGS` first pages of other `numItems`,
+ * then, after the deployment inserts rows above them, a newer one; reopened offline, a first page
+ * held under none of them and the page after it answer a gapless in-order prefix of the rows.
  */
 export class WatchCheck {
   constructor(private readonly setting: Setting) {}
@@ -325,6 +331,52 @@ export class WatchCheck {
     expected.unshift(-3, -2, -1);
     await tiled("inserting three rows above it", (rows) => rows.includes(-3));
     await reopened.close();
+
+    const tiling = `${run}:tilings`;
+    const tilings = join(stores, `watch-${run}-tilings.db`);
+    await hosted.mutation(seed, { run: tiling, count: 3 * SPLIT, bytes: BODY });
+    const tile = (numItems: number, id: number) => ({
+      run: tiling,
+      paginationOpts: { numItems, cursor: null, id },
+    });
+    const older = new Replica(tilings, url);
+    await older.open(true);
+    for (let n = 1; n <= TILINGS; n += 1) {
+      const sized = tile(SPLIT + n, 1);
+      older.watch(paged, sized, () => {});
+      await older.until<Page>(paged, sized, (answer) => answer.page.length === SPLIT + n);
+    }
+    await older.idle();
+    await older.close();
+    await hosted.mutation(seed, { run: tiling, count: 3, bytes: BODY, from: -3 });
+    const newer = new Replica(tilings, url);
+    await newer.open(true);
+    const newest = tile(SPLIT, 2);
+    newer.watch(paged, newest, () => {});
+    await newer.until<Page>(paged, newest, (answer) => answer.page[0]?.n === -3);
+    await newer.idle();
+    await newer.close();
+    const offline = new Replica(tilings, url);
+    await offline.open(true);
+    await offline.online(false);
+    const unheld = tile(SPLIT, 3);
+    offline.watch(paged, unheld, () => {});
+    const front = await offline.until<Page>(paged, unheld, (answer) => answer.page.length > 0);
+    const rest = {
+      run: tiling,
+      paginationOpts: { numItems: SPLIT, cursor: front.continueCursor, id: 4 },
+    };
+    offline.watch(paged, rest, () => {});
+    const behind = await offline.until<Page>(paged, rest, () => true);
+    await offline.close();
+    const tiledRows = [...front.page, ...behind.page].map((row) => row.n);
+    const tiledShown = `[${front.page.map((row) => row.n).join(",")}] [${behind.page.map((row) => row.n).join(",")}]`;
+    const tiledFailures =
+      behind.page.length > 0 && tiledRows.join(",") === tiledRows.map((_, n) => n - 3).join(",")
+        ? []
+        : [
+            `with ${TILINGS + 1} tilings retained, the reloaded pages answered ${tiledShown}, not a prefix of the rows from -3`,
+          ];
     clearTimeout(guard);
     const failures = [
       ...(landingsFailed === 1 ? [] : [`the bench failed ${landingsFailed} landings, not 1`]),
@@ -354,6 +406,7 @@ export class WatchCheck {
       ...(deployed ? [] : ["a split half never answered the deployment's page"]),
       ...(typeof at === "string" ? [] : ["the reloaded list's first page answered no splitCursor"]),
       ...reloadFailures,
+      ...tiledFailures,
     ];
     const report = {
       browser: "node",
@@ -376,6 +429,7 @@ export class WatchCheck {
         shown,
       },
       reload: { split: typeof at === "string", tiles },
+      tilings: { retained: TILINGS + 1, shown: tiledShown },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

@@ -16,7 +16,7 @@ use crate::handlers::tracker::Paged;
 use crate::handlers::{Done, Reads};
 use crate::outbox::Outbox;
 
-use super::retained::{Edits, Reading, Retained};
+use super::retained::{Edits, Hold, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
 use super::Watches;
 
@@ -69,6 +69,8 @@ struct Kept {
     digest: Digest,
     entry: ResultEntry,
     reading: Option<Reading>,
+    /// The remote turn a page with no copy of its own took this one at.
+    turn: Option<u64>,
 }
 
 /// One watch's part of the hosted scope.
@@ -198,6 +200,8 @@ pub(super) struct Hosts {
     refused: BTreeSet<String>,
     /// What the core's own work failed in since the host last heard: a span and its error.
     faults: Vec<(&'static str, String)>,
+    /// The remote turns taken up, which alone change the retained results.
+    turns: u64,
     /// The uploads the replication client last held: one that leaves maps or drops its file,
     /// which writes no row a turn reports.
     uploads: usize,
@@ -317,6 +321,7 @@ impl Watches {
     /// What a remote turn reported: the tables it changed, and the retained results it rewrote or
     /// refused.
     pub(crate) fn turned(&mut self, tick: &RemoteTick) {
+        self.hosts.turns = self.hosts.turns.wrapping_add(1);
         if let Some(pending) = &tick.pending {
             if pending.uploads < self.hosts.uploads {
                 self.moves("_storage", None);
@@ -998,8 +1003,11 @@ impl Watches {
         lens: &Lens<'_>,
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         if scoped {
-            self.scoping(watch, lens);
-            if !reads.waiting && self.own(watch, reads, lens)? && !reads.unpinned() {
+            let key = self.scoping(watch, lens);
+            if !reads.waiting
+                && self.own(watch, reads, (key.as_deref(), lens))?
+                && !reads.unpinned()
+            {
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,
@@ -1020,20 +1028,20 @@ impl Watches {
     /// is dropped, never handed again once the write settles. Each row
     /// is asked of the store once, then again only once a write of this device reaches it, or
     /// while it is an edit.
-    fn own(&mut self, watch: Watch, reads: &Reads, lens: &Lens<'_>) -> Result<bool, StorageError> {
+    fn own(
+        &mut self,
+        watch: Watch,
+        reads: &Reads,
+        (key, lens): (Option<&str>, &Lens<'_>),
+    ) -> Result<bool, StorageError> {
         let store = Arc::clone(&self.store);
         let online = self.online();
+        let spans = (!online).then_some(self.hosts.turns);
+        let current = key.filter(|key| !online || self.hosts.scope.landed(key));
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(false);
         };
         let view = &mut entry.view;
-        let held = view.retained.as_ref().is_some_and(|kept| {
-            view.described
-                .as_ref()
-                .and_then(|described| described.held.as_ref())
-                .is_some_and(|held| held.key() == kept.entry.key)
-                && (!online || self.hosts.scope.landed(&kept.entry.key))
-        });
         let moved = view.edits.refresh(&store, lens.partition)?;
         if let Some(Kept {
             entry,
@@ -1043,7 +1051,15 @@ impl Watches {
         {
             reading.touch(entry, &store, &moved)?;
         }
-        if !view.edits.read(&store, &reads.set.docs, held)? {
+        let own = match view.edits.read(&store, &reads.set.docs)? {
+            Hold::Edit => true,
+            Hold::Applied => match current {
+                Some(key) => kept(&store, view, key, spans)?,
+                None => false,
+            },
+            Hold::Free => false,
+        };
+        if !own {
             return Ok(false);
         }
         if let Some(held) = view
@@ -1170,7 +1186,7 @@ impl Watches {
         let Some(key) = self.scoping(watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        if self.own(watch, reads, lens)? && !reads.unpinned() {
+        if self.own(watch, reads, (Some(&key), lens))? && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
         if let Some(refused) = self.refusal(watch) {
@@ -1245,7 +1261,7 @@ impl Watches {
             });
         }
         let key = self.scoping(watch, lens);
-        let online = self.online();
+        let spans = (!self.online()).then_some(self.hosts.turns);
         let current = key.as_deref().is_some_and(|key| self.current(key));
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
@@ -1253,8 +1269,7 @@ impl Watches {
         let Some(key) = key else {
             return Ok(Served::run(entry.view.described.is_some()));
         };
-        let kept = retained(&self.store, &mut entry.view, &key)?
-            || (!online && spanned(&self.store, &mut entry.view, &key)?);
+        let kept = kept(&self.store, &mut entry.view, &key, spans)?;
         if !current || !kept {
             return Ok(Served {
                 pins: kept,
@@ -1912,8 +1927,27 @@ fn retained(
         digest: since.digest,
         entry,
         reading: None,
+        turn: None,
     });
     Ok(true)
+}
+
+/// Whether the store holds the copy a run of `key` answers from, decoded into `view`.
+fn kept(
+    store: &storage::EmbeddedStore,
+    view: &mut View,
+    key: &str,
+    spans: Option<u64>,
+) -> Result<bool, StorageError> {
+    let other = view.retained.take_if(|kept| kept.entry.key != key);
+    if retained(store, view, key)? {
+        return Ok(true);
+    }
+    let Some(turn) = spans else {
+        return Ok(false);
+    };
+    view.retained = other;
+    spanned(store, view, key, turn)
 }
 
 /// docs/spec/queries/pagination.yaml, Complete
@@ -1921,34 +1955,44 @@ fn spanned(
     store: &storage::EmbeddedStore,
     view: &mut View,
     key: &str,
+    turn: u64,
 ) -> Result<bool, StorageError> {
-    if view.cursor.is_err() || view.end.is_some() || !view.ends.is_empty() {
-        return Ok(false);
-    }
-    let Some(span) = key.get(..SPAN) else {
+    let Some(span) = key
+        .get(..SPAN)
+        .filter(|_| view.cursor.is_ok() && view.end.is_none() && view.ends.is_empty())
+    else {
+        view.retained = None;
         return Ok(false);
     };
-    for other in store.result().prefixed(span)? {
-        if other != key && retained(store, view, &other)? {
+    let taken = view
+        .retained
+        .as_ref()
+        .filter(|kept| kept.turn == Some(turn) && kept.entry.key.starts_with(span))
+        .map(|kept| kept.entry.key.clone());
+    if let Some(taken) = taken {
+        if retained(store, view, &taken)? {
             return Ok(true);
         }
     }
-    Ok(false)
+    let Some(latest) = store.result().latest(span, key)? else {
+        view.retained = None;
+        return Ok(false);
+    };
+    if !retained(store, view, &latest)? {
+        return Ok(false);
+    }
+    if let Some(kept) = view.retained.as_mut() {
+        kept.turn = Some(turn);
+    }
+    Ok(true)
 }
 
-/// Takes from each pagination options `value` holds what names a page, not where it starts.
-fn unpaged(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(unpaged),
-        Value::Object(fields) => {
-            if let Some(Value::Float64(_)) = fields.get("numItems") {
-                for name in ["cursor", "endCursor", "numItems", "id"] {
-                    fields.remove(name);
-                }
-            }
-            fields.values_mut().for_each(unpaged);
+/// Takes from the query's pagination options what names a page, not where it starts.
+fn unpaged(args: &mut Value) {
+    if let Some(Value::Object(options)) = args.pointer_mut("/paginationOpts") {
+        for name in ["cursor", "endCursor", "numItems", "id"] {
+            options.remove(name);
         }
-        _ => {}
     }
 }
 

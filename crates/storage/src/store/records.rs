@@ -812,10 +812,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.result_write(
                 IDENTITY,
                 &entry,
-                entry
-                    .record(crate::keyspace::record::Record::default(), &[false])
-                    .into_bytes(),
-                &[5; 32],
+                (
+                    entry
+                        .record(crate::keyspace::record::Record::default(), &[false])
+                        .into_bytes(),
+                    &[5; 32],
+                ),
+                7,
             )?;
         }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,

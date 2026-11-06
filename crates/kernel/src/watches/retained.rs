@@ -289,23 +289,24 @@ impl Edits {
         Ok(self.held(store, id, output)? != Hold::Free)
     }
 
-    /// Whether any row `docs` names is a local edit, a row only an applied write holds counting
-    /// where `held` (docs/spec/queries/watches.yaml, `OwnWrites`).
+    /// How the device holds the rows `docs` names: an edit if any is, else applied if any an
+    /// applied write holds (docs/spec/queries/watches.yaml, `OwnWrites`).
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
         docs: &[ReadDocs],
-        held: bool,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Hold, StorageError> {
+        let mut held = Hold::Free;
         for read in docs {
             for id in &read.ids {
-                let how = self.held(store, id, false)?;
-                if how == Hold::Edit || (held && how == Hold::Applied) {
-                    return Ok(true);
+                match self.held(store, id, false)? {
+                    Hold::Edit => return Ok(Hold::Edit),
+                    Hold::Applied => held = Hold::Applied,
+                    Hold::Free => {}
                 }
             }
         }
-        Ok(false)
+        Ok(held)
     }
 
     /// Whether the run returned the row `id`.
@@ -560,7 +561,7 @@ fn replicated(store: &EmbeddedStore, table: &str) -> bool {
 
 /// How the device holds the row `id` against the deployment's copy of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hold {
+pub(super) enum Hold {
     Free,
     /// An applied write holds it until its row is released (docs/spec/sync/pages.yaml, Applied).
     Applied,

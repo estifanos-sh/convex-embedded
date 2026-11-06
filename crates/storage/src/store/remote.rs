@@ -1632,7 +1632,8 @@ impl Txn<'_> {
             )?
         };
 
-        let result_changed = self.remote_results_write(results, &dropped)?;
+        let result_changed =
+            self.remote_results_write(results, &dropped, pull.observed.unwrap_or_default())?;
 
         Ok(RemotePageWriteResult {
             projection,
@@ -1714,16 +1715,17 @@ impl Txn<'_> {
         })
     }
 
-    /// Writes the result parts a page write lands and deletes those it drops; the key of a result
-    /// that changed.
+    /// Writes the result parts a page write lands at `landed` and deletes those it drops; the key
+    /// of a result that changed.
     fn remote_results_write(
         &self,
         results: &[ResultEntry],
         dropped: &[(String, String)],
+        landed: i64,
     ) -> Result<Option<String>, StorageError> {
         let mut changed = None;
         for entry in results {
-            if self.result_write(entry)? {
+            if self.result_write(entry, landed)? {
                 changed = Some(entry.key.clone());
             }
         }

@@ -19,6 +19,13 @@ fn part_field(key: Key, part: &str) -> Key {
     key.packed(result).text(position)
 }
 
+const DIGEST: usize = 32;
+
+fn read_digest(bytes: &[u8]) -> Option<([u8; 32], i64)> {
+    let (digest, landed) = bytes.split_first_chunk::<DIGEST>()?;
+    Some((*digest, i64::from_be_bytes(*landed.first_chunk::<8>()?)))
+}
+
 /// The part [`part_field`] wrote.
 fn read_part(fields: &mut super::key::Fields<'_>) -> Result<String, StorageError> {
     let result = fields.packed()?;
@@ -79,30 +86,44 @@ impl Keys<'_> {
         Self::result_decode(key, parts)
     }
 
-    /// The keys of the retained results whose key starts with `prefix`, each once, in key order.
-    pub(crate) fn results_prefixed(
+    /// The key, other than `except`, of the retained result starting with `prefix` that landed
+    /// last, as its oldest part did; of results that landed together, the first in key order.
+    pub(crate) fn results_latest(
         &mut self,
         identity: &str,
         prefix: &str,
-    ) -> Result<Vec<String>, StorageError> {
+        except: &str,
+    ) -> Result<Option<String>, StorageError> {
         let from = self
-            .scoped(Table::Results, identity)?
+            .scoped(Table::ResultDigests, identity)?
             .fixed(prefix.as_bytes());
-        let mut keys: Vec<String> = Vec::new();
+        let except = except.strip_prefix(prefix);
+        let mut latest: Option<(String, i64)> = None;
+        let mut current: Option<(String, i64)> = None;
+        let mut close = |done: Option<(String, i64)>| {
+            if let Some((key, landed)) = done.filter(|(key, _)| Some(key.as_str()) != except) {
+                if latest.as_ref().is_none_or(|(_, held)| landed > *held) {
+                    latest = Some((key, landed));
+                }
+            }
+        };
         self.range(
             from,
             None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |mut fields, _| {
-                let key = format!("{prefix}{}", fields.text()?);
-                if keys.last() != Some(&key) {
-                    keys.push(key);
+            &mut |mut fields, bytes| {
+                let key = fields.text()?;
+                let landed = read_digest(bytes).map_or(i64::MIN, |(_, landed)| landed);
+                match current.as_mut() {
+                    Some((held, at)) if *held == key => *at = (*at).min(landed),
+                    _ => close(current.replace((key, landed))),
                 }
                 Ok(true)
             },
         )?;
-        Ok(keys)
+        close(current);
+        Ok(latest.map(|(key, _)| format!("{prefix}{key}")))
     }
 
     /// One part of the result at `key` as the store holds it.
@@ -147,16 +168,35 @@ impl Keys<'_> {
         self.keyed(Table::ResultDigests, identity, &[key, position])
     }
 
-    /// The SHA-256 of the record one part of the result at `key` is stored as, kept beside it.
+    /// The SHA-256 of the record one part of the result at `key` is stored as, kept beside it,
+    /// and the deployment timestamp the part last landed at.
     pub(crate) fn result_part_digest(
         &mut self,
         identity: &str,
         key: &str,
         position: &str,
-    ) -> Result<Option<[u8; 32]>, StorageError> {
+    ) -> Result<Option<([u8; 32], i64)>, StorageError> {
         Ok(self
             .read(self.result_digest_key(identity, key, position)?)?
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()))
+            .and_then(|bytes| read_digest(&bytes)))
+    }
+
+    /// Keeps `digest` beside the part of the result at `key` at `position`, landed at `landed`.
+    pub(crate) fn result_digest_write(
+        &mut self,
+        identity: &str,
+        (key, position): (&str, &str),
+        digest: &[u8; 32],
+        landed: i64,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .result_digest_key(identity, key, position)?
+            .into_bytes();
+        let mut record = Vec::with_capacity(DIGEST + 8);
+        record.extend_from_slice(digest);
+        record.extend_from_slice(&landed.to_be_bytes());
+        self.write(key, record);
+        Ok(())
     }
 
     /// The retained result at `key` as its digest, combined from each part's position and the
@@ -179,7 +219,8 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, digest| {
                 let position = fields.text()?;
-                hash.bytes(position.as_bytes()).fixed(digest);
+                hash.bytes(position.as_bytes())
+                    .fixed(digest.get(..DIGEST).unwrap_or(digest));
                 held = true;
                 Ok(true)
             },
@@ -202,23 +243,19 @@ impl Keys<'_> {
     }
 
     /// Writes one part of a result, the one `entry.position` names, as `record`, and its digest
-    /// beside it.
+    /// beside it, landed at `landed`.
     pub(crate) fn result_write(
         &mut self,
         identity: &str,
         entry: &ResultEntry,
-        record: Vec<u8>,
-        digest: &[u8; 32],
+        (record, digest): (Vec<u8>, &[u8; 32]),
+        landed: i64,
     ) -> Result<(), StorageError> {
         let key = self
             .result_key(identity, &entry.key, &entry.position)?
             .into_bytes();
         self.write(key, record);
-        let key = self
-            .result_digest_key(identity, &entry.key, &entry.position)?
-            .into_bytes();
-        self.write(key, digest.to_vec());
-        Ok(())
+        self.result_digest_write(identity, (&entry.key, &entry.position), digest, landed)
     }
 
     /// Deletes one part of the result at `key`, and its digest.

@@ -78,6 +78,7 @@ export class Workspace {
       if (logged !== undefined && wake !== null) {
         logged.add(wake);
         child.once("exit", () => logged.delete(wake));
+        wake.on("error", () => logged.delete(wake));
       }
       if (message !== undefined)
         child.on("message", (sent) => message(sent, (reply) => child.send(reply)));
