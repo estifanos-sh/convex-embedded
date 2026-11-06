@@ -28,6 +28,7 @@ use crate::{
 struct Call {
     sent: VecDeque<Arc<PushEnvelope>>,
     carried: usize,
+    room: usize,
     /// The deployment's answer to the call, and the commit timestamp it named, once it came.
     result: Option<(FunctionResult, Option<Timestamp>)>,
     sent_at: u64,
@@ -200,8 +201,8 @@ pub(crate) struct PushLane {
     retry: Retry,
     /// What that failure leaves the next call to carry.
     failure: Failed,
-    /// How many records the last call answered (docs/spec/sync/push.yaml, Carried).
-    answered: Option<usize>,
+    /// docs/spec/sync/push.yaml, Carried
+    window: Option<usize>,
     /// What a settle that failed had settled, durably, for the host to see before the driver
     /// ends.
     carried: RemoteTick,
@@ -356,12 +357,12 @@ impl PushLane {
 
     /// The call's answers are settled, and a reclaimed or acked answer marks the replica.
     fn ended(&mut self, session: &Session, reclaimed: Option<u64>) -> RemoteResult<()> {
-        let (carried, sent) = self
+        let (carried, sent, room) = self
             .call
             .take()
-            .map_or((0, 0), |call| (call.carried, call.sent.len()));
+            .map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));
         if carried > 0 {
-            self.answered = Some(carried - sent);
+            self.window = Some((carried - sent).saturating_add(room).max(1));
         }
         let Some(through) = reclaimed else {
             return Ok(());
@@ -427,7 +428,8 @@ impl PushLane {
         };
         self.committed_at = committed_at;
         self.retry = Retry::Clear;
-        let answers = RecordAnswer::decode_batch(value)?;
+        let (answers, room) = RecordAnswer::decode_batch(value)?;
+        call.room = room;
         if answers.len() > call.sent.len() {
             return Err(RemoteError::protocol(
                 "embedded:push answered more records than its batch carried",
@@ -564,9 +566,7 @@ impl PushLane {
         let current = session.config.runtime.clone();
         let failed = self.failure.clone();
         let carries = failed.carries();
-        let carries = self.answered.map_or(carries, |answered| {
-            carries.min(answered.saturating_add(Limits::SEQUENCER_BATCH))
-        });
+        let carries = self.window.map_or(carries, |window| carries.min(window));
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
@@ -614,6 +614,7 @@ impl PushLane {
             .collect::<VecDeque<_>>();
         self.call = Some(Call {
             carried: sent.len(),
+            room: 0,
             sent,
             result: None,
             sent_at: session.clock.monotonic_ms(),

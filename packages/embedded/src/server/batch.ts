@@ -9,7 +9,7 @@ import { tailValidator } from "../component/sequenced/tail";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
+import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
 
 /**
@@ -109,7 +109,11 @@ const leftValidator = {
 export const replayedValidator = v.object({ ...recordAnswerValidator.fields, ...leftValidator });
 export type Replayed = Infer<typeof replayedValidator>;
 
-export const batchAnswerValidator = v.object({ answers: v.array(recordAnswerValidator) });
+/** {@link Carried} */
+export const batchAnswerValidator = v.object({
+  answers: v.array(recordAnswerValidator),
+  room: v.number(),
+});
 export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 
 /** What a device's record of a replicated mutation carries to the mutation's transport. */

@@ -22,10 +22,13 @@ Batch:
 
 Carried:
   rule: >-
-    After its first, a call carries at most as many records as the last call answered and one
-    sequencer batch more: a call its transaction cuts answers the records it ran, and a device
-    authoring faster than the deployment places resends no more of its backlog than a call can take.
-  from: [Batch, principles.Cost]
+    After its first, a call carries at most as many records as the last call answered and its room:
+    how many more records, each spending what the costliest of that call spent of every Convex
+    limit, its transaction would still have started, a call its transaction cut answering the
+    records it ran and no room. A device authoring faster than the deployment places sends each
+    record once while a record's cost holds, whichever limit binds, and one call's room is no more
+    than one Convex array.
+  from: [Batch, principles.Cost, runtime/limits/transactions.Line]
 
 Serial:
   rule: >-

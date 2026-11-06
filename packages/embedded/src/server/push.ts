@@ -17,6 +17,7 @@ import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
 import { hostedError, redacted } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
 import {
@@ -42,7 +43,7 @@ import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Forward } from "../../../../docs/spec/sync/push.yaml";
+import type { Carried, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -169,7 +170,10 @@ export class Push {
     const identity = await Identities.of(ctx);
     const key = identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
-      return { answers: request.records.map(() => Push.#unbound()) };
+      return {
+        answers: request.records.map(() => Push.#unbound()),
+        room: await Push.#room(meter, {}, undefined, 0),
+      };
     const lineages = new Lineages(ctx, this.installation);
     const answers: RecordAnswer[] = [];
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -198,7 +202,15 @@ export class Push {
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
     const through = await ctx.runQuery(this.installation.component.receipts.through, { writer });
+    let most: Partial<Usage> = {};
+    let ran: Usage | undefined;
+    let fieldsMost = 0;
+    let cut = false;
     for (const [at, pushed] of request.records.entries()) {
+      const used = await meter.used();
+      if (ran !== undefined) most = Meter.most(most, ran, used);
+      ran = used;
+      fieldsMost = Math.max(fieldsMost, pushed.fields.length);
       if (reclaimed !== undefined) {
         answers.push({ outcome: "out-of-order", readyThrough: reclaimed, rows: [] });
         continue;
@@ -212,6 +224,7 @@ export class Push {
       const limits = await meter.within(need, reserve);
       if (typeof limits === "string") {
         if (at === 0) await refuse(pushed, Push.#limited(limits));
+        cut = true;
         break;
       }
       if (pushed.oversize !== undefined) {
@@ -274,12 +287,29 @@ export class Push {
         answers.push(answer);
       } catch (error) {
         const limit = await Push.#limit(meter, error);
-        if (limit !== undefined && at > 0) break;
+        if (limit !== undefined && at > 0) {
+          cut = true;
+          break;
+        }
         await refuse(pushed, await Push.#refusal(ctx, error, limit));
         await this.#gone(ctx, fields);
       }
     }
-    return { answers };
+    return { answers, room: cut ? 0 : await Push.#room(meter, most, ran, fieldsMost) };
+  }
+
+  /** {@link Carried} */
+  static async #room(
+    meter: Meter,
+    most: Partial<Usage>,
+    ran: Usage | undefined,
+    fields: number,
+  ): Promise<number> {
+    const metrics = await meter.metrics();
+    const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
+    const need = Meter.plus(Push.#LATER, Meter.record(fields));
+    if (Meter.short(metrics, need) !== undefined) return 0;
+    return Math.min(LIMITS.arrayItems, Meter.many(metrics, each, need) + 1);
   }
 
   /** {@link Collected} */

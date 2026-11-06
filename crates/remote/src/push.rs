@@ -587,14 +587,17 @@ pub struct RecordAnswer {
 }
 
 impl RecordAnswer {
-    /// A batch call's answers, one per record it ran, in order.
-    pub(crate) fn decode_batch(value: Value) -> RemoteResult<Vec<Self>> {
-        let mut batch = Fields::exact(value, "batch answer", &["answers"])?;
-        batch
+    /// A batch call's answers, one per record it ran, in order, and the room its transaction held
+    /// past them (docs/spec/sync/push.yaml, Carried).
+    pub(crate) fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, usize)> {
+        let mut batch = Fields::exact(value, "batch answer", &["answers", "room"])?;
+        let room = batch.index("room")?;
+        let answers = batch
             .array("answers")?
             .into_iter()
             .map(Self::decode)
-            .collect()
+            .collect::<RemoteResult<_>>()?;
+        Ok((answers, room))
     }
 
     pub fn decode(value: Value) -> RemoteResult<Self> {
