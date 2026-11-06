@@ -114,8 +114,8 @@ export class Cuts {
   static #text(held: Value | undefined, cuts: readonly Extract<Cut, { kind: "text" }>[]): Value {
     const rich = cuts[0]?.rich === true;
     const fields = rich ? object(held) : undefined;
-    let text =
-      typeof (rich ? fields?.text : held) === "string" ? String(rich ? fields?.text : held) : "";
+    const body = rich ? fields?.text : held;
+    let text = typeof body === "string" ? body : "";
     let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
     for (const cut of [...cuts].sort((a, b) => b.offset - a.offset)) {
       const start = Scalars.unit(text, cut.offset);
@@ -160,7 +160,7 @@ export class Cuts {
             {
               from: Number(fields.from),
               to: Number(fields.to),
-              key: String(fields.key),
+              key: typeof fields.key === "string" ? fields.key : "",
               value: fields.value ?? null,
             },
           ];

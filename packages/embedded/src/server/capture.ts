@@ -359,11 +359,11 @@ export class Capture implements HostedWriter {
     if (declared !== undefined)
       await this.ledger.load(
         table,
-        values.map(({ _id }) => String(_id)),
+        values.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
       );
     const out: GenericDocument[] = [];
     for (const value of values) {
-      const rowId = String(value._id);
+      const rowId = typeof value._id === "string" ? value._id : "";
       this.#handed.add(memberKey(table, rowId));
       const row: GenericDocument = { ...value };
       if (declared !== undefined) {

@@ -217,7 +217,7 @@ export class Compile {
             {
               from: Number(fields.from),
               to: Number(fields.to),
-              key: String(fields.key),
+              key: typeof fields.key === "string" ? fields.key : "",
               value: fields.value ?? null,
             },
           ];

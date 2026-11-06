@@ -51,7 +51,6 @@ export const fieldAnswerValidator = v.object({
   carried: v.optional(v.array(v.bytes())),
   spent: v.optional(v.array(v.object({ writer: v.bytes(), counter: v.number() }))),
 });
-export type FieldAnswer = Infer<typeof fieldAnswerValidator>;
 
 /** {@link Resend} */
 export const receiptValidator = v.object({

@@ -31,9 +31,6 @@ export interface Track<T> {
   with(held: T, writer: Writer): T;
 }
 
-/** A list of entries a caller reads whole: an array, or a container's index. */
-export type Listed<T> = Iterable<T> & { readonly length: number };
-
 /**
  * What an index holds of the writers it has not loaded: a deployment's head loads only the
  * writers its batch places or expires (`Standing`), and of the rest only `names` and `least`, which

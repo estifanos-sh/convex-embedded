@@ -149,25 +149,6 @@ export interface Entry {
   readonly resolved: readonly Canonical[];
 }
 
-/** A view's repair kept with the record authored on it. */
-export interface Fix {
-  readonly after: number;
-  readonly path: Path;
-  readonly parent: Id | undefined;
-  readonly pos: number;
-  readonly retract: boolean;
-}
-
-/** A replica's record as authored: what its own branch replays at its base. */
-export interface Own {
-  readonly counter: number;
-  readonly base: number;
-  readonly clock: number;
-  readonly writer: Writer;
-  readonly edits: readonly Edit[];
-  readonly fixes: readonly Fix[];
-}
-
 /** The replica's record a Head entry was written for. */
 export interface HeadOf {
   readonly writer: Writer;
@@ -430,12 +411,6 @@ function writeEditsOf(out: Bytes, edits: Edits): void {
   }
 }
 
-function readEditsOf(reader: Reader): Edits {
-  if (reader.tag(2) === 0) return { kind: "resolved", edits: readResolved(reader) };
-  const view = reader.take(32).slice();
-  return { kind: "positional", view, edits: readEdits(reader) };
-}
-
 /** `count v2edit*`, one message's ids. */
 function writeResolved(out: Bytes, edits: readonly Resolved[]): void {
   const ids = new Writers();
@@ -471,19 +446,6 @@ export function decodeResolved(bytes: Uint8Array): Resolved[] {
   return edits;
 }
 
-/** The scalars and items a field's edits mint. */
-export function writeMinted(write: Write): number {
-  const edits = write.edits;
-  return edits.kind === "resolved"
-    ? edits.edits.reduce((sum, edit) => sum + edit.minted, 0)
-    : edits.edits.reduce((sum, edit) => sum + minted(edit), 0);
-}
-
-/** The scalars and items a record mints, across its fields. */
-export function recordMinted(record: Record): number {
-  return record.fields.reduce((sum, write) => sum + writeMinted(write), 0);
-}
-
 /** The edits across every field: what the record's bound on commands counts. */
 export function recordCommands(record: Record): number {
   return record.fields.reduce((sum, write) => sum + write.edits.edits.length, 0);
@@ -512,25 +474,6 @@ export function encodeRecord(record: Record): Uint8Array {
       }
     }
   });
-}
-
-export function decodeRecord(bytes: Uint8Array): Record {
-  const reader = new Reader(bytes);
-  const counter = readU64(reader);
-  const clock = readU64(reader);
-  const since = readU64(reader);
-  const count = reader.count();
-  const fields: Write[] = [];
-  for (let at = 0; at < count; at++) {
-    const field = reader.bytes().slice();
-    const base = readU64(reader);
-    const cap = reader.bool() ? { seq: readU64(reader), seal: reader.take(16).slice() } : undefined;
-    const edits = readEditsOf(reader);
-    const sig = reader.bool() ? reader.take(64).slice() : undefined;
-    fields.push({ field, base, cap, edits, sig });
-  }
-  reader.finish();
-  return { counter, clock, since, fields };
 }
 
 /**

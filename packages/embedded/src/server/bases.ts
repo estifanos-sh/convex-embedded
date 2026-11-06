@@ -204,7 +204,7 @@ export class Bases {
   }
 
   async overlay(table: string, row: GenericDocument): Promise<Record<string, Value>> {
-    const rowId = String(row._id);
+    const rowId = typeof row._id === "string" ? row._id : "";
     const out: Record<string, Value> = {};
     for (const { field } of this.#fields.get(key(table, rowId)) ?? []) {
       const { value } = await this.based(table, rowId, field, row);
