@@ -86,6 +86,8 @@
 //!   field leaves when its operation ends, so memory is what in-flight work reads, never the
 //!   backlog (docs/spec/storage/fields/cost.md, Resident). What is held is counted beside the
 //!   engine's memtables and block cache, which fill to their budgets whatever the store holds.
+//!   Both sizes fold the log at least once: the engine keeps the folded log's file for the next
+//!   (docs/spec/storage/maintenance.md, Recycle), an object of its own beside the segment.
 
 use std::path::Path;
 
@@ -1749,7 +1751,7 @@ fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(store.maintenance().steps() - before)
 }
 
-/// The `append` gates, at 500 and 5,000 items, and the `backlog` gates, at 5,000 and 50,000 rows.
+/// The `append` gates, at 500 and 5,000 items, and the `backlog` gates, at 25,000 and 250,000 rows.
 fn appends(dir: &Path) -> Result<bool, StorageError> {
     let (small, large) = (
         append(dir, ("list", &LIST), listed, 500)?,
@@ -1799,12 +1801,12 @@ fn appends(dir: &Path) -> Result<bool, StorageError> {
         small.peak,
         large.peak,
     );
-    let (small, large) = (backlog(dir, 5_000)?, backlog(dir, 50_000)?);
+    let (small, large) = (backlog(dir, 25_000)?, backlog(dir, 250_000)?);
     flat &= super::flat(
         "backlog",
         "unsynced inserts resident",
         "bytes held",
-        5_000,
+        25_000,
         small.resident,
         large.resident,
     );
@@ -1812,7 +1814,7 @@ fn appends(dir: &Path) -> Result<bool, StorageError> {
         "backlog",
         "unsynced insert peak",
         "peak bytes",
-        5_000,
+        25_000,
         small.peak,
         large.peak,
     );
