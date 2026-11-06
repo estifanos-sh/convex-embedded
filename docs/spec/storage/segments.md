@@ -58,7 +58,7 @@ among the entries it already read when they reach the range's end, so no later s
 what the clear hid and none passes what lies past it. Such a clear reads what the marked keys hold
 in each segment and writes what is live there: it costs what scans walked dead, never the size of
 the store, and the part of a store no scan walks dead is never rewritten for it. What it adds to the
-writes is a fold of the live log before its backlog, into a log file recycled (maintenance.md,
+writes is a fold of the live log before its backlog, into a log file recycled (storage/maintenance.md,
 Recycle).
 
 While a clear is under way a deletion accrues four times what it hides, and a scan that walks dead
