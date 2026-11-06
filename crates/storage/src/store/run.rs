@@ -846,7 +846,7 @@ impl Txn<'_> {
                 cleared.push(Arc::clone(field));
             }
         }
-        let manifests = self.run_manifests(target, &merged)?;
+        let manifests = self.run_manifests(target, &merged, unset)?;
         let (merged, size) = stage_check(
             target.runtime,
             merged,
@@ -879,16 +879,24 @@ impl Txn<'_> {
         Ok(answer)
     }
 
-    /// Whether the row a patch leaves lacks collaborative fields, every one a field a page stripped
-    /// of it: the device holds those as manifests (docs/spec/fields/disclosure.yaml, Accessors).
-    fn run_manifests(&self, target: &Target<'_>, merged: &Object) -> Result<bool, StorageError> {
+    /// Whether the row a patch leaves lacks required collaborative fields, every one a field a page
+    /// stripped of it and the patch leaves set: the device holds those as manifests
+    /// (docs/spec/fields/disclosure.yaml, Accessors).
+    fn run_manifests(
+        &self,
+        target: &Target<'_>,
+        merged: &Object,
+        unset: &[String],
+    ) -> Result<bool, StorageError> {
         let mut lacks = false;
         for field in &target.runtime.def.merge_fields {
             let root = field.field.split('.').next().unwrap_or(&field.field);
-            if merged.get(root).is_some() {
+            if merged.get(root).is_some() || field.optional {
                 continue;
             }
-            if !self.fields_stripped(target.table, target.id, &field.field)? {
+            if unset.iter().any(|name| name == root)
+                || !self.fields_stripped(target.table, target.id, &field.field)?
+            {
                 return Ok(false);
             }
             lacks = true;

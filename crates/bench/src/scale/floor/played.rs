@@ -602,7 +602,7 @@ impl Page {
 
     fn opened(&self, function: &str) -> String {
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"{function}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultHash":"{function}"}}"#,
             self.members.join(","),
             self.changes.join(","),
             self.result,
@@ -612,7 +612,7 @@ impl Page {
     /// What an edit changed of a page: the rows it changed, and its result, the edit's `at`th.
     fn watched(&self, at: u64) -> String {
         format!(
-            r#"{{"pageId":"","removed":[],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultFields":[],"resultHash":"edit-{at}"}}"#,
+            r#"{{"pageId":"","removed":[],"changes":[{}],"files":[],"result":{},"resultRows":[],"resultHash":"edit-{at}"}}"#,
             self.changes.join(","),
             self.result,
         )

@@ -724,7 +724,7 @@ fn change(put: &[&str], gone: &[&str], rows: &[&str], hash: &str) -> String {
         .map(|(at, row)| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"{row}"}}"#))
         .collect::<Vec<_>>();
     format!(
-        r#"{{"pageId":"pg0","removed":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":true,"continueCursor":"c"}},"resultRows":[{}],"resultFields":[],"resultHash":"{hash}"}}"#,
+        r#"{{"pageId":"pg0","removed":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":true,"continueCursor":"c"}},"resultRows":[{}],"resultHash":"{hash}"}}"#,
         gone.iter().map(named).collect::<Vec<_>>().join(","),
         puts.join(","),
         vec!["null"; rows.len()].join(","),

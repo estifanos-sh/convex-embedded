@@ -506,10 +506,16 @@ impl Txn<'_> {
             self.refs_drop(&target.table, &target.local_document_id)?;
         }
         projection.committed.extend(self.rekey(&settled)?);
+        let mut flipped = Vec::new();
         if let (Some(rows), Some(push)) = (&settlement.rows, &queued) {
-            projection.committed.extend(self.fields_settle(push, rows)?);
+            projection
+                .committed
+                .extend(self.fields_settle(push, rows, &mut flipped)?);
         }
-        Ok(RemoteSettlementWriteResult { projection })
+        Ok(RemoteSettlementWriteResult {
+            projection,
+            flipped,
+        })
     }
 
     #[inline(never)]
@@ -976,7 +982,7 @@ impl Txn<'_> {
         let accepted = accepted_row.is_some();
         let batch = match accepted_row {
             Some(mut row) => {
-                self.fields_overlay(table, local_id, &mut row, &[])?;
+                self.fields_overlay(table, local_id, &mut row, None)?;
                 let held = self.doc_read(table, local_id)?;
                 let same = held.is_some_and(|held| held == row);
                 let doc_writes = if same {
@@ -1153,7 +1159,8 @@ impl Txn<'_> {
             }
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
-                && !self.doc_has(&record.table, &local_id)?
+                && !(self.doc_has(&record.table, &local_id)?
+                    && self.fields_marked(&record.table, &local_id, &record.lazy)?)
             {
                 RecordOrder::Adopt
             } else {
@@ -1191,7 +1198,7 @@ impl Txn<'_> {
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
                     let mut row = record.to_mut().row.take();
                     if let Some(row) = row.as_mut() {
-                        self.fields_overlay(&record.table, &local_id, row, &record.lazy)?;
+                        self.fields_overlay(&record.table, &local_id, row, Some(&record.lazy))?;
                     }
                     committed.push(self.commit(
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?,
@@ -1657,6 +1664,7 @@ impl Txn<'_> {
                 server_document_id: &record.server_document_id,
                 plain_hash: &record.plain_hash,
                 live: record.row.is_some(),
+                lazy: &record.lazy,
             };
             if self.remote_projection_held(&held)? {
                 kept.push(record);
@@ -2047,7 +2055,8 @@ impl Txn<'_> {
         if !held.live {
             return Ok(true);
         }
-        self.doc_has(held.table, &document_id)
+        Ok(self.doc_has(held.table, &document_id)?
+            && self.fields_marked(held.table, &document_id, held.lazy)?)
     }
 
     /// Whether this replica deleted the row `server_document_id` names, and whether the delete

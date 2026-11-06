@@ -15,8 +15,8 @@ use crate::fields::{
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
-    CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, RowKey, SettledRows,
-    WriteBatch,
+    CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, RetainedRevision, RowKey,
+    SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -218,21 +218,34 @@ impl Txn<'_> {
             fold
         } else {
             let mut fold = Fold::new(kind.clone());
-            let mut waiting = Vec::new();
+            let (mut waiting, mut held) = (Vec::new(), Vec::new());
             self.driver.keys(&mut |keys| {
-                keys.field_rows(at, &mut |logged| replay(&mut fold, logged, &mut waiting))
+                keys.field_rows(at, &mut |logged| match logged {
+                    Logged::Held(_) => {
+                        held.push(logged);
+                        Ok(())
+                    }
+                    logged => replay(&mut fold, logged, &mut waiting),
+                })
             })?;
             // A row an answer replaced keeps its ordinal though its frontier may name rows
-            // filed after it (docs/spec/fields/merge.yaml, Ready).
-            while !waiting.is_empty() {
-                let before = waiting.len();
+            // filed after it (docs/spec/fields/merge.yaml, Ready, Replaced).
+            while !waiting.is_empty() || !held.is_empty() {
+                let before = waiting.len() + held.len();
                 for logged in std::mem::take(&mut waiting) {
                     replay(&mut fold, logged, &mut waiting)?;
                 }
-                if waiting.len() == before {
+                if waiting.len() + held.len() < before {
+                    continue;
+                }
+                for logged in std::mem::take(&mut held) {
+                    replay(&mut fold, logged, &mut held)?;
+                }
+                if waiting.len() + held.len() == before {
                     return Err(corrupt("a field's row before a row its frontier names"));
                 }
             }
+            fold.refold().map_err(engine)?;
             fold
         };
         let answer = work(&mut fold)?;
@@ -400,7 +413,11 @@ impl Txn<'_> {
             meta.unlanded = Some(Unlanded {
                 base: digest,
                 opened: false,
-                grant: Grant { cap, up_to },
+                grant: Grant {
+                    cap,
+                    up_to,
+                    stripped: false,
+                },
                 next,
             });
             self.store().fields.lock().changed.insert(place.clone());
@@ -952,11 +969,15 @@ impl Txn<'_> {
                 field,
             };
             let followed = self.driver.keys(&mut |keys| {
+                let stripped = keys
+                    .field_grant_read(at)?
+                    .is_some_and(|grant| grant.stripped);
                 keys.field_grant_write(
                     at,
                     &Grant {
                         cap: cap.clone(),
                         up_to: *up_to,
+                        stripped,
                     },
                 )?;
                 Ok(keys.field_meta_read(at)?.is_some())
@@ -994,6 +1015,7 @@ impl Txn<'_> {
                     unlanded.grant = Grant {
                         cap: cap.to_owned(),
                         up_to,
+                        stripped: false,
                     };
                     unlanded.opened = true;
                     keys.field_meta_write(at, &meta)?;
@@ -1097,6 +1119,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         tail: &Tail,
         up_to: Option<i64>,
+        flipped: &mut Vec<RetainedRevision>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -1127,14 +1150,16 @@ impl Txn<'_> {
                     stalled = true;
                     break;
                 }
-                committed.extend(self.fields_answered(
+                let (listed, kept) = self.fields_answered(
                     place,
                     &kind,
                     ordinal,
                     &row,
                     held.refused,
                     deferred.as_ref(),
-                )?);
+                )?;
+                committed.extend(listed);
+                flipped.extend(kept);
                 moved = true;
                 answered = true;
                 continue;
@@ -1332,7 +1357,7 @@ impl Txn<'_> {
         row: &Row,
         refused: bool,
         deferred: Option<&Deferred>,
-    ) -> Result<Option<CommitResult>, StorageError> {
+    ) -> Result<(Option<CommitResult>, Vec<RetainedRevision>), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let held = self
@@ -1342,10 +1367,10 @@ impl Txn<'_> {
             return Err(corrupt("a held row's entry names no held row"));
         };
         let (writer, counter) = (row.writer, row.counter);
-        let mut listed = None;
+        let (mut listed, mut flipped) = (None, Vec::new());
         if refused {
             if let Some(deferred) = deferred {
-                listed = self.fields_flip_archive(place, kind, &mine, deferred)?;
+                listed = self.fields_flip_archive(place, kind, &mine, deferred, &mut flipped)?;
                 self.store()
                     .flipped
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1375,7 +1400,7 @@ impl Txn<'_> {
                 fold.settle(&writer, counter, row.stamp).map_err(engine)
             })?;
         }
-        Ok(listed)
+        Ok((listed, flipped))
     }
 
     #[cold]
@@ -1386,6 +1411,7 @@ impl Txn<'_> {
         kind: &Kind,
         row: &Row,
         deferred: &Deferred,
+        flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
         let Some(doc) = self.doc_before(table, id)? else {
@@ -1428,12 +1454,14 @@ impl Txn<'_> {
                 None,
             )),
         };
-        self.rev_list_archived(
+        let listed = self.rev_list_archived(
             &archive,
             &super::revision::Images::new(&images),
             &retained,
             now,
-        )
+        )?;
+        flipped.extend(retained);
+        Ok(listed)
     }
 
     fn fields_rendering(&self) {
@@ -1510,16 +1538,59 @@ impl Txn<'_> {
         Ok(Some(commit))
     }
 
+    /// docs/spec/fields/disclosure.yaml, Absent: whether row `id` keeps the marks `lazy` leaves.
+    pub(super) fn fields_marked(
+        &self,
+        table: &str,
+        id: &str,
+        lazy: &[String],
+    ) -> Result<bool, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let identity = self.fields_identity();
+        let mut doc = None;
+        for def in &runtime.def.merge_fields {
+            let at = Place {
+                identity: &identity,
+                table,
+                row: id,
+                field: &def.field,
+            };
+            let marked = self
+                .driver
+                .keys(&mut |keys| keys.field_grant_read(at))?
+                .is_some_and(|grant| grant.stripped);
+            let stripped = lazy.contains(&def.field);
+            if marked == stripped {
+                continue;
+            }
+            if marked {
+                return Ok(false);
+            }
+            if doc.is_none() {
+                doc = Some(self.doc_before(table, id)?);
+            }
+            if doc
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_none_or(|doc| at_path(doc, &def.field).is_none())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The landed collaborative fields of the row `id`, and those a page stripped (`lazy`), keep
     /// what the device's document holds of them: the fold renders the first, and a page's value of
     /// one only trails it (docs/spec/fields/log.yaml, Feed). A stripped field the document does
-    /// not hold is marked pending until the document holds it.
+    /// not hold is marked pending until the document holds it, or a page (`lazy` given) carries
+    /// the row neither stripping nor holding it: the deployment holds it absent.
     pub(super) fn fields_overlay(
         &self,
         table: &str,
         id: &str,
         row: &mut Value,
-        lazy: &[String],
+        lazy: Option<&[String]>,
     ) -> Result<(), StorageError> {
         let runtime = self.store().runtime(table)?;
         if runtime.def.merge_fields.is_empty() {
@@ -1537,7 +1608,7 @@ impl Txn<'_> {
                 row: id,
                 field: &def.field,
             };
-            let stripped = lazy.contains(&def.field);
+            let stripped = lazy.is_some_and(|lazy| lazy.contains(&def.field));
             let landed = self
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at))?
@@ -1555,30 +1626,44 @@ impl Txn<'_> {
                 put_path(object, &def.field, kept);
             }
             let holds = at_path(object, &def.field).is_some();
-            let marked = self.driver.keys(&mut |keys| {
-                Ok(keys
-                    .field_grant_read(at)?
-                    .is_some_and(|grant| grant.cap.is_empty()))
-            })?;
-            if stripped && !holds && !marked {
-                self.driver.keys(&mut |keys| {
-                    keys.field_grant_write(
+            let unmarked = holds || (lazy.is_some() && !stripped);
+            self.driver.keys(&mut |keys| {
+                let grant = keys.field_grant_read(at)?;
+                let marked = grant.as_ref().is_some_and(|grant| grant.stripped);
+                match grant {
+                    Some(grant) if marked && unmarked && grant.cap.is_empty() => {
+                        keys.field_grant_delete(at)
+                    }
+                    Some(grant) if marked && unmarked => keys.field_grant_write(
                         at,
                         &Grant {
-                            cap: String::new(),
-                            up_to: 0,
+                            stripped: false,
+                            ..grant
                         },
-                    )
-                })?;
-            } else if marked && holds {
-                self.driver.keys(&mut |keys| keys.field_grant_delete(at))?;
-            }
+                    ),
+                    grant if stripped && !holds && !marked => keys.field_grant_write(
+                        at,
+                        &grant.map_or_else(
+                            || Grant {
+                                cap: String::new(),
+                                up_to: 0,
+                                stripped: true,
+                            },
+                            |grant| Grant {
+                                stripped: true,
+                                ..grant
+                            },
+                        ),
+                    ),
+                    _ => Ok(()),
+                }
+            })?;
         }
         Ok(())
     }
 
     /// docs/spec/fields/disclosure.yaml, Absent: whether a page stripped this field of the row and
-    /// the device holds no value of it.
+    /// the device holds no value of it, a grant since notwithstanding, until it lands.
     pub(super) fn fields_stripped(
         &self,
         table: &str,
@@ -1587,14 +1672,16 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         self.driver.keys(&mut |keys| {
+            let at = Place {
+                identity: &identity,
+                table,
+                row,
+                field,
+            };
             Ok(keys
-                .field_grant_read(Place {
-                    identity: &identity,
-                    table,
-                    row,
-                    field,
-                })?
-                .is_some_and(|grant| grant.cap.is_empty()))
+                .field_grant_read(at)?
+                .is_some_and(|grant| grant.stripped)
+                && !keys.field_meta_read(at)?.is_some_and(|meta| meta.landed))
         })
     }
 
@@ -1608,6 +1695,7 @@ impl Txn<'_> {
         &self,
         push: &crate::push::Push,
         resolved: &SettledRows,
+        flips: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
         let Some(writer) = self.fields_replica()?.writer else {
@@ -1678,8 +1766,9 @@ impl Txn<'_> {
                             .driver
                             .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
                         if let Some(Logged::Held(mine)) = held {
-                            moved
-                                .extend(self.fields_flip_archive(&place, &kind, &mine, &deferred)?);
+                            moved.extend(
+                                self.fields_flip_archive(&place, &kind, &mine, &deferred, flips)?,
+                            );
                             self.store()
                                 .flipped
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -728,6 +728,7 @@ impl Session<'_, '_> {
         self.state.tracker.read_range(false);
         let rows = Self::ranked_rows(&ranked, &inputs.staged, search.taken, want)?;
         search.inputs = Some(inputs);
+        let guarded = Self::filtered_fields(&stream.def, &stream.filters);
         let mut kept = Buffer::default();
         for (document, bytes) in rows {
             let size = self.measure(&stream.def, &document)?;
@@ -744,6 +745,7 @@ impl Session<'_, '_> {
                 .meter
                 .read(&stream.def.name, size)
                 .map_err(typed)?;
+            self.unheld_refuse(&stream.def.name, &document, &id, &guarded)?;
             self.state.tracker.doc(&stream.def.name, id);
             search.taken += 1;
             let passes = stream
@@ -775,6 +777,60 @@ impl Session<'_, '_> {
             }
         }
         stream.hint = stream.hint.saturating_mul(2);
+        Ok(())
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Absent
+    fn filtered_fields<'d>(
+        def: &'d TableDef,
+        filters: &[storage::query::Expression],
+    ) -> Vec<&'d str> {
+        if def.merge_fields.is_empty() || filters.is_empty() {
+            return Vec::new();
+        }
+        let mut paths = Vec::new();
+        for filter in filters {
+            filter.fields(&mut paths);
+        }
+        def.merge_fields
+            .iter()
+            .map(|field| field.field.as_str())
+            .filter(|field| {
+                let root = field.split('.').next().unwrap_or(field);
+                paths.iter().any(|path| path.root() == root)
+            })
+            .collect()
+    }
+
+    /// docs/spec/fields/disclosure.yaml, Absent
+    fn unheld_refuse(
+        &self,
+        table: &str,
+        document: &Object,
+        id: &str,
+        guarded: &[&str],
+    ) -> Result<(), Fault> {
+        let time = match document.get("_creationTime") {
+            Some(Value::Float64(time)) => *time,
+            _ => 0.0,
+        };
+        for field in guarded {
+            let root = field.split('.').next().unwrap_or(field);
+            if at(document, field).is_some() {
+                continue;
+            }
+            self.env
+                .store
+                .doc()
+                .built(
+                    table,
+                    &[(id.to_owned(), time)],
+                    Some(id),
+                    root,
+                    &[(*field).to_owned()],
+                )
+                .map_err(typed)?;
+        }
         Ok(())
     }
 

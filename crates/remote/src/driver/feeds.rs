@@ -257,9 +257,10 @@ impl Feeds {
             held.follow.row.clone(),
             held.follow.field.clone(),
         );
-        let (fed, commits) = session
+        let (fed, commits, flipped) = session
             .store
             .write(|store| Ok(store.fields().feed(&place, &tail, up_to)?))?;
+        tick.revisions(flipped);
         let mut named = false;
         for row in commits.iter().flat_map(|commit| &commit.rows) {
             let own = row.table == place.0 && row.document_id == place.1;

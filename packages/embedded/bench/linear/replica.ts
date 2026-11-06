@@ -79,10 +79,17 @@ export class Replica implements ReplicaPort {
   /** Each `retained` event the client's ticks published: a revision a settled write archived. */
   readonly retained: Attributes[] = [];
 
-  /** Beside `settled`, the `retained` events its settlement emitted just before it. */
+  /** Beside `settled`, how many revisions its settlement names as its own. */
   readonly claimed: number[] = [];
 
-  unclaimed = 0;
+  readonly #claimed = new Set<string>();
+
+  readonly #unclaimed = new Set<string>();
+
+  /** The `retained` revisions no `settled` event names: flips, and revisions a page kept. */
+  get unclaimed(): number {
+    return this.#unclaimed.size;
+  }
 
   readonly #waiters: {
     readonly events: readonly Attributes[];
@@ -110,20 +117,18 @@ export class Replica implements ReplicaPort {
       if (failed.startsWith("embedded:push failed")) this.pushes.failed += 1;
       this.pushes.error = failed;
     }
-    let run = 0;
     for (const event of span.events)
       if (event.name === "settled" && event.attributes !== undefined) {
         this.settled.push(event.attributes);
-        this.claimed.push(run);
-        run = 0;
+        const revisions = event.attributes["revisions"];
+        const named = Array.isArray(revisions) ? revisions.map(String) : [];
+        for (const rev of named) if (!this.#unclaimed.delete(rev)) this.#claimed.add(rev);
+        this.claimed.push(named.length);
       } else if (event.name === "retained" && event.attributes !== undefined) {
         this.retained.push(event.attributes);
-        run += 1;
-      } else {
-        this.unclaimed += run;
-        run = 0;
+        const rev = event.attributes["rev"];
+        if (typeof rev === "string" && !this.#claimed.has(rev)) this.#unclaimed.add(rev);
       }
-    this.unclaimed += run;
     for (const waiter of this.#waiters.filter(({ events, count }) => events.length >= count)) {
       this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
       waiter.resolve();

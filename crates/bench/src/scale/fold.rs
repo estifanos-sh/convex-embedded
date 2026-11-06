@@ -13,6 +13,12 @@
 //!   the log whole or split around the second answer.
 //! - `unheld`: a refused own row another writer's row names.
 //! - `wedged`: a refused row's dependents held out across a reopen.
+//! - `replayed`: an own row answered at head in place, naming another writer's row filed after it,
+//!   below an own row typed on it or beside it: a reopened fold renders what the device showed.
+//! - `stripped`: a row whose required `title` a page stripped, beside an optional `summary` no
+//!   write set: a plain patch commits, an unset of `title` is refused, an `open`'s grant leaves it
+//!   pending, and a page holding `summary` absent ends its mark
+//!   (docs/spec/fields/disclosure.yaml, Absent, Accessors).
 //! - `unlanded`: a row's field typed into before its log lands, before and after the landing, on
 //!   the log as the grant reaches it, on a seed a later bound reads past, and on no log that holds
 //!   the value (docs/spec/fields/log.yaml, Unlanded).
@@ -40,6 +46,8 @@ use crate::fixture::fresh;
 use crate::HEAP;
 
 const NOTES: &str = "notes";
+const CARDS: &str = "cards";
+const SUMMARY: &str = "summary";
 const BODY: &str = "body";
 const TITLE: &str = "title";
 const REVISIONS: &str = "__e_revisions";
@@ -67,9 +75,49 @@ fn schema() -> StoreSchema {
             search_indexes: Vec::new(),
         })
     };
+    let text = |field: &str, optional| MergeFieldDef {
+        field: field.to_owned(),
+        kind: MergeFieldKind::Text,
+        optional,
+        projection: None,
+        shape: None,
+        member: None,
+    };
+    let typed = |kind: &str, optional| {
+        Value::Object(Object::from([
+            (
+                "fieldType".to_owned(),
+                Value::Object(Object::from([(
+                    "type".to_owned(),
+                    Value::String(kind.to_owned()),
+                )])),
+            ),
+            ("optional".to_owned(), Value::Boolean(optional)),
+        ]))
+    };
+    let card = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("object".to_owned())),
+        (
+            "value".to_owned(),
+            Value::Object(Object::from([
+                ("n".to_owned(), typed("number", false)),
+                (TITLE.to_owned(), typed("string", false)),
+                (SUMMARY.to_owned(), typed("string", true)),
+            ])),
+        ),
+    ]));
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![
+            std::sync::Arc::new(TableDef {
+                name: CARDS.to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: vec![text(TITLE, false), text(SUMMARY, true)],
+                document: Some(storage::json::text(&card)),
+                indexes: Vec::new(),
+                search_indexes: Vec::new(),
+            }),
             table(
                 NOTES,
                 vec![MergeFieldDef {
@@ -323,7 +371,7 @@ impl Device {
         )
     }
 
-    fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<(), Failed> {
+    fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<usize, Failed> {
         self.cursor += 1;
         let tail = Tail {
             rows: rows
@@ -339,8 +387,8 @@ impl Device {
             }),
             more: false,
         };
-        self.store.fields().feed(&self.place(), &tail, None)?;
-        Ok(())
+        let (_, _, flipped) = self.store.fields().feed(&self.place(), &tail, None)?;
+        Ok(flipped.len())
     }
 
     fn body(&self) -> Result<Option<String>, Failed> {
@@ -379,8 +427,9 @@ fn typed(at: usize) -> String {
 }
 
 /// docs/spec/fields/log.yaml, Flipped: what `n` writes the log refuses after their answers said
-/// merged leave, and what each costs. The writes that vanish, and the allocations a flip takes.
-fn flipped(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
+/// merged leave, and what each costs: the writes that vanish, the revisions no tick shows, and the
+/// allocations a flip takes.
+fn flipped(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
     let mut device = Device::open(dir, &format!("fold-flipped-{n}"))?;
     let mut sent = Vec::with_capacity(n);
     for at in 0..n {
@@ -394,16 +443,13 @@ fn flipped(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
         .filter_map(|record| record.row.clone())
         .collect();
     let (usage, fed) = HEAP.measure(|| {
-        let mut fed = Ok(());
+        let mut shown = 0;
         for row in &rows {
-            fed = device.feed(vec![(row, true)]);
-            if fed.is_err() {
-                break;
-            }
+            shown += device.feed(vec![(row, true)])?;
         }
-        fed
+        Ok::<_, Failed>(shown)
     });
-    fed?;
+    let shown = fed?;
     let flips = device.store.fields().flipped();
     let kept = device.revisions()?;
     let body = device.body()?;
@@ -418,9 +464,14 @@ fn flipped(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
     if !matches!(reopened.as_deref(), None | Some("")) {
         return Err(invariant("a reopen brought a refused row back".to_owned()));
     }
-    println!("flipped {n}: {flips} flips, {kept} revisions");
+    println!("flipped {n}: {flips} flips, {kept} revisions, {shown} handed the tick");
     let count = u64::try_from(n).unwrap_or(u64::MAX);
-    Ok((count.saturating_sub(kept), usage.blocks / count.max(1)))
+    let hidden = count.saturating_sub(u64::try_from(shown).unwrap_or(0));
+    Ok((
+        count.saturating_sub(kept),
+        hidden,
+        usage.blocks / count.max(1),
+    ))
 }
 
 /// A write its answer refuses: what vanishes.
@@ -465,6 +516,176 @@ fn wedged(dir: &Path) -> Result<bool, Failed> {
     let (body, kept) = (device.body()?, device.revisions()?);
     let pass = typed.as_deref() == Some("z") && body.as_deref() == Some("z") && kept == 3;
     println!("wedged: held {held:?}, typed {typed:?}, then {body:?}, {kept} revisions: {pass}");
+    Ok(pass)
+}
+
+impl Device {
+    fn card(&self, n: usize, fields: &[(&str, &str)], lazy: &[&str]) -> Result<String, Failed> {
+        let id = convex_id(100 + n);
+        let mut row = Object::new();
+        row.insert("_id", Value::String(id.clone()));
+        row.insert("_creationTime", Value::Float64(1.0));
+        row.insert("n", Value::Float64(0.0));
+        for (field, value) in fields {
+            row.insert(*field, Value::String((*value).to_owned()));
+        }
+        self.store.remote().page().write(RemotePageWrite {
+            subscription: format!("card-{n}"),
+            members: Membership::Whole(vec![RemoteMember {
+                table: CARDS.to_owned(),
+                server_document_id: id.clone(),
+            }]),
+            projections: vec![AuthoritativeRow {
+                table: CARDS.to_owned(),
+                local_document_id: None,
+                server_document_id: id.clone(),
+                plain_hash: format!("{n:064}"),
+                row: Some(Value::Object(row)),
+                logical_clock: Some(1),
+                received_time: 1,
+                lazy: lazy.iter().map(|field| (*field).to_owned()).collect(),
+            }],
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+        })?;
+        Ok(id)
+    }
+
+    fn patched(&mut self, id: &str, unset: &[&str]) -> Result<bool, Failed> {
+        self.made += 1;
+        self.store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: format!("m{}", self.made),
+                function: "cards:put".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+            }),
+        })?;
+        let written = self.store.run().write(
+            &RunWrite::Patch {
+                table: CARDS.to_owned(),
+                id: id.to_owned(),
+                unset: unset.iter().map(|field| (*field).to_owned()).collect(),
+                time: None,
+                root: true,
+            },
+            ROOM,
+            &Value::Object(Object::from([("n".to_owned(), Value::Float64(1.0))])).encode(),
+        );
+        if written.is_err() {
+            self.store.run().finish(RunFinish::Threw)?;
+            return Ok(false);
+        }
+        self.store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        Ok(true)
+    }
+
+    fn pending(&self, id: &str, field: &str) -> bool {
+        self.store
+            .doc()
+            .built(
+                CARDS,
+                &[(id.to_owned(), 1.0)],
+                Some(id),
+                field,
+                &[field.to_owned()],
+            )
+            .is_err()
+    }
+}
+
+/// docs/spec/fields/merge.yaml, Replaced, Ready: a reopened fold holds the rows the device held,
+/// as it held them, though a head row names a row filed after it.
+fn replayed(dir: &Path, dependent: bool) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, &format!("fold-replayed-{dependent}"))?;
+    let first = device.write(Some("a"))?;
+    let Some(own) = first.row.clone() else {
+        return Err(invariant("the write carried no row".to_owned()));
+    };
+    let (other, third) = (Writer([7; sequence::WRITER]), Writer([9; sequence::WRITER]));
+    let mut model = Fold::new(Kind::Text);
+    let theirs = committed(&mut model, (&other, 1), 1, "Q", 1)?;
+    device.feed(vec![(&theirs, false)])?;
+    let shown = device.body()?.unwrap_or_default();
+    let typed = if dependent {
+        shown.replacen('a', "ab", 1)
+    } else {
+        format!("X{shown}")
+    };
+    device.write(Some(&typed))?;
+    let head = if dependent {
+        Row {
+            writer: own.writer,
+            counter: own.counter,
+            stamp: 2,
+            frontier: Frontier::new(vec![(other, 1)]),
+            ops: own.ops,
+        }
+    } else {
+        let mut head = Fold::new(Kind::Text);
+        head.apply(&theirs).map_err(sequence_error)?;
+        committed(&mut head, (&own.writer, own.counter), 1 << 40, "Qh", 2)?
+    };
+    device.named(&first, Some(&head))?;
+    let live = device.body()?.unwrap_or_default();
+    device = device.reopen()?;
+    let later = committed(&mut model, (&third, 1), 1, "ZQ", 3)?;
+    let after = match device.feed(vec![(&later, false)]) {
+        Ok(_) => device.body()?.unwrap_or_default(),
+        Err(error) => {
+            println!("replayed dependent={dependent}: showed {live:?}, then reopened: {error}");
+            return Ok(false);
+        }
+    };
+    let pass = after.len() == live.len() + 1 && after.replacen('Z', "", 1) == live;
+    println!(
+        "replayed dependent={dependent}: showed {live:?}, reopened with another row {after:?}: {pass}"
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/disclosure.yaml, Absent, Accessors: what a row whose fields a page stripped
+/// commits and reads.
+fn stripped(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-stripped")?;
+    let plain = device.card(1, &[], &[TITLE])?;
+    let committed = device.patched(&plain, &[])?;
+    let unset = device.card(2, &[], &[TITLE])?;
+    let unset_refused = !device.patched(&unset, &[TITLE])?;
+    let granted = device.card(3, &[], &[TITLE])?;
+    device.store.fields().grant_all(&[(
+        CARDS.to_owned(),
+        granted.clone(),
+        TITLE.to_owned(),
+        "cap".to_owned(),
+        5,
+    )])?;
+    let granted_pending = device.pending(&granted, TITLE);
+    let absent = device.card(4, &[(TITLE, "t")], &[SUMMARY])?;
+    let marked = device.pending(&absent, SUMMARY);
+    device.card(4, &[(TITLE, "t")], &[])?;
+    let absent_answers = !device.pending(&absent, SUMMARY);
+    let pass = committed && unset_refused && granted_pending && marked && absent_answers;
+    println!(
+        "stripped: a plain patch committed {committed}, an unset of title refused {unset_refused}, \
+         granted title pending {granted_pending}, stripped summary pending {marked} then absent \
+         {absent_answers}: {pass}"
+    );
     Ok(pass)
 }
 
@@ -1398,8 +1619,17 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 fn gates(dir: &Path) -> Result<bool, Failed> {
     let mut held = true;
     let (n, m) = (64, 640);
-    let ((small, per), (large, per_large)) = (flipped(dir, n)?, flipped(dir, m)?);
+    let ((small, hidden, per), (large, hidden_large, per_large)) =
+        (flipped(dir, n)?, flipped(dir, m)?);
     held &= super::none("S5", "flipped: writes vanished", "writes", 64, small, large);
+    held &= super::none(
+        "S5",
+        "flipped: revisions no tick shows",
+        "revisions",
+        64,
+        hidden,
+        hidden_large,
+    );
     held &= super::linear(
         "S5",
         "flipped: a flip",
@@ -1461,6 +1691,10 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         landing_large,
     );
     held &= wedged(dir)?;
+    held &= stripped(dir)?;
+    for dependent in [true, false] {
+        held &= replayed(dir, dependent)?;
+    }
     let (let_go, wrong, kept) = unreachable_base(dir, 16)?;
     println!("unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions");
     held &= let_go == 1 && wrong == 0 && kept == 16;

@@ -120,7 +120,7 @@ impl Deployment {
             .map(|at| format!(r#"{{"_id":"{}","length":0}}"#, Self::id(*at)))
             .collect::<Vec<_>>();
         format!(
-            r#""result":{{"page":[{}],"isDone":false,"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[],"resultFields":[],"resultHash":"{function}:{}""#,
+            r#""result":{{"page":[{}],"isDone":false,"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[],"resultHash":"{function}:{}""#,
             items.join(","),
             Self::cursor(end, rows.last().copied()),
             rows.len()
@@ -168,7 +168,7 @@ impl Deployment {
     fn note(at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultFields":[],"resultHash":"notes:text:{at}"}}"#,
+            r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}"}},"merge":[{}]}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
             Self::disclosed(at, "plain"),
         )
     }

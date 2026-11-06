@@ -70,6 +70,7 @@ function events(tick: RemoteTick, live: Live): void {
           outcome: settlement.outcome,
           hosted_ms: settlement.hostedMs,
           rows: settlement.rows,
+          revisions: settlement.retainedRevisions.map((reroot) => reroot.revId),
           ...(settlement.outcome === "applied"
             ? {}
             : { code: settlement.code, cause: settlement.cause?.message }),

@@ -1045,6 +1045,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         &crate::fields::Grant {
             cap: "cap".to_owned(),
             up_to: 1,
+            stripped: true,
         },
     )?;
     keys.field_deferred_write(

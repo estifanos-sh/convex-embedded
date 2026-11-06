@@ -673,9 +673,7 @@ export class GapCheck {
           plain: await work.since(whenPlain, ["controls:heads"]),
         };
       };
-      typist.frames.take();
       await keystroke(true);
-      await bounded("the body's start to land", typist.frames.settled());
       await keystroke(false);
 
       for (let round = 0; round < ROUNDS; round += 1) {

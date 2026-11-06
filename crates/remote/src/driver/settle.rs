@@ -124,6 +124,7 @@ impl Settlement<'_> {
             rows: self.answer.authoritative.len(),
             mapped: self.mapped(code.is_none()),
         });
+        tick.revisions(settled.flipped);
         Ok(tick)
     }
 

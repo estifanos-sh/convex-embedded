@@ -145,7 +145,7 @@ impl Played {
                             r#"{"withheld":"Replicated functions cannot access non-replicated table deferredLog.","code":"EMBEDDED_UNSUPPORTED"}"#
                         }
                         _ => {
-                            r#"{"pages":[{"members":[],"changes":[],"files":[],"result":null,"resultRows":[],"resultFields":[],"resultHash":"r"}],"spans":[{"at":0}]}"#
+                            r#"{"pages":[{"members":[],"changes":[],"files":[],"result":null,"resultRows":[],"resultHash":"r"}],"spans":[{"at":0}]}"#
                         }
                     };
                     updates.push(format!(

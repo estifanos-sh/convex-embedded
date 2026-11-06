@@ -664,16 +664,10 @@ pub(super) fn fetched(
     let part = if page["resultHash"] == read["result"] {
         String::new()
     } else {
-        [
-            "result",
-            "resultRows",
-            "resultKeys",
-            "resultFields",
-            "resultHash",
-        ]
-        .iter()
-        .filter_map(|name| page.get(*name).map(|value| format!(r#","{name}":{value}"#)))
-        .collect()
+        ["result", "resultRows", "resultKeys", "resultHash"]
+            .iter()
+            .filter_map(|name| page.get(*name).map(|value| format!(r#","{name}":{value}"#)))
+            .collect()
     };
     if changes.is_empty()
         && part.is_empty()
@@ -711,13 +705,7 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
     }
     page["changes"] = serde_json::Value::Array(rows);
     if changed.get("result").is_some() {
-        for name in [
-            "result",
-            "resultRows",
-            "resultKeys",
-            "resultFields",
-            "resultHash",
-        ] {
+        for name in ["result", "resultRows", "resultKeys", "resultHash"] {
             match changed.get(name) {
                 Some(value) => page[name] = value.clone(),
                 None => {
@@ -1104,7 +1092,7 @@ impl Deployment {
             |id| format!(r#""pageId":"{id}","removed":[],"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
+            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1138,7 +1126,7 @@ impl Deployment {
             )
         });
         format!(
-            r#"{{"members":[{members}],"changes":[{carried}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultFields":[],"resultHash":"{hash}{at}"}}"#
+            r#"{{"members":[{members}],"changes":[{carried}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1533,7 +1521,7 @@ fn watch_answer(
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#","result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultFields":[],"resultHash":"{digest}""#
+            r#","result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{digest}""#
         )
     } else {
         String::new()

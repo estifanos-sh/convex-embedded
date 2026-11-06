@@ -51,6 +51,7 @@ pub struct HeldRow<'a> {
     pub plain_hash: &'a str,
     /// The delivery carries the row rather than its deletion.
     pub live: bool,
+    pub lazy: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -866,6 +867,9 @@ impl Rejection {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
+    /// docs/spec/fields/log.yaml, Flipped: the revisions earlier writes kept when this settle
+    /// refused them, which no settlement of this answer claims.
+    pub flipped: Vec<RetainedRevision>,
 }
 
 impl SettledRows {

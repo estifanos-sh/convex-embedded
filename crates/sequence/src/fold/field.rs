@@ -239,6 +239,31 @@ impl Fold {
         self.admit(row, None)
     }
 
+    /// docs/spec/fields/merge.yaml, Replaced: folds each row `restore` held out, in the order it
+    /// was held, once every row it stands on is restored.
+    pub fn refold(&mut self) -> Result<(), Error> {
+        let mut out: Vec<(u64, Dot)> = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.at.is_none())
+            .map(|(dot, held)| (held.order, *dot))
+            .collect();
+        out.sort_unstable();
+        let mut jobs = BTreeSet::new();
+        for (_, dot) in out {
+            if self.held.get(&dot).is_some_and(|held| held.at.is_none()) {
+                self.rehold(dot, &mut jobs)?;
+            }
+        }
+        while let Some(key) = jobs.pop_first() {
+            let dot = (key.1, key.2);
+            if self.held.get(&dot).is_some_and(|held| held.at.is_none()) {
+                self.rehold(dot, &mut jobs)?;
+            }
+        }
+        Ok(())
+    }
+
     fn sum(ops: &[Op]) -> u64 {
         let mut hasher = FxHasher::default();
         hasher.write(&Op::bytes(ops));
@@ -264,17 +289,22 @@ impl Fold {
         if !self.ready(row) || (removable == Some(false) && self.waits(row)) {
             return Err(Error::missing("a row before a row its frontier names"));
         }
-        if row.counter <= self.rows.highest(&row.writer) {
+        let behind = row.counter <= self.rows.highest(&row.writer);
+        if behind && removable.is_some() {
             return Err(Self::behind());
         }
-        let folded = self.fold(
-            row.writer,
-            row.counter,
-            row.stamp,
-            &row.frontier,
-            &row.ops,
-            removable != Some(false),
-        );
+        let folded = if behind {
+            Err(Self::behind())
+        } else {
+            self.fold(
+                row.writer,
+                row.counter,
+                row.stamp,
+                &row.frontier,
+                &row.ops,
+                removable != Some(false),
+            )
+        };
         let at = match (folded, removable) {
             (Ok(_), Some(false)) => return Ok(()),
             (Ok(at), _) => Some(at),

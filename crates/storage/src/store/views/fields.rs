@@ -4,7 +4,7 @@ use super::scoped;
 use crate::fields::{Fed, Follow, Tail};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
-use crate::types::CommitResult;
+use crate::types::{CommitResult, RetainedRevision};
 
 scoped! {
     /// The device's field logs (`crate::fields`): what the driver follows and applies. Each call
@@ -68,9 +68,14 @@ impl Fields<'_> {
         place: &FieldPlace,
         tail: &Tail,
         up_to: Option<i64>,
-    ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.fields_feed(place, tail, up_to)))
+    ) -> Result<(Fed, Vec<CommitResult>, Vec<RetainedRevision>), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let mut flipped = Vec::new();
+                let (fed, committed) = txn.fields_feed(place, tail, up_to, &mut flipped)?;
+                Ok((fed, committed, flipped))
+            })
+        })
     }
 
     /// The writer this partition's records are named by, when it has authored one.
