@@ -50,6 +50,8 @@ use crate::HEAP;
 const NOTES: &str = "notes";
 const OUTLINES: &str = "outlines";
 const OUTLINE: &str = "outline";
+const PAGES: &str = "pages";
+const DOTTED: &str = "doc.body";
 const CARDS: &str = "cards";
 const SUMMARY: &str = "summary";
 const BODY: &str = "body";
@@ -133,6 +135,7 @@ fn schema() -> StoreSchema {
                     member: None,
                 }],
             ),
+            table(PAGES, vec![text(DOTTED, false)]),
             table(
                 OUTLINES,
                 vec![MergeFieldDef {
@@ -1792,11 +1795,38 @@ fn levels(tree: &Value) -> usize {
     }
 }
 
+fn moved(model: &mut Fold, other: Writer, counter: u64, to_root: bool) -> Result<Row, Failed> {
+    let frontier = model.frontier();
+    let mut tree = model.value(None).map_err(sequence_error)?;
+    let nodes = roots(&mut tree)?;
+    if to_root {
+        let node = take_last(&mut nodes[0])?;
+        nodes.push(node);
+    } else {
+        let node = nodes.remove(1);
+        under_last(&mut nodes[0], node)?;
+    }
+    let ops = model
+        .write(None, (&other, counter), (&other, 1_000 * counter), &tree)
+        .map_err(sequence_error)?;
+    model
+        .settle(&other, counter, counter + 1)
+        .map_err(sequence_error)?;
+    Ok(Row {
+        writer: other,
+        counter,
+        stamp: counter + 1,
+        frontier,
+        ops,
+    })
+}
+
 #[derive(Clone, Copy)]
 enum Deep {
     Answered,
     Local,
     Settled,
+    Rotated,
 }
 
 /// docs/spec/fields/log.yaml, Deep
@@ -1807,6 +1837,7 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
         Deep::Answered => "answered",
         Deep::Local => "local",
         Deep::Settled => "settled",
+        Deep::Rotated => "rotated",
     };
     let mut device = Device::open_on(dir, &format!("fold-deep-{label}"), OUTLINES, OUTLINE)?;
     let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
@@ -1828,32 +1859,7 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let written = device.value()?;
-    let moved = |model: &mut Fold, counter: u64, to_root: bool| -> Result<Row, Failed> {
-        let frontier = model.frontier();
-        let mut tree = model.value(None).map_err(sequence_error)?;
-        let nodes = roots(&mut tree)?;
-        if to_root {
-            let node = take_last(&mut nodes[0])?;
-            nodes.push(node);
-        } else {
-            let node = nodes.remove(1);
-            under_last(&mut nodes[0], node)?;
-        }
-        let ops = model
-            .write(None, (&other, counter), (&other, 1_000 * counter), &tree)
-            .map_err(sequence_error)?;
-        model
-            .settle(&other, counter, counter + 1)
-            .map_err(sequence_error)?;
-        Ok(Row {
-            writer: other,
-            counter,
-            stamp: counter + 1,
-            frontier,
-            ops,
-        })
-    };
-    let under = moved(&mut model, 1, false)?;
+    let under = moved(&mut model, other, 1, false)?;
     let want = model.value(None).map_err(sequence_error)?;
     let paged = device.page(vec![(&under, false)], true);
     let between = device.value()?;
@@ -1904,11 +1910,24 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
             && nodes == Some(1 + PLACED);
     }
     let mut settled = None;
+    let mut renamed = None;
     match how {
         Deep::Answered => {}
         Deep::Local => device.rejected(&sent)?,
+        Deep::Rotated => {
+            device.store.replica().rotate()?;
+            let to = device.store.fields().writer()?;
+            let queued = device.store.remote().envelope().after(None)?;
+            let row = queued
+                .and_then(|queued| queued.push.fields.first().map(|field| field.row.clone()))
+                .map(|row| Row::decode(&row))
+                .transpose()
+                .map_err(|_| invariant("the moved row does not decode".to_owned()))?;
+            renamed = Some(row.is_some_and(|row| Some(row.writer) == to && row.counter == 1));
+            device.rejected(&sent)?;
+        }
         Deep::Settled => {
-            let back = moved(&mut model, 2, true)?;
+            let back = moved(&mut model, other, 2, true)?;
             let landed = stamped(&own, 4);
             model.apply(&landed).map_err(sequence_error)?;
             device.merged(&sent)?;
@@ -1922,14 +1941,19 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
     let device = device.reopen()?;
     let reopened = device.value()?;
     let last = settled.as_ref().unwrap_or(&want);
-    pass &= after.as_ref() == Some(last) && reopened.as_ref() == Some(last) && revisions == 1;
-    if local {
+    let kept_after = u64::from(!matches!(how, Deep::Settled));
+    pass &= after.as_ref() == Some(last)
+        && reopened.as_ref() == Some(last)
+        && revisions == kept_after
+        && renamed != Some(false);
+    if matches!(how, Deep::Local | Deep::Rotated) {
         pass &= code_after == code && nodes_after == nodes;
     }
     println!(
         "deep {label}: written {} levels, between pages {} levels, refused {} levels \
          (want {}) in {renders} renders, {} revisions ({code:?}, {nodes:?} levels kept, then {code_after:?}, \
-         {nodes_after:?}), last {} levels, reopened {} levels (want {}): {pass}",
+         {nodes_after:?}), last {} levels, reopened {} levels (want {}), want {kept_after} revisions \
+         after, the queued row moved to the fresh writer {renamed:?}: {pass}",
         written.as_ref().map_or(0, levels),
         between.as_ref().map_or(0, levels),
         refused.as_ref().map_or(0, levels),
@@ -1938,6 +1962,172 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
         after.as_ref().map_or(0, levels),
         reopened.as_ref().map_or(0, levels),
         levels(last),
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/log.yaml, Deep: a push answer's render refuses an own row the log then settles.
+fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open_on(dir, "fold-deep-pushed", OUTLINES, OUTLINE)?;
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    model.apply(&base).map_err(sequence_error)?;
+    let Some(mut tree) = device.value()? else {
+        return Err(invariant("the outline did not land".to_owned()));
+    };
+    *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
+    let placed = device.put(outline(tree.clone()))?;
+    roots(&mut tree)?.push(chain(1));
+    let added = device.put(outline(tree))?;
+    let (Some(own), Some(later)) = (placed.row.clone(), added.row.clone()) else {
+        return Err(invariant("a write carried no row".to_owned()));
+    };
+    let under = moved(&mut model, other, 1, false)?;
+    device.merged(&placed)?;
+    let answered = device.carried(&added, &later, &[&under]);
+    let shown = device.value()?;
+    let refused = device.revisions()?;
+    let back = moved(&mut model, other, 2, true)?;
+    let (own, later) = (stamped(&own, 4), stamped(&later, 5));
+    model.apply(&own).map_err(sequence_error)?;
+    model.apply(&later).map_err(sequence_error)?;
+    let want = model.value(None).map_err(sequence_error)?;
+    let fed = device.feed(vec![
+        (&under, false),
+        (&back, false),
+        (&own, false),
+        (&later, false),
+    ]);
+    let settled = device.value()?;
+    let revisions = device.revisions()?;
+    let device = device.reopen()?;
+    let reopened = device.value();
+    let pass = answered.is_ok()
+        && shown.as_ref().map(levels) == Some(5)
+        && refused == 1
+        && fed.is_ok()
+        && settled.as_ref() == Some(&want)
+        && revisions == 0
+        && matches!(&reopened, Ok(Some(value)) if *value == want);
+    println!(
+        "deep pushed: answered {}, shown {} levels, {refused} revisions, fed {}, settled {} \
+         levels (want {}), {revisions} revisions, reopened {}: {pass}",
+        answered.map_or_else(|error| error.to_string(), |()| "ok".to_owned()),
+        shown.as_ref().map_or(0, levels),
+        fed.map_or_else(|error| error.to_string(), |_| "ok".to_owned()),
+        settled.as_ref().map_or(0, levels),
+        levels(&want),
+        match &reopened {
+            Ok(value) => format!("{} levels", value.as_ref().map_or(0, levels)),
+            Err(error) => error.to_string(),
+        },
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/log.yaml, Deep: another writer's rows alone past nesting refuse no own row.
+fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open_on(dir, "fold-deep-foreign", OUTLINES, OUTLINE)?;
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let first = device.put(outline(Value::Array(vec![chain(1)])))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    model.apply(&base).map_err(sequence_error)?;
+    let Some(mut tree) = device.value()? else {
+        return Err(invariant("the outline did not land".to_owned()));
+    };
+    roots(&mut tree)?.push(chain(1));
+    device.put(outline(tree))?;
+    let written = device.value()?;
+    let frontier = model.frontier();
+    let mut deep = model.value(None).map_err(sequence_error)?;
+    roots(&mut deep)?.push(chain(8));
+    let ops = model
+        .write(None, (&other, 1), (&other, 1_000), &deep)
+        .map_err(sequence_error)?;
+    let theirs = Row {
+        writer: other,
+        counter: 1,
+        stamp: 2,
+        frontier,
+        ops,
+    };
+    let fed = device.feed(vec![(&theirs, false)]);
+    let after = device.value()?;
+    let revisions = device.revisions()?;
+    let typed = matches!(
+        fed,
+        Err(StorageError::Inadmissible(Refusal::LimitExceeded, _))
+    );
+    let pass = typed && revisions == 0 && after == written;
+    println!(
+        "deep foreign: fed {}, {revisions} revisions, the own row kept {}: {pass}",
+        fed.map_or_else(|error| error.to_string(), |_| "ok".to_owned()),
+        after == written,
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/disclosure.yaml, Manifest: a required dotted field checked by its root.
+fn returned(dir: &Path) -> Result<bool, Failed> {
+    let device = Device::open_on(dir, "fold-returned", PAGES, DOTTED)?;
+    let id = convex_id(2);
+    let mut row = Object::new();
+    row.insert("_id", Value::String(id.clone()));
+    row.insert("_creationTime", Value::Float64(1.0));
+    row.insert(
+        "doc",
+        Value::Object(Object::from([(
+            "body".to_owned(),
+            Value::String("held".to_owned()),
+        )])),
+    );
+    device.store.remote().page().write(RemotePageWrite {
+        subscription: "held".to_owned(),
+        members: Membership::Whole(vec![RemoteMember {
+            table: PAGES.to_owned(),
+            server_document_id: id.clone(),
+        }]),
+        projections: vec![AuthoritativeRow {
+            table: PAGES.to_owned(),
+            local_document_id: None,
+            server_document_id: id.clone(),
+            plain_hash: "1".repeat(64),
+            row: Some(Value::Object(row)),
+            logical_clock: Some(1),
+            received_time: 1,
+            lazy: Vec::new(),
+        }],
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+    })?;
+    let whole = device.store.doc().returned(PAGES, &[id], &[]);
+    let keyed =
+        device
+            .store
+            .doc()
+            .returned(PAGES, std::slice::from_ref(&device.id), &["doc".to_owned()]);
+    let pass = whole.is_ok() && matches!(keyed, Err(StorageError::FieldPending(_)));
+    println!(
+        "returned: a held dotted field whole {}, a lacking one under its key {}: {pass}",
+        whole.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),
+        keyed.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),
     );
     Ok(pass)
 }
@@ -2254,9 +2444,12 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         landing_large,
     );
     held &= wedged(dir)?;
-    for how in [Deep::Answered, Deep::Local, Deep::Settled] {
+    for how in [Deep::Answered, Deep::Local, Deep::Settled, Deep::Rotated] {
         held &= deep(dir, how)?;
     }
+    held &= deep_pushed(dir)?;
+    held &= deep_foreign(dir)?;
+    held &= returned(dir)?;
     held &= unspent(dir)?;
     held &= stripped(dir)?;
     let ((operations, bytes), (operations_m, bytes_m)) =

@@ -428,15 +428,17 @@ Unrendered:
 
 Deep:
   rule: >-
-    A render the device's own held rows push past what its row holds, a document's 16 levels of
-    nesting or Depth, once rows the log showed moved a tree under them, refuses those rows on the
-    device as the deployment refuses them against its head, at its compile or at the settle whose
-    row Convex will not store: each held row of its writer in counter order, rendered at the view
-    naming it and the rows kept before it, one nesting past the bound refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, kept
-    as a `rejected` revision holding what it rendered, its counter spent, and the field rendered
-    without it, so the feed and the session go on. Its record still goes: an answer refusing it
-    changes nothing more, its revision keeping that image, and a row the log settles after all is
-    filed settled in its place and the fold rebuilt from the log, for the log is the truth.
+    A render the device's own held rows push past Depth, once rows the log showed moved a tree
+    under them, refuses those rows on the device as the deployment refuses them against its head,
+    at its compile or at the settle whose row Convex will not store: each held row of its writer in
+    counter order, rendered at the view naming it and the rows kept before it, one past the bound
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, kept as a `rejected` revision holding what it
+    rendered, its counter spent, and the field rendered without it, so the feed and the session go
+    on. A render past the bound without any of them refuses none and is `limitExceeded` itself. Its
+    record still goes, moved with its spent row by a rotation: an answer refusing it changes
+    nothing more, its revision keeping that image, and a row the log settles after all is filed
+    settled in its place, the fold rebuilt from the log, for the log is the truth, and its revision
+    removed once no field of its row still refuses the record.
   from:
     [
       runtime/limits/fields.Depth,

@@ -38,8 +38,23 @@ pub(crate) struct Meta {
     pub(crate) unlanded: Option<Unlanded>,
     /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) unrendered: bool,
-    /// docs/spec/fields/log.yaml, Deep: `(counter, ordinal)`.
-    pub(crate) refused: Vec<(u64, u64)>,
+    /// docs/spec/fields/log.yaml, Deep
+    pub(crate) refused: Vec<Refused>,
+}
+
+/// docs/spec/fields/log.yaml, Deep
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub(crate) writer: Writer,
+    pub(crate) counter: u64,
+    pub(crate) ordinal: u64,
+    pub(crate) mutation_id: String,
+}
+
+impl Refused {
+    pub(crate) fn names(&self, writer: &Writer, counter: u64) -> bool {
+        self.writer == *writer && self.counter == counter
+    }
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
@@ -97,9 +112,11 @@ impl Meta {
         });
         out.bool(self.unrendered);
         out.count(self.refused.len());
-        for (counter, ordinal) in &self.refused {
-            out.u64(*counter);
-            out.u64(*ordinal);
+        for refused in &self.refused {
+            out.raw(&refused.writer.0);
+            out.u64(refused.counter);
+            out.u64(refused.ordinal);
+            out.str(&refused.mutation_id);
         }
         out.finish()
     }
@@ -131,7 +148,12 @@ impl Meta {
         let count = reader.count()?;
         let mut refused = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
-            refused.push((reader.u64()?, reader.u64()?));
+            refused.push(Refused {
+                writer: Writer(reader.array::<WRITER>()?),
+                counter: reader.u64()?,
+                ordinal: reader.u64()?,
+                mutation_id: reader.str()?,
+            });
         }
         reader.finish()?;
         Ok(Self {

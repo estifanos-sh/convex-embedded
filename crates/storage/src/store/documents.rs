@@ -505,31 +505,33 @@ impl Txn<'_> {
     ) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(table)?;
         let data = &runtime.layout.data;
-        let fields: Vec<&crate::types::MergeFieldDef> = runtime
+        let fields: Vec<String> = runtime
             .def
             .merge_fields
             .iter()
-            .filter(|field| keys.is_empty() || keys.contains(&field.field))
+            .map(|field| field.field.as_str())
+            .filter(|field| {
+                let root = field.split('.').next().unwrap_or(field);
+                keys.is_empty() || keys.iter().any(|key| key == root)
+            })
+            .map(str::to_owned)
             .collect();
-        let names: Vec<&str> = fields.iter().map(|field| field.field.as_str()).collect();
         let mut lacking = Vec::new();
         let mut rows = Records::default();
         self.documents(&runtime, |documents| {
             documents.visit(ids, &mut |id, creation_time, bytes| {
-                if !names.is_empty() {
-                    let (picked, _) = data.pick(bytes, &names)?;
-                    for field in &fields {
-                        if picked.get(&field.field).is_none() {
-                            lacking.push((id.to_owned(), *field));
-                        }
-                    }
-                }
+                Self::fields_unheld(&runtime, id, bytes, &fields, &mut lacking)?;
                 data.row(&mut rows, id, creation_time, bytes).map(drop)
             })
         })?;
         for (id, field) in lacking {
-            if !field.optional || self.fields_stripped(table, &id, &field.field)? {
-                return Err(super::fields::pending(table, &id, &field.field));
+            let optional = runtime
+                .def
+                .merge_fields
+                .iter()
+                .any(|def| def.field == field && def.optional);
+            if !optional || self.fields_stripped(table, &id, &field)? {
+                return Err(super::fields::pending(table, &id, &field));
             }
         }
         Ok(Page {

@@ -637,12 +637,7 @@ fn unheld(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
     let mut named = Vec::new();
     for (at, size) in [n, 10 * n].into_iter().enumerate() {
         let (online, offline) = bare(pack, dir, usize::try_from(size).unwrap_or(usize::MAX))?;
-        let thrown = online
-            .iter()
-            .flatten()
-            .filter_map(code)
-            .filter(|code| code != PENDING)
-            .count();
+        let thrown = online.iter().flatten().filter_map(code).count();
         let last = offline.as_ref().and_then(code);
         counts[at] =
             u64::try_from(thrown).unwrap_or(u64::MAX) + u64::from(last.as_deref() != Some(PENDING));

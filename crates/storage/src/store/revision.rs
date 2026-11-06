@@ -194,6 +194,47 @@ impl Txn<'_> {
             .and_then(|row| row.get("value").cloned()))
     }
 
+    /// docs/spec/fields/log.yaml, Deep
+    pub(super) fn rev_refused_remove(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let rev_id = super::snapshot::refused_rev_id(mutation_id, table, local_id);
+        let identity = self.identity_key.read();
+        let key = RevKey {
+            rev_id: rev_id.clone(),
+            row: RowKey {
+                table: table.to_owned(),
+                document_id: local_id.to_owned(),
+            },
+        };
+        self.driver
+            .keys(&mut |keys| keys.rev_delete(&identity, &key))?;
+        if self.store().def(REVISIONS).is_err() {
+            return Ok(None);
+        }
+        let id = self.rev_local_id(&rev_id)?;
+        if self.doc_before(REVISIONS, &id)?.is_none() {
+            return Ok(None);
+        }
+        self.commit(
+            WriteBatch {
+                deletes: vec![crate::types::DeleteIn {
+                    table: REVISIONS.to_owned(),
+                    id,
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+        .map(Some)
+    }
+
     /// The id this replica holds a revision under: its own copy's, whichever way that arrived
     /// first, else the one derived from the revision's id, so one revision is one row here.
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
