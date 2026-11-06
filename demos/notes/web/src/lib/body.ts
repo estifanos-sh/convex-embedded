@@ -454,13 +454,25 @@ export class Body implements Holder {
 
   /**
    * The held keys play once no caret is still to be placed: a caret asked for a block the list
-   * does not show is dropped, as that block's input will not come.
+   * does not show is dropped, as that block's input will not come, and one already in the page lands.
    */
   #settled(): void {
     this.#landing = undefined;
     const focus = this.#focus;
-    if (focus !== undefined && this.entry(focus.id) === undefined) this.#focus = undefined;
-    if (this.#focus === undefined) this.#replay();
+    if (focus === undefined || this.entry(focus.id) === undefined) {
+      this.#focus = undefined;
+      return this.#replay();
+    }
+    const block = this.#blocks.get(focus.id);
+    if (block?.element?.isConnected !== true) return;
+    this.#focus = undefined;
+    this.#land(block, focus.caret);
+  }
+
+  /** Whether the caret an intent asked for is placed, or its block is in the list to place it in. */
+  get #placed(): boolean {
+    const focus = this.#focus;
+    return focus === undefined || this.entry(focus.id) !== undefined;
   }
 
   /**
@@ -514,7 +526,8 @@ export class Body implements Holder {
 
   /**
    * The rows as the editor shows them, taken once both reads answered: each from the pages' latest
-   * answer, never a copy kept from an earlier one, which the writes since would have outdated.
+   * answer, never a copy kept from an earlier one, which the writes since would have outdated, and
+   * not while a shown block this device made has left them before its watch named its refiled row.
    */
   #read(): void {
     const order = this.#order;
@@ -522,6 +535,8 @@ export class Body implements Holder {
     if (order === undefined || pages === undefined) return;
     const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
     const held = new Set<BlockId>(rows.map((row) => row._id));
+    for (const [minted, made] of this.#made)
+      if (made.answer() === undefined && this.#blocks.has(minted) && !held.has(minted)) return;
     const refiled = this.#refiled(held);
     for (const row of rows) {
       const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
@@ -565,7 +580,10 @@ export class Body implements Holder {
       if (now !== null && !held.has(now)) continue;
       made.stop();
       this.#made.delete(minted);
-      if (now !== null && made.block !== undefined) refiled.set(now, made.block);
+      if (now === null) {
+        if (this.#focus?.id === minted) this.#focus = undefined;
+      } else if (made.block === undefined) this.#moved(minted, now);
+      else refiled.set(now, made.block);
     }
     return refiled;
   }
@@ -877,12 +895,11 @@ export class Body implements Holder {
           props: row.type === "checkListItem" ? { ...row.props, checked: false } : row.props,
         }
       : { type: "paragraph", props: paragraph };
-    let created: BlockId | undefined;
     this.#moving(
       async () => {
         const content = block.row.content;
         const marks = content.text === text ? rest(text, content.marks, at) : [];
-        created = this.#follow(
+        const created = this.#follow(
           await this.client.mutation(api.blocks.split, {
             id: block.id,
             at,
@@ -902,9 +919,7 @@ export class Body implements Holder {
           }
         }
       },
-      () =>
-        created === undefined ||
-        this.entries.get().some((entry) => entry.key === created || entry.id === created),
+      () => this.#placed,
     );
   }
 

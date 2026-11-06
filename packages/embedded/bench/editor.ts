@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, type FunctionReference } from "convex/server";
+import type { Value } from "convex/values";
 import type { Page } from "playwright";
 
 import { Gate } from "./gate";
@@ -12,6 +13,12 @@ import type { Setting } from "./search";
 import { EXPECTED, type Demo } from "./session";
 import { BrowserReplica } from "./tabs/replica";
 import { Verdict } from "./verdict";
+
+declare global {
+  var __editorHold:
+    | { query: string | undefined; owed: Set<() => void>; pages: Map<Answers, number> }
+    | undefined;
+}
 
 /** Keys as Playwright names them, typed into the demo's editor; one character is typed as text. */
 interface Case {
@@ -25,9 +32,14 @@ interface Case {
   readonly want?: readonly string[];
 }
 
+interface Answers {
+  localQueryResult(): unknown;
+  onUpdate(listener: () => void): () => void;
+}
+
 /** One run of a case: how its keys were typed, what the blocks showed, and how long it took. */
 interface Run {
-  readonly pace: "fast" | "slow";
+  readonly pace: "fast" | "slow" | "held" | "late";
   readonly got: readonly string[];
   readonly ms: number;
 }
@@ -61,6 +73,8 @@ const ROUNDS = 5;
 const DRAWN = 5;
 const DRAWN_KEYS = 12;
 const ALPHABET = ["x", "y", "z", "Enter", "Tab", "Shift+Tab", "Backspace", "ArrowUp", "Home"];
+const INTENTS = new Set(["Enter", "Tab", "Shift+Tab", "Backspace"]);
+const HOLDS = ["held", "late"] as const;
 const MANY = Array.from({ length: 70 }, () => ["a", "Enter"]).flat();
 
 const FLOWS: readonly Flow[] = [
@@ -202,10 +216,19 @@ export class EditorCheck {
       let wrong = 0;
       const device = await this.device(each.name, failures);
       for (let round = 0; round < ROUNDS && device !== undefined; round += 1) {
+        stage = `${each.name} slow round ${round}`;
         const slow = await this.typed(device, each, "slow", round, failures);
+        stage = `${each.name} fast round ${round}`;
         const fast = await this.typed(device, each, "fast", round, failures);
-        const ran = [slow, fast].filter((run) => run !== undefined);
-        wrong += 2 - ran.length;
+        const holds = round === 0 && "keys" in each ? HOLDS : [];
+        const held: Run[] = [];
+        for (const pace of holds) {
+          stage = `${each.name} ${pace} round ${round}`;
+          const run = await this.typed(device, each, pace, round, failures);
+          if (run !== undefined) held.push(run);
+        }
+        const ran = [slow, fast, ...held].filter((run) => run !== undefined);
+        wrong += 2 + holds.length - ran.length;
         runs.push(...ran);
         if (slow === undefined || fast === undefined) continue;
         const want =
@@ -214,7 +237,7 @@ export class EditorCheck {
             : "reload" in each && each.reload === true
               ? [...each.want, "reloaded", ...each.want]
               : each.want;
-        for (const run of each.want === undefined ? [fast] : [slow, fast]) {
+        for (const run of each.want === undefined ? [fast, ...held] : [slow, fast, ...held]) {
           if (JSON.stringify(run.got) === JSON.stringify(want)) continue;
           wrong += 1;
           failures.push(
@@ -227,7 +250,7 @@ export class EditorCheck {
       reports.push({ name: each.name, keys, wrong, runs });
       const ms = runs.map((run) => Math.round(run.ms));
       console.log(
-        `editor ${this.browser} ${each.name}: wrong ${wrong}/${each.want === undefined ? ROUNDS : 2 * ROUNDS}, ${runs.length} runs, ms ${ms.join(" ")}`,
+        `editor ${this.browser} ${each.name}: wrong ${wrong}/${(each.want === undefined ? ROUNDS : 2 * ROUNDS) + ("keys" in each ? HOLDS.length : 0)}, ${runs.length} runs, ms ${ms.join(" ")}`,
       );
     }
     clearTimeout(guard);
@@ -295,7 +318,7 @@ export class EditorCheck {
       true,
     );
     try {
-      await device.open(true);
+      await EditorCheck.bounded(device.open(true), settleMs, () => "its client did not open");
       const field = device.page.getByLabel("Your name");
       await field.fill(user, { timeout: settleMs });
       await field.press("Enter");
@@ -363,11 +386,24 @@ export class EditorCheck {
   private async type(device: BrowserReplica, each: Case, pace: Run["pace"]): Promise<Run> {
     const { page } = device;
     const { settleMs } = this.setting;
+    const holds =
+      pace === "held" ? "documents:blocks" : pace === "late" ? "documents:block" : undefined;
+    if (holds !== undefined) await this.hold(page, undefined);
     await this.create(page);
     const from = performance.now();
+    let holding = false;
     for (const key of each.keys) {
+      if (holds !== undefined && !holding && INTENTS.has(key)) {
+        await this.settled(device);
+        await this.hold(page, holds);
+        holding = true;
+      }
       await press(page, key);
       if (pace === "slow") await this.settled(device);
+    }
+    if (holding) {
+      await this.settled(device, pace === "late");
+      await this.hold(page, undefined);
     }
     await this.settled(device);
     for (const key of each.after ?? []) {
@@ -384,6 +420,118 @@ export class EditorCheck {
       got.push("reloaded", ...(await texts(page)));
     }
     return { pace, got, ms };
+  }
+
+  /** `wait`, or a failure saying `what` once `bound` milliseconds pass: a hang guard. */
+  private static async bounded<T>(wait: Promise<T>, bound: number, what: () => string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        wait,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(what())), bound);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Holds the page's answers of `query` (the `held` and `late` paces, `SPEC.md`), or releases them
+   * (`undefined`), each listener a held watch owes called once.
+   */
+  private async hold(page: Page, query: string | undefined): Promise<void> {
+    await page.evaluate(
+      async ({ holding, bound }) => {
+        const client = globalThis.__convexEmbeddedDemoClient;
+        if (client === undefined) throw new Error("the demo published no client");
+        let hold = globalThis.__editorHold;
+        if (hold === undefined) {
+          const held = {
+            query: undefined,
+            owed: new Set<() => void>(),
+            pages: new Map<Answers, number>(),
+          };
+          hold = held;
+          globalThis.__editorHold = held;
+          const watchQuery = client.watchQuery.bind(client);
+          const named = Symbol.for("functionName");
+          Object.defineProperty(client, "watchQuery", {
+            value: (reference: FunctionReference<"query">, args: Record<string, Value>) => {
+              const watch: Answers = watchQuery(reference, args);
+              const name: unknown = Reflect.get(reference, named);
+              if (typeof name !== "string") return watch;
+              return {
+                localQueryResult: () =>
+                  held.query === name && name === "documents:block"
+                    ? undefined
+                    : watch.localQueryResult(),
+                onUpdate: (listener: () => void) => {
+                  const stop = watch.onUpdate(() => {
+                    if (held.query === name) held.owed.add(listener);
+                    else listener();
+                  });
+                  if (name !== "documents:blocks") return stop;
+                  held.pages.set(watch, (held.pages.get(watch) ?? 0) + 1);
+                  return () => {
+                    stop();
+                    const left = (held.pages.get(watch) ?? 1) - 1;
+                    if (left > 0) held.pages.set(watch, left);
+                    else held.pages.delete(watch);
+                  };
+                },
+              };
+            },
+          });
+        }
+        if (holding !== undefined) {
+          hold.query = holding;
+          return;
+        }
+        if (hold.query === "documents:block") {
+          const pages = [...hold.pages.keys()];
+          const minted = (): string[] =>
+            pages.flatMap((watch) => {
+              const result = watch.localQueryResult();
+              if (typeof result !== "object" || result === null || !("page" in result)) return [];
+              const rows: unknown = result.page;
+              if (!Array.isArray(rows)) return [];
+              return rows.flatMap((row: unknown) =>
+                typeof row === "object" &&
+                row !== null &&
+                "_id" in row &&
+                typeof row._id === "string" &&
+                row._id.includes("|")
+                  ? [row._id]
+                  : [],
+              );
+            });
+          await new Promise<void>((resolve, reject) => {
+            const stops: (() => void)[] = [];
+            const timer = setTimeout(() => {
+              for (const stop of stops) stop();
+              reject(new Error(`the pages kept minted ids: ${minted().join(", ")}`));
+            }, bound);
+            const check = (): void => {
+              if (minted().length > 0) return;
+              clearTimeout(timer);
+              for (const stop of stops) stop();
+              resolve();
+            };
+            for (const watch of pages) stops.push(watch.onUpdate(check));
+            check();
+          });
+          for (let frame = 0; frame < 2; frame += 1)
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+        hold.query = undefined;
+        const owed = [...hold.owed];
+        hold.owed.clear();
+        for (const listener of owed) listener();
+      },
+      { holding: query, bound: this.setting.settleMs },
+    );
   }
 
   /** Walks `flow` at `pace`, the page settling after each step when slow, and what it read. */
@@ -447,14 +595,17 @@ export class EditorCheck {
   }
 
   /**
-   * Resolves once the page settled: the device online and idle, its sync badge reading `Synced`,
-   * and every block shown under its hosted id, each heard as the page's DOM or connection changes.
+   * Resolves once the page settled: the device online and idle, its sync badge reading `Synced`, and
+   * unless `minted` every block shown under its hosted id, heard as the page's DOM or connection changes.
    */
-  private async settled(device: BrowserReplica): Promise<void> {
+  private async settled(device: BrowserReplica, minted = false): Promise<void> {
     const { settleMs } = this.setting;
-    await device.idle();
+    await EditorCheck.bounded(device.idle(), settleMs, () => {
+      const replication = device.state()?.replication;
+      return `the device did not go idle: ${JSON.stringify(replication)}`;
+    });
     await device.page.evaluate(
-      (bound) =>
+      ({ bound, shown }) =>
         new Promise<void>((resolve, reject) => {
           const client = globalThis.__convexEmbeddedDemoClient;
           const observer = new MutationObserver(() => check());
@@ -466,7 +617,8 @@ export class EditorCheck {
           }, bound);
           const check = (): void => {
             const badge = document.querySelector(".syncStatus")?.getAttribute("aria-label");
-            if (badge !== "Synced" || document.querySelector('[data-block*="|"]') !== null) return;
+            if (badge !== "Synced") return;
+            if (!shown && document.querySelector('[data-block*="|"]') !== null) return;
             clearTimeout(timer);
             observer.disconnect();
             stop();
@@ -481,7 +633,7 @@ export class EditorCheck {
           if (client !== undefined) stop = client.subscribeToConnectionState(() => check());
           check();
         }),
-      settleMs,
+      { bound: settleMs, shown: minted },
     );
   }
 }

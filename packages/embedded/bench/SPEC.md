@@ -510,8 +510,12 @@ same build's block editor as a person types, each case on a fresh profile and us
 create and one on "Start writing", the deployment keeping every document so the list grows past its first page: first three walks
 through the documents (reopening a document with text and an empty one twice each, two new documents once the deployment holds
 more than a page of the list, and a new one after one deleted through the page once it settled), then splits,
-indents, outdents and caret moves (arrows, Home, End) pressed with no pause (`fast`) and each once
-the page settled (`slow`), a key pressed while an intent is in flight held and played where the
+indents, outdents and caret moves (arrows, Home, End) pressed with no pause (`fast`), each once
+the page settled (`slow`), and in the first round twice more with no pause, holding from the first
+intent key the page's block answers until the device settled, so a new block first reaches the
+editor under its hosted id (`held`), or the editor's watch of where a block it made is filed until
+the pages hold only hosted ids and rendered them, so the block leaves the pages before that watch
+answers (`late`), a key pressed while an intent is in flight held and played where the
 intent leaves the caret; at rest, settled on the page's own events (its sync badge `Synced`, every
 block under its hosted id, the device idle), both paces show each case's texts, a drawn case's
 fast run what its slow run shows, and a case that reloads the same texts after the reload, five
