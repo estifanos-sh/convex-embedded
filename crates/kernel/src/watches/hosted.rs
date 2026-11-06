@@ -1418,10 +1418,12 @@ impl Watches {
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
             // lands.
             Err(error) => {
+                entry.view.cover = Cover::Uncovered;
                 let seen = (result.key.clone(), result.skeleton_hash);
-                if entry.view.unresolved.as_deref() != Some(&seen) {
+                if !matches!(error, StorageError::FieldPending(_))
+                    && entry.view.unresolved.as_deref() != Some(&seen)
+                {
                     entry.view.unresolved = Some(Box::new(seen));
-                    entry.view.cover = Cover::Uncovered;
                     self.hosts
                         .faults
                         .push(("cache.serve", binding::Failure::from(error).message));
