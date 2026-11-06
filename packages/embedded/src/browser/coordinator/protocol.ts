@@ -7,6 +7,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "../../worker/protocol";
+import type { Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
 
 /**
  * The channels of one storage scope. Each frame reaches every other open channel of its name, so
@@ -23,7 +24,8 @@ export type Channel = "control" | "door" | `worker:${string}`;
 
 /**
  * What the workers of one storage scope say to each other. `seek`, `lead` and `resetting` cross
- * the control channel, `attach` the door, and the rest a follower's pair under the term.
+ * the control channel, `attach` the door, and the rest a follower's pair under the term, its last
+ * `ended` ({@link Leave}).
  */
 export type Message =
   | { op: "seek"; workerId: string }
@@ -49,6 +51,7 @@ export type Message =
       workerId: string;
     }
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
+  | { op: "ended"; term: Term; workerId: string }
   | { mutationIds: readonly string[]; op: "ack"; term: Term; workerId: string }
   | { mutationIds: readonly string[]; op: "keep"; term: Term; workerId: string }
   | { localConfigured: boolean; op: "attached"; term: Term }

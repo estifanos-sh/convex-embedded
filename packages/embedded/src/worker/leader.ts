@@ -399,6 +399,7 @@ export class Leader {
     this.runners.delete(runner.id);
     if (this.clients.get(runner.client) === runner) this.clients.delete(runner.client);
     runner.gone.abort();
+    runner.peer?.send({ op: "ended", term: this.term, workerId: runner.id });
     runner.peer?.close();
   }
 

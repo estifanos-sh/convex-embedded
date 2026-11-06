@@ -41,9 +41,13 @@ Leave:
     bubbling so a window hears it only capturing, and pagehide: its worker departs while the page
     lives, again on its next interaction if the unload was cancelled); or it dies (closed, crashed, discarded, evicted from the back-forward cache). Its
     watches leave without a drop (sync/pages.yaml, Closing). Only the application's own unwatch
-    drops a query.
-  from: [Leader, principles.Deterministic]
-  checked: [failover]
+    drops a query. A worker's end reaches the leader behind every frame it sent, for a lock's
+    release can reach the leader before frames posted ahead of it: an ending follower posts `ended`
+    last on its pair and lets its lock go once the leader answered it or died, a released lock has
+    the leader post `ended` on the pair itself, and the leader lets go of the worker only on
+    hearing that frame.
+  from: [Leader, principles.Deterministic, principles.NoLoss]
+  checked: [failover, carried]
 
 Receipt:
   rule: >-

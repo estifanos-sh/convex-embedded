@@ -557,6 +557,15 @@ export class BrowserReplica implements ReplicaPort {
       this.convex.push({ at: performance.now(), state });
       for (const listener of this.listeners) listener();
     });
+    // WebKit keeps an origin's files under the user's own website data rather than the profile,
+    // and an origin is this server's port, which another run's device may have held.
+    const fresh = await context.newPage();
+    await fresh.goto(`${this.origin}fresh`);
+    await fresh.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+    });
+    await fresh.close();
     this.context = context;
     return context;
   }

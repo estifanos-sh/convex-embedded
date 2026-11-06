@@ -35,6 +35,7 @@ import {
   type Message,
 } from "./protocol";
 import { Once } from "../../lib/once";
+import type { Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -109,6 +110,8 @@ export class Coordinator {
   private promotion: Promise<void> | undefined;
   private erasing: Promise<void> | undefined;
   private readonly closing = new Once();
+  /** The leader let go of this worker once it ran all the worker sent ({@link Leave}). */
+  private readonly parted = Promise.withResolvers<void>();
   private closeRequestId: number | undefined;
 
   /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
@@ -405,6 +408,7 @@ export class Coordinator {
   }
 
   private readonly message = (message: Message): void => {
+    if (message.op === "ended" && message.workerId === this.workerId) return this.parted.resolve();
     if (this.closing.started) return;
     switch (message.op) {
       case "seek": {
@@ -429,6 +433,12 @@ export class Coordinator {
         }
         const runner = leader.runners.get(message.workerId);
         if (runner) leader.handle(runner, message.request);
+        return;
+      }
+      case "ended": {
+        const leader = this.leading(message.term);
+        if (leader?.runners.has(message.workerId)) leader.ended(message.workerId);
+        else if (leader !== undefined) this.end(message.workerId, leader.term);
         return;
       }
       case "ack":
@@ -534,7 +544,7 @@ export class Coordinator {
     }
     this.watch(message.workerId, () => {
       if (this.state.kind === "leader" && this.state.leader === leader)
-        leader.ended(message.workerId);
+        this.end(message.workerId, leader.term);
     });
     void leader
       .attach(
@@ -699,6 +709,7 @@ export class Coordinator {
   }
 
   private async teardown(): Promise<void> {
+    const parting = this.part();
     this.leave();
     await this.promotion?.catch(() => undefined);
     const leader = this.state.kind === "leader" ? this.state.leader : undefined;
@@ -712,6 +723,7 @@ export class Coordinator {
     this.settleAll(new EmbeddedClosedError("ConvexEmbeddedClient has been closed."));
     this.unlead();
     this.control?.close();
+    await parting;
     this.inbox?.close();
     // A page that asked to close ends this worker once it has the answer: the lease it watches
     // for this worker's death must not drop before the answer reaches it.
@@ -725,6 +737,21 @@ export class Coordinator {
     }
     this.lease.resolve();
     this.global.close?.();
+  }
+
+  /** {@link Leave} */
+  private part(): Promise<void> {
+    if (this.state.kind !== "follower" && this.state.kind !== "attaching") return Promise.resolve();
+    const { term } = this.state;
+    this.inbox?.send({ op: "ended", term, workerId: this.workerId });
+    return Promise.race([this.parted.promise, this.hold(term.leaderId, () => undefined)]);
+  }
+
+  /** {@link Leave} */
+  private end(workerId: string, term: Term): void {
+    const pair = this.peer(this.pair(workerId));
+    pair.send({ op: "ended", term, workerId });
+    pair.close();
   }
 
   private pair(workerId: string): string {
