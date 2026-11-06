@@ -87,8 +87,9 @@ Untouched:
 
 Based:
   rule: >-
-    A page arriving while a write of its row is queued updates the row's base, leaving the optimistic
-    row until the mutation settles.
+    A page arriving while a write of its row is queued, a delete among them, updates the row's base,
+    leaving the optimistic row, or its absence, until the mutation settles: the page is taken, never
+    read again for it, so the fields it discloses are held.
   from: [Written]
 
 Inserts:

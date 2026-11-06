@@ -1571,13 +1571,10 @@ impl Txn<'_> {
                 continue;
             }
             // Ids are never reused, so a row the deployment told this replica it deleted, named
-            // live, is an answer read before that delete.
+            // live, is an answer read before that delete (docs/spec/sync/pages.yaml, Untaken); one
+            // still pending stands over it (docs/spec/mutations/replay.yaml, Based).
             if held.live
-                && self
-                    .id_hosted(&record.table, &record.server_document_id)?
-                    .is_some_and(|mapping| {
-                        matches!(mapping.mapping, IdMappingContent::Deleted { .. })
-                    })
+                && self.id_deleted(&record.table, &record.server_document_id)? == Some(false)
             {
                 return Ok(RemotePageWriteResult {
                     projection: AuthoritativeApplyResult::default(),
@@ -1777,7 +1774,8 @@ impl Txn<'_> {
     // document or a pending local edit: the members that entered and the rows the page carries. A
     // member that stayed was checked when it entered, and a row a membership names keeps its
     // projection, so a page costs what it changed. One prepared point seek per check, not an `IN`
-    // list per page. The disclosed rows with no live mapping are returned for the caller to adopt.
+    // list per page. The disclosed rows with no live mapping, but those whose delete is pending,
+    // are returned for the caller to adopt.
     pub(super) fn remote_page_disclosure_verify(
         &self,
         carried: &[(String, String)],
@@ -1799,6 +1797,9 @@ impl Txn<'_> {
                 lacks,
             };
             let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
+                if self.id_deleted(table, server_document_id)? == Some(true) {
+                    continue;
+                }
                 unmapped.push(RemoteMember {
                     table: table.clone(),
                     server_document_id: server_document_id.clone(),
@@ -1949,6 +1950,22 @@ impl Txn<'_> {
             return Ok(true);
         }
         self.doc_has(held.table, &document_id)
+    }
+
+    /// Whether this replica deleted the row `server_document_id` names; `Some(true)` while pending.
+    fn id_deleted(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<bool>, StorageError> {
+        match self.id_hosted(table, server_document_id)? {
+            Some(IdMapping {
+                mapping: IdMappingContent::Deleted { .. },
+                local_id,
+                ..
+            }) => Ok(Some(self.row_has_pending_edit(table, &local_id)?)),
+            _ => Ok(None),
+        }
     }
 
     pub(super) fn local_id_for_server(
