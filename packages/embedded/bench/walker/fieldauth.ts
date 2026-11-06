@@ -80,7 +80,8 @@ export class Caller {
         request: {
           kind: "open",
           runtime: RUNTIME,
-          opens: [{ functionName, args: { id } }],
+          functionName,
+          args: { id },
         },
       })) as {
         pages: {

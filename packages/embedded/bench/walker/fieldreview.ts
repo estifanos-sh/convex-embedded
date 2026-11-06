@@ -685,12 +685,8 @@ export class FieldReview {
           request: {
             kind: "open",
             runtime,
-            opens: [
-              {
-                functionName: "notes:titled",
-                args: { run, paginationOpts: { numItems: count, cursor: null } },
-              },
-            ],
+            functionName: "notes:titled",
+            args: { run, paginationOpts: { numItems: count, cursor: null } },
           },
         });
       });
@@ -1065,7 +1061,8 @@ export class FieldReview {
           request: {
             kind: "open",
             runtime: note.author.batch([]).request.runtime,
-            opens: [{ functionName: name, args }],
+            functionName: name,
+            args,
           },
         })
         .catch((error: unknown) => ({ pages: [], error: String(error).slice(0, 80) }));
@@ -1095,12 +1092,8 @@ export class FieldReview {
       request: {
         kind: "open",
         runtime: note.author.batch([]).request.runtime,
-        opens: [
-          {
-            functionName: "notes:ids",
-            args: { run: "columns", paginationOpts: { numItems: 4, cursor: null } },
-          },
-        ],
+        functionName: "notes:ids",
+        args: { run: "columns", paginationOpts: { numItems: 4, cursor: null } },
       },
     });
     const held = (

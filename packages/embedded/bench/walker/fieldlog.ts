@@ -388,6 +388,7 @@ export class FieldLog {
 
   static async run(url: string, log: string): Promise<boolean> {
     const gate = new FieldLog(url, log);
+    await gate.hosted.mutation(push, { request: { kind: "reset", runtime: RUNTIME } });
     const { epoch } = (await gate.hosted.query(pull, {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
     })) as { epoch?: { id: string } | null };
@@ -605,12 +606,8 @@ export class FieldLog {
         request: {
           kind: "open",
           runtime: RUNTIME,
-          opens: [
-            {
-              functionName: "notes:titled",
-              args: { run, paginationOpts: { numItems: count, cursor: null } },
-            },
-          ],
+          functionName: "notes:titled",
+          args: { run, paginationOpts: { numItems: count, cursor: null } },
         },
       })) as { pages: Page[] };
       for (const page of answer.pages)
@@ -623,19 +620,15 @@ export class FieldLog {
   }
 
   async #rows(run: string, count: number): Promise<Map<string, Spent>> {
-    const { groups } = (await this.hosted.query(pull, {
+    const { spans } = (await this.hosted.query(pull, {
       request: {
         kind: "open",
         runtime: RUNTIME,
-        opens: [
-          {
-            functionName: "notes:titled",
-            args: { run, paginationOpts: { numItems: count, cursor: null } },
-          },
-        ],
+        functionName: "notes:titled",
+        args: { run, paginationOpts: { numItems: count, cursor: null } },
       },
-    })) as { groups: { pages?: ({ dirty: boolean } & Record<string, unknown>)[] }[] };
-    const held = groups[0]?.pages?.[0];
+    })) as { spans: ({ dirty: boolean } & Record<string, unknown>)[] };
+    const held = spans[0];
     if (held === undefined) throw new Error("no page opened");
     const { dirty: _dirty, ...span } = held;
     const request = { kind: "rows", runtime: RUNTIME, ...span };
@@ -652,19 +645,15 @@ export class FieldLog {
     run: string,
     work: () => Promise<void>,
   ): Promise<{ spent: Map<string, Spent>; bytes: number }> {
-    const { groups } = (await this.hosted.query(pull, {
+    const { spans } = (await this.hosted.query(pull, {
       request: {
         kind: "open",
         runtime: RUNTIME,
-        opens: [
-          {
-            functionName: "notes:titled",
-            args: { run, paginationOpts: { numItems: 1, cursor: null } },
-          },
-        ],
+        functionName: "notes:titled",
+        args: { run, paginationOpts: { numItems: 1, cursor: null } },
       },
-    })) as { groups: { pages?: ({ dirty: boolean } & Record<string, unknown>)[] }[] };
-    const held = groups[0]?.pages?.[0];
+    })) as { spans: ({ dirty: boolean } & Record<string, unknown>)[] };
+    const held = spans[0];
     if (held === undefined) throw new Error("no page opened");
     const { dirty: _dirty, ...span } = held;
     const request = { kind: "rows", runtime: RUNTIME, ...span };
@@ -1161,7 +1150,8 @@ export class FieldLog {
       request: {
         kind: "open",
         runtime: RUNTIME,
-        opens: [{ functionName: "kinds:get", args: { run } }],
+        functionName: "kinds:get",
+        args: { run },
       },
     })) as { pages: Page[] };
     const caps = new Map<string, string>();
