@@ -38,9 +38,13 @@ so it reads as a torn tail.
 ## Watches
 
 Restored watches publish on from the ended instance's commit sequence, and a held settlement waits for
-their publications; a failed reopen, after which no watch publishes and no store decides whether a
-commit landed, releases every held settlement: a commit of the device's store answers
-`EMBEDDED_COMMIT_INDETERMINATE` (Unknown), and a call the deployment answered answers as it did.
+their publications. A commit of the device's store held across a reopen answers as the reopened store
+holds it: the reopen reads back every frame the log holds, an unfenced tail included, so a failed
+sync or a panic loses none, and the commit answers as it was. A corrupt end empties the store,
+keeping only the outbox's calls (Corrupt), so a held commit of the device's store answers
+`EMBEDDED_COMMIT_INDETERMINATE` (Unknown), whether or not the outbox replays it. A failed reopen, after
+which no watch publishes and no store decides whether a commit landed, releases every held
+settlement the same way; a call the deployment answered answers as it did.
 
 ## Stopping
 

@@ -15,6 +15,9 @@
 //! - `calls carried across a corrupt end`: `n` mutations in flight when the engine finds the store
 //!   corrupt are answered by the reopened, emptied core and none is refused
 //!   (docs/spec/storage/end.md, Corrupt).
+//! - `commits held across a corrupt end`: `n` commits held for a watch when the engine finds the
+//!   store corrupt settle as indeterminate, never committed, once the store is emptied
+//!   (docs/spec/storage/end.md, Watches).
 //! - `turns while stopping`: the turns from the end until the restored watch publishes, while an
 //!   action sleeps `n` ms: the stopping core idles until the action's wake, its suspended watch
 //!   owing no turn.
@@ -27,7 +30,7 @@ use value::{Object, Value};
 use super::device::{id, request, watch_args, Driven, Played};
 
 enum Seen {
-    Settle(u32),
+    Settle(u32, bool),
     Publish { watch: u32, at: i64, failed: bool },
 }
 
@@ -53,7 +56,10 @@ fn turn(
         };
         while !input.rest().is_empty() {
             match CoreEffect::decode(input)? {
-                CoreEffect::Settle { call, .. } => seen.push(Seen::Settle(call)),
+                CoreEffect::Settle { call, answer } => seen.push(Seen::Settle(
+                    call,
+                    matches!(answer, CoreAnswer::Committed { .. }),
+                )),
                 CoreEffect::Publish {
                     subscribers,
                     at,
@@ -164,7 +170,7 @@ fn sequence(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         .iter()
         .filter_map(|seen| match seen {
             Seen::Publish { at, .. } => Some(*at),
-            Seen::Settle(_) => None,
+            Seen::Settle(..) => None,
         })
         .max()
         .ok_or("the watch never published")?;
@@ -294,7 +300,7 @@ fn order(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     idle(&mut driven, vec![commit(call)], &mut seen)?;
     let settled = seen
         .iter()
-        .position(|seen| matches!(seen, Seen::Settle(settled) if *settled == call))
+        .position(|seen| matches!(seen, Seen::Settle(settled, _) if *settled == call))
         .ok_or("the commit never settled")?;
     Ok(count((1..=n)
         .filter(|watch| {
@@ -361,6 +367,26 @@ fn corrupted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     ))
 }
 
+/// The `n` commits held for watches as the engine finds the store corrupt that settled as
+/// committed in the emptied store.
+fn lost(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut seen = Vec::new();
+    let mut driven = windows(pack, &dir.join(format!("lost-{n}")), 1, &mut seen)?;
+    seen.clear();
+    driven.core.corrupted();
+    let calls: Vec<u32> = (0..n).map(|_| driven.next_call()).collect();
+    idle(
+        &mut driven,
+        calls.iter().map(|call| commit(*call)).collect(),
+        &mut seen,
+    )?;
+    Ok(count(
+        seen.iter()
+            .filter(|seen| matches!(seen, Seen::Settle(call, true) if calls.contains(call)))
+            .count(),
+    ))
+}
+
 fn count(counted: usize) -> u64 {
     u64::try_from(counted).unwrap_or(u64::MAX)
 }
@@ -418,6 +444,15 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
         "R6",
         "calls carried across a corrupt end",
         "mutations in flight when the store is found corrupt that the reopened core did not answer",
+        u64::from(n),
+        small,
+        large,
+    );
+    let (small, large) = (lost(pack, dir, n)?, lost(pack, dir, 10 * n)?);
+    pass &= super::none(
+        "R7",
+        "commits held across a corrupt end",
+        "held commits of the device's store settled as committed once the store was emptied",
         u64::from(n),
         small,
         large,

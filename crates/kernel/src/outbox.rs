@@ -257,12 +257,19 @@ impl Outbox {
 
     /// docs/spec/storage/end.md, Watches
     pub(crate) fn pay_all(&mut self, ended: &CoreAnswer) {
+        self.lose(ended);
         self.owed.clear();
         self.oldest.clear();
-        while let Some((_, call, answer, on)) = self.held.pop_front() {
-            match on {
-                On::Device => self.settle(call, ended.clone()),
-                On::Deployment => self.settle(call, answer),
+        while let Some((_, call, answer, _)) = self.held.pop_front() {
+            self.settle(call, answer);
+        }
+    }
+
+    /// docs/spec/storage/end.md, Watches
+    pub(crate) fn lose(&mut self, ended: &CoreAnswer) {
+        for (_, _, answer, on) in &mut self.held {
+            if matches!(on, On::Device) {
+                answer.clone_from(ended);
             }
         }
     }

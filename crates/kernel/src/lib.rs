@@ -1766,6 +1766,7 @@ impl Core {
         let ended = self.phase == Phase::Open && self.store.ended();
         if ended {
             if self.store.corrupt() {
+                self.outbox.lose(&failed(&indeterminate().into()));
                 self.empty();
             } else {
                 self.end_instance();
