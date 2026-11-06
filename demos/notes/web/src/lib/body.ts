@@ -267,6 +267,11 @@ export class Body implements Holder {
     this.#caret = at;
   }
 
+  release(): void {
+    this.#focus = undefined;
+    this.#held = undefined;
+  }
+
   /**
    * The list was rendered: a block whose input a move took out of the page and put back has lost
    * the caret, which goes back where the person had it.
@@ -610,7 +615,17 @@ export class Body implements Holder {
     if (!id.includes("|") || this.#made.has(id)) return id;
     const query = this.client.watchQuery(api.documents.block, { id });
     const stop = query.onUpdate(() => this.#read());
-    this.#made.set(id, { stop, answer: () => query.localQueryResult() });
+    this.#made.set(id, {
+      stop,
+      answer: () => {
+        try {
+          return query.localQueryResult();
+        } catch (error) {
+          this.failed(error);
+          return id;
+        }
+      },
+    });
     return id;
   }
 
@@ -1234,8 +1249,9 @@ export class Body implements Holder {
 
   /** Stores each file and places it as a block after `after` (the end of the body when null). */
   async upload(files: readonly File[], after: BlockId | null): Promise<void> {
-    let previous = after ?? this.#order?.at(-1) ?? null;
-    const parent = previous === null ? null : (this.entry(previous)?.parent ?? null);
+    const last = after ?? this.#order?.at(-1) ?? null;
+    const parent = last === null ? null : (this.entry(last)?.parent ?? null);
+    let previous: string | null = last;
     for (const file of files) {
       let width = 0;
       let height = 0;
@@ -1269,9 +1285,8 @@ export class Body implements Holder {
   }
 
   /** Stores `upload` (again, after a refusal): the block takes its place once placed. */
-  async store(upload: Upload): Promise<BlockId | undefined> {
-    const id = await this.#stored(upload);
-    return id === undefined ? undefined : this.decode(id)?.id;
+  async store(upload: Upload): Promise<string | undefined> {
+    return this.#stored(upload);
   }
 
   async #stored(upload: Upload): Promise<string | undefined> {

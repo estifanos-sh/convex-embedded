@@ -25,7 +25,7 @@ export class Upload {
     private readonly documentId: Id<"documents">,
     readonly file: File,
     public parent: Id<"blocks"> | null,
-    public after: Id<"blocks"> | null,
+    public after: string | null,
     /** The picked file's own address while it is shown, for an image. */
     readonly preview: string | undefined,
     readonly width: number,

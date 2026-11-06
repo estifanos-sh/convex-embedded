@@ -111,6 +111,7 @@ const CASES: readonly Case[] = [
     after: ["Q"],
     want: ["ab", "xyzQc"],
   },
+  { name: "split-click", keys: ["a", "b", "Enter", "Click:0", "End", "x"], want: ["abx", ""] },
   {
     name: "split-text",
     keys: ["a", "b", "c", "ArrowLeft", "Enter", "x", "y", "z"],
@@ -733,7 +734,12 @@ export class EditorCheck {
 }
 
 async function press(page: Page, key: string): Promise<void> {
-  if (key.length > 1) await page.keyboard.press(key);
+  if (key.startsWith("Click:"))
+    await page
+      .locator("[data-block] [contenteditable]")
+      .nth(Number(key.slice("Click:".length)))
+      .click();
+  else if (key.length > 1) await page.keyboard.press(key);
   else await page.keyboard.type(key);
 }
 

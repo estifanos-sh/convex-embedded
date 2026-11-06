@@ -61,7 +61,7 @@ export const image = local.action({
     name: v.string(),
     token: v.string(),
     parent: v.union(v.id("blocks"), v.null()),
-    after: v.union(v.id("blocks"), v.null()),
+    after: v.union(v.string(), v.null()),
     width: v.number(),
     height: v.number(),
   },
