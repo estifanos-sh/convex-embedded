@@ -4,26 +4,23 @@
  * local backend, and the merge trace race with the engine and kinds parity. SPEC.md specifies
  * the Linear race; each report lands under `target/bench`.
  */
-import { spawn } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   rmSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
-import type { Writable } from "node:stream";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { Backend } from "../../../tools/backend.ts";
+import { LogTail } from "./logtail.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
@@ -713,15 +710,19 @@ const fieldsRace = async (prefix: string): Promise<void> => {
   );
   const project = await deploy(backend);
   const log = `${prefix}-functions.jsonl`;
-  const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
-    cwd: project,
-    env: workspace.environment(backend.env),
-    stdio: ["ignore", openSync(log, "w"), "ignore"],
-  });
+  const logs = LogTail.open(
+    workspace.bin("convex"),
+    ["logs", "--jsonl", "--success", "--history"],
+    { cwd: project, env: workspace.environment(backend.env) },
+    log,
+  );
   try {
-    await workspace.must("node", ["--no-warnings", walker, "fieldlog", backend.url, log]);
+    await workspace.must("node", ["--no-warnings", walker, "fence"]);
+    await workspace.must("node", ["--no-warnings", walker, "fieldlog", backend.url, log], {
+      tail: logs,
+    });
   } finally {
-    logs.kill();
+    await logs.close();
     rmSync(project, { recursive: true, force: true });
   }
 };
@@ -913,19 +914,13 @@ const backendRace = async (
       cwd: project,
       env: workspace.environment(backend.env),
     });
-    const log = openSync(functions, "w");
     // Without `--history` the CLI drops its first poll's entries, a check's mark among them.
-    const logs = spawn(workspace.bin("convex"), ["logs", "--jsonl", "--success", "--history"], {
-      cwd: project,
-      env: workspace.environment(backend.env),
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    const logged = new Set<Writable>();
-    const land = (chunk: Buffer): void => {
-      writeSync(log, chunk);
-      for (const wake of logged) if (wake.writableLength === 0) wake.write(Buffer.of(0));
-    };
-    logs.stdout.on("data", land);
+    const logs = LogTail.open(
+      workspace.bin("convex"),
+      ["logs", "--jsonl", "--success", "--history"],
+      { cwd: project, env: workspace.environment(backend.env) },
+      functions,
+    );
     try {
       const env = workspace.environment({
         ...flags({
@@ -986,7 +981,7 @@ const backendRace = async (
                   EMBEDDED_LINEAR_PHASE: workload,
                 },
                 message,
-                logged,
+                tail: logs,
               },
             );
             const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
@@ -1002,7 +997,7 @@ const backendRace = async (
     } finally {
       // The CLI streams what the backend logged; the last runs' lines land meanwhile.
       await new Promise((done) => setTimeout(done, Functions.SETTLE_MS));
-      logs.kill();
+      await logs.close();
     }
   } finally {
     if (project !== undefined) rmSync(project, { recursive: true, force: true });

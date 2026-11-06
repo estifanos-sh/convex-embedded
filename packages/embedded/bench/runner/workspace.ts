@@ -1,8 +1,9 @@
 import { execFileSync, spawn, spawnSync, type Serializable } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { Writable } from "node:stream";
 import { parseEnv } from "node:util";
+
+import type { LogTail } from "../logtail.ts";
 
 /** The checkout the bench runs in, and how it runs the programs it drives. */
 export class Workspace {
@@ -57,28 +58,24 @@ export class Workspace {
       cwd?: string;
       env?: NodeJS.ProcessEnv;
       message?: (sent: unknown, answer: (reply: Serializable) => void) => void;
-      logged?: Set<Writable>;
+      tail?: LogTail;
     } = {},
   ): Promise<number> {
     return new Promise((done, fail) => {
-      const { message, logged } = options;
+      const { message, tail } = options;
+      const input = tail === undefined ? "inherit" : "pipe";
       const child = spawn(program, args, {
         cwd: options.cwd ?? this.root,
         env: options.env ?? this.environment(),
         stdio:
-          logged === undefined
-            ? message === undefined
-              ? "inherit"
-              : ["inherit", "inherit", "inherit", "ipc"]
-            : message === undefined
-              ? ["pipe", "inherit", "inherit"]
-              : ["pipe", "inherit", "inherit", "ipc"],
+          message === undefined
+            ? [input, "inherit", "inherit"]
+            : [input, "inherit", "inherit", "ipc"],
       });
-      const wake = child.stdin;
-      if (logged !== undefined && wake !== null) {
-        logged.add(wake);
-        child.once("exit", () => logged.delete(wake));
-        wake.on("error", () => logged.delete(wake));
+      if (tail !== undefined && child.stdin !== null) {
+        const wake = child.stdin;
+        tail.attach(wake);
+        child.once("exit", () => tail.detach(wake));
       }
       if (message !== undefined)
         child.on("message", (sent) => message(sent, (reply) => child.send(reply)));
@@ -91,7 +88,7 @@ export class Workspace {
   async must(
     program: string,
     args: readonly string[],
-    options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+    options: { cwd?: string; env?: NodeJS.ProcessEnv; tail?: LogTail } = {},
   ): Promise<void> {
     const code = await this.run(program, args, options);
     if (code !== 0) throw new Error(`${program} ${args.join(" ")} exited ${code}`);

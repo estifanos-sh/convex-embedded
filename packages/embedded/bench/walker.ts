@@ -17,6 +17,8 @@
  *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
  * - `fold replay <trace.json>...` runs each trace through the order-independent fold, as
  *   `crates/bench/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
+ * - `fence` holds `Marks.fence` to its log's events over a stand-in for `convex logs`: many fences
+ *   in one checker, and one the stand-in is killed in (`walker/fence.ts`);
  * - `fieldlog <url> <log>` drives the field log through `embedded:push` and `embedded:pull` against
  *   a backend whose function log `log` holds (`walker/fieldlog.ts`);
  * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
@@ -40,6 +42,7 @@ import { WASI } from "node:wasi";
 
 import { frames } from "./walker/frames";
 import { Kinds } from "./walker/kinds";
+import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
 import { FoldReplay } from "./walker/fold";
 import { Chains } from "./walker/chains";
@@ -87,6 +90,13 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
 } else if (command === "fold" && rest[0] === "replay") {
   FoldReplay.run(rest.slice(1));
+} else if (command === "fence" && rest[0] === "emit") {
+  FenceGate.emit();
+} else if (command === "fence" && rest[0] === "check") {
+  const [, log = "", mode = "loop", fences = "0"] = rest;
+  await FenceGate.check(log, mode, Number(fences));
+} else if (command === "fence") {
+  if (!(await FenceGate.run(process.execPath, process.argv[1] ?? ""))) process.exitCode = 1;
 } else if (command === "fieldlog" && rest.length === 2) {
   const [url = "", log = ""] = rest;
   if (!(await FieldLog.run(url, log))) process.exitCode = 1;

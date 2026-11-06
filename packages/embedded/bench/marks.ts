@@ -7,13 +7,16 @@ import { record } from "../src/lib/record";
 
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
-/**
- * The function log's completions; `run.ts` writes a byte to the check's standard input
- * each time the `convex logs` child's output lands in the log, and each wake reads only what the
- * log appended. Bun's `fs.watch` stops after one event while another process writes the file.
- */
+export class LogEnded extends Error {
+  constructor() {
+    super("the function log ended before the completion a check waits for");
+  }
+}
+
+/** The function log's completions, read on the wake `LogTail` sends; its end fails the wait. */
 export class Marks {
-  readonly #waiting = new Set<() => void>();
+  readonly #waiting = new Set<{ check: () => void; fail: (error: Error) => void }>();
+  #ended = false;
   readonly #events: Record<string, unknown>[] = [];
   #marked = 0;
   #read = 0;
@@ -21,7 +24,13 @@ export class Marks {
 
   constructor(private readonly log: string) {
     process.stdin.on("data", () => {
-      for (const check of this.#waiting) check();
+      for (const { check } of this.#waiting) check();
+    });
+    process.stdin.on("end", () => {
+      this.#ended = true;
+      for (const { check } of this.#waiting) check();
+      for (const { fail } of this.#waiting) fail(new LogEnded());
+      this.#waiting.clear();
     });
   }
 
@@ -65,15 +74,22 @@ export class Marks {
     since: number,
     reached: (events: Record<string, unknown>[]) => boolean,
   ): Promise<Record<string, unknown>[]> {
-    return await new Promise((resolve) => {
-      const check = () => {
-        const events = this.lines(since);
-        if (!reached(events)) return;
-        this.#waiting.delete(check);
-        resolve(events);
+    return await new Promise((resolve, reject) => {
+      const wait = {
+        check: () => {
+          const events = this.lines(since);
+          if (!reached(events)) return;
+          this.#waiting.delete(wait);
+          resolve(events);
+        },
+        fail: reject,
       };
-      this.#waiting.add(check);
-      check();
+      this.#waiting.add(wait);
+      wait.check();
+      if (this.#ended && this.#waiting.has(wait)) {
+        this.#waiting.delete(wait);
+        reject(new LogEnded());
+      }
     });
   }
 
