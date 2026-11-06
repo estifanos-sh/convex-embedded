@@ -592,7 +592,7 @@ impl Core {
 
     /// docs/spec/mutations/online.yaml, Deployment
     pub(crate) fn reaches(&self) -> bool {
-        self.watches.online() && !self.replication.missed
+        self.watches.reachable() && !self.replication.missed
     }
 
     /// Emits the status where it moved and, with `reach`, moves the watches' reachability.
@@ -663,8 +663,10 @@ impl Core {
             || replication.fault.is_some()
         {
             Link::Failed
-        } else if !online || !connected && (attached || phase == ReplicationPhase::Error) {
+        } else if !online {
             Link::Offline
+        } else if !connected && (attached || phase == ReplicationPhase::Error) {
+            Link::Lost
         } else {
             Link::Reachable
         };

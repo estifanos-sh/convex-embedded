@@ -9,6 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
@@ -22,11 +23,13 @@ type Block = { _id: string; content?: { text: string } };
  * devices watch one paper's page of blocks: the deployment inserts blocks and types into them,
  * one device inserts and types its own, and the other types into all of them; the deployment then
  * inserts empty blocks that it and the second device type into at once, the device before its page
- * lands them, and both devices reconnect three times while the two type on. Every answer either
+ * lands them and its socket dropped once meanwhile, and both devices reconnect three times while
+ * the two type on. Every answer either
  * watch hands back holds each block whole: a block's required collaborative field is never missing
- * from a row, the deployment's copy loading while the device holds no state of it. A mutation the
- * device refuses is counted with its message, not failed. It writes
- * `PREFIX.backend.SCALE.copied.json` and exits 1 when red.
+ * from a row, the deployment's copy loading while the device holds no state of it. Every
+ * keystroke is typed with the network up, so the deployment decides one naming a block the device
+ * has not landed, never the device ({@link Unheld}); any other refusal is counted with its message.
+ * It writes `PREFIX.backend.SCALE.copied.json` and exits 1 when red.
  */
 export class CopiedCheck {
   constructor(private readonly setting: Setting) {}
@@ -52,7 +55,10 @@ export class CopiedCheck {
     const refusals = new Set<string>();
     const refused = (error: unknown) => {
       counts.refused += 1;
-      refusals.add(`${stage}: ${error instanceof Error ? error.message : String(error)}`);
+      const message = `${stage}: ${error instanceof Error ? error.message : String(error)}`;
+      refusals.add(message);
+      if (message.includes("is not disclosed locally") && failures.length < 20)
+        failures.push(`${message} (refused on the device while online)`);
     };
     const seen = (who: string) => (answer: unknown) => {
       counts.answers += 1;
@@ -108,10 +114,15 @@ export class CopiedCheck {
         for (let k = 0; k < 6; k += 1) {
           const base = mine;
           mine += String(k);
-          await Promise.all([
+          const typed = Promise.all([
             b.mutation(type, { id, text: mine, base }).catch(refused),
             hosted.mutation(type, { id, text: `h${n}${k}`, base: k === 0 ? "" : `h${n}${k - 1}` }),
           ]);
+          if (n === 0 && k === 1) {
+            b.network.cut();
+            b.network.raise();
+          }
+          await typed;
         }
       }),
     );

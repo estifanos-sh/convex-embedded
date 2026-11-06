@@ -1163,12 +1163,16 @@ impl Txn<'_> {
         })
     }
 
-    /// Whether a record of `counters` is held and its push has not answered it.
+    /// docs/spec/fields/feeds.yaml, Snapshot
     pub(crate) fn fields_unanswered(&self, counters: &[u64]) -> Result<bool, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
             for &counter in counters {
-                if keys.field_unanswered(&identity, counter)? {
+                if keys.field_unanswered(&identity, counter)?
+                    && keys
+                        .field_record_read(&identity, counter)?
+                        .is_some_and(|unsent| unsent.status == Status::Sent)
+                {
                     return Ok(true);
                 }
             }

@@ -185,8 +185,12 @@ pub(crate) struct Session {
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
-    /// The socket's failures since the deployment last answered it; a transfer's wait on the shared clock is none.
+    /// The session's failed attempts since the deployment last answered it: a socket it answered
+    /// ending is none, nor is a transfer's wait on the shared clock
+    /// (docs/spec/mutations/online.yaml, Offline).
     drops: u32,
+    /// The socket the deployment answered since it opened.
+    answered: Option<OpId>,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
@@ -230,6 +234,7 @@ impl Session {
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
             drops: 0,
+            answered: None,
             results_ts: None,
             epoch,
         })
@@ -426,13 +431,26 @@ impl Session {
 
     /// The session's socket is gone, as `close` says: it waits for the clock, or for the network.
     fn down(&mut self, reason: String, close: Close) {
-        match self.link {
-            Link::Open { socket } | Link::Connecting { socket } => self.ops.abandon(socket),
-            Link::Token { op } => self.ops.abandon(op),
-            Link::Down(_) | Link::Ended => {}
-        }
+        let open = match self.link {
+            Link::Open { socket } => {
+                self.ops.abandon(socket);
+                Some(socket)
+            }
+            Link::Connecting { socket } => {
+                self.ops.abandon(socket);
+                None
+            }
+            Link::Token { op } => {
+                self.ops.abandon(op);
+                None
+            }
+            Link::Down(_) | Link::Ended => None,
+        };
         self.last_close_reason = reason;
-        self.drops = self.drops.saturating_add(1);
+        let answered = self.answered.take();
+        if answered.is_none() || answered != open {
+            self.drops = self.drops.saturating_add(1);
+        }
         self.close = close;
         self.silence.off();
         self.decoder.reset();
@@ -562,6 +580,7 @@ impl Session {
                 ..
             } => {
                 self.drops = 0;
+                self.answered = Some(socket);
                 if end_version.identity > start_version.identity {
                     self.auth_rejections = 0;
                     self.confirming = false;

@@ -163,7 +163,9 @@ Snapshot:
     it, held at 0 under a later disclosure, or with no entry past it under a later capability. A
     snapshot opens only while no record of the replica is on a call whose answer it has not taken: a
     Head it names may be placed before the open lands, which only its answer tells. A record a call
-    carried that its answer did not admit (rolled back, cut or out of order) is not waited for. A read
+    carried that its answer did not admit (rolled back, cut or out of order) is not waited for, nor
+    is one no call carries yet, as a push held behind a deferred mutation's barrier
+    (mutations/online.yaml, Barrier): the open finds it unadmitted, as one written after it. A read
     that discloses the field carries its open's answer (Carried), else it is asked for as soon as
     the read answers, and a `rows` answer's, where the answer does not
     carry it (Carried), as its page's write lands, carrying the field's first pin
@@ -172,7 +174,7 @@ Snapshot:
     never lands, its page's write landing without it or never taken up, lets the install go
     (LetGo).
   from: [Feed, principles.Cost]
-  checked: [paged]
+  checked: [paged, copied]
 
 Carried:
   rule: >-

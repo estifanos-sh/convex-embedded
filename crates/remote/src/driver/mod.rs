@@ -502,7 +502,7 @@ impl RemoteDriver {
         self.session.open()
     }
 
-    /// The session's socket failures since the deployment last answered it.
+    /// The session's failed attempts since the deployment last answered it.
     #[must_use]
     pub const fn drops(&self) -> u32 {
         self.session.drops()

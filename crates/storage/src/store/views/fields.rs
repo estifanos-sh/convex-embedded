@@ -202,7 +202,7 @@ impl Fields<'_> {
         self.store.lock().fields_unresolved(names)
     }
 
-    /// Whether any record of `counters` is one the replica holds and its push has not answered.
+    /// Whether any record of `counters` is on a call whose answer the store has not taken.
     pub fn unanswered(&self, counters: &[u64]) -> Result<bool, StorageError> {
         self.store.lock().fields_unanswered(counters)
     }

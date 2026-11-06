@@ -25,9 +25,11 @@ Offline:
     the answer. The deployment is out of reach once an attempt of the session failed since it last
     answered and no socket is open: the first failed dial, or a dial unanswered until Convex's
     inactivity close, ends the wait, though watches still read a `starting` session connected
-    (queries/watches.yaml, Connected).
-  from: [Deployment, principles.Deterministic, principles.Events]
-  checked: [inserts]
+    (queries/watches.yaml, Connected). A socket the deployment answered that ends, as it closes one
+    whose mutation failed its retries, is no failed attempt: the dial after it decides, as Convex's
+    client sends a mutation once its socket opens again, though watches read the store meanwhile.
+  from: [Deployment, principles.Deterministic, principles.Events, principles.Convex]
+  checked: [inserts, copied]
 
 Own:
   rule: >-
@@ -40,4 +42,4 @@ Unheld:
     answered before any page delivered its row) runs nothing on the device: online the deployment
     decides it as it does a throwing run, and offline it is refused `EMBEDDED_UNSUPPORTED`.
   from: [Deployment, Offline, principles.Convex]
-  checked: [blocks]
+  checked: [blocks, copied]

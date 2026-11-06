@@ -406,8 +406,12 @@ docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, L
 and one device insert and type blocks, the other types into all of them, the deployment then
 inserts empty blocks it and the second device type into at once, and both devices reconnect three
 times while the two type on: no answer either watch hands back holds a block without its content,
-the deployment's copy loading while the device holds no state of a field of a row it returns,
-docs/spec/fields/disclosure.yaml, Manifest, `bench/copied.ts`), `collect` (a
+the deployment's copy loading while the device holds no state of a field of a row it returns, and
+no keystroke naming a block the device has not landed is refused on the device, the deployment
+deciding each though the second device's socket drops once while they wait behind their barrier
+(and the deployment may close one whose mutation failed its retries), docs/spec/fields/disclosure.yaml,
+Manifest, docs/spec/mutations/online.yaml, Unheld and Offline and docs/spec/fields/feeds.yaml,
+Snapshot, `bench/copied.ts`), `collect` (a
 hosted mutation deletes notes a device holds whole: once the device releases its pins every document
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `sweep` (hosted mutations insert 512 blocks of a paper and then 5,120, each

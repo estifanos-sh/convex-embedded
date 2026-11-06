@@ -38,6 +38,9 @@ pub(crate) struct Lens<'a> {
 pub(crate) enum Link {
     #[default]
     Reachable,
+    /// The session's socket is lost while the network is up: watches read the store, yet the
+    /// deployment is in reach until an attempt fails (docs/spec/mutations/online.yaml, Offline).
+    Lost,
     Offline,
     /// A pull diagnostic, a failed attempt, or a replication ended or stopped.
     Failed,
@@ -290,6 +293,11 @@ impl Watches {
     /// Whether the deployment is reachable: a field the device holds only as a manifest loads.
     pub(crate) fn online(&self) -> bool {
         self.hosts.replicates && self.hosts.link == Link::Reachable
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn reachable(&self) -> bool {
+        self.hosts.replicates && matches!(self.hosts.link, Link::Reachable | Link::Lost)
     }
 
     /// The host says whether the store replicates.
