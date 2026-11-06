@@ -388,71 +388,178 @@ fn lost(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     ))
 }
 
-/// Held replays answered indeterminate though applied, committed though refused, or not at all.
-fn replayed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64, u64), String> {
-    let mut driven = Driven::opened(pack, &dir.join(format!("replayed-{n}")), true, &|_| Ok(()))?;
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Settle,
+    Close,
+    Crash,
+}
+
+#[derive(Default)]
+struct Tally {
+    unknown: u64,
+    claimed: u64,
+    unanswered: u64,
+    unmet: u64,
+}
+
+impl Tally {
+    const fn wrong(&self) -> u64 {
+        self.unknown + self.claimed + self.unanswered
+    }
+}
+
+/// Held replays answered indeterminate though applied, committed though refused, not at all, or
+/// not indeterminate where the run `unknown` names.
+fn tally(driven: &mut Driven, calls: Vec<(u32, &str)>, unknown: &str) -> Tally {
+    let mut tally = Tally::default();
+    for (call, run) in calls {
+        let answer = driven.settled(call);
+        let indeterminate = matches!(&answer, Some(CoreAnswer::Failed { failure })
+            if failure.code.as_deref() == Some("EMBEDDED_COMMIT_INDETERMINATE"));
+        if run == unknown {
+            tally.unmet += u64::from(!indeterminate);
+            continue;
+        }
+        match answer {
+            None => tally.unanswered += 1,
+            Some(_) if run == "applied" && indeterminate => tally.unknown += 1,
+            Some(CoreAnswer::Returned { .. }) if run == "refused" => tally.claimed += 1,
+            Some(_) => {}
+        }
+    }
+    tally
+}
+
+fn replayed(pack: &str, dir: &Path, n: u32, next: Next) -> Result<Tally, String> {
+    let path = dir.join(format!("replayed-{n}-{}", next as u8));
+    let mut driven = Driven::opened(pack, &path, true, &|_| Ok(()))?;
     let mut played = super::scheduled::Played::default();
     played.exchange(&mut driven)?;
-    let runs = ["applied", "refused"];
+    let (runs, unknown): (&[&str], &str) = match next {
+        Next::Settle => (&["applied", "refused", "reclaimed"], "reclaimed"),
+        Next::Close => (&["applied"], "applied"),
+        Next::Crash => (&["applied", "refused"], ""),
+    };
     let watches = (1..)
         .zip(runs)
         .map(|(at, run)| {
             watch(
                 at,
                 "deferred:read",
-                &args(&[("run", Value::String(run.to_owned()))]),
+                &args(&[("run", Value::String((*run).to_owned()))]),
                 false,
             )
         })
         .collect();
     driven.drive(watches)?;
     played.exchange(&mut driven)?;
-    driven.core.corrupt_after(2 * n);
+    driven
+        .core
+        .corrupt_after(u32::try_from(runs.len()).unwrap_or(u32::MAX) * n);
     let mut calls = Vec::new();
     let mut inputs = Vec::new();
     for run in runs {
         for _ in 0..n {
             let call = driven.next_call();
-            calls.push((call, run));
+            calls.push((call, *run));
             inputs.push(CoreInput::Call {
                 call,
                 request: request(
                     CallKind::Mutation,
                     "deferred:plain",
-                    &args(&[("run", Value::String(run.to_owned()))]),
+                    &args(&[("run", Value::String((*run).to_owned()))]),
                 ),
             });
         }
     }
     driven.drive(inputs)?;
-    played.exchange(&mut driven)?;
-    for run in runs {
-        let replayed = played.records(run);
-        if replayed != usize::try_from(n).unwrap_or(usize::MAX) {
-            return Err(format!(
-                "{replayed} replays of {run} reached the deployment of {n}"
-            ));
+    match next {
+        Next::Close => {
+            let call = driven.next_call();
+            driven.wire.clear();
+            driven.drive(vec![CoreInput::Close { call }])?;
         }
+        Next::Crash => {
+            driven.core.crash();
+            driven.drive(Vec::new())?;
+            played.exchange(&mut driven)?;
+        }
+        Next::Settle => played.exchange(&mut driven)?,
     }
-    let (mut unknown, mut claimed, mut unanswered) = (0, 0, 0);
-    for (call, run) in calls {
-        match driven.settled(call) {
-            None => unanswered += 1,
-            Some(CoreAnswer::Failed { failure })
-                if run == "applied"
-                    && failure.code.as_deref() == Some("EMBEDDED_COMMIT_INDETERMINATE") =>
-            {
-                unknown += 1;
+    if next != Next::Close {
+        for run in runs {
+            let replayed = played.records(run);
+            if replayed != usize::try_from(n).unwrap_or(usize::MAX) {
+                return Err(format!(
+                    "{replayed} replays of {run} reached the deployment of {n}"
+                ));
             }
-            Some(CoreAnswer::Returned { .. }) if run == "refused" => claimed += 1,
-            Some(_) => {}
         }
     }
-    Ok((unknown, claimed, unanswered))
+    Ok(tally(&mut driven, calls, unknown))
 }
 
 fn count(counted: usize) -> u64 {
     u64::try_from(counted).unwrap_or(u64::MAX)
+}
+
+/// The R7 rows of the replays a corrupt end leaves waiting.
+fn held(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    let settled = (
+        replayed(pack, dir, n, Next::Settle)?,
+        replayed(pack, dir, 10 * n, Next::Settle)?,
+    );
+    let closed = (
+        replayed(pack, dir, n, Next::Close)?,
+        replayed(pack, dir, 10 * n, Next::Close)?,
+    );
+    let crashed = (
+        replayed(pack, dir, n, Next::Crash)?,
+        replayed(pack, dir, 10 * n, Next::Crash)?,
+    );
+    for (name, unit, small, large) in [
+        (
+            "replays applied across a corrupt end",
+            "held replicated mutations answered indeterminate though the replay committed",
+            settled.0.unknown,
+            settled.1.unknown,
+        ),
+        (
+            "replays refused across a corrupt end",
+            "held replicated mutations answered committed though the replay was refused",
+            settled.0.claimed,
+            settled.1.claimed,
+        ),
+        (
+            "replays unanswered across a corrupt end",
+            "held replicated mutations left unanswered once every replay settled",
+            settled.0.unanswered,
+            settled.1.unanswered,
+        ),
+        (
+            "replays reclaimed across a corrupt end",
+            "held replicated mutations whose replay was reclaimed answered other than indeterminate",
+            settled.0.unmet,
+            settled.1.unmet,
+        ),
+        (
+            "replays waiting when the core closes",
+            "held replicated mutations still waiting on a replay at close answered other than indeterminate",
+            closed.0.unmet,
+            closed.1.unmet,
+        ),
+        (
+            "replays kept across a second reopen",
+            "held replicated mutations a reopen that is not a close answered wrongly or left unanswered once every replay settled",
+            crashed.0.wrong(),
+            crashed.1.wrong(),
+        ),
+    ] {
+        pass &= super::none("R7", name, unit, u64::from(n), small, large);
+    }
+    Ok(pass)
 }
 
 pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
@@ -521,29 +628,7 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
         small,
         large,
     );
-    let (small, large) = (replayed(pack, dir, n)?, replayed(pack, dir, 10 * n)?);
-    for (name, unit, small, large) in [
-        (
-            "replays applied across a corrupt end",
-            "held replicated mutations answered indeterminate though the replay committed",
-            small.0,
-            large.0,
-        ),
-        (
-            "replays refused across a corrupt end",
-            "held replicated mutations answered committed though the replay was refused",
-            small.1,
-            large.1,
-        ),
-        (
-            "replays unanswered across a corrupt end",
-            "held replicated mutations left unanswered once every replay settled",
-            small.2,
-            large.2,
-        ),
-    ] {
-        pass &= super::none("R7", name, unit, u64::from(n), small, large);
-    }
+    pass &= held(pack, dir, n)?;
     Ok(pass)
 }
 

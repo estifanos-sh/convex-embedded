@@ -216,6 +216,9 @@ impl Played {
             schedules,
             jobs: jobs.clone(),
         });
+        if args["run"] == "reclaimed" {
+            return r#"{"outcome":"reclaimed","readyThrough":0,"rows":[]}"#.to_owned();
+        }
         if refused {
             return r#"{"outcome":"rejected","readyThrough":0,"rows":[],"error":{"code":"EMBEDDED_REJECTED","reason":"the gate refused its run"}}"#.to_owned();
         }

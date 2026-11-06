@@ -732,7 +732,7 @@ fn refusal(settlement: &RemoteMutationSettlement) -> Option<CoreAnswer> {
         return None;
     };
     if matches!(code, RejectionCode::Reclaimed) {
-        return Some(crate::hosted::indeterminate());
+        return Some(crate::failed(&crate::indeterminate().into()));
     }
     let failure = settlement.cause.as_ref().map_or_else(
         || Failure::coded(code.as_str(), code.as_str()),
