@@ -228,6 +228,7 @@ impl PullLane {
             kept: false,
             stands: false,
             observed: session.observed(),
+            read_at: authoritative_at.map(i64::from),
         };
         (write, pull_changes, disclosure)
     }

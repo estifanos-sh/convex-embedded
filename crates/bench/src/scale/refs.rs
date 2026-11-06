@@ -200,6 +200,7 @@ pub(super) fn page(rows: Vec<AuthoritativeRow>) -> RemotePageWrite {
         kept: false,
         stands: false,
         observed: None,
+        read_at: None,
     }
 }
 

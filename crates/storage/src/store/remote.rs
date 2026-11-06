@@ -1632,8 +1632,7 @@ impl Txn<'_> {
             )?
         };
 
-        let result_changed =
-            self.remote_results_write(results, &dropped, pull.observed.unwrap_or_default())?;
+        let result_changed = self.remote_results_write(results, &dropped, pull.read_at)?;
 
         Ok(RemotePageWriteResult {
             projection,
@@ -1721,7 +1720,7 @@ impl Txn<'_> {
         &self,
         results: &[ResultEntry],
         dropped: &[(String, String)],
-        landed: i64,
+        landed: Option<i64>,
     ) -> Result<Option<String>, StorageError> {
         let mut changed = None;
         for entry in results {

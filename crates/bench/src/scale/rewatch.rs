@@ -535,6 +535,7 @@ fn torn_page(
         kept: false,
         stands: false,
         observed: None,
+        read_at: None,
     };
     (record, write)
 }

@@ -61,6 +61,7 @@ fn held(
             kept: false,
             stands: false,
             observed: None,
+            read_at: None,
         },
         &RemotePageReceipt {
             page_id: page_id.to_owned(),

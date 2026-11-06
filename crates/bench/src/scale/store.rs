@@ -1219,6 +1219,7 @@ fn known(dir: &Path, fields: usize) -> Result<u64, StorageError> {
         kept: false,
         stands: false,
         observed: None,
+        read_at: None,
     })?;
     let seq = mutate(&store, "only", 1, true)?;
     let (usage, answered) = HEAP.measure(|| {
@@ -1316,6 +1317,7 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
         kept: false,
         stands: false,
         observed: None,
+        read_at: None,
     })?;
     let mut wrong = 0;
     for (at, row) in (1..).zip(&rows) {
@@ -1387,6 +1389,7 @@ fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
         kept: false,
         stands: false,
         observed: None,
+        read_at: None,
     })?;
     let seq = mutate(&store, "only", 1, true)?;
     let answered = rows
@@ -1546,6 +1549,7 @@ fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
             kept: false,
             stands: false,
             observed: None,
+            read_at: None,
         })
     });
     written?;

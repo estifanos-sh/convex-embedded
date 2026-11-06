@@ -818,7 +818,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         .into_bytes(),
                     &[5; 32],
                 ),
-                7,
+                Some(7),
             )?;
         }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,

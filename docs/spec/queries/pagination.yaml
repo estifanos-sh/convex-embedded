@@ -38,10 +38,14 @@ Complete:
     rows are that copy's. Offline, a page with no copy of its own reads, of the copies the store
     retains of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id`
     its `paginationOpts` held them under (a half the hook split, a page from before a reload), the
-    one that landed last, at the newest deployment timestamp its session had seen, so reloaded pages
-    pin along the ends of the pages the store retains, never at an end no copy holds, and never at
-    an older tiling's. A page its partition never held, as one signed into, pins only once its copy
-    lands, since the store's rows past its cursor are other pages' with this page's missing.
+    one whose oldest part was read last, at the snapshot the deployment read the page at, which a
+    re-landing of an unchanged part confirms it valid at least through; a part with no snapshot is
+    no candidate. Copies read at one snapshot hold the same rows to their ends, so the first in key
+    order stands for them. Reloaded pages so pin along the ends of the pages the store retains,
+    never at an end no copy holds, and never at an older tiling's, and a copy landing offline runs
+    again the pages that read the copies of its query from the same start. A page its partition
+    never held, as one signed into, pins only once its copy lands, since the store's rows past its
+    cursor are other pages' with this page's missing.
   from: [Pin, Halves, queries/watches.Online]
   checked: [watch]
 

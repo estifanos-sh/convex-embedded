@@ -40,7 +40,7 @@ impl Txn<'_> {
     pub(crate) fn result_write(
         &self,
         entry: &ResultEntry,
-        landed: i64,
+        landed: Option<i64>,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let holds = self.result_held(entry)?;

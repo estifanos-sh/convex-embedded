@@ -21,9 +21,16 @@ fn part_field(key: Key, part: &str) -> Key {
 
 const DIGEST: usize = 32;
 
-fn read_digest(bytes: &[u8]) -> Option<([u8; 32], i64)> {
+type Digested = ([u8; 32], Option<i64>);
+
+fn read_digest(bytes: &[u8]) -> Option<Digested> {
     let (digest, landed) = bytes.split_first_chunk::<DIGEST>()?;
-    Some((*digest, i64::from_be_bytes(*landed.first_chunk::<8>()?)))
+    Some((
+        *digest,
+        landed
+            .first_chunk::<8>()
+            .map(|landed| i64::from_be_bytes(*landed)),
+    ))
 }
 
 /// The part [`part_field`] wrote.
@@ -86,8 +93,9 @@ impl Keys<'_> {
         Self::result_decode(key, parts)
     }
 
-    /// The key, other than `except`, of the retained result starting with `prefix` that landed
-    /// last, as its oldest part did; of results that landed together, the first in key order.
+    /// docs/spec/queries/pagination.yaml, Complete: the key, other than `except`, of the retained
+    /// result starting with `prefix` whose oldest part was read last; a result with a part no
+    /// read time stamps is none.
     pub(crate) fn results_latest(
         &mut self,
         identity: &str,
@@ -99,9 +107,10 @@ impl Keys<'_> {
             .fixed(prefix.as_bytes());
         let except = except.strip_prefix(prefix);
         let mut latest: Option<(String, i64)> = None;
-        let mut current: Option<(String, i64)> = None;
-        let mut close = |done: Option<(String, i64)>| {
-            if let Some((key, landed)) = done.filter(|(key, _)| Some(key.as_str()) != except) {
+        let mut current: Option<(String, Option<i64>)> = None;
+        let mut close = |done: Option<(String, Option<i64>)>| {
+            if let Some((key, Some(landed))) = done.filter(|(key, _)| Some(key.as_str()) != except)
+            {
                 if latest.as_ref().is_none_or(|(_, held)| landed > *held) {
                     latest = Some((key, landed));
                 }
@@ -114,9 +123,11 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, bytes| {
                 let key = fields.text()?;
-                let landed = read_digest(bytes).map_or(i64::MIN, |(_, landed)| landed);
+                let landed = read_digest(bytes).and_then(|(_, landed)| landed);
                 match current.as_mut() {
-                    Some((held, at)) if *held == key => *at = (*at).min(landed),
+                    Some((held, at)) if *held == key => {
+                        *at = at.zip(landed).map(|(at, landed)| at.min(landed));
+                    }
                     _ => close(current.replace((key, landed))),
                 }
                 Ok(true)
@@ -175,7 +186,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
         position: &str,
-    ) -> Result<Option<([u8; 32], i64)>, StorageError> {
+    ) -> Result<Option<Digested>, StorageError> {
         Ok(self
             .read(self.result_digest_key(identity, key, position)?)?
             .and_then(|bytes| read_digest(&bytes)))
@@ -187,14 +198,16 @@ impl Keys<'_> {
         identity: &str,
         (key, position): (&str, &str),
         digest: &[u8; 32],
-        landed: i64,
+        landed: Option<i64>,
     ) -> Result<(), StorageError> {
         let key = self
             .result_digest_key(identity, key, position)?
             .into_bytes();
         let mut record = Vec::with_capacity(DIGEST + 8);
         record.extend_from_slice(digest);
-        record.extend_from_slice(&landed.to_be_bytes());
+        if let Some(landed) = landed {
+            record.extend_from_slice(&landed.to_be_bytes());
+        }
         self.write(key, record);
         Ok(())
     }
@@ -249,7 +262,7 @@ impl Keys<'_> {
         identity: &str,
         entry: &ResultEntry,
         (record, digest): (Vec<u8>, &[u8; 32]),
-        landed: i64,
+        landed: Option<i64>,
     ) -> Result<(), StorageError> {
         let key = self
             .result_key(identity, &entry.key, &entry.position)?

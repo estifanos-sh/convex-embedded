@@ -531,6 +531,9 @@ pub struct RemotePageWrite {
     /// The newest deployment timestamp the session had seen when it prepared the write, at or
     /// past every `db.vars.commitTs` its rows carry: the store's commit timestamps follow it.
     pub observed: Option<i64>,
+    /// The deployment timestamp the page was read at, the stamp of its part of the result
+    /// (docs/spec/queries/pagination.yaml, Complete).
+    pub read_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

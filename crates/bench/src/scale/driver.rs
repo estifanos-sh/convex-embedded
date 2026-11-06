@@ -473,6 +473,7 @@ fn refused(dir: &Path, n: usize) -> Result<u64, String> {
                 kept: false,
                 stands: false,
                 observed: None,
+                read_at: None,
             },
             &RemotePageReceipt {
                 page_id: "0".repeat(64),

@@ -397,8 +397,16 @@ impl Watches {
         }
         self.settled(lens);
         let mut again = BTreeSet::new();
+        let online = self.online();
         for key in results.iter().chain(&refused) {
-            for watch in self.hosts.scope.holders(key) {
+            let spanning =
+                (!online && !refused.contains(key)).then(|| self.hosts.scope.spanning(key, SPAN));
+            let holders = self
+                .hosts
+                .scope
+                .holders(key)
+                .chain(spanning.into_iter().flatten());
+            for watch in holders {
                 // A watch answering its own run's value would answer it again: nothing it read
                 // moved.
                 let local = self
