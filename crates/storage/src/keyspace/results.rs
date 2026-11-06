@@ -3,7 +3,8 @@
 //! discloses that its page's membership does not hold, the part its key (a packed field,
 //! [`Key::packed`]) and its position. The rows a part keeps after its page let go of them, until
 //! its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
-//! [position][table][server id]` → empty, and indexed under it as well.
+//! [position][table][server id]` → empty, and indexed under it as well. Each part whose page's
+//! watch holds it is listed in `[ResultsLive][identity][key][position]` → empty.
 
 use rustc_hash::FxHashSet;
 
@@ -200,18 +201,16 @@ impl Keys<'_> {
                 .iter()
                 .map(|(key, position)| (key.as_str(), position.as_str()))
                 .collect::<FxHashSet<_>>();
-            let prefix = self.scoped(Table::ResultDigests, identity)?;
+            let prefix = self.scoped(Table::ResultsLive, identity)?;
             self.range(
                 prefix,
                 None,
                 lsm::Order::Asc,
                 usize::MAX,
-                &mut |mut fields, bytes| {
-                    if read_digest(bytes).is_some_and(|(_, stamp)| stamp.live) {
-                        let (key, position) = (fields.text()?, fields.text()?);
-                        if !named.contains(&(key.as_str(), position.as_str())) {
-                            leaving.push(((key, position), before));
-                        }
+                &mut |mut fields, _| {
+                    let (key, position) = (fields.text()?, fields.text()?);
+                    if !named.contains(&(key.as_str(), position.as_str())) {
+                        leaving.push(((key, position), before));
                     }
                     Ok(true)
                 },
@@ -224,10 +223,13 @@ impl Keys<'_> {
                         identity,
                         (key, position),
                         &digest,
-                        Stamp {
-                            valid: stamp.valid.map(|at| at.max(*valid)),
-                            live: false,
-                        },
+                        (
+                            stamp,
+                            Stamp {
+                                valid: stamp.valid.map(|at| at.max(*valid)),
+                                live: false,
+                            },
+                        ),
                     )?;
                 }
             }
@@ -239,10 +241,13 @@ impl Keys<'_> {
                         identity,
                         (key, position),
                         &digest,
-                        Stamp {
-                            live: true,
-                            ..stamp
-                        },
+                        (
+                            stamp,
+                            Stamp {
+                                live: true,
+                                ..stamp
+                            },
+                        ),
                     )?;
                 }
             }
@@ -308,14 +313,25 @@ impl Keys<'_> {
             .and_then(|bytes| read_digest(&bytes)))
     }
 
-    /// Keeps `digest` beside the part of the result at `key` at `position`, stamped `stamp`.
+    /// Keeps `digest` beside the part of the result at `key` at `position`, stamped `stamp` where
+    /// it was stamped `before`, and lists it as live as the stamp moves.
     pub(crate) fn result_digest_write(
         &mut self,
         identity: &str,
         (key, position): (&str, &str),
         digest: &[u8; 32],
-        stamp: Stamp,
+        (before, stamp): (Stamp, Stamp),
     ) -> Result<(), StorageError> {
+        if before.live != stamp.live {
+            let live = self
+                .keyed(Table::ResultsLive, identity, &[key, position])?
+                .into_bytes();
+            if stamp.live {
+                self.write(live, Vec::new());
+            } else {
+                self.delete(live);
+            }
+        }
         let key = self
             .result_digest_key(identity, key, position)?
             .into_bytes();
@@ -375,19 +391,19 @@ impl Keys<'_> {
     }
 
     /// Writes one part of a result, the one `entry.position` names, as `record`, and its digest
-    /// beside it, stamped `stamp`.
+    /// beside it, stamped `stamp` where it was stamped `before`.
     pub(crate) fn result_write(
         &mut self,
         identity: &str,
         entry: &ResultEntry,
         (record, digest): (Vec<u8>, &[u8; 32]),
-        stamp: Stamp,
+        stamps: (Stamp, Stamp),
     ) -> Result<(), StorageError> {
         let key = self
             .result_key(identity, &entry.key, &entry.position)?
             .into_bytes();
         self.write(key, record);
-        self.result_digest_write(identity, (&entry.key, &entry.position), digest, stamp)
+        self.result_digest_write(identity, (&entry.key, &entry.position), digest, stamps)
     }
 
     /// Deletes one part of the result at `key`, and its digest.
@@ -403,7 +419,10 @@ impl Keys<'_> {
             .result_digest_key(identity, key, position)?
             .into_bytes();
         self.delete(digest);
-        Ok(())
+        let live = self
+            .keyed(Table::ResultsLive, identity, &[key, position])?
+            .into_bytes();
+        self.delete_held(live)
     }
 
     /// Marks the part of the result at `key` at `position` as one whose page left: it stays, and

@@ -684,20 +684,17 @@ fn torn_gate(dir: &Path) -> Result<bool, String> {
 /// The rows the page of `notes:list:0` fingerprints, its result names, and of `rows` the store
 /// holds.
 fn holding(store: &EmbeddedStore, rows: &[&str]) -> Result<[Vec<String>; 3], String> {
-    let mut printed = store
-        .remote()
-        .held()
-        .list()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|page| page.result_key == "notes:list:0")
-        .flat_map(|page| {
-            page.prints
-                .iter()
-                .map(|print| print.id.to_string())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    let held = store.remote().held();
+    let mut printed = Vec::new();
+    for page in held.list().map_err(|error| error.to_string())? {
+        if page.result_key != "notes:list:0" {
+            continue;
+        }
+        let prints = held
+            .prints(&page.subscription)
+            .map_err(|error| error.to_string())?;
+        printed.extend(prints.iter().map(|print| print.id.to_string()));
+    }
     printed.sort();
     let mut listed = self::rows(store, "notes:list:0")?;
     listed.sort();
@@ -1398,7 +1395,7 @@ fn lulled_gate(dir: &Path, n: usize) -> Result<bool, String> {
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let mut held = left_gate(dir, n)? & rehold_gate(dir, n)? & reasked_gate(dir, n)?;
-    held &= untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)?;
+    held &= untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)? & confirmed_gate(dir, n)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()
@@ -1496,6 +1493,68 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         );
     }
     Ok(held)
+}
+
+fn confirmed_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let (small, large) = (confirmed(dir, n)?, confirmed(dir, 10 * n)?);
+    let held = super::driver::report(
+        "confirmed: a session's first confirmation steps its live parts",
+        "entries stepped, one part live, reopened",
+        n,
+        i64::try_from(small.1).unwrap_or(i64::MAX),
+        i64::try_from(large.1).unwrap_or(i64::MAX),
+        "equal",
+        small.1 == large.1,
+    );
+    println!(
+        "confirmed: one live part of {n} retained: {} entries stepped in the store that ended the rest, {} once reopened; of {}: {}, {}",
+        small.0,
+        small.1,
+        10 * n,
+        large.0,
+        large.1
+    );
+    Ok(held)
+}
+
+/// docs/spec/queries/pagination.yaml, Complete: the entries a session's first confirmation steps,
+/// one part live of the `n` the store retains, the confirmation before it having ended the rest:
+/// in that store, and once it closed and opened again.
+fn confirmed(dir: &Path, n: usize) -> Result<(u64, u64), String> {
+    let name = format!("confirmed-{n}");
+    let (store, _) = watching(dir, &name, n, None)?.close();
+    let live = store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .next()
+        .map(|page| [(page.result_key, page.position)])
+        .ok_or("no page is held")?;
+    let stepped = |store: &EmbeddedStore, epoch: u8| -> Result<u64, String> {
+        let before = store.maintenance().steps();
+        store
+            .result()
+            .confirm(([epoch; 16], i64::from(epoch)), &live, &[])
+            .map_err(|error| error.to_string())?;
+        Ok(store.maintenance().steps() - before)
+    };
+    stepped(&store, 1)?;
+    let open = stepped(&store, 2)?;
+    store.close().map_err(|error| error.to_string())?;
+    drop(store);
+    let path = dir.join(&name).join("store").to_string_lossy().into_owned();
+    let inputs = crate::fixture::inputs::Inputs::open(&path).map_err(|error| error.to_string())?;
+    let reopened = EmbeddedStore::open(
+        &path,
+        "",
+        "",
+        value::Entropy::new(inputs.entropy).read(),
+        value::Time::ZERO,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((open, stepped(&reopened, 3)?))
 }
 
 fn small(count: usize) -> u8 {

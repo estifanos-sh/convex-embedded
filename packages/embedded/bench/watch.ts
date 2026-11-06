@@ -73,7 +73,9 @@ type Json = Record<string, unknown>;
  * held under none of them and the page after it answer a gapless in-order prefix of the rows.
  * Then a store retains two first pages, the longer landing last; the deployment deletes a row only
  * the longer holds, and a later session watches the shorter alone, unchanged. Reopened offline, a
- * first page held under neither answers the shorter, valid through that session, never the longer.
+ * first page held under neither answers the shorter, valid through that session, never the longer,
+ * and the page after it, with no copy of its own, the store's rows from the shorter's end: the
+ * deleted row among them, since no copy the store holds was valid later there.
  */
 export class WatchCheck {
   constructor(private readonly setting: Setting) {}
@@ -416,14 +418,31 @@ export class WatchCheck {
       fresh,
       (answer) => answer.page.length > 0,
     );
+    const past = {
+      run: lived,
+      paginationOpts: { numItems: SPLIT, cursor: livedFront.continueCursor, id: 4 },
+    };
+    livedOffline.watch(paged, past, () => {});
+    const livedNext = await livedOffline.until<Page>(
+      paged,
+      past,
+      (answer) => answer.page.length > 0,
+    );
     await livedOffline.close();
     const livedShown = livedFront.page.map((row) => row.n).join(",");
-    const livedFailures =
-      livedShown === Array.from({ length: SPLIT }, (_, n) => n).join(",")
+    const livedPast = livedNext.page.map((row) => row.n).join(",");
+    const livedFailures = [
+      ...(livedShown === Array.from({ length: SPLIT }, (_, n) => n).join(",")
         ? []
         : [
             `a page with no copy of its own answered [${livedShown}], not the first ${SPLIT} rows of the tiling a later session held unchanged`,
-          ];
+          ]),
+      ...(livedPast === Array.from({ length: SPLIT }, (_, n) => SPLIT + n).join(",")
+        ? []
+        : [
+            `the page after it, with no copy of its own, answered [${livedPast}], not the store's next ${SPLIT} rows`,
+          ]),
+    ];
     const tiledFailures =
       behind.page.length > 0 && tiledRows.join(",") === tiledRows.map((_, n) => n - 3).join(",")
         ? []
@@ -483,7 +502,7 @@ export class WatchCheck {
         shown,
       },
       reload: { split: typeof at === "string", tiles },
-      tilings: { retained: TILINGS + 1, shown: tiledShown, lived: livedShown },
+      tilings: { retained: TILINGS + 1, shown: tiledShown, lived: livedShown, past: livedPast },
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

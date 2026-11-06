@@ -823,10 +823,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         .into_bytes(),
                     &[5; 32],
                 ),
-                crate::keyspace::results::Stamp {
-                    valid: Some(7),
-                    live: true,
-                },
+                (
+                    crate::keyspace::results::Stamp::default(),
+                    crate::keyspace::results::Stamp {
+                        valid: Some(7),
+                        live: true,
+                    },
+                ),
             )?;
         }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,
@@ -1048,6 +1051,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
+        | Table::ResultsLive
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
         | Table::FieldDisclosers

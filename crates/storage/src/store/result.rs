@@ -74,10 +74,13 @@ impl Txn<'_> {
                         &identity,
                         (&entry.key, &entry.position),
                         &digest,
-                        Stamp {
-                            valid: landed,
-                            live: false,
-                        },
+                        (
+                            stamp,
+                            Stamp {
+                                valid: landed,
+                                live: false,
+                            },
+                        ),
                     )?;
                 }
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
@@ -91,9 +94,10 @@ impl Txn<'_> {
             })?;
             return Ok(false);
         }
+        let before_stamp = held.map_or_default(|(_, stamp)| stamp);
         let stamp = Stamp {
             valid: landed,
-            live: landed.is_some() && held.is_some_and(|(_, stamp)| stamp.live),
+            live: landed.is_some() && before_stamp.live,
         };
         let mut before = match held {
             Some(_) => self
@@ -110,7 +114,7 @@ impl Txn<'_> {
                 &identity,
                 entry,
                 (record.take().unwrap_or_default(), &digest),
-                stamp,
+                (before_stamp, stamp),
             )?;
             keys.result_left_delete(&identity, &entry.key, &entry.position)?;
             for member in &kept {
