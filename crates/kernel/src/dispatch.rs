@@ -15,6 +15,7 @@ use crate::fan::FIRST;
 use crate::handlers::{
     Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
 };
+use crate::outbox::On;
 use crate::schedule::Outcome;
 use crate::watches::Lens;
 use crate::Core;
@@ -404,7 +405,7 @@ impl Core {
                 }
                 self.replication.owe();
                 let at = self.watches.commit(&commit.change, &mut self.outbox);
-                self.outbox.settle_at(call, answer, at);
+                self.outbox.settle_at(call, answer, at, On::Device);
             }
             None => self.outbox.settle(call, answer),
         }

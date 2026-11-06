@@ -58,6 +58,7 @@ use crate::handlers::{Handlers, Root};
 use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
 use crate::journal::Journal;
+use crate::outbox::On;
 pub use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
@@ -1070,8 +1071,12 @@ impl Core {
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
                 let at = self.watches.commit(&change, &mut self.outbox);
-                self.outbox
-                    .settle_at(call, CoreAnswer::Committed { at: signed(at) }, at);
+                self.outbox.settle_at(
+                    call,
+                    CoreAnswer::Committed { at: signed(at) },
+                    at,
+                    On::Device,
+                );
             }
             CoreInput::Flush { call } => self.asked.flushes.push(call),
             CoreInput::Fence {
@@ -1872,7 +1877,7 @@ impl Core {
             Err(error) => {
                 self.emptying = false;
                 self.refuse_carried();
-                self.outbox.pay_all();
+                self.outbox.pay_all(&failed(&indeterminate().into()));
                 self.hosted.stir();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),
@@ -1970,6 +1975,12 @@ fn failed(failure: &Failure) -> CoreAnswer {
     CoreAnswer::Failed {
         failure: failure.clone(),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn indeterminate() -> StorageError {
+    StorageError::CommitIndeterminate(Box::new(StorageError::Ended))
 }
 
 #[cold]

@@ -20,7 +20,7 @@ use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
 
 use crate::hosted::Asked;
-use crate::outbox::Outbox;
+use crate::outbox::{On, Outbox};
 use crate::watches::Watches;
 
 /// A frame of the host's socket with the order it arrived in, lent from the buffer it was decoded
@@ -733,7 +733,7 @@ impl Client {
                     value: value.encode(),
                 };
                 self.kept(&asked, &answer);
-                outbox.settle_at(call, answer, at);
+                outbox.settle_at(call, answer, at, On::Deployment);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.closing => {
                 let end = if sent {

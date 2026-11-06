@@ -38,7 +38,9 @@ so it reads as a torn tail.
 ## Watches
 
 Restored watches publish on from the ended instance's commit sequence, and a held settlement waits for
-their publications; a failed reopen, after which no watch publishes, releases every held settlement.
+their publications; a failed reopen, after which no watch publishes and no store decides whether a
+commit landed, releases every held settlement: a commit of the device's store answers
+`EMBEDDED_COMMIT_INDETERMINATE` (Unknown), and a call the deployment answered answers as it did.
 
 ## Stopping
 

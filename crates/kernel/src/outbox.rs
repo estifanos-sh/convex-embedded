@@ -12,6 +12,13 @@ use crate::edits;
 use crate::fan::Fan;
 use crate::journal::REPLAYED;
 
+/// Where a settled commit was made: in the device's store, or on the deployment, which answered it.
+#[derive(Clone, Copy)]
+pub(crate) enum On {
+    Device,
+    Deployment,
+}
+
 #[derive(Default)]
 pub struct Outbox {
     released: Writer<'static>,
@@ -22,7 +29,7 @@ pub struct Outbox {
     oldest: BTreeMap<u64, usize>,
     /// The settlements of commits some watch still owes an answer for, in the order of their
     /// sequences.
-    held: VecDeque<(u64, u32, CoreAnswer)>,
+    held: VecDeque<(u64, u32, CoreAnswer, On)>,
     /// The core's own watches whose first answer settles a query call, by the watch, with the call.
     firsts: BTreeMap<u32, u32>,
     /// The core's own watches that answered their call, which the core lets go of.
@@ -90,13 +97,14 @@ impl Outbox {
         std::mem::take(&mut self.ended)
     }
 
-    /// Answers the host's call `call` for a commit at `at`: at once when no watch owes an answer
-    /// for it or an earlier change, else once every one has answered.
-    pub(crate) fn settle_at(&mut self, call: u32, answer: CoreAnswer, at: u64) {
+    /// Answers the host's call `call` for a commit at `at` made `on` the device or the
+    /// deployment: at once when no watch owes an answer for it or an earlier change, else once
+    /// every one has answered.
+    pub(crate) fn settle_at(&mut self, call: u32, answer: CoreAnswer, at: u64, on: On) {
         if self.oldest.keys().next().is_none_or(|oldest| *oldest > at) {
             self.settle(call, answer);
         } else {
-            self.held.push_back((at, call, answer));
+            self.held.push_back((at, call, answer, on));
         }
     }
 
@@ -240,7 +248,7 @@ impl Outbox {
             if self.oldest.keys().next().is_some_and(|oldest| oldest <= at) {
                 break;
             }
-            let Some((_, call, answer)) = self.held.pop_front() else {
+            let Some((_, call, answer, _)) = self.held.pop_front() else {
                 break;
             };
             self.settle(call, answer);
@@ -248,11 +256,14 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Watches
-    pub(crate) fn pay_all(&mut self) {
+    pub(crate) fn pay_all(&mut self, ended: &CoreAnswer) {
         self.owed.clear();
         self.oldest.clear();
-        while let Some((_, call, answer)) = self.held.pop_front() {
-            self.settle(call, answer);
+        while let Some((_, call, answer, on)) = self.held.pop_front() {
+            match on {
+                On::Device => self.settle(call, ended.clone()),
+                On::Deployment => self.settle(call, answer),
+            }
         }
     }
 
