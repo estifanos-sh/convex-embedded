@@ -3400,6 +3400,7 @@ pub(crate) fn run() -> ExitCode {
         let refused = super::refusal::run(&dir)?;
         let committed = super::commits::run(&dir)?;
         let kept = super::remoteloss::run(&dir)?;
+        let blind = super::blind::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3412,7 +3413,8 @@ pub(crate) fn run() -> ExitCode {
             && headed
             && refused
             && committed
-            && kept)
+            && kept
+            && blind)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

@@ -116,7 +116,7 @@ impl Txn<'_> {
     }
 
     /// Before a local write first stands on synced row `local_id` of `table`, keeps the row the
-    /// documents hold, which is the one the deployment last accepted.
+    /// documents hold, the one the deployment last accepted, unless its head is unheld.
     pub(super) fn origin_base_capture(
         &self,
         table: &str,
@@ -125,7 +125,10 @@ impl Txn<'_> {
         if self.row_has_pending_edit(table, local_id)? {
             return Ok(());
         }
-        let Some(head) = self.remote_doc_read(table, local_id)? else {
+        let Some(head) = self
+            .remote_doc_read(table, local_id)?
+            .filter(|head| head.held)
+        else {
             return Ok(());
         };
         let table_runtime = self.store().runtime(table)?;

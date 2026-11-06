@@ -120,6 +120,7 @@ const CHECKS = [
   "ceiling",
   "unread",
   "disclosed",
+  "disclose",
   "unlanded",
   "logs",
   "signin",

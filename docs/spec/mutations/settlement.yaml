@@ -47,11 +47,23 @@ Answered:
 
 Written:
   rule: >-
-    An applied answer settles each row the deployment's run wrote over the row its push wrote,
-    whether the device minted that row's id or holds it under its hosted id, so a row the run
-    deleted leaves the device and is never restored from the deployment's last answer before it.
-  from: [Answered, principles.NoLoss, principles.Deterministic]
-  checked: [watch]
+    An applied answer carries, of the rows the deployment's run wrote, those its handler read, those
+    it inserted or replaced, and those it deleted, none other: a row it wrote without reading it (a
+    blind `patch`) is answered by nothing, as Convex answers a mutation with its value alone. Each
+    carried row settles over the row the push wrote, whether the device minted that row's id or
+    holds it under its hosted id, so a row the run deleted leaves the device and is never restored
+    from the deployment's last answer before it. A row the push wrote that the answer does not
+    carry keeps the device's write until it is released (sync/pages.yaml, Applied), then takes the
+    deployment's last answer.
+  from:
+    [
+      Answered,
+      sync/pages.Applied,
+      principles.NoLoss,
+      principles.Deterministic,
+      principles.Authorization,
+    ]
+  checked: [watch, disclose]
 
 Urls:
   rule: >-

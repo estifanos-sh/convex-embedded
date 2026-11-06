@@ -648,12 +648,7 @@ impl Txn<'_> {
         Ok(projection)
     }
 
-    /// Settles each row the queued push wrote that the answer carries no row of: the answer
-    /// carries every row the deployment's run wrote, so the run left this one as it was (its
-    /// handler took another branch there). The row takes the deployment's last answer, as a refused
-    /// write's row does, and one no hosted row stands behind (a row this device inserted that no
-    /// run made) leaves the device. A row a later local write stands on stays pending under that
-    /// write. Revisions settle by their own law (`rev_settle`).
+    /// docs/spec/mutations/settlement.yaml, Written
     fn remote_settle_uncarried(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -662,6 +657,10 @@ impl Txn<'_> {
     ) -> Result<Vec<CommitResult>, StorageError> {
         let Some(push) = settling.push else {
             return Ok(Vec::new());
+        };
+        let committed_at = match &settlement.outcome {
+            RemoteSettlementOutcome::Applied { committed_at, .. } => *committed_at,
+            RemoteSettlementOutcome::Rejected { .. } => None,
         };
         let carried: FxHashSet<(&str, &str)> = projections
             .iter()
@@ -680,6 +679,16 @@ impl Txn<'_> {
             {
                 continue;
             }
+            if let (Image::Value { .. }, Some(at)) = (image, committed_at) {
+                if self.remote_settle_unanswered(
+                    table,
+                    row_id,
+                    settlement.expected_commit_seq,
+                    at,
+                )? {
+                    continue;
+                }
+            }
             let (_, restored) = self.remote_settle_rejected_dirty(
                 &settlement.mutation_id,
                 &crate::types::RemoteRowTarget {
@@ -694,6 +703,67 @@ impl Txn<'_> {
             committed.extend(restored);
         }
         Ok(committed)
+    }
+
+    /// The accepted row stays in its origin record for `remote_settled_restore`.
+    fn remote_settle_unanswered(
+        &self,
+        table: &str,
+        local_id: &str,
+        expected_commit_seq: i64,
+        at: i64,
+    ) -> Result<bool, StorageError> {
+        if self
+            .read_dirty_head(table, local_id)?
+            .is_none_or(|dirty| dirty.updated_commit_seq != expected_commit_seq)
+        {
+            return Ok(false);
+        }
+        let Some(head) = self.remote_doc_read(table, local_id)? else {
+            return Ok(false);
+        };
+        self.clear_pending_row(table, local_id)?;
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.settled_write(&identity, at, table, &head.server_document_id)?;
+            keys.projection_write(
+                &identity,
+                &RowHead {
+                    held: false,
+                    logical_clock: head.logical_clock.max(at),
+                    ..head.clone()
+                },
+            )
+        })?;
+        Ok(true)
+    }
+
+    fn remote_settled_restore(
+        &self,
+        member: &RemoteMember,
+        projection: &mut AuthoritativeApplyResult,
+    ) -> Result<(), StorageError> {
+        let Some(head) = self.remote_projection_read(&member.table, &member.server_document_id)?
+        else {
+            return Ok(());
+        };
+        let local_id = head.local_document_id.as_str();
+        if head.held || self.row_has_pending_edit(&member.table, local_id)? {
+            return Ok(());
+        }
+        let accepted = self.origin_accepted_row(&member.table, local_id)?;
+        let live = accepted.is_some();
+        projection.committed.push(self.adopt_accepted_row(
+            &member.table,
+            local_id,
+            accepted,
+            head.updated_time,
+        )?);
+        if live {
+            self.origin_base_forget(&member.table, local_id)?;
+            self.remote_doc_write(&RowHead { held: true, ..head })?;
+        }
+        Ok(())
     }
 
     /// Archives the after-image of each row whose collaborative fields the queued push wrote.
@@ -870,6 +940,12 @@ impl Txn<'_> {
         };
         let hosted = projection.filter(|_| accepted_row.is_some());
         let restored = self.adopt_accepted_row(table, local_id, accepted_row, now_ms)?;
+        if let Some(head) = hosted.as_ref().filter(|head| !head.held) {
+            self.remote_doc_write(&RowHead {
+                held: true,
+                ..head.clone()
+            })?;
+        }
         // Nothing committed, so the row waits for no deployment time: it leaves at the next
         // release unless a held query lists it then.
         if let Some(head) = hosted {
@@ -1435,6 +1511,8 @@ impl Txn<'_> {
                 && !self.result_member_disclosed(&member, &[])?
             {
                 self.membership_projection_delete(&member, &mut projection)?;
+            } else {
+                self.remote_settled_restore(&member, &mut projection)?;
             }
         }
         let remaining = self.driver.keys(&mut |keys| keys.settled_any(&identity))?;

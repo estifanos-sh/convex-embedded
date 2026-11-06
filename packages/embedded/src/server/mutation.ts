@@ -307,9 +307,6 @@ export class Mutation {
           });
     await this.#version(ctx, capture);
     await new Detach(ctx, this.installation).rows(await capture.deleted());
-    // The answer discloses only the rows this run of the handler wrote: a row the device's run
-    // wrote and this one left as it was is answered by nothing, and its device settles it onto the
-    // row its pages hold.
     return { ...answered, rows: await capture.changes() };
   }
 

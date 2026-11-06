@@ -36,6 +36,7 @@ import type { Versioned as VersionedRule } from "../../../../docs/spec/search/ho
 import type { Filter } from "../../../../docs/spec/search/versions.yaml";
 import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Collected } from "../../../../docs/spec/mutations/delete.yaml";
+import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -70,6 +71,10 @@ export class Capture implements HostedWriter, Reader {
   private readonly nested = new Map<string, QueryRow>();
   /** Every row `captured` and `nested` hold, in the order the query first read it. */
   readonly #members: string[] = [];
+  /** The rows a mutation's handler read, by row ({@link Written}). */
+  readonly #handed = new Set<string>();
+  /** The rows a mutation's handler replaced, by row ({@link Written}). */
+  readonly #replaced = new Set<string>();
   /**
    * Rows read in this transaction, by table and id, and what the query's passes asked ({@link
    * Again}). One replay reads the same row for its witness, its handler, its merge write, and its
@@ -246,6 +251,7 @@ export class Capture implements HostedWriter, Reader {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true);
+    this.#replaced.add(memberKey(table, id));
     const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
     this.#found(table, id, current);
@@ -416,7 +422,8 @@ export class Capture implements HostedWriter, Reader {
       const materialized: GenericDocument = { ...row, ...this.overlays.get(key) };
       for (const [field, value] of this.ledger.written(table, row._id))
         assignField(materialized, field, value);
-      if (this.writes === undefined) {
+      if (this.writes !== undefined) this.#handed.add(key);
+      else {
         if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
         this.captured.set(key, {
           table,
@@ -573,12 +580,19 @@ export class Capture implements HostedWriter, Reader {
     this.lineages.clear();
   }
 
+  /** The rows a mutation's answer carries ({@link Written}). */
   async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
     const changes = [];
-    for (const touched of this.ledger.rows()) {
-      const current = await this.known(touched.table, touched.id);
-      if (current === null && touched.inserted) continue;
-      changes.push(await wireChange(this.installation, touched.table, touched.id, current));
+    for (const { table, id, inserted } of this.ledger.rows()) {
+      const key = memberKey(table, id);
+      const current = await this.known(table, id);
+      if (
+        current === null
+          ? inserted
+          : !inserted && !this.#handed.has(key) && !this.#replaced.has(key)
+      )
+        continue;
+      changes.push(await wireChange(this.installation, table, id, current));
     }
     return changes;
   }

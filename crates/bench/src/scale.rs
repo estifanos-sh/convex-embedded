@@ -20,8 +20,8 @@
 //!   device let go of, asked for again (`reopened.rs`), a reopened store's held pages
 //!   watched again (`rewatch.rs`), a reopened store's first turns (`launch.rs`), a write applied
 //!   beside a page the store refused (`refusal.rs`), a write committed nanoseconds after the time
-//!   every page answered at (`commits.rs`), and a record Head'ed in a field it does not write
-//!   (`headwait.rs`);
+//!   every page answered at (`commits.rs`), a record Head'ed in a field it does not write
+//!   (`headwait.rs`), and a write its answer does not carry (`blind.rs`, alone as `blind`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -50,6 +50,8 @@
 
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
+#[cfg(not(target_arch = "wasm32"))]
+mod blind;
 #[cfg(not(target_arch = "wasm32"))]
 mod block;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -337,6 +339,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(
                 reopened::run(dir).map_err(storage::StorageError::Invariant),
                 "a field the device let go of is not answered again",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("blind") => stores(args, &|dir| {
+            verdict(
+                blind::run(dir).map_err(storage::StorageError::Invariant),
+                "a write its answer does not carry is not kept until released",
             )
         }),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
