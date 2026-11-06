@@ -46,6 +46,7 @@ pub(crate) struct Feeds {
     moved: BTreeSet<String>,
     /// The fields holding an answer a settled push lets go on.
     waiting: BTreeSet<String>,
+    stood: Vec<String>,
     queries: BTreeMap<QueryId, String>,
     seen: u64,
     restored: bool,
@@ -112,6 +113,54 @@ impl Feeds {
         self.restored = false;
     }
 
+    #[cfg(feature = "bench")]
+    pub(crate) fn stall(&self, session: &Session) -> String {
+        let shown = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.parked.is_some() || held.read.is_none() || !held.follow.landed)
+            .map(|(name, held)| {
+                let answer = held.read.as_ref().map_or_else(
+                    || "unread".to_owned(),
+                    |(subscriber, _)| match session.base.latest_results().get(subscriber) {
+                        None => "unanswered".to_owned(),
+                        Some(FunctionResult::Value(value)) => decode_answer(value.clone())
+                            .and_then(|(tail, _)| {
+                                let place = (
+                                    held.follow.table.clone(),
+                                    held.follow.row.clone(),
+                                    held.follow.field.clone(),
+                                );
+                                session
+                                    .store
+                                    .read(|store| Ok(store.fields().stall_tail(&place, &tail)?))
+                            })
+                            .unwrap_or_else(|error| format!("unread: {error}")),
+                        Some(_) => "refused".to_owned(),
+                    },
+                );
+                format!(
+                    "{name} read={} parked={} opened={} cap={} upTo={} landed={} answer[{answer}]",
+                    held.read.is_some(),
+                    held.parked.is_some(),
+                    held.opened,
+                    held.follow.cap.is_some(),
+                    held.follow.up_to.unwrap_or(-1),
+                    held.follow.landed
+                )
+            })
+            .collect::<Vec<_>>();
+        format!(
+            "held={} moved={} waiting={} opens={} seen={} [{}]",
+            self.held.len(),
+            self.moved.len(),
+            self.waiting.len(),
+            self.opens.len(),
+            self.seen,
+            shown.join("; ")
+        )
+    }
+
     /// How many answers the host still owes a followed field.
     pub(crate) fn owing(&self) -> usize {
         self.opens.len()
@@ -138,6 +187,8 @@ impl Feeds {
                 if want.is_none() && !held.opened {
                     held.opened = true;
                     opens.push(name);
+                } else if held.follow.unlanded {
+                    self.stood.push(name);
                 }
                 continue;
             }
@@ -162,6 +213,20 @@ impl Feeds {
             self.open(session, &opens)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the answers no new one will replace, taken up again.
+    pub(crate) fn take_stood(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<bool> {
+        let stood = std::mem::take(&mut self.stood);
+        let any = !stood.is_empty();
+        for name in stood {
+            self.answer(session, tick, &name)?;
+        }
+        Ok(any)
     }
 
     /// Takes up each feed read's new answer, and retries those a settled push lets go on.

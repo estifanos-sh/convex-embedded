@@ -215,6 +215,28 @@ pub(crate) struct PushLane {
 }
 
 impl PushLane {
+    #[cfg(feature = "bench")]
+    pub(crate) fn stall(&self) -> String {
+        let call = self.call.as_ref().map_or_else(
+            || "none".to_owned(),
+            |call| {
+                format!(
+                    "sent={} answered={} answers={}",
+                    call.sent.len(),
+                    call.result.is_some(),
+                    call.answers.as_ref().map_or(0, VecDeque::len)
+                )
+            },
+        );
+        format!(
+            "call[{call}] remainder={} retrying={} reclaimed={} unbound={}",
+            self.remainder,
+            self.retry.waiting(),
+            self.reclaimed.is_some(),
+            self.unbound
+        )
+    }
+
     /// Whether a call the deployment failed untyped waits for the reconnect clock.
     pub(crate) fn retrying(&self) -> bool {
         self.retry.waiting()

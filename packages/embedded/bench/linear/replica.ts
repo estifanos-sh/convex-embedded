@@ -36,6 +36,7 @@ export interface ReplicaPort {
   ahead(): Promise<boolean>;
   idle(): Promise<void>;
   state(): unknown;
+  stall(): Promise<string | undefined>;
   /** Resolves with the client's connection state once it satisfies `reached`. */
   reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<EmbeddedConnectionState>;
 }
@@ -408,6 +409,10 @@ export class Replica implements ReplicaPort {
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
     return this.client()[handle].connection.get();
+  }
+
+  stall(): Promise<string | undefined> {
+    return this.opened.stall();
   }
 
   /**

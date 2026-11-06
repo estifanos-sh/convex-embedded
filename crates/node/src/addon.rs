@@ -115,6 +115,11 @@ impl Store {
 #[cfg(feature = "heap")]
 #[napi]
 impl Store {
+    #[napi]
+    pub fn stall(&self) -> Option<String> {
+        self.core.as_ref().and_then(kernel::Core::stall)
+    }
+
     /// The live bytes each part of the core frees, once its pending turns ran, as JSON; closes it.
     #[napi(js_name = "heapParts")]
     pub fn heap_parts(&mut self) -> napi::Result<String> {

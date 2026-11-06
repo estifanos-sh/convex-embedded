@@ -326,6 +326,7 @@ pub struct Follow {
     pub cap: Option<String>,
     pub up_to: Option<i64>,
     pub landed: bool,
+    pub unlanded: bool,
 }
 
 /// One row of a feed's answer.

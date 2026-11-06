@@ -459,6 +459,46 @@ impl RemoteDriver {
         self.session.ops.len()
     }
 
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn stall(&self) -> String {
+        let store = &self.session.store;
+        let unlanded = store.read(|store| Ok(store.fields().stall()?));
+        let head = store.read(|store| {
+            let Some(front) = store.remote().envelope().after(None)? else {
+                return Ok("none".to_owned());
+            };
+            let landing = store.fields().landing(&front.push)?;
+            Ok(format!(
+                "{} counter={} rows={} landing={landing}",
+                front.push.mutation_id,
+                front.push.counter,
+                front.push.fields.len()
+            ))
+        });
+        let shown =
+            |read: RemoteResult<String>| read.unwrap_or_else(|error| format!("unread: {error}"));
+        [
+            format!("head: {}", shown(head)),
+            format!("push: {}", self.pushes.stall()),
+            format!("feeds: {}", self.pulls.feeds.stall(&self.session)),
+            format!(
+                "unlanded: {}",
+                shown(unlanded.map(|fields| fields.join("; ")))
+            ),
+            format!(
+                "lanes: operations={} scopes={} fenced={} authenticating={} attempts={} letGo={}",
+                self.session.ops.len(),
+                self.scopes.len(),
+                self.fenced,
+                self.authenticating,
+                self.attempts_checked,
+                store.read(|store| Ok(store.fields().let_go())).unwrap_or(0)
+            ),
+        ]
+        .join(" | ")
+    }
+
     /// Returns the core's table after this driver's waits have ended.
     #[must_use]
     pub fn retire(self) -> Operations {
@@ -1403,6 +1443,12 @@ impl RemoteDriver {
         self.unreachable();
         if !mismatched {
             self.pulls.feeds.follow(&mut self.session)?;
+            if self.pulls.feeds.take_stood(&mut self.session, tick)?
+                && !self.authenticating
+                && !self.fenced
+            {
+                tick.merge(self.pushes.dispatch(&mut self.session)?);
+            }
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)

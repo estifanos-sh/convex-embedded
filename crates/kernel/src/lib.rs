@@ -751,6 +751,15 @@ impl Core {
     }
 
     #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn stall(&self) -> Option<String> {
+        match &self.client {
+            ClientState::Active(client) => Some(client.stall()),
+            ClientState::Idle(_) => None,
+        }
+    }
+
+    #[cfg(feature = "bench")]
     pub fn shed(&mut self, part: Part) {
         match part {
             Part::Answers => self.outbox.fan.shed_answers(),

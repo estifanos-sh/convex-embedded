@@ -625,6 +625,9 @@ impl Txn<'_> {
                 }
             }
             drop(named);
+            for (place, value) in authored.shown {
+                self.fields_show(&mut push.record.after_images, &place, value)?;
+            }
             push.record.counter = authored.counter;
             push.record.clock = authored.clock;
             push.record.minted = authored.minted;

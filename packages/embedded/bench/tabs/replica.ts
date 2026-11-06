@@ -226,6 +226,10 @@ export class BrowserReplica implements ReplicaPort {
    * no field reads to a page, so a device owes one while its replication is not online and idle;
    * the check's verdict reads every value from the store offline either way.
    */
+  stall(): Promise<string | undefined> {
+    return Promise.resolve(undefined);
+  }
+
   ahead(): Promise<boolean> {
     const replication = this.state()?.replication;
     return Promise.resolve(!(replication?.status === "online" && replication.sync === "idle"));

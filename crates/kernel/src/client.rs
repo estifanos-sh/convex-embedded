@@ -133,6 +133,11 @@ enum State {
 
 impl Client {
     #[cfg(feature = "bench")]
+    pub(crate) fn stall(&self) -> String {
+        self.driver.stall()
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn shed(&mut self, part: remote::driver::Part) {
         self.driver.shed(part);
     }

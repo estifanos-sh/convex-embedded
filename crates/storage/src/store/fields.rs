@@ -35,7 +35,6 @@ pub(crate) struct Residents {
 impl Residents {
     pub(super) fn clear(&mut self) {
         self.folds.clear();
-        self.changed.clear();
     }
 
     pub(crate) fn resident(&self) -> usize {
@@ -51,6 +50,7 @@ pub(super) struct Authored {
     pub(super) minted: i64,
     pub(super) fields: Vec<crate::push::FieldRow>,
     pub(super) named: Vec<(String, String, String)>,
+    pub(super) shown: Vec<(FieldPlace, Value)>,
 }
 
 #[cold]
@@ -97,6 +97,14 @@ fn crowded() -> StorageError {
             value::Limits::RECORD_COMMANDS
         ),
     )
+}
+
+fn counted(commands: usize, ops: usize) -> Result<usize, StorageError> {
+    let commands = commands + ops;
+    if commands > value::Limits::RECORD_COMMANDS {
+        return Err(crowded());
+    }
+    Ok(commands)
 }
 
 /// A wire counter, clock or count: never negative as the store wrote it.
@@ -290,6 +298,7 @@ impl Txn<'_> {
         let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
         let mut fields = Vec::with_capacity(edits.len());
         let mut named = Vec::with_capacity(edits.len());
+        let mut shown = Vec::new();
         for ((write, absent), base) in edits.into_iter().zip(absent).zip(held) {
             let FieldWrite { row, field, value } = write;
             let table = row.table;
@@ -319,19 +328,20 @@ impl Txn<'_> {
                 },
                 stored => {
                     let typed = (table, id, field);
-                    let ops;
-                    (clock, ops) = self.fields_typed(
+                    let Some((next, ops)) = self.fields_typed(
                         &typed,
                         stored,
                         base.as_ref(),
                         &value,
                         (&writer, dot),
                         (mutation_id, first, clock),
-                    )?;
-                    commands += ops;
-                    if commands > value::Limits::RECORD_COMMANDS {
-                        return Err(crowded());
-                    }
+                    )?
+                    else {
+                        shown.push((typed, value));
+                        continue;
+                    };
+                    clock = next;
+                    commands = counted(commands, ops)?;
                     continue;
                 }
             };
@@ -340,10 +350,7 @@ impl Txn<'_> {
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
             let row = self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value)?;
-            commands += row.ops.len();
-            if commands > value::Limits::RECORD_COMMANDS {
-                return Err(crowded());
-            }
+            commands = counted(commands, row.ops.len())?;
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
             let ordinal = meta.next;
             meta.next += 1;
@@ -376,6 +383,7 @@ impl Txn<'_> {
             minted: wire(clock - first),
             fields,
             named,
+            shown,
         })
     }
 
@@ -405,7 +413,7 @@ impl Txn<'_> {
 
     /// docs/spec/fields/log.yaml, Unlanded: a write of a field whose log the device does not hold
     /// stands in the row at once and is kept as a row of a local fold, which holds its value at a
-    /// cost of what it changed, until the log lands. Answers the clock it minted up to.
+    /// cost of what it changed, until the log lands.
     fn fields_typed(
         &self,
         place: &FieldPlace,
@@ -414,7 +422,7 @@ impl Txn<'_> {
         value: &Value,
         dot: (&Writer, u64),
         (mutation_id, first, clock): (&str, u64, u64),
-    ) -> Result<(u64, usize), StorageError> {
+    ) -> Result<Option<(u64, usize)>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let mut meta = stored.unwrap_or_default();
@@ -423,13 +431,13 @@ impl Txn<'_> {
         let there = at_place(&identity, &local);
         if meta.unlanded.is_none() {
             let Some((cap, up_to)) = self.fields_grant(&place.0, &place.1, &place.2)? else {
-                return Ok((clock, 0));
+                return Ok(None);
             };
             let mut next = 0;
             let mut digest = base.map(digest_of);
             let seeded = base.map(|base| seeds(&kind, base)).transpose()?;
             match (base, seeded) {
-                (Some(_), Some(None)) => return Ok((clock, 0)),
+                (Some(_), Some(None)) => return Ok(None),
                 (Some(base), Some(Some(true))) => {
                     let deployment = Writer::deployment();
                     let row = self.fields_local_row(
@@ -462,7 +470,7 @@ impl Txn<'_> {
         let row = self.fields_local_row(&local, &kind, dot, (dot.0, clock), value)?;
         let minted = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
         let Some(unlanded) = meta.unlanded.as_mut() else {
-            return Ok((clock, 0));
+            return Ok(None);
         };
         let ordinal = unlanded.next;
         unlanded.next += 1;
@@ -475,7 +483,7 @@ impl Txn<'_> {
             keys.field_typed_write(there, ordinal, &typed)?;
             keys.field_meta_write(at, &meta)
         })?;
-        Ok((clock + minted, row.ops.len()))
+        Ok(Some((clock + minted, row.ops.len())))
     }
 
     fn fields_local_row(
@@ -708,7 +716,6 @@ impl Txn<'_> {
             return Ok(());
         }
         let kind = self.fields_kind(&place.0, &place.2)?;
-        let runtime = self.store().runtime(&place.0)?;
         let mut shadow = Fold::new(kind, Fold::TOP);
         for (ordinal, row) in (0_u64..).zip(rows) {
             shadow.hold(&row).map_err(engine)?;
@@ -722,22 +729,33 @@ impl Txn<'_> {
                 continue;
             };
             self.fields_rendering();
-            let mut value = shadow.value(None).map_err(engine)?;
-            self.localize_ids(&runtime.def, &place.2, &mut value)?;
-            for image in &mut push.after_images {
-                if let crate::push::Image::Value {
-                    table,
-                    row_id,
-                    value: Value::Object(fields),
-                    ..
-                } = image
-                {
-                    if *table == place.0 && *row_id == place.1 {
-                        put_path(fields, &place.2, Some(value.clone()));
-                    }
+            let value = shadow.value(None).map_err(engine)?;
+            self.fields_show(&mut push.after_images, place, value)?;
+            self.queued_push_held_write(&typed.mutation_id, &push)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn fields_show(
+        &self,
+        images: &mut [crate::push::Image],
+        place: &FieldPlace,
+        mut value: Value,
+    ) -> Result<(), StorageError> {
+        let runtime = self.store().runtime(&place.0)?;
+        self.localize_ids(&runtime.def, &place.2, &mut value)?;
+        for image in images {
+            if let crate::push::Image::Value {
+                table,
+                row_id,
+                value: Value::Object(fields),
+                ..
+            } = image
+            {
+                if *table == place.0 && *row_id == place.1 {
+                    put_path(fields, &place.2, Some(value.clone()));
                 }
             }
-            self.queued_push_held_write(&typed.mutation_id, &push)?;
         }
         Ok(())
     }
@@ -823,6 +841,87 @@ impl Txn<'_> {
             }
         }
         Ok(false)
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_stall(&self) -> Result<Vec<String>, StorageError> {
+        let identity = self.fields_identity();
+        let followed = self.fields_followed()?;
+        let mut out = Vec::new();
+        for follow in followed {
+            let place = (follow.table, follow.row, follow.field);
+            let meta = self
+                .driver
+                .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
+                .unwrap_or_default();
+            if meta.landed && meta.unlanded.is_none() {
+                continue;
+            }
+            let unlanded = meta.unlanded.as_ref().map_or_else(
+                || "none".to_owned(),
+                |unlanded| {
+                    format!(
+                        "writes={} opened={} upTo={} base={}",
+                        unlanded.next,
+                        unlanded.opened,
+                        unlanded.grant.up_to,
+                        unlanded.base.is_some()
+                    )
+                },
+            );
+            out.push(format!(
+                "{}.{}.{} landed={} next={} unlanded[{unlanded}]",
+                place.0, place.1, place.2, meta.landed, meta.next
+            ));
+        }
+        Ok(out)
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_stall_tail(
+        &self,
+        place: &FieldPlace,
+        tail: &Tail,
+    ) -> Result<String, StorageError> {
+        let identity = self.fields_identity();
+        let meta = self
+            .driver
+            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
+            .unwrap_or_default();
+        let name = |writer: &Writer| format!("{:02x}{:02x}", writer.0[0], writer.0[1]);
+        let rows = tail
+            .rows
+            .iter()
+            .take(8)
+            .map(|held| {
+                let row = Row::decode(&held.row).map_err(|_| corrupt("a feed's row"))?;
+                let frontier = row
+                    .frontier
+                    .entries()
+                    .iter()
+                    .map(|(writer, counter)| format!("{}:{counter}", name(writer)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Ok(format!(
+                    "{}:{} refused={} covered={} frontier={frontier}",
+                    name(&row.writer),
+                    row.counter,
+                    held.refused,
+                    known_covers(&meta.known, &row)
+                ))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        let cursor = |at: Option<crate::fields::Cursor>| {
+            at.map_or_else(|| "none".to_owned(), |at| format!("{}.{}", at.ts, at.seq))
+        };
+        Ok(format!(
+            "rows={} more={} cursor={} at={} {}",
+            tail.rows.len(),
+            tail.more,
+            cursor(tail.cursor),
+            cursor(meta.cursor),
+            rows.join(" / ")
+        ))
     }
 
     /// What each write's field holds before the commit, as a fold reads it, for a field the device
@@ -1119,6 +1218,7 @@ impl Txn<'_> {
             cap,
             up_to,
             landed: meta.landed,
+            unlanded: meta.unlanded.is_some(),
         })
     }
 

@@ -295,6 +295,13 @@ class DeviceHost implements ThreadHost {
             : {},
         );
       }
+      case "stall": {
+        const stall: unknown = Reflect.get(Object(this.addon), "stall");
+        return this.reply(
+          asked.id,
+          typeof stall === "function" ? Reflect.apply(stall, this.addon, []) : null,
+        );
+      }
       case "reads":
         return this.reply(asked.id, { ...(await this.opened.doc.counts()) });
       case "builtins":

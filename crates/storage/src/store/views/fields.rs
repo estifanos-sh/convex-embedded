@@ -133,6 +133,24 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landing(push))
     }
 
+    #[cfg(feature = "bench")]
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn stall(&self) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.fields_stall())
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn stall_tail(
+        &self,
+        place: &FieldPlace,
+        tail: &crate::fields::Tail,
+    ) -> Result<String, StorageError> {
+        self.store.read(|txn| txn.fields_stall_tail(place, tail))
+    }
+
     /// docs/spec/fields/log.yaml, Unlanded: how many fields let their unlanded writes run at head.
     #[must_use]
     pub fn let_go(&self) -> u64 {

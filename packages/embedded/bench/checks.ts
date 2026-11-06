@@ -374,6 +374,7 @@ const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
+const STALL_REPORT_MS = 2000;
 const drawSeed = Number(env.EMBEDDED_CHECKS_SEED ?? 7);
 const guardMs = Number(env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000);
 const hostedRate = Number(env.EMBEDDED_CHECKS_HOSTED_RATE ?? 6);
@@ -646,6 +647,7 @@ type Order =
   | { go: "online" }
   | { go: "settle" }
   | { go: "show" }
+  | { go: "stall" }
   | { go: "close" };
 /** What a device reports: each answer to an order, and each change of what it shows. */
 type Report =
@@ -1279,7 +1281,7 @@ async function device(index: number): Promise<void> {
         }
         send({ done: "online" });
       } else if (order.go === "settle") {
-        await replica.idle();
+        await me.settled();
         const state = replica.state();
         send({
           done: "settled",
@@ -1289,6 +1291,8 @@ async function device(index: number): Promise<void> {
           fault: me.reason,
           drops: tabs?.drops,
         });
+      } else if (order.go === "stall") {
+        await me.stall();
       } else if (order.go === "show") {
         showing = true;
         await report([...seen]);
@@ -1312,7 +1316,11 @@ async function parent(): Promise<void> {
   const stage = { at: "start", detail: (): string => "" };
   const guard = setTimeout(() => {
     console.error(stage.detail());
-    verdict.fail(`the check stalled past its guard at ${stage.at}`);
+    send({ go: "stall" });
+    setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage.at}`),
+      STALL_REPORT_MS,
+    );
   }, guardMs);
   const { devices: count, notes } = spec!;
   const run = crypto.randomUUID().slice(0, 8);

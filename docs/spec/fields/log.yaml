@@ -596,7 +596,10 @@ Unlanded:
     text doubles, for the local fold never reaches the log and a write past the landing is an
     ordinary row on the rows before it. When no capability is held, the deployment takes none, the
     value names items of a log the device has not landed, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
-    runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head). A read of a
+    runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its after-image
+    holding what its write showed, and no landing holds it. A later write
+    is unlanded anew, and under a bound its read already answered that answer applies again at once,
+    for no other will come. A read of a
     field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
   from:
     [Feed, Seeded, Written, Whole, fields/merge.Head, principles.NoLoss, principles.Deterministic]

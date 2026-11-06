@@ -51,6 +51,7 @@ export type Asked =
   | { readonly op: "calls"; readonly id: number }
   | { readonly op: "meter"; readonly id: number }
   | { readonly op: "parts"; readonly id: number }
+  | { readonly op: "stall"; readonly id: number }
   | { readonly op: "frames"; readonly id: number }
   | { readonly op: "reads"; readonly id: number }
   | { readonly op: "builtins"; readonly id: number }
@@ -181,6 +182,12 @@ export class Threaded {
 
   parts(): Promise<unknown> {
     return this.ask((id) => ({ id, op: "parts" }));
+  }
+
+  stall(): Promise<string | undefined> {
+    return this.ask((id) => ({ id, op: "stall" })).then((said) =>
+      typeof said === "string" ? said : undefined,
+    );
   }
 
   /** What the store thread's core has counted of its reads, as running totals. */
