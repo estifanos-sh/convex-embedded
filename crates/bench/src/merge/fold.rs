@@ -3076,7 +3076,7 @@ fn restood() -> Result<(), Fail> {
         let empty = || object(&[("children", Value::Array(Vec::new()))]);
         root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
     };
-    let moved = |from: Option<Id>, at: u32, to: Option<Id>, rank: u32, id: Id| Edit {
+    let hop = |from: Option<Id>, at: u32, to: Option<Id>, rank: u32, id: Id| Edit {
         path: vec![key("nodes")],
         change: Change::Move {
             from,
@@ -3093,11 +3093,11 @@ fn restood() -> Result<(), Fail> {
         theirs.apply(&placed).map_err(fail)?;
         let tree = ids(theirs.value(None).map_err(fail)?.get("nodes"));
         let (a, b, d) = (tree[0], tree[1], tree[2]);
-        let nested = step(&mut theirs, (other, 2, 2), moved(None, 1, Some(a), 0, b))?;
+        let nested = step(&mut theirs, (other, 2, 2), hop(None, 1, Some(a), 0, b))?;
         let shifted = step(
             &mut theirs,
             (late, 1, 10 * (moves / 2) + 5),
-            moved(None, 1, Some(a), 1, d),
+            hop(None, 1, Some(a), 1, d),
         )?;
         let mut mine = Fold::new(kind.clone());
         mine.apply(&placed).map_err(fail)?;
@@ -3110,7 +3110,7 @@ fn restood() -> Result<(), Fail> {
             let row = step(
                 &mut mine,
                 (mover, counter, 10 * (counter + 1)),
-                moved(from, 0, Some(b), 0, a),
+                hop(from, 0, Some(b), 0, a),
             )?;
             head.apply(&row).map_err(fail)?;
         }
@@ -3118,11 +3118,13 @@ fn restood() -> Result<(), Fail> {
         head.apply(&shifted).map_err(fail)?;
         let climbed = head.work.climbed - before.climbed;
         let redone = head.work.redone - before.redone;
+        #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
+        let per = climbed as f64 / moves as f64;
         println!(
             "{}",
-            json!({ "restood": moves, "climbed": climbed, "redone": redone, "per": (climbed as f64 / moves as f64 * 100.0).round() / 100.0 })
+            json!({ "restood": moves, "climbed": climbed, "redone": redone, "per": (per * 100.0).round() / 100.0 })
         );
-        rounds.push(climbed as f64 / moves as f64);
+        rounds.push(per);
     }
     println!(
         "{}",

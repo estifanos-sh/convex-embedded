@@ -465,9 +465,13 @@ export class Fold {
 
   /** {@link Ready} */
   ready(row: Row): boolean {
-    return row.frontier.entries.every(
-      ([writer, counter]) => writer.hex === row.writer.hex || this.#rows.highest(writer) >= counter,
-    );
+    return row.frontier.entries.every(([writer, counter]) => {
+      if (writer.hex === row.writer.hex || this.#rows.highest(writer) >= counter) return true;
+      const slot = this.#rows.known(writer);
+      if (slot === undefined) return false;
+      for (const _ of this.#out.get(slot)?.from(counter) ?? []) return true;
+      return false;
+    });
   }
 
   #hold(held: Holding): void {

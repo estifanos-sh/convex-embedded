@@ -28,6 +28,7 @@ struct Placement {
 pub(super) struct Item {
     pub(super) value: Option<Value>,
     placements: Vec<Placement>,
+    shown: Vec<Placement>,
     retracts: Vec<u32>,
 }
 
@@ -232,6 +233,11 @@ impl List {
             Item {
                 value,
                 placements: vec![placement],
+                shown: if placement.skipped {
+                    Vec::new()
+                } else {
+                    vec![placement]
+                },
                 retracts: if retired { vec![FLOOR] } else { Vec::new() },
             },
         );
@@ -593,6 +599,7 @@ impl List {
                     Item {
                         value,
                         placements: Vec::new(),
+                        shown: Vec::new(),
                         retracts: Vec::new(),
                     },
                 );
@@ -680,6 +687,7 @@ impl List {
         }
         if let Some(held) = self.items.get_mut(&item) {
             held.placements.retain(|placement| placement.key != *key);
+            held.shown.retain(|placement| placement.key != *key);
         }
         if !self.tree {
             self.newest(rows, &item, scope.work);
@@ -747,14 +755,15 @@ impl List {
             held.placements
                 .partition_point(|placement| Self::earlier(rows, placement, time))
         });
-        if end == held.placements.len() {
+        let Some(time) = time.filter(|_| end < held.placements.len()) else {
             return self.current.get(item).copied();
-        }
-        let at = held.placements[..end]
-            .iter()
-            .rposition(|placement| !placement.skipped);
-        work.climbed += (end - at.map_or(0, |at| at + 1)) as u64;
-        at.map(|at| (held.placements[at].parent, held.placements[at].key))
+        };
+        work.climbed += 1;
+        let at = held
+            .shown
+            .partition_point(|placement| Self::earlier(rows, placement, time));
+        at.checked_sub(1)
+            .map(|at| (held.shown[at].parent, held.shown[at].key))
     }
 
     fn closes(
@@ -830,14 +839,11 @@ impl List {
         }
         let time = self.time(from);
         let next = self.items.get(item).and_then(|held| {
-            let first = time.map_or(held.placements.len(), |time| {
-                held.placements
+            let first = time.map_or(held.shown.len(), |time| {
+                held.shown
                     .partition_point(|placement| Self::earlier(rows, placement, time))
             });
-            held.placements[first..]
-                .iter()
-                .find(|placement| !placement.skipped)
-                .map(Self::timed)
+            held.shown.get(first).map(Self::timed)
         });
         let end = if let Some(next) = next {
             let at = self.logged(rows, next);
@@ -883,7 +889,7 @@ impl List {
         if let Some(at) = leaving {
             let held = self.moves[at].clone();
             if !held.skipped {
-                self.flip(at, true);
+                self.flip(rows, at, true);
                 let now = self.stood(rows, &held.item, self.time(at), work);
                 self.changed(
                     rows,
@@ -905,7 +911,7 @@ impl List {
                 if skipped != held.skipped {
                     let prior = self.stood(rows, &held.item, Some(time), work);
                     let placed = Some((held.parent, held.key));
-                    self.flip(sweep.event, skipped);
+                    self.flip(rows, sweep.event, skipped);
                     self.moves[sweep.event].prior = prior;
                     let (was, now) = if skipped {
                         (placed, prior)
@@ -929,16 +935,30 @@ impl List {
         }
     }
 
-    fn flip(&mut self, at: usize, skipped: bool) {
+    /// docs/spec/fields/conflicts.yaml, Reflowed
+    fn flip(&mut self, rows: &Rows, at: usize, skipped: bool) {
         let held = &mut self.moves[at];
         held.skipped = skipped;
         let (item, key) = (held.item, held.key);
-        if let Some(placement) = self.items.get_mut(&item).and_then(|held| {
-            held.placements
-                .iter_mut()
-                .find(|placement| placement.key == key)
-        }) {
-            placement.skipped = skipped;
+        let Some(held) = self.items.get_mut(&item) else {
+            return;
+        };
+        let Some(placement) = held
+            .placements
+            .iter_mut()
+            .find(|placement| placement.key == key)
+        else {
+            return;
+        };
+        placement.skipped = skipped;
+        let placement = *placement;
+        if skipped {
+            held.shown.retain(|shown| shown.key != key);
+        } else {
+            let seat = held
+                .shown
+                .partition_point(|other| Self::earlier(rows, other, Self::timed(&placement)));
+            held.shown.insert(seat, placement);
         }
     }
 
@@ -1021,6 +1041,7 @@ impl List {
             if let Some(item) = self.items.get_mut(&held.item) {
                 item.placements
                     .retain(|placement| placement.key != held.key);
+                item.shown.retain(|placement| placement.key != held.key);
             }
         }
         (block, dirty)

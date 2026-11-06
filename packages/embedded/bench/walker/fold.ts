@@ -209,8 +209,7 @@ export class FoldReplay {
           break;
         }
         case "spend":
-          fold.spend(writer(event[2]), number(event[3]));
-          lines.push("spend");
+          lines.push(`spend ${done(() => fold.spend(writer(event[2]), number(event[3])))}`);
           break;
         case "arrive": {
           if (row === undefined) return invariant(`a trace's row ${String(event[2])}`);

@@ -57,6 +57,7 @@ const compareSweep = (a: Sweep, b: Sweep): number =>
 export interface Item {
   readonly value: Value | undefined;
   placements: Placement[];
+  shown: Placement[];
   retracts: number[];
 }
 
@@ -206,7 +207,12 @@ export class List {
     const placement = { row: FLOOR, index, key, parent, skipped: !this.tree };
     this.items.set(item.key, [
       item,
-      { value, placements: [placement], retracts: retired ? [FLOOR] : [] },
+      {
+        value,
+        placements: [placement],
+        shown: placement.skipped ? [] : [placement],
+        retracts: retired ? [FLOOR] : [],
+      },
     ]);
     this.#keys.set(key.key, item);
     this.#current.set(item.key, { parent, key });
@@ -470,7 +476,8 @@ export class List {
     }
     for (const [offset, [item, fresh, value]] of placing.entries()) {
       const key = first.add(offset);
-      if (fresh) this.items.set(item.key, [item, { value, placements: [], retracts: [] }]);
+      if (fresh)
+        this.items.set(item.key, [item, { value, placements: [], shown: [], retracts: [] }]);
       this.#keys.set(key.key, item);
       const held = this.items.get(item.key)?.[1];
       const placement: Placement = { row, index, key, parent, skipped: true };
@@ -507,8 +514,10 @@ export class List {
         }
       }
     }
-    if (held !== undefined)
+    if (held !== undefined) {
       held.placements = held.placements.filter((placement) => !placement.key.equals(key));
+      held.shown = held.shown.filter((placement) => !placement.key.equals(key));
+    }
     if (!this.tree) this.#newest(rows, item, work);
     if (first) {
       this.#set(item, undefined, work);
@@ -563,19 +572,13 @@ export class List {
   }
 
   #stood(rows: Rows, item: Id, time: Time | undefined, work: Work): Place | undefined {
-    const placements = this.items.get(item.key)?.[1].placements;
-    if (placements === undefined) return undefined;
-    const end = time === undefined ? placements.length : seated(placements, rows, time);
-    if (end === placements.length) return this.#current.get(item.key);
-    for (let at = end - 1; at >= 0; at--) {
-      const placement = placements[at];
-      if (placement !== undefined && !placement.skipped) {
-        work.climbed += end - at - 1;
-        return { parent: placement.parent, key: placement.key };
-      }
-    }
-    work.climbed += end;
-    return undefined;
+    const held = this.items.get(item.key)?.[1];
+    if (held === undefined) return undefined;
+    if (time === undefined || seated(held.placements, rows, time) === held.placements.length)
+      return this.#current.get(item.key);
+    work.climbed += 1;
+    const placement = held.shown[seated(held.shown, rows, time) - 1];
+    return placement === undefined ? undefined : { parent: placement.parent, key: placement.key };
   }
 
   #closes(rows: Rows, item: Id, parent: Id | undefined, time: Time, work: Work): boolean {
@@ -627,19 +630,8 @@ export class List {
   ): void {
     if (same(was, now)) return;
     const time = this.#time(from);
-    const placements = this.items.get(item.key)?.[1].placements ?? [];
-    let next: Placement | undefined;
-    for (
-      let at = time === undefined ? placements.length : seated(placements, rows, time);
-      at < placements.length;
-      at++
-    ) {
-      const placement = placements[at];
-      if (placement !== undefined && !placement.skipped) {
-        next = placement;
-        break;
-      }
-    }
+    const shown = this.items.get(item.key)?.[1].shown ?? [];
+    const next = time === undefined ? undefined : shown[seated(shown, rows, time)];
     let end = this.#moves.length;
     if (next !== undefined) {
       end = this.#logged(rows, timed(next));
@@ -671,7 +663,7 @@ export class List {
       push(sweeps, { event, end: event, from: undefined });
     const gone = leaving === undefined ? undefined : this.#moves[leaving];
     if (leaving !== undefined && gone !== undefined && !gone.skipped) {
-      this.#flip(leaving, true);
+      this.#flip(rows, leaving, true);
       const now = this.#stood(rows, gone.item, this.#time(leaving), work);
       this.#moved(
         rows,
@@ -693,7 +685,7 @@ export class List {
           if (skipped !== held.skipped) {
             const prior = this.#stood(rows, held.item, time, work);
             const placed = { parent: held.parent, key: held.key };
-            this.#flip(sweep.event, skipped);
+            this.#flip(rows, sweep.event, skipped);
             held.prior = prior;
             this.#moved(
               rows,
@@ -710,14 +702,17 @@ export class List {
     }
   }
 
-  #flip(at: number, skipped: boolean): void {
+  /** {@link Reflowed} */
+  #flip(rows: Rows, at: number, skipped: boolean): void {
     const held = this.#moves[at];
     if (held === undefined) return;
     held.skipped = skipped;
-    const placement = this.items
-      .get(held.item.key)?.[1]
-      .placements.find((placed) => placed.key.equals(held.key));
-    if (placement !== undefined) placement.skipped = skipped;
+    const item = this.items.get(held.item.key)?.[1];
+    const placement = item?.placements.find((placed) => placed.key.equals(held.key));
+    if (item === undefined || placement === undefined) return;
+    placement.skipped = skipped;
+    if (skipped) item.shown = item.shown.filter((shown) => !shown.key.equals(held.key));
+    else item.shown.splice(seated(item.shown, rows, timed(placement)), 0, placement);
   }
 
   span(rows: Rows, row: number): readonly [number, number] {
@@ -760,8 +755,10 @@ export class List {
       this.#reflow(rows, [0, 0], at, dirty, work);
       const [gone] = this.#moves.splice(at, 1);
       const item = gone === undefined ? undefined : this.items.get(gone.item.key)?.[1];
-      if (item !== undefined && gone !== undefined)
+      if (item !== undefined && gone !== undefined) {
         item.placements = item.placements.filter((placement) => !placement.key.equals(gone.key));
+        item.shown = item.shown.filter((placement) => !placement.key.equals(gone.key));
+      }
     }
     return [block, dirty];
   }

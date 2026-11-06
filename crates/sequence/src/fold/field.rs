@@ -512,10 +512,16 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Ready
     #[must_use]
     pub fn ready(&self, row: &Row) -> bool {
-        row.frontier
-            .entries()
-            .iter()
-            .all(|(writer, counter)| *writer == row.writer || self.rows.highest(writer) >= *counter)
+        row.frontier.entries().iter().all(|(writer, counter)| {
+            *writer == row.writer
+                || self.rows.highest(writer) >= *counter
+                || self.rows.known(writer).is_some_and(|slot| {
+                    self.out
+                        .range((slot, *counter)..=(slot, u64::MAX))
+                        .next()
+                        .is_some()
+                })
+        })
     }
 
     /// docs/spec/fields/merge.yaml, Ready
