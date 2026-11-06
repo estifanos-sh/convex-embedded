@@ -52,7 +52,7 @@ const OUTLINES: &str = "outlines";
 const OUTLINE: &str = "outline";
 const NOTE: &str = "note";
 const PAGES: &str = "pages";
-const DOTTED: &str = "doc.body";
+const DOC: &str = "doc";
 const CARDS: &str = "cards";
 const SUMMARY: &str = "summary";
 const BODY: &str = "body";
@@ -136,7 +136,7 @@ fn schema() -> StoreSchema {
                     member: None,
                 }],
             ),
-            table(PAGES, vec![text(DOTTED, false)]),
+            table(PAGES, vec![text(DOC, false)]),
             table(
                 OUTLINES,
                 vec![
@@ -2093,7 +2093,7 @@ fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
 fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-foreign", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), 0);
     let first = device.put(outline(Value::Array(vec![chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -2359,20 +2359,14 @@ fn rotated(dir: &Path) -> Result<bool, Failed> {
     Ok(pass)
 }
 
-/// docs/spec/fields/disclosure.yaml, Manifest: a required dotted field checked by its root.
+/// docs/spec/fields/disclosure.yaml, Manifest: a required field checked by its key.
 fn returned(dir: &Path) -> Result<bool, Failed> {
-    let device = Device::open_on(dir, "fold-returned", PAGES, DOTTED)?;
+    let device = Device::open_on(dir, "fold-returned", PAGES, DOC)?;
     let id = convex_id(2);
     let mut row = Object::new();
     row.insert("_id", Value::String(id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
-    row.insert(
-        "doc",
-        Value::Object(Object::from([(
-            "body".to_owned(),
-            Value::String("held".to_owned()),
-        )])),
-    );
+    row.insert(DOC, Value::String("held".to_owned()));
     device.store.remote().page().write(RemotePageWrite {
         subscription: "held".to_owned(),
         members: Membership::Whole(vec![RemoteMember {
@@ -2403,10 +2397,10 @@ fn returned(dir: &Path) -> Result<bool, Failed> {
         device
             .store
             .doc()
-            .returned(PAGES, std::slice::from_ref(&device.id), &["doc".to_owned()]);
+            .returned(PAGES, std::slice::from_ref(&device.id), &[DOC.to_owned()]);
     let pass = whole.is_ok() && matches!(keyed, Err(StorageError::FieldPending(_)));
     println!(
-        "returned: a held dotted field whole {}, a lacking one under its key {}: {pass}",
+        "returned: a held field whole {}, a lacking one under its key {}: {pass}",
         whole.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),
         keyed.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),
     );
@@ -2502,48 +2496,50 @@ fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), Str
             read_at: None,
         })
         .map_err(failed)?;
-    store
-        .run()
-        .start(RunStart {
-            device: false,
-            args: Some(Value::Object(Object::new())),
-            call: None,
-            push: Some(RunPush {
-                mutation_id: "seed".to_owned(),
-                function: "notes:put".to_owned(),
-                id_paths: Vec::new(),
-                schema_hash: "0".repeat(64),
-                module_graph_hash: "0".repeat(64),
-            }),
-        })
-        .map_err(failed)?;
-    for id in &ids {
-        let mut patch = Object::new();
-        patch.insert(BODY, Value::String("x".to_owned()));
+    for (at, chunk) in ids.chunks(64).enumerate() {
         store
             .run()
-            .write(
-                &RunWrite::Patch {
-                    table: NOTES.to_owned(),
-                    id: id.clone(),
-                    unset: Vec::new(),
-                    time: None,
-                    root: true,
-                },
-                ROOM,
-                &Value::Object(patch).encode(),
-            )
+            .start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: format!("seed{at}"),
+                    function: "notes:put".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                }),
+            })
+            .map_err(failed)?;
+        for id in chunk {
+            let mut patch = Object::new();
+            patch.insert(BODY, Value::String("x".to_owned()));
+            store
+                .run()
+                .write(
+                    &RunWrite::Patch {
+                        table: NOTES.to_owned(),
+                        id: id.clone(),
+                        unset: Vec::new(),
+                        time: None,
+                        root: true,
+                    },
+                    ROOM,
+                    &Value::Object(patch).encode(),
+                )
+                .map_err(failed)?;
+        }
+        store
+            .run()
+            .finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })
             .map_err(failed)?;
     }
-    store
-        .run()
-        .finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })
-        .map_err(failed)?;
     let grants: Vec<_> = ids
         .iter()
         .map(|id| {
