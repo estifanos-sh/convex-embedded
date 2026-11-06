@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -35,14 +36,20 @@ std::string text(NSString *value) {
 /// expiration handler inside `begin`.
 struct Leases : std::enable_shared_from_this<Leases> {
   std::recursive_mutex mutex;
-  size_t open = 0;
-  size_t pending = 0;
+  std::set<uint64_t> open;
+  std::set<uint64_t> waiting;
+  uint64_t cycle = 0;
   UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
 
   void begin() {
     std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (open == 0 || task != UIBackgroundTaskInvalid) return;
-    pending = open;
+    ++cycle;
+    waiting = open;
+    if (waiting.empty()) {
+      end(task);
+      return;
+    }
+    if (task != UIBackgroundTaskInvalid) return;
     std::shared_ptr<Leases> self = shared_from_this();
     __block UIBackgroundTaskIdentifier id = UIBackgroundTaskInvalid;
     id = [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{
@@ -51,16 +58,20 @@ struct Leases : std::enable_shared_from_this<Leases> {
     task = id;
   }
 
-  void settle() {
+  void settle(uint64_t handle, uint64_t reported) {
     std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (task != UIBackgroundTaskInvalid && pending > 0 && --pending == 0) end(task);
+    if (reported == cycle) release(handle);
+  }
+
+  void release(uint64_t handle) {
+    if (waiting.erase(handle) > 0 && waiting.empty()) end(task);
   }
 
   void end(UIBackgroundTaskIdentifier id) {
     std::lock_guard<std::recursive_mutex> guard(mutex);
     if (id == UIBackgroundTaskInvalid || id != task) return;
     task = UIBackgroundTaskInvalid;
-    pending = 0;
+    waiting.clear();
     [[UIApplication sharedApplication] endBackgroundTask:id];
   }
 };
@@ -101,18 +112,24 @@ class ApplePlatform final : public Platform {
       throw std::runtime_error(text(error.localizedDescription));
     }
     std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
-    ++leases_->open;
+    leases_->open.insert(handle);
   }
 
   void closing(uint64_t handle) override {
     {
       std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
-      if (leases_->open > 0) --leases_->open;
+      leases_->open.erase(handle);
+      leases_->release(handle);
     }
     [swift_ closing:handle];
   }
 
-  void fenced() override { leases_->settle(); }
+  uint64_t cycle() override {
+    std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
+    return leases_->cycle;
+  }
+
+  void fenced(uint64_t handle, uint64_t cycle) override { leases_->settle(handle, cycle); }
 
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &headers,
                   Done opened) override {

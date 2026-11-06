@@ -208,10 +208,11 @@ std::vector<uint8_t> failedReply(const std::string &message) {
 }
 
 /// docs/spec/storage/end.md, Turn. A listener that cannot take even this has no other way to be told.
-void refuse(jsi::Runtime &rt, Listener &listener, const std::string &message) noexcept {
+/// The message is composed here, inside the guard, so a failed allocation cannot leave the caller.
+void refuse(jsi::Runtime &rt, Listener &listener, const char *prefix, const char *cause) noexcept {
   try {
-    listener.effects.call(
-        rt, jsi::ArrayBuffer(rt, std::make_shared<Failed>(failedReply(message))));
+    listener.effects.call(rt, jsi::ArrayBuffer(rt, std::make_shared<Failed>(
+                                                       failedReply(std::string(prefix) + cause))));
   } catch (const std::exception &) {
   }
 }
@@ -309,10 +310,20 @@ class Performing final : public performed::Performer,
     }
   }
 
-  void fail(const std::string &message) {
+  /// Tells the listener `prefix` and `cause`; when `cause` cannot be copied, `prefix` alone.
+  void fail(const char *prefix, const char *cause) noexcept {
     std::shared_ptr<Listener> held = listener;
     if (!held) return;
-    invoker->invokeAsync([held, message](jsi::Runtime &rt) { refuse(rt, *held, message); });
+    try {
+      invoker->invokeAsync([held, prefix, cause = std::string(cause)](jsi::Runtime &rt) {
+        refuse(rt, *held, prefix, cause.c_str());
+      });
+    } catch (const std::exception &) {
+      try {
+        invoker->invokeAsync([held, prefix](jsi::Runtime &rt) { refuse(rt, *held, prefix, ""); });
+      } catch (const std::exception &) {
+      }
+    }
   }
 
   void fetch(uint32_t op, performed::FetchRequest request) override {
@@ -393,7 +404,7 @@ void perform(void *context, CemBuffer buffer) noexcept {
   try {
     performed::perform(reply.data(), reply.size(), *self);
   } catch (const std::exception &error) {
-    self->fail(std::string("a turn's effects could not be performed: ") + error.what());
+    self->fail("a turn's effects could not be performed: ", error.what());
   }
 }
 
@@ -407,9 +418,8 @@ void deliver(void *context, CemBuffer buffer) noexcept {
     try {
       listener->effects.call(rt, jsi::ArrayBuffer(rt, reply));
     } catch (const std::exception &error) {
-      refuse(rt, *listener,
-             std::string("a turn's effects could not be handed to the application: ") +
-                 error.what());
+      refuse(rt, *listener, "a turn's effects could not be handed to the application: ",
+             error.what());
     }
   });
 }
@@ -731,7 +741,13 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
   });
 }
 
-void NativeConvexEmbedded::fenced(jsi::Runtime &) { platform_->fenced(); }
+double NativeConvexEmbedded::cycle(jsi::Runtime &) {
+  return static_cast<double>(platform_->cycle());
+}
+
+void NativeConvexEmbedded::fenced(jsi::Runtime &, double handle, double cycle) {
+  platform_->fenced(stores_->find(handle), static_cast<uint64_t>(cycle));
+}
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {

@@ -30,10 +30,11 @@ export class StoreHandle implements Transport {
     this.client = new Performer(this, host);
     this.background = AppState.addEventListener("change", (state) => {
       if (state !== "background") return;
+      const cycle = this.native.cycle();
       this.client
         .ask({ kind: "flush" })
         .catch(() => undefined)
-        .finally(() => this.native.fenced());
+        .finally(() => this.native.fenced(this.id, cycle));
     });
   }
 
