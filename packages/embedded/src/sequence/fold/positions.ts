@@ -384,7 +384,11 @@ export class Positions {
     if ((side === "left" ? holder.left : holder.right) === NONE) return ahead();
     const low = left === ROOT ? undefined : this.before(left, work)[0];
     const high = right === NONE ? undefined : this.before(right, work)[0];
-    const bounds = [low, high] as const;
+    const inverted = low !== undefined && high !== undefined && low >= high;
+    const bounds = [
+      inverted && side === "left" ? undefined : low,
+      inverted && side === "right" ? undefined : high,
+    ] as const;
     const siblings = this.#among(anchor, side, bounds, work);
     const larger = siblings.find(([, node]) => Id.compare(this.node(node).id, first) > 0);
     if (larger !== undefined) {

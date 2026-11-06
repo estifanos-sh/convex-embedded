@@ -536,8 +536,13 @@ export class Fold {
 
   /** {@link Ready} */
   ready(row: Row): boolean {
-    return row.frontier.entries.every(([writer, counter]) => {
-      if (writer.hex === row.writer.hex || this.#rows.highest(writer) >= counter) return true;
+    return this.#names(row.writer, row.frontier);
+  }
+
+  /** {@link Withheld} */
+  #names(of: Writer, frontier: Frontier): boolean {
+    return frontier.entries.every(([writer, counter]) => {
+      if (writer.hex === of.hex || this.#rows.highest(writer) >= counter) return true;
       const slot = this.#rows.known(writer);
       if (slot === undefined) return false;
       for (const _ of this.#out.get(slot)?.from(counter) ?? []) return true;
@@ -1003,11 +1008,8 @@ export class Fold {
 
   /** {@link Withheld} */
   #returns(held: Holding, frontier: Frontier): boolean {
-    const writer = this.#rows.named(held.slot);
     return (
-      frontier.entries.every(
-        ([named, counter]) => named.hex === writer.hex || this.#rows.highest(named) >= counter,
-      ) &&
+      this.#names(this.#rows.named(held.slot), frontier) &&
       (held.authored || !this.#blocked(held.slot, held.counter, frontier))
     );
   }

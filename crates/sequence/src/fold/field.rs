@@ -584,8 +584,13 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Ready
     #[must_use]
     pub fn ready(&self, row: &Row) -> bool {
-        row.frontier.entries().iter().all(|(writer, counter)| {
-            *writer == row.writer
+        self.names(&row.writer, &row.frontier)
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn names(&self, of: &Writer, frontier: &Frontier) -> bool {
+        frontier.entries().iter().all(|(writer, counter)| {
+            writer == of
                 || self.rows.highest(writer) >= *counter
                 || self.rows.known(writer).is_some_and(|slot| {
                     self.out
@@ -1309,12 +1314,7 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Withheld
     fn returns(&self, dot: Dot, authored: bool, frontier: &Frontier) -> bool {
-        let writer = self.rows.named(dot.0);
-        frontier
-            .entries()
-            .iter()
-            .all(|(named, counter)| named == writer || self.rows.highest(named) >= *counter)
-            && (authored || !self.blocked(dot, frontier))
+        self.names(self.rows.named(dot.0), frontier) && (authored || !self.blocked(dot, frontier))
     }
 
     /// docs/spec/fields/merge.yaml, Replaced

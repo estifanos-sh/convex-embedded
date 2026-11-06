@@ -646,8 +646,14 @@ impl Positions {
         if children == NONE {
             return ahead(work);
         }
-        let low = (left != ROOT).then(|| self.before(left, work).0);
-        let high = (right != NONE).then(|| self.before(right, work).0);
+        let mut low = (left != ROOT).then(|| self.before(left, work).0);
+        let mut high = (right != NONE).then(|| self.before(right, work).0);
+        if matches!((low, high), (Some(from), Some(to)) if from >= to) {
+            match side {
+                Side::Left => low = None,
+                Side::Right => high = None,
+            }
+        }
         let siblings = self.among(anchor, side, (low, high), work);
         if let Some((_, larger)) = siblings
             .iter()

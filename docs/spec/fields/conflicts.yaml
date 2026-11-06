@@ -32,6 +32,8 @@ Seat:
     sibling of larger id and its subtree, else right before its anchor on the left side or after
     the last sibling's subtree on the right, so it is placed from the pages between its origins
     alone, whatever stands elsewhere, and a fold reads those siblings off its anchor's children.
+    Where a move has carried its far origin to the near side of its anchor, the item lands among all
+    its anchor's children on its side by the same order, for no item lies between them.
   from: [Origins, Siblings]
 
 Siblings:
