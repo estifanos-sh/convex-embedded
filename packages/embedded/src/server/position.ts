@@ -1,6 +1,7 @@
 import { record } from "../lib/record";
 import { Value } from "../client/value";
 import { IndexKey } from "./key";
+import type { Stand } from "../../../../docs/spec/sync/pages.yaml";
 
 /**
  * Where a page's run stands in its index: a key, every field's value past the read's equality
@@ -23,10 +24,16 @@ export class Position {
   }
 
   encode(): string {
-    return JSON.stringify({
-      k: this.key.map((value) => (value === undefined ? [] : [Value.convexJson(value)])),
-      x: this.exact,
-    });
+    return JSON.stringify({ k: this.#key(), x: this.exact });
+  }
+
+  /** {@link Stand} */
+  static handed(cursor: string, stand: Position | undefined): string {
+    return JSON.stringify(stand === undefined ? { e: cursor } : { k: stand.#key(), e: cursor });
+  }
+
+  #key(): unknown[] {
+    return this.key.map((value) => (value === undefined ? [] : [Value.convexJson(value)]));
   }
 
   /** The position `text` names, or `undefined` for text that is not one. */

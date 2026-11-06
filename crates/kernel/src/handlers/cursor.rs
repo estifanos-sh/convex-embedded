@@ -14,10 +14,12 @@ pub(crate) type Position = Vec<(String, ColValue)>;
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cursor {
     pub(crate) scope: String,
-    /// `None` is the end of the read's range.
+    /// `None` is the end of the read's range, or for a sealed cursor its start.
     pub(crate) position: Option<Position>,
     /// The page whose pinned end this end stands at, until it pins.
     pub(crate) pin: Option<String>,
+    /// docs/spec/sync/pages.yaml, Stand
+    pub(crate) sealed: Option<String>,
 }
 
 /// A read's scope: what a cursor of it stands for, so another read cannot use it.
@@ -42,6 +44,16 @@ impl Cursor {
             scope: scope.to_owned(),
             position: Some(position),
             pin: None,
+            sealed: None,
+        }
+    }
+
+    pub(crate) fn sealed(scope: &str, position: Option<Position>, sealed: String) -> Self {
+        Self {
+            scope: scope.to_owned(),
+            position,
+            pin: None,
+            sealed: Some(sealed),
         }
     }
 
@@ -51,11 +63,16 @@ impl Cursor {
             scope: scope.to_owned(),
             position: None,
             pin,
+            sealed: None,
         }
     }
 
     pub(crate) const fn is_end(&self) -> bool {
-        self.position.is_none()
+        self.position.is_none() && self.sealed.is_none()
+    }
+
+    pub(crate) const fn is_start(&self) -> bool {
+        self.position.is_none() && self.sealed.is_some()
     }
 
     /// The position's columns in order.
@@ -88,6 +105,10 @@ impl Cursor {
             body.push_str(",\"p\":");
             storage::json::write_text(pin, &mut body);
         }
+        if let Some(sealed) = &self.sealed {
+            body.push_str(",\"e\":");
+            storage::json::write_text(sealed, &mut body);
+        }
         body.push('}');
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
     }
@@ -108,11 +129,19 @@ impl Cursor {
             None => None,
             Some(held) => Some(string(held)?),
         };
+        let sealed = match body.get("e") {
+            None => None,
+            Some(held) => Some(string(held)?),
+        };
+        if pin.is_some() && sealed.is_some() {
+            return None;
+        }
         let Some(entries) = body.get("k") else {
             return Some(Self {
                 scope,
                 position: None,
                 pin,
+                sealed,
             });
         };
         if pin.is_some() {
@@ -135,6 +164,7 @@ impl Cursor {
             scope,
             position: Some(position),
             pin: None,
+            sealed,
         })
     }
 

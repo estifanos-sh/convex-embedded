@@ -1,31 +1,34 @@
 import { v, type Infer } from "convex/values";
 
-import type { Stateless } from "../../../../docs/spec/sync/pages.yaml";
+import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Stand, Stateless } from "../../../../docs/spec/sync/pages.yaml";
 
 const orderValidator = v.union(v.literal("asc"), v.literal("desc"));
 
 /**
- * A page's paginated read: its `topic` and, within it, the keys `lo < key <= hi` it covered, the
+ * A page's paginated read ({@link Single}): the keys `lo < key <= hi` it covered, the
  * boundary its successor starts from (`edge`, `null` once done) and how many rows it returned.
  */
 export const readValidator = v.object({
-  topic: v.bytes(),
   table: v.string(),
   lo: v.bytes(),
   hi: v.bytes(),
   page: v.object({ order: orderValidator, edge: v.union(v.bytes(), v.null()), rows: v.number() }),
 });
 
-/** The row a local pagination cursor stands after: its id and the index values it read there. */
-export const boundaryValidator = v.object({
-  rowId: v.string(),
-  values: v.array(
-    v.union(
-      v.object({ field: v.string(), value: v.any() }),
-      v.object({ field: v.string(), missing: v.literal(true) }),
+/** The row a local pagination cursor stands after, or a deployment's cursor ({@link Stand}). */
+export const boundaryValidator = v.union(
+  v.object({
+    rowId: v.string(),
+    values: v.array(
+      v.union(
+        v.object({ field: v.string(), value: v.any() }),
+        v.object({ field: v.string(), missing: v.literal(true) }),
+      ),
     ),
-  ),
-});
+  }),
+  v.object({ cursor: v.string() }),
+);
 
 const pageFields = {
   query: v.string(),

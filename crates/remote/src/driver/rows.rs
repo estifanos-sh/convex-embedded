@@ -184,18 +184,20 @@ impl End {
         if skeleton.get("isDone") != Some(&Value::Boolean(false)) {
             return None;
         }
-        let cursor = skeleton.get("continueCursor")?.as_str()?.to_owned();
-        let last = Self::row(&cursor);
+        let body = storage::json::object(skeleton.get("continueCursor")?.as_str()?).ok()?;
+        let Value::String(cursor) = storage::json::value(body.get("e")?.get()).ok()? else {
+            return None;
+        };
+        let last = body.get("k").and_then(|key| Self::row(key.get()));
         Some(Self { cursor, last })
     }
 
-    /// The row the deployment's `cursor` names: the last field of the index key it spells
-    /// (`server/position.ts`), which is the row's `_id`. The cursor, not the items, says where
-    /// the page ends: an item that wraps its row, or names several, holds it under a path of
-    /// its own, and the device pins the row its own cursor names alike.
-    fn row(cursor: &str) -> Option<String> {
-        let body = storage::json::object(cursor).ok()?;
-        let key = storage::json::array(body.get("k")?.get()).ok()?;
+    /// The row the deployment's cursor stands at (docs/spec/sync/pages.yaml, Stand): the last
+    /// field of the index key `key` spells, which is the row's `_id`. The cursor, not the items,
+    /// says where the page ends: an item that wraps its row, or names several, holds it under a
+    /// path of its own, and the device pins the row its own cursor names alike.
+    fn row(key: &str) -> Option<String> {
+        let key = storage::json::array(key).ok()?;
         let field = storage::json::array(key.last()?.get()).ok()?;
         match storage::json::value(field.first()?.get()).ok()? {
             Value::String(row) => Some(row),
@@ -2879,14 +2881,17 @@ impl RowsLane {
         else {
             return false;
         };
-        match (
-            last.end(),
-            pin.get("boundary")
-                .and_then(|boundary| boundary.get("rowId"))
-                .and_then(Value::as_str),
-        ) {
-            (None, None) => last.answered,
-            (Some((_, Some(row))), Some(pinned)) => row == pinned,
+        let boundary = pin.get("boundary");
+        let sealed = boundary
+            .and_then(|boundary| boundary.get("cursor"))
+            .and_then(Value::as_str);
+        let row = boundary
+            .and_then(|boundary| boundary.get("rowId"))
+            .and_then(Value::as_str);
+        match (last.end(), sealed, row) {
+            (None, None, None) => last.answered,
+            (Some((cursor, _)), Some(pinned), _) => cursor == pinned,
+            (Some((_, Some(row))), None, Some(pinned)) => row == pinned,
             _ => false,
         }
     }

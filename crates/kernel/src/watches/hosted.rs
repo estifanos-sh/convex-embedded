@@ -855,6 +855,7 @@ impl Watches {
             Boundary::None | Boundary::Unmapped => None,
             Boundary::End => Some(boundary(Value::Null)),
             Boundary::Row(row) => Some(boundary(row)),
+            Boundary::Sealed(sealed) => Some(boundary(sealed_boundary(sealed))),
         };
         let Some((path, cursor)) = cursor.as_deref() else {
             return Ok(Some(Formed {
@@ -869,8 +870,20 @@ impl Watches {
             .and_then(|pin| self.hosts.starts.get(pin))
             .and_then(|start| Cursor::decode(start));
         let start = anchored.as_ref().unwrap_or(cursor);
-        let Boundary::Row(row) = self.boundary(Some(start), touched)? else {
-            return Ok(None);
+        let row = match self.boundary(Some(start), touched)? {
+            Boundary::Row(row) => row,
+            // docs/spec/sync/pages.yaml, Stand
+            Boundary::Sealed(sealed) => {
+                if let Some(slot) = args.pointer_mut(path) {
+                    *slot = Value::String(sealed);
+                }
+                return Ok(Some(Formed {
+                    args,
+                    cursor: None,
+                    end,
+                }));
+            }
+            Boundary::None | Boundary::Unmapped | Boundary::End => return Ok(None),
         };
         if let Some(slot) = args.pointer_mut(path) {
             *slot = Value::Null;
@@ -902,6 +915,9 @@ impl Watches {
         let Some(cursor) = cursor else {
             return Ok(Boundary::None);
         };
+        if let Some(sealed) = &cursor.sealed {
+            return Ok(Boundary::Sealed(sealed.clone()));
+        }
         let Some(position) = &cursor.position else {
             return Ok(Boundary::End);
         };
@@ -1482,9 +1498,7 @@ impl Watches {
             {
                 return None;
             }
-            let split = split.map_or(Value::Null, |position| {
-                Value::String(Cursor::at(&read.scope, position).encode())
-            });
+            let split = split.map_or(Value::Null, |at| Value::String(at.encode()));
             fields.insert("splitCursor", split);
         }
         if let Some(end) = asked {
@@ -1506,11 +1520,10 @@ impl Watches {
             fields.insert("continueCursor", Value::String(continued));
             return Some(Value::Object(fields));
         }
-        let position = fields
+        let at = fields
             .get("continueCursor")
             .and_then(Value::as_str)
             .and_then(|ended| ended_at(ended, read))?;
-        let at = Cursor::at(&read.scope, position);
         if !read.pinned {
             fields.insert("continueCursor", Value::String(at.encode()));
             return Some(Value::Object(fields));
@@ -1762,6 +1775,8 @@ enum Boundary {
     Unmapped,
     End,
     Row(Value),
+    /// The deployment's sealed cursor the device's stands in for.
+    Sealed(String),
 }
 
 fn boundary(row: Value) -> Value {
@@ -1770,13 +1785,30 @@ fn boundary(row: Value) -> Value {
     Value::Object(end)
 }
 
-/// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it:
-/// the cursor's key holds the read's fields past its equality prefix (`server/position.ts`). The
-/// cursor, not the page's last item, names the end, so a page whose rows were all deleted still
-/// ends there.
-fn ended_at(ended: &str, read: &Paged) -> Option<cursor::Position> {
+fn sealed_boundary(sealed: String) -> Value {
+    let mut at = Object::new();
+    at.insert("cursor", Value::String(sealed));
+    Value::Object(at)
+}
+
+/// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it
+/// (docs/spec/sync/pages.yaml, Stand). The cursor, not the page's last item, names the end, so a
+/// page whose rows were all deleted still ends there.
+fn ended_at(ended: &str, read: &Paged) -> Option<Cursor> {
     let body = storage::json::object(ended).ok()?;
-    let key = storage::json::array(body.get("k")?.get()).ok()?;
+    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
+        return None;
+    };
+    let Some(key) = body.get("k") else {
+        let start = read.key.split_once('\0').map_or("", |(_, start)| start);
+        let position = if start.is_empty() {
+            None
+        } else {
+            Cursor::decode(start)?.position
+        };
+        return Some(Cursor::sealed(&read.scope, position, sealed));
+    };
+    let key = storage::json::array(key.get()).ok()?;
     if read.equal.len() + key.len() != read.fields.len() {
         return None;
     }
@@ -1788,7 +1820,8 @@ fn ended_at(ended: &str, read: &Paged) -> Option<cursor::Position> {
             Some(value) => ColValue::of(Some(&storage::json::value(value.get()).ok()?)),
         });
     }
-    Some(read.fields.iter().cloned().zip(values).collect())
+    let position = read.fields.iter().cloned().zip(values).collect();
+    Some(Cursor::sealed(&read.scope, Some(position), sealed))
 }
 
 /// Whether the copy `fields` ends at the pinned `end`, so its split falls inside the page.
@@ -1800,13 +1833,16 @@ fn ends_at(fields: &Object, read: &Paged, end: &Cursor) -> bool {
         .get("continueCursor")
         .and_then(Value::as_str)
         .and_then(|ended| ended_at(ended, read))
-        .is_some_and(|position| same(&Cursor::at(&read.scope, position), end, "_creationTime"))
+        .is_some_and(|at| same(&at, end, "_creationTime"))
 }
 
 /// Whether two cursors stand at one place, ignoring the field `ignored`.
 fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     if left.scope != right.scope {
         return false;
+    }
+    if let (Some(left), Some(right)) = (&left.sealed, &right.sealed) {
+        return left == right;
     }
     match (&left.position, &right.position) {
         (Some(a), Some(b)) => {

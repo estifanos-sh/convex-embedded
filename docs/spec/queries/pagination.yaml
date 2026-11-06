@@ -103,11 +103,11 @@ Spent:
 
 Unnamed:
   rule: >-
-    A copy ends where the deployment's `continueCursor` puts it, by the position its key spells past
-    the read's equality prefix, so a page whose rows were deleted still names its end; one whose
-    cursor names no position, or whose watch pinned another end, is no answer: while connected the
-    watch loads until a copy it can name the end of lands.
-  from: [Position, principles.Deterministic]
+    A copy ends where the deployment's `continueCursor` puts it, its sealed cursor standing where
+    its stand puts it (sync/pages.yaml, Stand), so a page whose rows were deleted still names its
+    end; one whose cursor names no end, or whose watch pinned another end, is no answer: while
+    connected the watch loads until a copy it can name the end of lands.
+  from: [Position, principles.Deterministic, sync/pages.Stand]
   checked: [watch]
 
 Reloaded:

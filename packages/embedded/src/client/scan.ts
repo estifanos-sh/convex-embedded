@@ -73,18 +73,6 @@ export class Scan<Row extends object> {
     this.bytes += DocumentSize.value(row);
   }
 
-  /** The page's split metadata, the split cursor spelled by `cursor` from the row it stands after. */
-  split(
-    returned: number,
-    cursor: (row: Row) => string,
-  ): Pick<PaginationResult<unknown>, "splitCursor" | "pageStatus"> {
-    const { middle } = this;
-    return {
-      splitCursor: middle === undefined ? null : cursor(middle),
-      pageStatus: this.status(returned),
-    };
-  }
-
   /** The row a page splits after, once it read more than two. */
   get middle(): Row | undefined {
     return this.rows.length > 2 ? this.rows[Math.floor(this.rows.length / 2)] : undefined;

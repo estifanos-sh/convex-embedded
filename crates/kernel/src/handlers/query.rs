@@ -978,7 +978,23 @@ impl Session<'_, '_> {
                 None,
             ));
         }
-        let after = match &answer.start {
+        // docs/spec/sync/pages.yaml, Stand
+        if let Some(continue_cursor) = answer
+            .end
+            .as_ref()
+            .filter(|end| end.is_start())
+            .and(answer.end_cursor.as_ref())
+        {
+            paged(self, continue_cursor, false);
+            return Ok(page_answer(
+                &Buffer::default(),
+                false,
+                continue_cursor,
+                None,
+                None,
+            ));
+        }
+        let after = match answer.start.as_ref().filter(|start| !start.is_start()) {
             None => None,
             Some(start) => Some(self.standing(&stream, start, &fields)?),
         };

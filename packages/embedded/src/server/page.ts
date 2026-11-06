@@ -38,6 +38,7 @@ import {
   rowManifest,
   type Boundary,
   type Measured,
+  type Minted,
   type QueryRow,
   type Refused,
   type SentRow,
@@ -271,6 +272,7 @@ interface Run {
   measured?: Measured;
   /** It spent its call's one Convex `paginate` (`Capture.journaled`). */
   journaled?: true;
+  minted?: Minted[];
 }
 
 /** A run's result as a page part (`resultPart`). */
@@ -516,6 +518,7 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     currentRuntime(request.runtime);
     const bounds = new Bounds(ctx, this.installation.component);
+    await bounds.read();
     let pieces: Piece[];
     let pages: PageResult[];
     if (request.kind === "open") {
@@ -672,7 +675,12 @@ export class Page {
       const before = await meter.used();
       const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin, carry);
       if (tiled !== undefined) {
-        const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.unread);
+        const part = resultPart(
+          tiled.run.result,
+          tiled.run.rows,
+          tiled.run.unread,
+          tiled.run.minted,
+        );
         const named = await this.named(ctx, tiled.run.rows);
         pieces.push({
           input: this.piece(tiled.span, tiled.run, tiled.endCursor, next),
@@ -1003,21 +1011,32 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { rows, reads, refused, start, measured, journaled, unread, returned, outlined, ...ran } =
-      await invokeQueryCapture(
-        ctx,
-        this.installation.component,
-        span.query,
-        args,
-        await new Meter(ctx).residual(Meter.CALL),
-        true,
-        span.boundary,
-        measure,
-        span.built,
-        carry,
-        span.returned,
-        span.outlined,
-      );
+    const {
+      rows,
+      reads,
+      refused,
+      start,
+      measured,
+      journaled,
+      unread,
+      returned,
+      outlined,
+      minted,
+      ...ran
+    } = await invokeQueryCapture(
+      ctx,
+      this.installation.component,
+      span.query,
+      args,
+      await new Meter(ctx).residual(Meter.CALL),
+      true,
+      span.boundary,
+      measure,
+      span.built,
+      carry,
+      span.returned,
+      span.outlined,
+    );
     const answered = record(ran.result);
     const continueCursor =
       typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
@@ -1053,6 +1072,7 @@ export class Page {
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
       ...(journaled === undefined ? {} : { journaled }),
+      ...(minted === undefined ? {} : { minted }),
     };
   }
 

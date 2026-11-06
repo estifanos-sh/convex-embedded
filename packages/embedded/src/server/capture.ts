@@ -27,7 +27,8 @@ import { Asked } from "./asked";
 import { Shared } from "./shared";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
-import type { Boundary, Measured, QueryRow, Start } from "./query";
+import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
+import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
@@ -100,6 +101,8 @@ export class Capture implements HostedWriter, Reader {
   measure: Boundary | undefined;
   /** What the paginated read counted up to that boundary. */
   measured: Measured | undefined;
+  bounds: Bounds;
+  minted: Minted[] = [];
   /**
    * Whether the run spent its call's one Convex `paginate` (a search, which no index range seeks):
    * the call runs no other page after it.
@@ -124,6 +127,7 @@ export class Capture implements HostedWriter, Reader {
   ) {
     this.real = ctx.db;
     this.meter = new Meter(ctx);
+    this.bounds = new Bounds(ctx, installation.component);
     this.asked = new Asked(new Lineages(ctx, installation));
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;

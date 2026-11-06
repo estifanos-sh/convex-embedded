@@ -2,10 +2,13 @@ import { ConvexError } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
+import { base64, unbase64 } from "../lib/base64";
 import { Hasher } from "../lib/digest";
 import { Keyed } from "../lib/domain";
+import { hostedError } from "../lib/error";
 import type { EmbeddedComponent } from "./define";
-import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import { Position } from "./position";
+import type { Forged, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 interface Bounded {
   lo?: ArrayBuffer | undefined;
@@ -14,19 +17,24 @@ interface Bounded {
 }
 
 interface Keys {
+  id: Uint8Array;
   mac: Hasher;
   key: CryptoKey;
 }
 
+const ID = 4;
 const NONCE = 12;
 const TAG = 16;
 
-/** {@link Sealed}: one page read's seal of its spans' bounds, its keys read at the first. */
+/**
+ * {@link Sealed}: one read's seal of its spans' bounds and its pages' cursors, its keys read at
+ * the first.
+ */
 export class Bounds {
   #keys: Promise<Keys> | undefined;
 
   constructor(
-    private readonly ctx: GenericQueryCtx<GenericDataModel>,
+    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
     private readonly component: EmbeddedComponent,
   ) {}
 
@@ -36,6 +44,22 @@ export class Bounds {
 
   async open<T extends Bounded>(span: T): Promise<T> {
     return { ...span, ...(await this.#each(span, async (bound) => await this.#open(bound))) };
+  }
+
+  async cursor(position: Position): Promise<string> {
+    return base64(new Uint8Array(await this.#seal(new TextEncoder().encode(position.encode()))));
+  }
+
+  async position(cursor: string): Promise<Position> {
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = unbase64(cursor);
+    } catch {
+      throw Bounds.#forged();
+    }
+    const position = Position.decode(new TextDecoder().decode(await this.#open(bytes.buffer)));
+    if (position === undefined) throw Bounds.#forged();
+    return position;
   }
 
   async #each(
@@ -49,38 +73,45 @@ export class Bounds {
     return out;
   }
 
-  async #seal(bound: ArrayBuffer): Promise<ArrayBuffer> {
-    const { mac, key } = await this.#read();
-    const nonce = mac.copy().fixed(new Uint8Array(bound)).finish().slice(0, NONCE);
+  async #seal(bound: ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> {
+    const { id, mac, key } = await this.read();
+    const plain = new Uint8Array(bound);
+    const nonce = mac.copy().fixed(plain).finish().slice(0, NONCE);
     const sealed = new Uint8Array(
-      await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, bound),
+      await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, plain),
     );
-    const out = new Uint8Array(NONCE + sealed.length);
-    out.set(nonce);
-    out.set(sealed, NONCE);
+    const out = new Uint8Array(ID + NONCE + sealed.length);
+    out.set(id);
+    out.set(nonce, ID);
+    out.set(sealed, ID + NONCE);
     return out.buffer;
   }
 
   async #open(sealed: ArrayBuffer): Promise<ArrayBuffer> {
-    const { key } = await this.#read();
+    const { id, key } = await this.read();
     const bytes = new Uint8Array(sealed);
-    if (bytes.length < NONCE + TAG) throw Bounds.#foreign();
+    if (bytes.length < ID + NONCE + TAG) throw Bounds.#forged();
+    if (!id.every((byte, at) => bytes[at] === byte)) throw Bounds.#foreign();
     try {
       return await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: bytes.slice(0, NONCE) },
+        { name: "AES-GCM", iv: bytes.slice(ID, ID + NONCE) },
         key,
-        bytes.slice(NONCE),
+        bytes.slice(ID + NONCE),
       );
     } catch {
-      throw Bounds.#foreign();
+      throw Bounds.#forged();
     }
   }
 
-  #read(): Promise<Keys> {
-    this.#keys ??= this.ctx.runQuery(this.component.rows.span, {}).then(async ({ mac, key }) => ({
-      mac: Hasher.keyed(Keyed.SPAN, new Uint8Array(mac)),
-      key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]),
-    }));
+  read(): Promise<Keys> {
+    this.#keys ??= this.ctx.runQuery(this.component.rows.span, {}).then(async ({ mac, key }) => {
+      const hasher = Hasher.keyed(Keyed.SPAN, new Uint8Array(mac));
+      return {
+        id: hasher.copy().finish().slice(0, ID),
+        mac: hasher,
+        key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]),
+      };
+    });
     return this.#keys;
   }
 
@@ -88,7 +119,15 @@ export class Bounds {
     return new ConvexError({
       code: EMBEDDED_PROTOCOL_MISMATCH,
       expected: [CURRENT_WIRE_CONTRACT_ID],
-      message: "A page's span bound is sealed under no secret the deployment holds.",
+      message: "A page's span bound or cursor is sealed under no secret the deployment holds.",
     });
+  }
+
+  /** {@link Forged} */
+  static #forged(this: void) {
+    return hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      "A page's span bound or cursor was not sealed by this deployment.",
+    );
   }
 }

@@ -5,7 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { unbase64 } from "../src/lib/base64";
+import { unbase64, unbase64url } from "../src/lib/base64";
 import { record } from "../src/lib/record";
 import { IndexKey } from "../src/server/key";
 import { Footprint } from "./linear/footprint";
@@ -14,7 +14,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
-import type { Sealed } from "../../../docs/spec/sync/pages.yaml";
+import type { Sealed, Stand } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const annotate = makeFunctionReference<"mutation">("titles:annotate");
@@ -42,14 +42,16 @@ interface Edge {
   bytes: number;
   named: number;
   cursors: number;
+  answered: number;
+  rows: number;
 }
 
 /**
  * The `disclose` product check ({@link Written}), stage `mover`: Bob's device moves Alice's note
  * with `titles:move`, a blind `patch`; no push answer carries her body, and his lists keep the note
  * and end as the deployment holds them. Stage `edge` ({@link Sealed}): Bob's device holds
- * `titles:shown`, whose page ends at a row it filters out; no span bound it receives holds that
- * row's `n` or `_id`. Writes `PREFIX.backend.SCALE.disclose.json`.
+ * `titles:shown`, whose page ends at a row it filters out; no span bound or cursor it receives,
+ * nor its page's cursors ({@link Stand}), hold that row's `n` or `_id`. Writes `PREFIX.backend.SCALE.disclose.json`.
  */
 export class DiscloseCheck {
   constructor(private readonly setting: Setting) {}
@@ -144,6 +146,14 @@ export class DiscloseCheck {
       failures.push(
         `edge: ${edge.named} of ${edge.bounds} span bounds bob received name the row the page filtered out`,
       );
+    if (edge.cursors > 0)
+      failures.push(
+        `edge: ${edge.cursors} cursors bob received name the row the page filtered out`,
+      );
+    if (edge.answered > 0)
+      failures.push(
+        `edge: ${edge.answered} cursors of bob's page name the row the page filtered out`,
+      );
     console.log(`disclose: ${JSON.stringify({ mover, hosted, edge })}`);
 
     const row: Row = {
@@ -202,7 +212,7 @@ export class DiscloseCheck {
     if (hidden === undefined) throw new Error("disclose: the seed made no hidden note");
     await alice.mutation(annotate, { id: hidden, body: SECRET });
     const marks = [IndexKey.encode([HIDDEN]), IndexKey.encode([hidden])];
-    const edge: Edge = { bounds: 0, bytes: 0, named: 0, cursors: 0 };
+    const edge: Edge = { bounds: 0, bytes: 0, named: 0, cursors: 0, answered: 0, rows: 0 };
     const bob = new Replica(join(stores, `disclose-${run}-edge.db`), url, {
       taps: {
         sent: () => undefined,
@@ -212,7 +222,7 @@ export class DiscloseCheck {
     await bob.open(true);
     const page = await bounded(
       "bob's page",
-      bob.until<{ page: unknown[] }>(
+      bob.until<{ page: unknown[]; continueCursor: string; splitCursor?: string | null }>(
         shown,
         { run: of, paginationOpts: { numItems: 3, cursor: null } },
         (answer) => answer.page.length > 0,
@@ -220,6 +230,8 @@ export class DiscloseCheck {
     );
     await bounded("bob idle", bob.idle());
     await bob.destroy();
+    for (const cursor of [page?.continueCursor, page?.splitCursor])
+      if (typeof cursor === "string" && DiscloseCheck.names(cursor, hidden)) edge.answered += 1;
     return { ...edge, seen: page?.page.length };
   }
 
@@ -245,15 +257,24 @@ export class DiscloseCheck {
           edge.bytes += bound.length;
           if (marks.some((mark) => DiscloseCheck.holds(bound, mark))) edge.named += 1;
         } else if (
-          (key === "cursor" || key === "endCursor" || key === "continueCursor") &&
+          (key === "cursor" ||
+            key === "endCursor" ||
+            key === "continueCursor" ||
+            key === "splitCursor") &&
           typeof field === "string" &&
           field.includes(hidden)
         )
           edge.cursors += 1;
+        else if (key === "rowId" && field === hidden) edge.rows += 1;
         else visit(field);
       }
     };
     visit(JSON.parse(text));
+  }
+
+  private static names(cursor: string, hidden: string): boolean {
+    const text = unbase64url(cursor);
+    return text.includes(hidden) || text.includes(String(HIDDEN));
   }
 
   private static holds(bytes: Uint8Array, mark: Uint8Array): boolean {

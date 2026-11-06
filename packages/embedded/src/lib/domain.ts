@@ -64,8 +64,6 @@ export class Domain {
   static readonly QUERY_KEY = new Domain("convex-embedded/runtime/query-key");
   /** A schema's fingerprint. */
   static readonly SCHEMA = new Domain("convex-embedded/schema");
-  /** The topic a paginated read of an index range is named under. */
-  static readonly INDEX_TOPIC = new Domain("convex-embedded/index/topic");
   /** A built file's content name. */
   static readonly ASSET = new Domain("convex-embedded/build/asset");
   /** The offline shell's build version. */
@@ -119,7 +117,6 @@ export class Domain {
     ["CURSOR_SCOPE", Domain.CURSOR_SCOPE],
     ["QUERY_KEY", Domain.QUERY_KEY],
     ["SCHEMA", Domain.SCHEMA],
-    ["INDEX_TOPIC", Domain.INDEX_TOPIC],
     ["ASSET", Domain.ASSET],
     ["SHELL", Domain.SHELL],
     ["VISIBLE_VALUE", Domain.VISIBLE_VALUE],

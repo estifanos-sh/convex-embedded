@@ -46,6 +46,8 @@ import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
+import { Bounds } from "./bounds";
+import { Position } from "./position";
 import { Disclosure, type Unread } from "../schema/disclosure";
 import type { MergeFields } from "./define";
 import { Meter } from "../component/meter";
@@ -60,6 +62,7 @@ import type {
   Lean,
   Predicted,
   Projected,
+  Stand,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -149,6 +152,15 @@ const unreadValidator = v.object({
   at: v.optional(v.string()),
 });
 
+/** {@link Stand} */
+const mintedValidator = v.object({
+  cursor: v.string(),
+  table: v.string(),
+  fields: v.array(v.string()),
+  rows: v.array(v.string()),
+});
+export type Minted = Infer<typeof mintedValidator>;
+
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
 const startValidator = v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
 
@@ -183,6 +195,7 @@ const transportResultValidator = v.union(
     start: v.optional(startValidator),
     measured: v.optional(measuredValidator),
     journaled: v.optional(v.literal(true)),
+    minted: v.optional(v.array(mintedValidator)),
   }),
   v.object({
     embeddedResult: v.literal("refused"),
@@ -362,6 +375,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         ...(capture.start === undefined ? {} : { start: capture.start }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),
         ...(capture.journaled ? { journaled: true as const } : {}),
+        ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),
       };
     },
   });
@@ -456,6 +470,8 @@ class QueryRun {
       transport === undefined || transport.unsealed === true,
     );
     const meter = new Meter(ctx);
+    const bounds = new Bounds(ctx, installation.component);
+    const minted: Minted[] = [];
     const from = transport?.page === true ? await meter.used() : undefined;
     const returned = new Set(transport?.returned);
     const predicted = this.declared.filter((key) => !returned.has(key));
@@ -472,6 +488,8 @@ class QueryRun {
       run.journaled = capture?.journaled ?? false;
       capture = run;
       run.asked = asked;
+      run.bounds = bounds;
+      run.minted = minted;
       run.paged = paged;
       run.seek = transport?.boundary;
       run.measure = transport?.measure;
@@ -527,6 +545,7 @@ class QueryRun {
                 if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
                 if (nested.reads.length > 0) run.page();
                 run.add(nested.rows);
+                run.minted.push(...(nested.minted ?? []));
                 return nested.result;
               },
         ),
@@ -644,6 +663,7 @@ export async function invokeQueryCapture(
   start?: Start;
   measured?: Measured;
   journaled?: true;
+  minted?: Minted[];
 }> {
   const installation = componentIdentity(component);
   const result = transported(
@@ -687,6 +707,7 @@ export async function invokeQueryCapture(
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
     ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
+    ...(result.minted === undefined ? {} : { minted: result.minted }),
   };
 }
 
@@ -1048,9 +1069,46 @@ export function completeQueryRows(
  * value it names, and their digest (`resultHash`), which never covers a row's body: a watch's
  * answer carries the part only when the digest differs from the one the device last took up.
  */
-export function resultPart(authored: unknown, rows: QueryRow[], unread: readonly Unread[] = []) {
-  const part = matchResult(authored, rows, unread);
+export function resultPart(
+  authored: unknown,
+  rows: QueryRow[],
+  unread: readonly Unread[] = [],
+  minted: readonly Minted[] = [],
+) {
+  const matched = matchResult(authored, rows, unread);
+  const part =
+    minted.length === 0 ? matched : { ...matched, result: stood(matched.result, rows, minted) };
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
+}
+
+/** {@link Stand} */
+function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Minted[]): unknown {
+  const byId = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row]));
+  const spelled = new Map<string, string>();
+  for (const { cursor, table, fields, rows: handed } of minted) {
+    const last = handed.findLast((rowId) => byId.has(memberKey(table, rowId)));
+    const row = last === undefined ? undefined : record(byId.get(memberKey(table, last))?.fields);
+    spelled.set(
+      cursor,
+      Position.handed(
+        cursor,
+        row === undefined
+          ? undefined
+          : new Position(
+              fields.map((field) => fieldValue(row, field)),
+              true,
+            ),
+      ),
+    );
+  }
+  const spell = (value: unknown): unknown => {
+    if (typeof value === "string") return spelled.get(value) ?? value;
+    if (Array.isArray(value)) return value.map(spell);
+    const fields = record(value);
+    if (fields === undefined || value instanceof ArrayBuffer) return value;
+    return Object.fromEntries(Object.entries(fields).map(([key, child]) => [key, spell(child)]));
+  };
+  return spell(skeleton);
 }
 
 type ResultRow = { path: string; table: string; rowId: string; keys?: string[] };

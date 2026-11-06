@@ -1,7 +1,5 @@
 import { CommitTsPlaceholder } from "convex/values";
 
-import { Hasher } from "../lib/digest";
-import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { record } from "../lib/record";
 
@@ -67,11 +65,6 @@ export class IndexKey {
     bound.set(prefix);
     bound[prefix.length] = TOP;
     return bound;
-  }
-
-  /** The 32-byte topic of a tuple: a row `[table, null, id]` or a range `[table, index, ...prefix]`. */
-  static topic(values: readonly unknown[]): Uint8Array {
-    return new Hasher(Domain.INDEX_TOPIC).fixed(IndexKey.encode(values)).finish();
   }
 
   static compare(left: Uint8Array, right: Uint8Array): number {

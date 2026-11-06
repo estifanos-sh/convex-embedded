@@ -119,11 +119,6 @@ export const DIGEST_DECLARATION = {
     about: "The name a paginated read's end is pinned under.",
   },
   schema: { path: "schema", hash: "sha256", about: "A schema's fingerprint." },
-  indexTopic: {
-    path: "index/topic",
-    hash: "sha256",
-    about: "The topic a paginated read of an index range is named under.",
-  },
   asset: { path: "build/asset", hash: "sha256", about: "A built file's content name." },
   shell: { path: "build/shell", hash: "sha256", about: "The offline shell's build version." },
 

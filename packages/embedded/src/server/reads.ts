@@ -45,7 +45,6 @@ export class Reads {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown index ${table}.${index}.`);
     const fields = IndexKey.fields(declared);
     const length = range.equal.length;
-    const topic = bytes(IndexKey.topic([table, index, ...range.equal]));
     const lower = range.lower;
     const upper = range.upper;
     let lo = lower === undefined ? EMPTY : bytes(IndexKey.encode([lower.value]));
@@ -63,9 +62,7 @@ export class Reads {
     // the page then covers the rest of the range, and its successor still starts at `edge`.
     const far = done || paged.filtered ? undefined : edge;
     const read =
-      paged.order === "asc"
-        ? { topic, table, lo, hi: far ?? hi }
-        : { topic, table, lo: far ?? lo, hi };
+      paged.order === "asc" ? { table, lo, hi: far ?? hi } : { table, lo: far ?? lo, hi };
     this.#add({ ...read, page: { order: paged.order, edge, rows: paged.rows.length } });
   }
 
@@ -79,7 +76,7 @@ export class Reads {
 
   #add(read: Read): void {
     const { encode } = Hex;
-    const key = `${encode(read.topic)}:${encode(read.lo)}:${encode(read.hi)}`;
+    const key = `${read.table}:${encode(read.lo)}:${encode(read.hi)}`;
     if (!this.#reads.has(key)) this.#reads.set(key, read);
   }
 }

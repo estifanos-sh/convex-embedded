@@ -29,6 +29,7 @@ import { Seek, type RangeCallback } from "./seek";
 import { Watch } from "./watch";
 import type { Again } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Spent } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
@@ -84,7 +85,7 @@ type Rebuild = (range: RangeCallback) => HostedQuery;
 
 /**
  * The hosted query with every row it yields projected through the capture, and the range it
- * read recorded as a topic of the query's reads.
+ * read recorded among the query's reads.
  */
 export class ProjectedQuery implements HostedQuery {
   constructor(
@@ -276,7 +277,7 @@ export class ProjectedQuery implements HostedQuery {
     if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
     const fields = this.fields();
     let at: Position;
-    if (options.cursor !== null) at = ProjectedQuery.at(options.cursor);
+    if (options.cursor !== null) at = await this.capture.bounds.position(options.cursor);
     else if (boundary === undefined) at = new Position([], false);
     else {
       // Only a page's first run starts at its boundary; a later one's start is its predecessor's.
@@ -287,7 +288,7 @@ export class ProjectedQuery implements HostedQuery {
     const end =
       options.endCursor === undefined || options.endCursor === null
         ? undefined
-        : ProjectedQuery.at(options.endCursor);
+        : await this.capture.bounds.position(options.endCursor);
     const names = this.capture.reads
       ?.fields(this.table, this.source.index, Range.record(undefined))
       .slice(0, this.source.range.equal.length);
@@ -333,12 +334,37 @@ export class ProjectedQuery implements HostedQuery {
         fields.map((field) => fieldValue(row, field)),
         true,
       );
-    const page = (isDone: boolean, continueCursor: string): PaginationResult<GenericDocument> => ({
-      page: rows,
-      isDone,
-      continueCursor,
-      ...scan.split(rows.length, (row) => key(row).encode()),
-    });
+    /** {@link Sealed}: the cursor at `at`, beside the rows the page handed up to it. */
+    const sealed = async (at: Position, handed: readonly GenericDocument[]): Promise<string> => {
+      const cursor = await this.capture.bounds.cursor(at);
+      this.capture.minted.push({
+        cursor,
+        table: this.table,
+        fields: [...fields],
+        rows: handed.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
+      });
+      return cursor;
+    };
+    const page = async (
+      isDone: boolean,
+      at: Position,
+    ): Promise<PaginationResult<GenericDocument>> => {
+      const split = scan.middle === undefined ? undefined : key(scan.middle);
+      const near = split?.near(this.source.order);
+      return {
+        page: rows,
+        isDone,
+        continueCursor: await sealed(at, rows),
+        splitCursor:
+          split === undefined || near === undefined
+            ? null
+            : await sealed(
+                split,
+                rows.filter((row) => !this.past(row, fields, near)),
+              ),
+        pageStatus: scan.status(rows.length),
+      };
+    };
     let idle: GenericDocument | undefined;
     /** {@link Spent} */
     const pinned = async (at: Position): Promise<PaginationResult<GenericDocument>> => {
@@ -352,7 +378,7 @@ export class ProjectedQuery implements HostedQuery {
           message: "A page's first row could not be rendered within one transaction.",
         });
       rows.length = rendered.length;
-      return page(false, (last === undefined ? at : key(last)).encode());
+      return await page(false, last === undefined ? at : key(last));
     };
     for (const range of seek.stages())
       for await (const row of rebuild(range)) {
@@ -364,15 +390,15 @@ export class ProjectedQuery implements HostedQuery {
         if (predicates.every((test) => test(row))) {
           rows.push(row);
           if (end === undefined && rows.length >= options.numItems)
-            return page(false, key(row).encode());
+            return await page(false, key(row));
         } else if (rows.length === 0) idle = row;
         // Convex reads no further row once a page that is not full spent a limit, whether or not
         // the range holds one (`IndexRange::start_next`), so neither does its stream here.
-        if (scan.spent) return page(false, key(row).encode());
+        if (scan.spent) return await page(false, key(row));
       }
     if (end !== undefined) return await pinned(end);
     const last = rows.at(-1);
-    return page(true, (last === undefined ? seek.at : key(last)).encode());
+    return await page(true, last === undefined ? seek.at : key(last));
   }
 
   /**
@@ -396,14 +422,6 @@ export class ProjectedQuery implements HostedQuery {
   /** {@link Again} */
   private asked(read: Record<string, unknown>): string {
     return canonicalJson({ table: this.table, steps: this.source.steps, read });
-  }
-
-  /** The position a cursor of a page's run names. */
-  private static at(text: string): Position {
-    const position = Position.decode(text);
-    if (position === undefined)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A page cursor names no position.");
-    return position;
   }
 
   /** The rows `query` yields before the one past `near`. */
@@ -475,6 +493,10 @@ export class ProjectedQuery implements HostedQuery {
     fields: readonly string[],
     boundary: Boundary,
   ): Promise<{ at: Uint8Array; exact: boolean; key: unknown[] }> {
+    if ("cursor" in boundary) {
+      const { key, exact } = await this.capture.bounds.position(boundary.cursor);
+      return { at: IndexKey.encode(key), exact, key: [...key] };
+    }
     const named = new Map<string, unknown>(
       boundary.values.map((entry) => [
         entry.field,

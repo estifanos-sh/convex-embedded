@@ -71,17 +71,23 @@ Caller:
 
 Sealed:
   rule: >-
-    A page's span bounds (`lo`, `hi`, `edge`) leave the deployment sealed, as Convex seals its
-    cursors: each is its nonce, the first 12 bytes of its HMAC under one key, and its AES-128-GCM
-    under the other at that nonce, both keys derived from the deployment's secret, so a bound
+    A page's span bounds (`lo`, `hi`, `edge`) and its query's cursors (`continueCursor`,
+    `splitCursor`, the `cursor` and `endCursor` a page asks) leave the deployment sealed, as
+    Convex seals its cursors: each is the key's id, the first 4 bytes of the HMAC of
+    nothing, its nonce, the first 12 bytes of its HMAC under one key, and its AES-128-GCM under
+    the other at that nonce, both keys derived from the deployment's secret, so a bound or cursor
     taken at a row the run read and did not return names nothing of the row, the device holds and
-    echoes it opaque, and a bound seals to the same bytes every run (Caller). A read that seals or
-    opens a bound reads the keys once, a component call a plain page makes for that alone. A
-    deployment holding no secret refuses it as a reset does (sync/reset.md, Refused) and its
-    identity read answers `resetting`, whose `reset` makes the secret; a bound the keys do not
-    open, sealed before `contracts:rotate` drew another secret or never sealed by the deployment,
-    is refused so, never read as a span, and the rotation's epoch empties the store holding it
-    (sync/reset.md, Epoch).
+    echoes it opaque, and it seals to the same bytes every run (Caller). A deployment run mints
+    and opens its cursors itself, so a handler sees only the sealed text, as on Convex. A page's
+    read reads the keys before its runs, and each run that seals or opens one reads them once, a
+    component call a plain page makes for that alone, so a deployment holding no secret refuses
+    the read itself, never a page of it, as a reset does (sync/reset.md, Refused), and
+    its identity read answers `resetting`, whose `reset` makes the secret; one sealed under
+    another key's id, before `contracts:rotate` drew another secret, is refused so, never read as
+    a span, and the rotation's epoch empties the store holding it (sync/reset.md, Epoch). A
+    device-only query's cursors are not sealed: they never leave the device and name only rows it
+    holds, and Convex's cursor is opaque to the application by its format, which the device's
+    keeps (queries/pagination.yaml, Cursors).
   from: [Stateless, Caller, principles.Authorization, principles.Convex]
   checked: [disclose]
   source:
@@ -90,6 +96,27 @@ Sealed:
         a query's cursor is sealed by a `DeterministicEncryptor`, AES-128-GCM-SIV under a zero
         nonce (`cursor_encryptor`)
       url: https://github.com/get-convex/convex-backend/blob/main/crates/keybroker/src/broker.rs
+
+Stand:
+  rule: >-
+    A deployment cursor reaches the device beside its stand: the key past the read's equality
+    prefix of the last row the run handed the read up to it that its answer carries, a row the
+    device then holds, else none, so a stand names nothing the answer does not. The device positions the cursor at its stand, or at its
+    page's start without one, compares two sealed cursors by their sealed text, and sends a sealed
+    cursor back as the cursor or end it names; a page whose cursor has no stand and starts at a
+    sealed cursor holds no row of the read on the device, so its run there answers no row up to
+    it.
+  from: [Sealed, principles.Authorization, principles.Deterministic]
+  checked: [disclose]
+
+Forged:
+  rule: >-
+    A bound or cursor under the deployment's key id that does not open, or opens to no position,
+    was not sealed by the deployment: it is refused `EMBEDDED_INVALID_ARGUMENT` as Convex refuses
+    a cursor it cannot decrypt, a refused page answer the device reports (Withheld), never a
+    mismatch whose watch loads until a reset no deployment will make.
+  from: [Sealed, principles.Typed, principles.Events]
+  checked: [disclose]
 
 Fingerprint:
   rule: >-
