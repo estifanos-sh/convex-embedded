@@ -214,8 +214,11 @@ impl Data {
         bytes: &[u8],
         set: &[(String, Value)],
     ) -> Result<usize, StorageError> {
+        let roots = self.rooted(bytes, set)?;
         let mut encoded: Vec<(&str, Vec<u8>)> = set
             .iter()
+            .filter(|(name, _)| !name.contains('.'))
+            .chain(&roots)
             .map(|(name, value)| (name.as_str(), value.encode()))
             .collect();
         encoded.sort_unstable_by(|left, right| left.0.cmp(right.0));
@@ -225,6 +228,33 @@ impl Data {
             .collect();
         rows.push(self.shape.names(), id, creation_time, bytes, &encoded)
             .map_err(refused)
+    }
+
+    /// The top-level fields of the row `bytes` encode that the dotted paths of `set` fall under,
+    /// each as the row holds it with those paths set; a shape names top-level fields only.
+    fn rooted(
+        &self,
+        bytes: &[u8],
+        set: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, StorageError> {
+        let nested: Vec<&(String, Value)> =
+            set.iter().filter(|(name, _)| name.contains('.')).collect();
+        if nested.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut fields = Fields::new();
+        let mut heads: Vec<&str> = nested.iter().map(|(name, _)| Self::head(name)).collect();
+        heads.sort_unstable();
+        for (name, value) in self.shape.fields(bytes).map_err(refused)? {
+            if heads.binary_search(&name).is_ok() {
+                fields.insert(name, Value::decode(value).map_err(refused)?);
+            }
+        }
+        Self::set(&mut fields, nested.into_iter().cloned().collect());
+        Ok(fields
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect())
     }
 
     /// The document a row stored as `bytes` holds, with each of `set` in place of its own value

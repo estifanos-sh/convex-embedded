@@ -67,6 +67,8 @@ mod deleted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod device;
 #[cfg(not(target_arch = "wasm32"))]
+mod dotted;
+#[cfg(not(target_arch = "wasm32"))]
 mod driver;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 pub(crate) mod edited;
@@ -292,6 +294,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(order::run(dir), "the index order is apart from Convex's")
         }),
         #[cfg(not(target_arch = "wasm32"))]
+        Some("dotted") => stores(args, &|dir| {
+            verdict(
+                dotted::run(dir),
+                "a nested collaborative field is not read as Manifest says",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("refs") => stores(args, &|dir| {
             verdict(refs::run(dir), "a refs gate is not held")
         }),
@@ -371,7 +380,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir] | typing <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | search [dir] | composite [dir] [--reverse] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | reopened [dir] | dotted [dir] | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | rendered <pack> [dir] | typing <pack> [dir]"
             );
             ExitCode::FAILURE
         }
