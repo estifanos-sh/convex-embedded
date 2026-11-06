@@ -14,14 +14,16 @@ Slice:
   rule: >-
     A fold takes the rows past the root's cursor at or below its snapshot, in cursor order, as many as
     its transaction holds in bytes and commands, cut anywhere but after one: one row larger than a
-    slice is a slice, the next starts past it, and the row stands in state.
-  from: [Cursor, Bounded]
+    slice is a slice, the next starts past it, and the row stands in state. A slice that starts at a
+    row already shown stops before the first row not shown, so a fold of what pushes rendered moves
+    no value and meets no push (Unmoved), however often a rendering fold behind it loses to one.
+  from: [Cursor, Bounded, Rendered]
 
 Rendered:
   rule: >-
     A row's collaborative value is rendered in the application's row, and that value is authoritative:
-    the row renders `R_row`, what `fieldRendered.shown` holds: the root's state `R` and the rows its
-    pushes rendered (Root). A row is `rendered` in the fold by `t.rendered || t.counter <= R_row[t.writer]`: the
+    the row renders `R_row`, what is shown (Shown): the root's state `R` and the rows its pushes
+    rendered (Root). A row is `rendered` in the fold by `t.rendered || t.counter <= R_row[t.writer]`: the
     stored flag decides only whether the fold reads the row, so a writer mixing deferred and
     row-writing records is one prefix.
   from: [principles.Convex, Deferred]
@@ -41,6 +43,25 @@ Fence:
     record read conflicts with the push, a blind patch, whose handler saw no plain value, merges
     beside one, and the settle, which never writes the fence, conflicts with neither.
   from: [Deferred, Snapshot]
+
+Shown:
+  rule: >-
+    A push writes no component document a fold reads, so what a field shows at a snapshot has one
+    definition: `fieldRendered.shown`, which only a fold raises, and every row past the root's
+    cursor at or below the snapshot flagged `rendered`, read by the index
+    `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A rendering record,
+    an adoption and a hosted write flag their log row and name on it the digest of the value they
+    rendered, so every digest stands in log order. One that compiles no ops has no row to name it
+    on and writes the digest through `fields.shown`, the one push path to `fieldRendered`, for only a
+    field's first digest or a new spelling of its value compiles none. The newest digest is the last flagged row's past the cursor
+    that names one, else `fieldRendered.digest`. A fold's digest goes through `fields.shown`
+    and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
+    for a fold can render with flagged rows past its slice. A fold that passes flagged rows raises
+    `fieldRendered` to them with the last digest they name, for past the cursor no row names it. A
+    push reads the flagged rows once, on its first view of the field, and its tail carries them,
+    what they show and their digest (Tail), the rows a writer's counters reach contiguously from the
+    state being covered, so a view reads none of them again.
+  from: [Cursor, Rendered, Deferred]
 
 Reads:
   rule: >-
@@ -91,8 +112,12 @@ Tail:
     conflicts with it. The tail also carries each list slot's stored rows past its seed as the
     push first read them, which a push never writes, so the push reads those rows once, and a call
     reads a slot's seed once however many times it opens the field. The tail is dropped when the
-    push ends.
-  from: [Snapshot, Unshown, Forced, Listed, principles.Cost]
+    push ends. A record that writes a field it does not name is handed no tail of it, and no index
+    bounded by a snapshot reads its push's own rows: its head write reads its writer's rows past
+    what it holds by their dots, in the transaction, for only its own replica logs them. The tail
+    holds what Shown reads and crosses with it the mark that it did, so a push
+    reads the flagged rows once however many calls it makes.
+  from: [Snapshot, Shown, Unshown, Forced, Listed, principles.Cost]
 
 Delta:
   rule: >-
@@ -150,10 +175,10 @@ Root:
   rule: >-
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
     each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
-    `fieldRendered.shown` holds what is shown, `R` and the rows pushes rendered: a rendering record
-    reads and raises it in its transaction, and a fold writes it only when it shows a row not yet
-    shown, so a fold of rows already shown, the root, pages and seeds it moves, changes no value a
-    push renders and meets none. A rendering record reads the root in its transaction only for a
+    What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
+    reads it on its snapshot and writes no component document, and a fold writes `fieldRendered` only
+    when it shows a row not yet shown or passes a flagged row, so a fold of rows already shown, the
+    root, pages and seeds it moves, changes no value a push renders and meets none. A rendering record reads the root in its transaction only for a
     writer not yet shown: a floor meets every shown writer's latest row and the log closes a
     writer's next row over its last (fields/merge.yaml, Frontier), so no floor a fold raises after
     the snapshot passes a shown writer's row, while a writer's first rows may fall under one and are
@@ -161,7 +186,7 @@ Root:
     device saw answered, each stamped at its own push's snapshot (Stamped), a round trip before the
     next row's snapshot and far past the stamp's microsecond. Both are the field's size in writers
     ever: a document holds about 45,000.
-  from: [Cursor, Rendered, Dead, Listed, Stamped, fields/merge.Frontier]
+  from: [Cursor, Rendered, Shown, Dead, Listed, Stamped, fields/merge.Frontier]
 
 Highest:
   rule: >-
@@ -228,14 +253,16 @@ Stated:
 
 Adopted:
   rule: >-
-    The field's digest records the value last rendered into the row, and a row whose value differs
-    was written outside the replicated functions: the next read at a push or a settle compiles a row
+    The field's digest, the newest by log order (Shown), records the value last rendered into the
+    row, and a row whose value differs was written outside the replicated functions, a plain write
+    between a push and its fold among them, for that push's flagged row names the value it rendered:
+    the next read at a push or a settle compiles a row
     under the deployment's writer taking what the fold renders to what the row holds, so the fold
     follows the row as it does a hosted write, and a device's next feed carries it. A plain mutation
     can bypass the fence, never the fold; the event is the next push or settle on that field, for
     Convex gives no trigger on a plain write. A settle that compiles such a row hands a successor,
     for the row's commit timestamp places it in no read of its own transaction.
-  from: [Hosted, Whole, Rendered]
+  from: [Hosted, Whole, Rendered, Shown]
 
 Unplaced:
   rule: >-
@@ -259,8 +286,8 @@ Once:
 Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the
-    deployment's writer at head compiled from what the row rendered, counter one past `R`'s; its
-    fence moves as any plain write's does. An insert starts no field and writes no component
+    deployment's writer at head compiled from what the row rendered, counter one past what is
+    shown, its dot read in the transaction so two compiled at one count conflict; its fence moves as any plain write's does. An insert starts no field and writes no component
     document, and a patch of a field not started stores the row alone: Seeded starts it from the row
     when a holder first opens it.
   from: [Whole, Cursor, Fence]
@@ -336,9 +363,10 @@ Control:
     Folds of a row are serialized by OCC on the field's control document, which every fold reads and
     writes. A fold reads the log only at or below its snapshot, and a row a later push logs carries
     its commit timestamp, past every snapshot a running transaction holds, so no push's insert enters
-    a fold's read set. The root, the rendered document and the application's row are read in the
-    transaction, so a push or a plain mutation that writes the row still conflicts a fold, as two
-    plain mutations of one document conflict. Every push that inserts log rows schedules a settle. A
+    a fold's read set. The root and the rendered document are read in the transaction and a push
+    writes neither. The application's row is read on the snapshot, and in the transaction only by a
+    fold that renders (Unmoved), so a push or a plain mutation that writes the row conflicts that
+    fold, as two plain mutations of one document conflict, and no other. Every push that inserts log rows schedules a settle. A
     settle that finds a live owner on its snapshot, a stale query reading its transaction's own,
     exits writing nothing else; one that finds a failed owner takes over. A fold that folds a row,
     buries pages or adopts hands a successor, so only a fold that found nothing commits without one,
@@ -378,11 +406,14 @@ Idle:
 
 Unmoved:
   rule: >-
-    A settle whose fold leaves its row's rendered value as the row holds it (a list or a field a push
-    already rendered) writes neither the row nor its shown digest, which already names that value:
-    the row's readers, a push among them, take no conflict from a fold that changed nothing they
-    read.
-  from: [Settled, Rendered]
+    A settle's fold reads the application's row on its snapshot, off its read set. A fold that shows
+    no new row and leaves the rendered value as that row holds it (a list or a field a push already
+    rendered) writes neither the row nor its shown digest, which already names that value, and
+    commits on the root and the control alone: the row's writers, a push among them, take no
+    conflict from a fold that changed nothing they read, and a plain write it missed is the next
+    read's to adopt (Adopted). Only a fold that shows a row, or that adopts, reads the row in the
+    transaction.
+  from: [Settled, Rendered, Shown]
 
 Exit:
   rule: >-
@@ -441,13 +472,15 @@ Judged:
 Unshown:
   rule: >-
     A row flips only while it is not shown and a feed delivers only rows it shows, so no device ever
-    holds settled a row the log later refuses. What is shown only grows: a push and a fold raise it
-    and nothing lowers it. A flip runs in the transaction of the settle whose fold failed, at that
-    fold's snapshot, so it names the row that fold could not hold, and a concurrent fold, a takeover
-    or a retried settle that moves the cursor or raises what is shown conflicts with it and runs
-    again from there. The flip names the field on the record's receipt, so a resend answers the
+    holds settled a row the log later refuses. What is shown only grows: a push's flagged row and a
+    fold raise it and nothing lowers it. A flip runs in the transaction of the settle whose fold
+    failed, at that fold's snapshot, so it names the row that fold could not hold, and a concurrent
+    fold, a takeover or a retried settle that moves the cursor or raises what is shown conflicts with
+    it and runs again from there. It reads the writer's rows above its row in the transaction, for a
+    rendering push of a later row shows the earlier by prefix and now writes nothing else a flip
+    reads. The flip names the field on the record's receipt, so a resend answers the
     refusal (Answered). A failing row already shown does not flip: its field is Wedged.
-  from: [Feed, Rendered, Control, principles.NoLoss]
+  from: [Feed, Rendered, Shown, Control, principles.NoLoss]
 
 Collected:
   rule: >-

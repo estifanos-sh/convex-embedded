@@ -14,6 +14,7 @@ import { ConvexError, type GenericId, type Infer, v, type Value } from "convex/v
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
+import type { Tailed } from "../component/sequenced/tail";
 import { Domain } from "../lib/domain";
 import { errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
@@ -61,6 +62,9 @@ const drivingReturns = v.object({
 type Driving = Infer<typeof drivingReturns>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
+const ROW = makeFunctionReference<"query", { table: string; id: string }, GenericDocument | null>(
+  `${MODULE}:row`,
+);
 
 /** {@link Settled} */
 const NARROWED = 1024;
@@ -129,7 +133,10 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         if (kind === undefined)
           throw hostedError("EMBEDDED_INVARIANT", `no field ${table}.${field} is declared`);
         const id = ctx.db.normalizeId(table, rowId);
-        const row = id === null ? null : await ctx.db.get(table, id);
+        const row =
+          id === null
+            ? null
+            : await ctx.runQuery(ROW, { table, id: rowId }, { useStaleSnapshot: true });
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
             table,
@@ -142,16 +149,18 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         }
         const value = fieldValue(row, field) as Value | undefined;
         const seen = hashValue(Domain.PLAIN, value ?? null);
-        const fold = async () =>
+        const fold = async (tail?: Tailed) =>
           await ctx.runMutation(component.fields.fold, {
             field: ref,
             kind,
             seen,
             ...(limit === undefined ? {} : { limit }),
+            ...(tail === undefined ? {} : { tail }),
           });
         let folded = await fold();
         if (folded.moved === true) {
-          await ctx.runMutation(component.fields.adopt, {
+          await ctx.db.get(table, id);
+          const tail = await ctx.runMutation(component.fields.adopt, {
             field: ref,
             owner: { table, rowId, name: field },
             kind,
@@ -162,9 +171,10 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
                 }),
             digest: seen,
           });
-          folded = { ...(await fold()), more: true };
+          folded = { ...(await fold(tail)), more: true };
         }
-        const { cuts, more, term } = folded;
+        const { cuts, more, term, shows } = folded;
+        if (shows === true) await ctx.db.get(table, id);
         await this.#render(ctx, table, id, row, field, ref, cuts);
         return { more, term };
       },

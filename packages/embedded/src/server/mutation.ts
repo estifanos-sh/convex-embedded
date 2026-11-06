@@ -332,9 +332,8 @@ export class Mutation {
     );
     const digests = new Map<string, string>();
     if (rendering) {
-      const shown = await this.#store(capture, verdicts, rendered);
-      if (shown.length > 0) await ctx.runMutation(component.fields.shown, { writes: shown });
-      for (const { field, digest } of shown) digests.set(field, digest);
+      const writes = await this.#store(capture, verdicts, rendered, digests);
+      if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     const woken = new Set([...replay.woken, ...unlogged]);
     const fresh = [
@@ -454,21 +453,25 @@ export class Mutation {
   async #store(
     capture: Capture,
     verdicts: readonly Verdict[],
-    rendered: readonly { field: string; cuts: Cut[] }[],
-  ): Promise<{ field: string; digest: string }[]> {
-    const cuts = new Map(rendered.map(({ field, cuts: held }) => [field, held]));
-    const shown: { field: string; digest: string }[] = [];
+    rendered: readonly { field: string; cuts: Cut[]; log: string }[],
+    digests: Map<string, string>,
+  ): Promise<{ log: string; digest: string }[]> {
+    const held = new Map(rendered.map((entry) => [entry.field, entry]));
+    const writes: { log: string; digest: string }[] = [];
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
       const row = await capture.base(table, rowId);
       if (row === null) continue;
-      const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts.get(ref) ?? []);
+      const entry = held.get(ref);
+      const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, entry?.cuts ?? []);
       const value =
         moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
       await capture.store(table, rowId, field, value);
-      shown.push({ field: ref, digest: hashValue(Domain.PLAIN, value ?? null) });
+      const digest = hashValue(Domain.PLAIN, value ?? null);
+      digests.set(ref, digest);
+      if (entry !== undefined) writes.push({ log: entry.log, digest });
     }
-    return shown;
+    return writes;
   }
 }

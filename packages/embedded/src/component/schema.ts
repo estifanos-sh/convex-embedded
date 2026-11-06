@@ -41,10 +41,13 @@ export default defineSchema({
     counter: v.number(),
     row: v.bytes(),
     refused: v.optional(v.literal(true)),
+    rendered: v.optional(v.literal(true)),
+    digest: v.optional(v.string()),
     adopted: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
-    .index("by_dot", ["field", "writer", "counter"]),
+    .index("by_dot", ["field", "writer", "counter"])
+    .index("by_rendered", ["field", "rendered", "ts", "seq"]),
   fieldRoots: defineTable({
     field: v.string(),
     upTo: v.object({ ts: v.int64(), seq: v.number() }),
@@ -60,6 +63,7 @@ export default defineSchema({
     field: v.string(),
     shown: v.bytes(),
     digest: v.optional(v.string()),
+    at: v.optional(v.commitTs()),
   }).index("by_field", ["field"]),
   fieldControl: defineTable({
     field: v.string(),

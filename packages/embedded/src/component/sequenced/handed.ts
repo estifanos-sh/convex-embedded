@@ -10,12 +10,13 @@ export class Handed {
   readonly #fixed = new View();
   readonly #shown = new View();
   #digest: string | undefined;
+  #opened = false;
 
   constructor(private readonly base?: Tailed) {
     if (base !== undefined) this.#raise(base);
   }
 
-  #raise({ covered, fixed, shown, digest }: Tailed): void {
+  #raise({ covered, fixed, shown, digest, opened }: Tailed): void {
     for (const [view, bytes] of [
       [this.#covered, covered],
       [this.#fixed, fixed],
@@ -23,6 +24,7 @@ export class Handed {
     ] as const)
       for (const [writer, counter] of View.decode(bytes).held) view.raise(writer, counter);
     if (digest !== undefined) this.#digest = digest;
+    if (opened === true) this.#opened = true;
   }
 
   merge(delta: Tailed): this {
@@ -38,6 +40,7 @@ export class Handed {
       fixed: this.#fixed.bytes,
       shown: this.#shown.bytes,
       ...(this.#digest === undefined ? {} : { digest: this.#digest }),
+      ...(this.#opened ? { opened: true as const } : {}),
       rows: [...(this.base?.rows ?? []), ...this.#rows.values()],
       lists: [...(this.base?.lists ?? []), ...this.#lists.values()],
     };

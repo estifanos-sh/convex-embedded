@@ -1,7 +1,7 @@
 import { Hex } from "../../lib/digest";
 import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
-import type { Doc, MutationCtx, QueryCtx } from "../server";
+import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { View } from "./view";
 import type {
@@ -10,8 +10,10 @@ import type {
   Idle,
   Listed,
   Settled,
+  Shown,
   Slice,
   Stated,
+  Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Carried, Frontier } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -24,6 +26,15 @@ export interface Logged {
   readonly ts: bigint;
   readonly seq: number;
   readonly refused: boolean;
+  readonly digest?: string | undefined;
+}
+
+export interface Mark {
+  readonly refused?: boolean;
+  readonly rendered?: boolean;
+  readonly digest?: string;
+  readonly ts?: bigint;
+  readonly adopted?: string;
 }
 
 /** {@link Cursor} */
@@ -44,6 +55,7 @@ export class Log {
       ts: typeof doc.ts === "bigint" ? doc.ts : OWN,
       seq: doc.seq,
       refused: doc.refused === true,
+      ...(doc.digest === undefined ? {} : { digest: doc.digest }),
     };
   }
 
@@ -57,21 +69,66 @@ export class Log {
     field: string,
     row: Row,
     seq: number,
-    refused = false,
-    ts?: bigint,
-    adopted?: string,
-  ): Promise<void> {
+    { refused, rendered, digest, ts, adopted }: Mark = {},
+  ): Promise<Id<"fieldLog">> {
     const bytes = row.encode();
-    await db.insert("fieldLog", {
+    return await db.insert("fieldLog", {
       field,
       ts: ts ?? db.vars.commitTs,
       seq,
       writer: row.writer.hex,
       counter: row.counter,
       row: bytes.slice().buffer,
-      ...(refused ? { refused } : {}),
+      ...(refused === true ? { refused } : {}),
+      ...(rendered === true ? { rendered } : {}),
+      ...(digest === undefined ? {} : { digest }),
       ...(adopted === undefined ? {} : { adopted }),
     });
+  }
+
+  /** {@link Shown} */
+  static async shown(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+    snapshot: bigint,
+  ): Promise<Logged[]> {
+    const [same, later] = await Promise.all([
+      db
+        .query("fieldLog")
+        .withIndex("by_rendered", (q) =>
+          q.eq("field", field).eq("rendered", true).eq("ts", past.ts).gt("seq", past.seq),
+        )
+        .collect(),
+      db
+        .query("fieldLog")
+        .withIndex("by_rendered", (q) =>
+          q.eq("field", field).eq("rendered", true).gt("ts", past.ts).lte("ts", snapshot),
+        )
+        .collect(),
+    ]);
+    return [...same, ...later].map(Log.decode);
+  }
+
+  /** {@link Shown} */
+  static named(this: void, { digest, ts }: Logged, at: bigint | undefined): string | undefined {
+    return at === undefined || ts > at ? digest : undefined;
+  }
+
+  /** {@link Unshown} */
+  static async above(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    writer: string,
+    counter: number,
+  ): Promise<void> {
+    await db
+      .query("fieldLog")
+      .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).gt("counter", counter))
+      .order("desc")
+      .first();
   }
 
   /** {@link Slice} */
@@ -81,17 +138,24 @@ export class Log {
     field: string,
     past: Past,
     snapshot: bigint,
+    shown: View,
     limit = Number.POSITIVE_INFINITY,
   ): Promise<Logged[]> {
     const out: Logged[] = [];
     let bytes = 0;
     let ops = 0;
+    let moves = false;
     const take = (doc: Doc<"fieldLog">): boolean => {
       const logged = Log.decode(doc);
       bytes += doc.row.byteLength;
       ops += logged.row.ops.length;
-      if (out.length > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || out.length >= limit))
+      const unshown = !shown.knows(doc.writer, doc.counter);
+      if (
+        out.length > 0 &&
+        (bytes > SLICE_BYTES || ops > SLICE_OPS || out.length >= limit || (unshown && !moves))
+      )
         return false;
+      moves ||= unshown;
       out.push(logged);
       return true;
     };

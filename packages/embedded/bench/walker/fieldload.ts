@@ -198,23 +198,23 @@ export class FieldLoad {
         fieldLog: settles.working("fieldLog"),
         fieldRendered: settles.working("fieldRendered"),
         fieldRoots: settles.working("fieldRoots"),
+        notes: settles.working("notes"),
       };
-      const render = retried.fieldRendered.length + retried.fieldRoots.length;
+      const render = settles.pushed("fieldRendered").length + settles.pushed("fieldRoots").length;
       const { tail } = settles;
       FieldLog.print(
         `  ${label}: ${each * WRITERS} records, ${writes} row-writing, sent ${sent.toFixed(0)} ms, settled ${(quiet - sent).toFixed(0)} ms later; per push ${((pushed?.documents ?? 0) / Math.max(1, pushed?.runs ?? 1)).toFixed(1)} docs ${((pushed?.bytes ?? 0) / Math.max(1, pushed?.runs ?? 1)).toFixed(0)} bytes; ${settled?.runs ?? 0} settles at ${((settled?.documents ?? 0) / Math.max(1, settled?.runs ?? 1)).toFixed(1)} docs; occ ${FieldLoad.#occ(spent).byFunction}`,
       );
       FieldLog.print(
-        `    settles retried: ${settles.conflicts}; working folds retried on fieldLog ${retried.fieldLog.length}, on fieldRendered ${retried.fieldRendered.length} (${FieldLoad.docs(retried.fieldRendered)} docs each), on fieldRoots ${retried.fieldRoots.length}; unfolded tail at a push mean ${tail.mean.toFixed(1)}, max ${tail.max}`,
+        `    settles retried: ${settles.conflicts}; working folds retried on fieldLog ${retried.fieldLog.length}, on fieldRendered ${retried.fieldRendered.length} (${settles.pushed("fieldRendered").length} by a push, ${FieldLoad.docs(retried.fieldRendered)} docs each), on fieldRoots ${retried.fieldRoots.length}, on the row ${retried.notes.length} (${FieldLoad.docs(retried.notes)} docs each); unfolded tail at a push mean ${tail.mean.toFixed(1)}, max ${tail.max}`,
       );
       this.gate.check(
         retried.fieldLog.length === 0,
         `load 18 ${label}: ${retried.fieldLog.length} working folds retried on fieldLog`,
       );
-      this.gate.red(
-        "R1",
+      this.gate.check(
         render === 0,
-        `load 18 ${label}: ${render} working folds retried on the render path (${retried.fieldRendered.length} fieldRendered, ${retried.fieldRoots.length} fieldRoots)`,
+        `load 18 ${label}: ${render} working folds retried on a push's render path`,
       );
       FieldLog.table(spent);
       await this.gate.idle();

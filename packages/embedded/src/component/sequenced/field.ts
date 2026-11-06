@@ -28,6 +28,7 @@ import type {
   Rendered as RenderedLaw,
   Bounded,
   Root as RootLaw,
+  Shown,
   Started,
   Stated,
   State,
@@ -93,6 +94,7 @@ export class Field {
     db: QueryCtx["db"],
     ref: string,
     kind: Kind,
+    snapshot: bigint,
     tail = new Tail(),
     entered = true,
   ): Promise<Field> {
@@ -106,7 +108,17 @@ export class Field {
         .withIndex("by_field", (q) => q.eq("field", ref))
         .unique(),
     ]);
-    return new Field(db, ref, kind, root, rendered, tail, entered);
+    const field = new Field(db, ref, kind, root, rendered, tail, entered);
+    if (root !== null && rendered !== null) {
+      const { at } = rendered;
+      await tail.open(
+        field.state,
+        View.decode(rendered.shown),
+        typeof at === "bigint" ? at : undefined,
+        async () => await Log.shown(db, ref, root.upTo, snapshot),
+      );
+    }
+    return field;
   }
 
   /** {@link Started} */
@@ -138,7 +150,7 @@ export class Field {
     return this.root === null ? new View() : View.decode(this.root.state);
   }
 
-  /** {@link RenderedLaw} */
+  /** {@link RenderedLaw}, {@link Shown} */
   get shown(): View {
     const { state, rendered, tail } = this;
     const shown = state.union(tail.shown);
@@ -568,8 +580,12 @@ export class Field {
       .sort((a, b) => Log.order(a, b));
   }
 
-  /** {@link RootLaw} */
-  async fold(db: MutationCtx["db"], slice: readonly Logged[], whole: boolean): Promise<Cut[]> {
+  /** {@link RootLaw}, {@link Shown} */
+  async fold(
+    db: MutationCtx["db"],
+    slice: readonly Logged[],
+    whole: boolean,
+  ): Promise<{ cuts: Cut[]; shows: boolean }> {
     const { root, rendered } = this;
     if (root === null || rendered === null)
       throw new EmbeddedInvariantError("a fold of a field with no root");
@@ -587,7 +603,9 @@ export class Field {
           );
     }
     const after = before.union(keep);
-    const tail = await Log.dots(this.db, this.ref, before.past(keep));
+    const tail = await this.tail.take(before.past(keep), true, before, async (missing) =>
+      Log.dots(this.db, this.ref, missing),
+    );
     const rows = [...slice, ...tail];
     const ids = this.#ids();
     const cuts: Cut[] = [];
@@ -664,8 +682,15 @@ export class Field {
       containers: this.#folded,
       ...(floor.same(this.floor) ? {} : { floor: floor.bytes }),
     });
-    if (!after.same(before)) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });
-    return cuts;
+    const at = typeof rendered.at === "bigint" ? rendered.at : undefined;
+    const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;
+    const shows = !after.same(before);
+    if (shows || digest !== undefined)
+      await db.patch("fieldRendered", rendered._id, {
+        shown: after.bytes,
+        ...(digest === undefined ? {} : { digest }),
+      });
+    return { cuts, shows };
   }
 
   static #gone(this: void, db: MutationCtx["db"], id: string): Promise<void>[] {
@@ -673,14 +698,6 @@ export class Field {
     if (page !== null) return [db.delete("fieldPages", page)];
     const node = db.normalizeId("fieldNodes", id);
     return node === null ? [] : [db.delete("fieldNodes", node)];
-  }
-
-  async raise(db: MutationCtx["db"], counted: readonly Row[]): Promise<void> {
-    const { rendered } = this;
-    if (rendered === null) throw new EmbeddedInvariantError("a push raising a field with no root");
-    const shown = View.decode(rendered.shown);
-    for (const { writer, counter } of counted) shown.raise(writer.hex, counter);
-    await db.patch("fieldRendered", rendered._id, { shown: shown.bytes });
   }
 
   /** {@link TailLaw} */

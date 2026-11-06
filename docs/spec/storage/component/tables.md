@@ -4,8 +4,8 @@ An app row holds only its declared fields; every piece of protocol state lives i
 
 ## Protocol
 
-The component holds each collaborative field's log, root, rendered tail, control document, fence,
-pages, nodes, ids, keys and lists by `fieldRef`, the lineage id of a row a replica inserted offline,
+The component holds each collaborative field's log (a rendering row's flag and digest on its row),
+root, rendered tail, control document, fence, pages, nodes, ids, keys and lists by `fieldRef`, the lineage id of a row a replica inserted offline,
 and each replica's admission row and receipts.
 
 ## Schema

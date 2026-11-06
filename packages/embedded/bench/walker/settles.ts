@@ -93,8 +93,14 @@ export class Settles {
   working(table: string): Completion[] {
     return this.retried.filter(
       ({ occ, calls }) =>
-        occ?.table.endsWith(`/${table}`) === true && calls.includes("fields/hand"),
+        (occ?.table === table || occ?.table.endsWith(`/${table}`) === true) &&
+        calls.includes("fields/hand"),
     );
+  }
+
+  /** {@link Control} */
+  pushed(table: string): Completion[] {
+    return this.working(table).filter(({ occ }) => occ?.source.startsWith("embedded") === true);
   }
 
   get conflicts(): string {

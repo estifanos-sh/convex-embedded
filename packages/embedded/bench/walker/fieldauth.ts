@@ -22,6 +22,8 @@ const row = makeFunctionReference<"query">("fieldlog:row");
 const control = makeFunctionReference<"query">("fieldlog:control");
 const outside = makeFunctionReference<"mutation">("fieldlog:outside");
 const kick = makeFunctionReference<"mutation">("fieldlog:kick");
+const hold = makeFunctionReference<"mutation">("fieldlog:hold");
+const release = makeFunctionReference<"mutation">("fieldlog:release");
 const outsideDelete = makeFunctionReference<"mutation">("fieldlog:outsideDelete");
 const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 const TABLE = "notes";
@@ -623,6 +625,34 @@ export class FieldAuth {
       this.gate.check(
         held?.run === "alice" && held?.plain === author.text,
         `a plain write beside a deferred push left ${JSON.stringify(held)} against ${author.text}`,
+      );
+    }
+    for (const written of ["before the push", "a third value"]) {
+      const { id, ref, author } = await this.#note("before the push");
+      await author.catchUp();
+      const job: unknown = await this.gate.hosted.mutation(hold, { field: ref });
+      const [pushed] = await author.send([
+        author.edits([{ path: [], change: { kind: "insert", rank: 0, text: "typed " } }], "alice"),
+      ]);
+      await this.gate.hosted.mutation(outside, { id, plain: written });
+      await this.gate.hosted.mutation(release, {
+        job,
+        table: TABLE,
+        rowId: id,
+        field: FIELD,
+        ref,
+      });
+      await this.gate.idle();
+      const held = (await this.gate.hosted.query(row, { id })) as { plain?: string } | null;
+      await author.catchUp();
+      print(`    "${written}" between a push (${pushed?.outcome}) and its fold: "${held?.plain}"`);
+      this.gate.check(
+        held?.plain === written && author.text === written,
+        `a plain write between a push and its fold left "${held?.plain}" against "${author.text}"`,
+      );
+      this.gate.check(
+        !(await this.gate.behind(author)),
+        "a plain write between a push and its fold left a row past the field's cursor",
       );
     }
     {

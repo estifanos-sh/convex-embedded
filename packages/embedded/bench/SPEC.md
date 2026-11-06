@@ -206,8 +206,9 @@ leaves. At rest every field's cursor is at its last row (a rolled-back fold of i
 its row holds the fold of the whole log, as a fresh reader folds it (Cursor, Rendered); in the
 `fieldlog` sections that rest is every comparison of a row with its state. A retried attempt that
 handed a successor was a working fold, whatever the empty fold read: one retried on a push's log
-row fails (Control, Idle), and one retried on the rendered document or the root is a known red,
-counted, until the render path stops conflicting a fold. A push's documents and a settle's
+row, or by a push on the rendered document or the root, fails (Control, Idle, Shown), and one
+retried on the application's row, a rendering fold against row-writing pushes, is counted and printed. A plain
+write between a push and its fold adopts (`outside`; Adopted). A push's documents and a settle's
 documents per keystroke at 3,000 keystrokes fail past the log factor over those at 300 (load 19),
 and so do the mean and the maximum of the rows no fold had taken at each push at 2,000 records over
 200 (load 18; load 19 reports them with the peak settle backlog); each section prints what its

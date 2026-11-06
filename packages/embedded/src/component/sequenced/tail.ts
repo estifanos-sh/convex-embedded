@@ -6,7 +6,12 @@ import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
 import { View } from "./view";
 import type { Stored } from "./lists";
-import type { Adopted, Delta, Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Delta,
+  Shown,
+  Tail as TailLaw,
+} from "../../../../../docs/spec/fields/log.yaml";
 
 const listedValidator = v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });
 export type Listed = Infer<typeof listedValidator>;
@@ -16,6 +21,7 @@ export const tailValidator = v.object({
   fixed: v.bytes(),
   shown: v.bytes(),
   digest: v.optional(v.string()),
+  opened: v.optional(v.literal(true)),
   rows: v.array(
     v.object({
       row: v.bytes(),
@@ -49,6 +55,7 @@ export class Tail {
   readonly #fixed: View;
   readonly #shown: View;
   #digest: string | undefined;
+  #opened: boolean;
 
   constructor(
     covered = new View(),
@@ -57,7 +64,9 @@ export class Tail {
     shown = new View(),
     digest?: string,
     lists: Iterable<readonly [string, readonly Listed[]]> = [],
+    opened = false,
   ) {
+    this.#opened = opened;
     this.lists = new Map(lists);
     this.#listed = new Set(this.lists.keys());
     this.#covered = covered;
@@ -98,7 +107,15 @@ export class Tail {
       View.decode(wire.shown),
       wire.digest,
       (wire.lists ?? []).map(({ slot, rows }) => [slot, rows] as const),
+      wire.opened === true,
     );
+  }
+
+  get #stated(): { digest?: string; opened?: true } {
+    return {
+      ...(this.#digest === undefined ? {} : { digest: this.#digest }),
+      ...(this.#opened ? { opened: true as const } : {}),
+    };
   }
 
   get wire(): Tailed {
@@ -106,7 +123,7 @@ export class Tail {
       covered: this.#covered.bytes,
       fixed: this.#fixed.bytes,
       shown: this.#shown.bytes,
-      ...(this.#digest === undefined ? {} : { digest: this.#digest }),
+      ...this.#stated,
       rows: this.#all.map(encoded),
       lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
     };
@@ -118,7 +135,7 @@ export class Tail {
       covered: this.#covered.bytes,
       fixed: this.#fixed.bytes,
       shown: this.#shown.bytes,
-      ...(this.#digest === undefined ? {} : { digest: this.#digest }),
+      ...this.#stated,
       rows: [...this.#added.values()].map(encoded),
       lists: [...this.lists]
         .filter(([slot]) => !this.#listed.has(slot))
@@ -132,7 +149,7 @@ export class Tail {
 
   /** {@link Delta}: the bounds, digest and `writer`'s last row a write that does not compile reads. */
   static slim(this: void, held: Tailed, writer: string): Tailed {
-    const { covered, fixed, shown, digest, rows } = held;
+    const { covered, fixed, shown, digest, opened, rows } = held;
     const mine = Hex.decode(writer);
     let last: Tailed["rows"][number] | undefined;
     for (const candidate of rows) {
@@ -145,6 +162,7 @@ export class Tail {
       fixed,
       shown,
       ...(digest === undefined ? {} : { digest }),
+      ...(opened === undefined ? {} : { opened }),
       rows: last === undefined ? [] : [last],
     };
   }
@@ -154,6 +172,10 @@ export class Tail {
       new View(),
       new View(),
       this.#all.filter(({ ts }) => ts === Log.OWN),
+      this.#shown,
+      this.#digest,
+      [],
+      this.#opened,
     ).wire;
   }
 
@@ -173,6 +195,32 @@ export class Tail {
   /** {@link Adopted} */
   rendered(digest: string): void {
     this.#digest = digest;
+  }
+
+  /** {@link Shown} */
+  async open(
+    state: View,
+    fold: View,
+    at: bigint | undefined,
+    read: () => Promise<Logged[]>,
+  ): Promise<void> {
+    if (this.#opened) return;
+    this.#opened = true;
+    const held = state.copy;
+    let digest: string | undefined;
+    for (const logged of await read()) {
+      const { hex } = logged.row.writer;
+      const { counter } = logged.row;
+      this.#hold(logged);
+      this.#shown.raise(hex, counter);
+      digest = Log.named(logged, at) ?? digest;
+      if (counter !== held.get(hex) + 1) continue;
+      held.raise(hex, counter);
+      this.#covered.raise(hex, counter);
+      this.#fixed.raise(hex, counter);
+    }
+    for (const [writer, counter] of fold.held) this.#shown.raise(writer, counter);
+    this.#digest ??= digest;
   }
 
   async take(
