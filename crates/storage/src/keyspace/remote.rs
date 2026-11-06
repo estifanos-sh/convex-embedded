@@ -505,7 +505,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every page the identity holds, by subscription.
+    /// Every page the identity holds, by subscription, without its prints.
     pub(crate) fn held_pages(
         &mut self,
         identity: &str,
@@ -522,9 +522,6 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        for page in &mut out {
-            page.prints = self.held_prints(identity, &page.subscription)?;
-        }
         Ok(out)
     }
 
@@ -541,7 +538,7 @@ impl Keys<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
-    fn held_prints(
+    pub(crate) fn held_prints(
         &self,
         identity: &str,
         subscription: &str,

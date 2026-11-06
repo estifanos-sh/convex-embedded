@@ -669,6 +669,9 @@ pub(crate) struct RowsLane {
     subscribed: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
     dormant: BTreeSet<Arc<str>>,
+    /// docs/spec/sync/pages.yaml, `CatchUp`: restored dormant pages whose prints only the store
+    /// holds.
+    unprinted: BTreeSet<Arc<str>>,
     woken: Vec<String>,
     lulled: Vec<Arc<str>>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
@@ -980,6 +983,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
+        self.unprinted.remove(page_id);
         self.landed.remove(page_id);
         self.resetting.remove(page_id);
         if let Some((page_id, at)) = self.answered.remove_entry(page_id) {
@@ -1132,8 +1136,9 @@ impl RowsLane {
         &mut self,
         (released, left): (&BTreeSet<Arc<str>>, &BTreeSet<Arc<str>>),
         held: &BTreeSet<Arc<str>>,
+        session: &Session,
         pulls: &mut PullLane,
-    ) -> Vec<String> {
+    ) -> RemoteResult<Vec<String>> {
         let scope = &mut pulls.scope;
         self.scoped = true;
         self.unread.append(&mut scope.unread());
@@ -1173,7 +1178,7 @@ impl RowsLane {
                 continue;
             };
             if self.subscribed.insert(Arc::clone(key)) {
-                self.rouse(key);
+                self.rouse(session, key)?;
             }
             if self.pins.get(key) != Some(&Self::pin(subscription)) {
                 self.repinning.insert(Arc::clone(key));
@@ -1231,22 +1236,36 @@ impl RowsLane {
                 self.front.push(key);
             }
         }
-        dropped
+        Ok(dropped)
     }
 
     /// docs/spec/sync/pages.yaml, `CatchUp`
-    fn rouse(&mut self, key: &str) {
+    fn rouse(&mut self, session: &Session, key: &str) -> RemoteResult<()> {
         let dormant = self
             .entry_pages(key)
             .filter(|(_, page_id)| self.dormant.contains(*page_id))
             .map(|(_, page_id)| Arc::clone(page_id))
             .collect::<Vec<_>>();
         for page_id in dormant {
-            if let Some(page) = self.pages.get(&page_id).cloned() {
+            if let Some(mut page) = self.pages.get(&page_id).cloned() {
+                if self.unprinted.remove(&page_id) {
+                    page.prints = Self::stored_prints(session, &page_id)?;
+                }
                 self.landed.remove(&page_id);
                 self.hold(page_id, page);
             }
         }
+        Ok(())
+    }
+
+    fn stored_prints(
+        session: &Session,
+        page_id: &str,
+    ) -> RemoteResult<Arc<[storage::RemotePrint]>> {
+        let key = Self::key(page_id);
+        session
+            .store
+            .read(|store| Ok(store.remote().held().prints(&key)?))
     }
 
     pub(crate) fn woken(&mut self) -> Vec<String> {
@@ -1441,6 +1460,12 @@ impl RowsLane {
             }
             let page_id = Arc::<str>::from(page_id);
             self.landed.insert(Arc::clone(&page_id));
+            let prints = if self.subscribed.contains(page.scope.as_str()) {
+                Self::stored_prints(session, &page_id)?
+            } else {
+                self.unprinted.insert(Arc::clone(&page_id));
+                page.prints
+            };
             let held = HeldPage {
                 query: Arc::new(RemoteSubscription {
                     pull_fn: page.function,
@@ -1457,7 +1482,7 @@ impl RowsLane {
                     cursor,
                     last: page.last,
                 }),
-                prints: page.prints,
+                prints,
                 part: page.part,
                 owed: page.owed,
                 stale: Vec::new(),

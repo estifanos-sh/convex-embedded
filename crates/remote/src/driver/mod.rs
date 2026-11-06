@@ -1779,9 +1779,9 @@ impl RemoteDriver {
             held.insert(key);
         }
         self.scope_written = true;
-        let dropped = self
-            .rows
-            .rescope((&released, &left), &held, &mut self.pulls);
+        let dropped =
+            self.rows
+                .rescope((&released, &left), &held, &self.session, &mut self.pulls)?;
         if dropped.is_empty() {
             return Ok(());
         }

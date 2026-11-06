@@ -46,6 +46,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, Stand, WatchEdit};
 use kernel::{Core, Time};
@@ -394,6 +395,15 @@ impl Driven {
 
 pub(crate) fn now(step: u32) -> Time {
     Time::decode(f64::from(step), WALL_MS + f64::from(step)).unwrap_or(Time::ZERO)
+}
+
+static OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// docs/engineering/shape.yaml, Entropy: each open's seed differs, as a host's system entropy does.
+pub(crate) fn entropy() -> [u8; 32] {
+    let mut seed = [7; 32];
+    seed[..8].copy_from_slice(&OPENS.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    seed
 }
 
 /// A call of `name`: the core pushes a replicated mutation under an id it mints.

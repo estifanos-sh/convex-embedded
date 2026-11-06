@@ -125,10 +125,22 @@ impl HeldPage<'_> {
         RemotePage { store: self.store }.apply(pull, Some(receipt), Some((page, carried)))
     }
 
+    /// Every page the store holds, without its prints (docs/spec/sync/pages.yaml, `CatchUp`).
     pub fn list(&self) -> Result<Vec<RemoteHeldPage>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| keys.held_pages(&identity))
+        })
+    }
+
+    pub fn prints(
+        &self,
+        subscription: &str,
+    ) -> Result<std::sync::Arc<[crate::types::RemotePrint]>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.held_prints(&identity, subscription))
         })
     }
 

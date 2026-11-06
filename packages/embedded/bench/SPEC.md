@@ -563,9 +563,13 @@ on the kernel driven in the bench's thread as a host drives it, then through `cr
 ABI as Swift reaches it. Each row reports wall time to the event the app waits for (median and
 p95) and to idle, allocations and bytes, store lookups and scans (the kernel's), the bytes the
 store's files grew by, the bytes crossing to and from the host, and from `SIGPROF` samples the
-share by leaf (QuickJS, a Rust crate, file IO, the allocator, thread handoffs) and by what the
-core was doing; the overhead table is the C ABI's median less the kernel's. One command, from
-the root, after `vp run build:ts` in `packages/embedded`, built as the shipped native libraries
+share by leaf (QuickJS, a Rust crate, file IO, the allocator, thread handoffs) and by what the core
+was doing; the overhead table is the C ABI's median less the kernel's. Gate lines on each path fail
+the run when an operation allocates more than twice at `10n` what it does at `n`: opening a note
+(`F1`), the first run of a cold open of a held store (`F2`) and a search (`F3`, whose page holds
+`n / 8` rows where that is under 32). Every open of the kernel takes its own entropy, as a host's does,
+so a reopened store's session mints no page id an earlier session of it holds. One command, from the
+root, after `vp run build:ts` in `packages/embedded`, built as the shipped native libraries
 are (`release-native`, fat LTO) with symbols kept for the samples:
 
 ```sh

@@ -35,7 +35,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Reply};
 use kernel::Core;
 use value::{Object, Value};
 
-use super::device::{now, place, request};
+use super::device::{entropy, now, place, request};
 
 /// The notes past the first page, which the deployment keeps.
 const KEPT: usize = 3;
@@ -307,7 +307,7 @@ impl Device {
     ) -> Result<Self, String> {
         deployment.version.0 = 0;
         deployment.seen = 0;
-        let core = Core::open(db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
+        let core = Core::open(db, "", "", entropy(), now(1)).map_err(|error| error.to_string())?;
         let mut device = Self {
             core,
             step: 1,

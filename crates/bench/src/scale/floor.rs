@@ -509,6 +509,34 @@ fn measure(pack: &str, dir: &Path, n: u64, blocks: u64, rounds: usize) -> Result
             (host_shares, host_shares_large),
         );
         overhead(sizes, (small, large), (small_host, large_host));
+        let mut flat = true;
+        for (item, operation) in [
+            ("F1", "open a note (5 watches landed)"),
+            ("F2", "cold open, store held: first run (list landed)"),
+            ("F3", "search (documents:search landed)"),
+        ] {
+            let label = label(operation);
+            for (path, small, large) in [
+                ("kernel", small, large),
+                ("host (C ABI)", small_host, large_host),
+            ] {
+                let (Some(small), Some(large)) = (small.rows.get(&label), large.rows.get(&label))
+                else {
+                    return Err(format!("{operation} was not measured"));
+                };
+                flat &= super::flat(
+                    item,
+                    &format!("{operation}, {path}"),
+                    "allocations",
+                    n,
+                    Row::of(small).blocks,
+                    Row::of(large).blocks,
+                );
+            }
+        }
+        if !flat {
+            return Err("an operation grew past twice its allocations at 10n".to_owned());
+        }
     }
     Ok(())
 }

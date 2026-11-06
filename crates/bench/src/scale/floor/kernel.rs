@@ -15,7 +15,7 @@ use super::trace::{self, Hop};
 use super::{Device, Sample, Until};
 use crate::HEAP;
 
-use super::super::device::now;
+use super::super::device::{entropy, now};
 
 pub(super) struct Driver {
     core: Core,
@@ -77,7 +77,8 @@ impl Driver {
         let files = storage::FILES.read();
         let started = Instant::now();
         let (usage, core) = HEAP.measure(|| {
-            Core::open(&db, "", super::IDENTITY, [7; 32], now(1)).map_err(|error| error.to_string())
+            Core::open(&db, "", super::IDENTITY, entropy(), now(1))
+                .map_err(|error| error.to_string())
         });
         let spent = started.elapsed();
         let driver = Self {
