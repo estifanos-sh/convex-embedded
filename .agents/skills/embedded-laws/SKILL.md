@@ -103,7 +103,7 @@ Rules:
   `docs/spec/runtime/limits/fields.yaml`.
 - `v2/` (`integrate`, `order`, `view`, `marks`, `run`, `frame`, `field`, `keyed`, `list`, `text`):
   `docs/spec/fields/conflicts.yaml`, `docs/spec/fields/merge.yaml`.
-- `v2/collect`, `v2/aliases`: `docs/spec/fields/drops.yaml`, `docs/spec/sync/reclaim.yaml` (Aliases).
+- `v2/collect`: `docs/spec/fields/drops.yaml`.
 - `id.rs` / `id.ts`, `v2/mint`, `key.rs` / `key.ts`: `docs/spec/fields/ids.yaml`,
   `docs/spec/fields/kinds.yaml` (Diff: set member order).
 

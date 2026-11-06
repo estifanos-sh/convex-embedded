@@ -52,8 +52,11 @@ Denial:
   rule: >-
     A refused write is never stored on the deployment: its revision stays on its device under the
     device's archive id, named by refused write and row, never by content, so settlement, archive and
-    a restore's replay name it alike.
-  from: [principles.Authorization]
+    a restore's replay name it alike. The row is named by the id it is filed under, its insert's
+    settlement renaming each revision its minted id named (storage/ids.md, Settled), and a later
+    archive of the same write and row, a deep refusal or a flip, writes the field it decides over the
+    revision held, every other field kept as that revision holds it.
+  from: [principles.Authorization, principles.NoLoss]
 
 Content:
   rule: >-

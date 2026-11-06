@@ -253,6 +253,97 @@ impl Txn<'_> {
         .map(Some)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Denial: each refused write's revision of the row an
+    /// insert's settlement filed under `hosted`, the settling write's and each its fields refuse.
+    pub(super) fn rev_refile(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        minted: &str,
+        hosted: &str,
+        reroots: &mut [crate::types::RetainedRevision],
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let mut writes = self.fields_refusers(table, hosted)?;
+        writes.push(mutation_id.to_owned());
+        writes.sort_unstable();
+        writes.dedup();
+        let mut committed = Vec::new();
+        for write in &writes {
+            let from = super::snapshot::refused_rev_id(write, table, minted);
+            let row = RowKey {
+                table: table.to_owned(),
+                document_id: hosted.to_owned(),
+            };
+            let Some(state) = self.read_rev(&RevKey {
+                rev_id: from.clone(),
+                row: row.clone(),
+            })?
+            else {
+                continue;
+            };
+            let to = super::snapshot::refused_rev_id(write, table, hosted);
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.rev_delete(&identity, &state.key))?;
+            drop(identity);
+            let updated = state.updated_time;
+            self.rev_checkpoint_write(
+                &RevState {
+                    key: RevKey {
+                        rev_id: to.clone(),
+                        row,
+                    },
+                    ..state
+                },
+                updated,
+            )?;
+            for reroot in reroots
+                .iter_mut()
+                .filter(|reroot| reroot.archived_rev_id == from)
+            {
+                reroot.archived_rev_id.clone_from(&to);
+                hosted.clone_into(&mut reroot.local_document_id);
+            }
+            committed.extend(self.rev_relisted(&from, &to, hosted)?);
+        }
+        Ok(committed)
+    }
+
+    fn rev_relisted(
+        &self,
+        from: &str,
+        to: &str,
+        hosted: &str,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let Ok(def) = self.store().def(REVISIONS) else {
+            return Ok(None);
+        };
+        let held = self.rev_local_id(from)?;
+        let Some(listed) = self.doc_before(REVISIONS, &held)? else {
+            return Ok(None);
+        };
+        let mut row = Fields::clone(&listed);
+        row.insert("revId".to_owned(), value::Value::String(to.to_owned()));
+        row.insert("rowId".to_owned(), value::Value::String(hosted.to_owned()));
+        let id = self.rev_local_id(to)?;
+        let now = self.store().clock.lock().reading.now_ms();
+        self.commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite::listed(&def, &id, row, now)],
+                deletes: vec![crate::types::DeleteIn {
+                    table: REVISIONS.to_owned(),
+                    id: held,
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+        .map(Some)
+    }
+
     /// The id this replica holds a revision under: its own copy's, whichever way that arrived
     /// first, else the one derived from the revision's id, so one revision is one row here.
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {

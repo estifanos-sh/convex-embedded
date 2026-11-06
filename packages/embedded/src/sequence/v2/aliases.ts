@@ -1,5 +1,5 @@
 /**
- * A field's reclaims ({@link AliasesLaw}): each writer a reclaim retired, mapped to the writer
+ * A field's reclaims: each writer a reclaim retired, mapped to the writer
  * that holds its frame now, resolved as each pair is added so a read is one lookup and never walks
  * a chain. A run's author is read through it, so a reclaim moves no run: its cost is its pairs, and
  * the set is bounded by the reclaims the field has seen. A version's tops carry it (`Roots`), so
@@ -9,7 +9,6 @@
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { WRITER, Writer } from "../id";
-import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 const NONE = new Map<string, readonly [Writer, Writer]>();
 

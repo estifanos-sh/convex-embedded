@@ -1,18 +1,13 @@
 import { Writer } from "../../sequence/id";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import type { Pairs } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Bound } from "../../../../../docs/spec/mutations/admission.yaml";
 
 /**
- * The writers a replica's root pushed as before its current one ({@link Pairs}): a reclaim
- * gives the replica a fresh writer that takes every run, override and own-authored-delete mark of
- * the writers before it as its own, so a `B` of the fresh writer and the sequencer's placement of
- * its records read them as its own. Each writer's row names the one it succeeded, written by its
- * first admitted push and never changed, so reading it meets no other push.
+ * The writers a replica's root pushed as ({@link Bound}): each filed under the root its first
+ * admitted push named, beside the one it succeeded, never changed after.
  */
 export class Ancestry {
-  /** Each writer's ancestors read so far, nearest first. */
-  readonly #chains = new Map<string, Writer[]>();
   readonly #filed = new Map<string, Promise<Doc<"ancestry"> | null>>();
 
   constructor(private readonly db: QueryCtx["db"]) {}
@@ -27,26 +22,6 @@ export class Ancestry {
         .unique();
     this.#filed.set(hex, held);
     return held;
-  }
-
-  /** The writers `writer`'s root pushed as before it, nearest first. */
-  async of(writer: Writer): Promise<Writer[]> {
-    const held = this.#chains.get(writer.hex);
-    if (held !== undefined) return held;
-    const chain: Writer[] = [];
-    const seen = new Set([writer.hex]);
-    let hex = writer.hex;
-    for (;;) {
-      const row = await this.filed(hex);
-      if (row?.prior === undefined) break;
-      const prior = new Writer(Bytes.of(row.prior));
-      if (seen.has(prior.hex)) break;
-      seen.add(prior.hex);
-      chain.push(prior);
-      hex = prior.hex;
-    }
-    this.#chains.set(writer.hex, chain);
-    return chain;
   }
 
   /**

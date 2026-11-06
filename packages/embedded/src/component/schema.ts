@@ -19,7 +19,6 @@ import {
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Bound, Clock, Counter, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
-import type { Pairs } from "../../../../docs/spec/sync/reclaim.yaml";
 import type {
   Control,
   Cursor,
@@ -32,7 +31,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Pairs} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -117,10 +116,8 @@ export default defineSchema({
   }).index("by_slot", ["field", "slot", "part"]),
 
   /**
-   * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a
-   * reclaim gives the replica a fresh writer under the same root, which takes every run and
-   * override of the writers before it as its own. Written once, by the
-   * writer's first admitted push; never changed.
+   * The writers a replica's root has pushed as ({@link Bound}), each beside the one it succeeded
+   * (`prior`). Written once, by the writer's first admitted push; never changed.
    */
   ancestry: defineTable({
     root: v.string(),

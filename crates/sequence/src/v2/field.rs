@@ -996,7 +996,7 @@ impl Field {
         Ok(gone)
     }
 
-    /// A reclaim (docs/spec/sync/reclaim.yaml, Aliases): the fresh writer `to` takes `from`'s frame
+    /// A reclaim: the fresh writer `to` takes `from`'s frame
     /// in every sequence container.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
@@ -1697,7 +1697,7 @@ impl Field {
     }
 
     /// Every container from handle `from` on that a list item holds reads its authors through
-    /// the reclaims of the list holding the item (docs/spec/sync/reclaim.yaml, Directory): a reclaim
+    /// the reclaims of the list holding the item: a reclaim
     /// reaches the containers the field holds, never an entry waiting in the directory, so a
     /// container restored from one (`Self::read_items`, or a version read whole) takes them from
     /// its list. A list is restored before what its items hold, so each list read from took its own

@@ -506,6 +506,15 @@ impl Txn<'_> {
             self.refs_drop(&target.table, &target.local_document_id)?;
         }
         projection.committed.extend(self.rekey(&settled)?);
+        for row in &settled {
+            projection.committed.extend(self.rev_refile(
+                &settlement.mutation_id,
+                row.table,
+                row.minted,
+                row.hosted,
+                &mut projection.reroots,
+            )?);
+        }
         let mut flipped = Vec::new();
         if let (Some(rows), Some(push)) = (&settlement.rows, &queued) {
             projection

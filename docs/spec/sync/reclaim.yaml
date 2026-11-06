@@ -21,35 +21,18 @@ Rotate:
     entries, the store rotates in one transaction: a fresh writer under the kept root, every unresolved
     record moved to it with its clocks, its minted ids renamed wherever named, and each row it
     moves naming the retired writer's settled rows it saw under the retired writer and the moved
-    rows it saw under their new counters, as the deployment folds it.
-  from: [Settled]
+    rows it saw under their new counters, as the deployment folds it. The moved records are a suffix
+    of the retired writer's counters, for pushes answer in order, so every row of the retired
+    writer a field settled sits below the first moved one; a queued record the store holds no
+    envelope of is a broken store, refused, never skipped. The fold reads every row by the writer
+    and counter it names, so no field holds a retired-to-fresh pair.
+  from: [Settled, sync/push.Batch, sync/push.Serial]
 
 Moved:
   rule: >-
     A moved record whose renamed ids resolve otherwise on the deployment settles Head, archiving its
     after-image.
   from: [Rotate, principles.NoLoss]
-
-Aliases:
-  rule: >-
-    The fresh writer takes the retired writer's place in every field: authorship is read through a
-    field's reclaims, a chain resolving in one lookup.
-  from: [Rotate, principles.Cost]
-
-Frame:
-  rule: The retired writer's overrides and marks become the fresh writer's.
-  from: [Aliases]
-
-Directory:
-  rule: >-
-    A reclaim reaches every item of a field, held containers and those waiting in its directory alike.
-  from: [Aliases]
-
-Pairs:
-  rule: >-
-    The device adds its retired-to-fresh pair at rotation to each field holding a moved record; the
-    deployment adds it at the first batch placing the fresh writer, from the writers its root pushed as.
-  from: [Aliases]
 
 Wait:
   rule: >-
@@ -62,5 +45,7 @@ Copies:
   from: [Refused]
 
 Cost:
-  rule: A reclaim costs its overrides, marks and pairs, never the order.
-  from: [principles.Cost]
+  rule: >-
+    A rotation costs the queued records it moves and their rows, each moved row's frontier one search
+    of the moved counters, never a field's log.
+  from: [Rotate, principles.Cost]

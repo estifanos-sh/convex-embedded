@@ -11,7 +11,7 @@
  * (`rich`) types the same trace into a rich text and marks a span after every third transaction, by
  * one rule both ports share (`Race.marking`), so the marks are held to the same digests. With
  * `reclaims`, the device about to type every `reclaims`-th transaction is reclaimed first
- * ({@link Aliases}): it takes a fresh writer, which its records in flight move to, and the
+ * ({@link Rotate}): it takes a fresh writer, which its records in flight move to, and the
  * head (and its shadow) and the device give the fresh writer the old one's frame, so a device
  * reclaimed again chains its writers.
  *
@@ -50,7 +50,7 @@ import { Hashes } from "../../src/sequence/v2/view";
 import { Collector, type Dropped } from "./collect";
 import { Shadow } from "./lazy";
 import type { Ordinal } from "../../../../docs/spec/fields/drops.yaml";
-import type { Aliases } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Rotate } from "../../../../docs/spec/sync/reclaim.yaml";
 
 /** When a replay reads the head's root: after every placement, at batch ends (`BATCHES`), or only at the end. */
 type Roots = "every" | "batches" | "end";

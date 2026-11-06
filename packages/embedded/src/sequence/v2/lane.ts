@@ -17,7 +17,6 @@ import { Lazy } from "./summary";
 import type { Tag, Under } from "./tag";
 import type { Mark, Placing } from "./text";
 import type { Purge } from "../../../../../docs/spec/fields/drops.yaml";
-import type { Frame as FrameLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Branches, Conflicts } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /**
@@ -236,7 +235,7 @@ export class Lane {
   }
 
   /**
-   * A reclaim ({@link FrameLaw}): the fresh writer `to` takes `from`'s frame. Its overrides
+   * A reclaim: the fresh writer `to` takes `from`'s frame. Its overrides
    * and own-authored-delete marks become `to`'s, and the order reads every run and authored
    * placement of `from` as `to`'s through its aliases (`Order.author`), so nothing in the order is
    * rewritten: the cost is the overrides and marks held.

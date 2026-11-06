@@ -2025,7 +2025,7 @@ impl List {
         Ok(Digest::root(&parts.0))
     }
 
-    /// A reclaim (docs/spec/sync/reclaim.yaml, Directory) of every sibling list: `Lane::reclaim`, and
+    /// A reclaim of every sibling list: `Lane::reclaim`, and
     /// the lists made later read it too.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for slot in 0..self.lists.len() {

@@ -36,10 +36,10 @@ use sequence::fold::{Fold, Frontier, Row};
 use sequence::{Kind, Writer};
 use storage::{
     AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite,
-    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RetainedRevision, RunEffects,
-    RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows, StorageError, StoreSchema,
-    TableDef, TablePlacement, Tail, TailRow, Value,
+    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RetainedRevision, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows,
+    StorageError, StoreSchema, TableDef, TablePlacement, Tail, TailRow, Value,
 };
 use value::Object;
 
@@ -304,6 +304,28 @@ impl Device {
     }
 
     fn put(&mut self, patch: Object) -> Result<Sent, Failed> {
+        let write = RunWrite::Patch {
+            table: self.table.to_owned(),
+            id: self.id.clone(),
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        };
+        self.run(&write, patch)
+    }
+
+    /// Inserts a row under the minted id `id`, which the device's writes then name.
+    fn insert(&mut self, id: String, row: Object) -> Result<Sent, Failed> {
+        let write = RunWrite::Insert {
+            table: self.table.to_owned(),
+            id: id.clone(),
+            root: true,
+        };
+        self.id = id;
+        self.run(&write, row)
+    }
+
+    fn run(&mut self, write: &RunWrite, patch: Object) -> Result<Sent, Failed> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store.run().start(RunStart {
@@ -318,17 +340,9 @@ impl Device {
                 module_graph_hash: "0".repeat(64),
             }),
         })?;
-        self.store.run().write(
-            &RunWrite::Patch {
-                table: self.table.to_owned(),
-                id: self.id.clone(),
-                unset: Vec::new(),
-                time: None,
-                root: true,
-            },
-            ROOM,
-            &Value::Object(patch).encode(),
-        )?;
+        self.store
+            .run()
+            .write(write, ROOM, &Value::Object(patch).encode())?;
         self.store.run().finish(RunFinish::Returned {
             result: None,
             commit_ts: false,
@@ -378,6 +392,45 @@ impl Device {
                 observed: None,
             })?;
         Ok(())
+    }
+
+    /// Answers the insert `sent` merged, naming the hosted id `hosted` its row is filed under next,
+    /// with the revisions it kept.
+    fn hosted(
+        &mut self,
+        sent: &Sent,
+        hosted: String,
+        archives: bool,
+    ) -> Result<Vec<RetainedRevision>, Failed> {
+        let settled = self
+            .store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: sent.mutation.clone(),
+                expected_commit_seq: sent.seq,
+                now_ms: 1,
+                outcome: RemoteSettlementOutcome::Applied {
+                    ids: vec![RemoteIdMapping {
+                        table: self.table.to_owned(),
+                        server_document_id: hosted.clone(),
+                        local_document_id: self.id.clone(),
+                    }],
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: Vec::new(),
+                    revisions: std::sync::Arc::from(Vec::new()),
+                    committed_at: Some(1),
+                },
+                rows: Some(SettledRows::Stamped {
+                    stamp: 1,
+                    named: Vec::new(),
+                    archives,
+                }),
+                observed: None,
+            })?;
+        self.id = hosted;
+        Ok(settled.projection.reroots)
     }
 
     fn merged(&self, sent: &Sent) -> Result<(), Failed> {
@@ -2145,6 +2198,118 @@ fn deep_shared(dir: &Path) -> Result<bool, Failed> {
     Ok(pass)
 }
 
+/// docs/spec/mutations/revisions.yaml, Kept
+fn deep_headed(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open_on(dir, "fold-deep-headed", OUTLINES, OUTLINE)?;
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))));
+    let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    model.apply(&base).map_err(sequence_error)?;
+    let Some(mut tree) = device.value()? else {
+        return Err(invariant("the outline did not land".to_owned()));
+    };
+    *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
+    let mut patch = outline(tree);
+    patch.insert(NOTE, Value::String("n".to_owned()));
+    let sent = device.put(patch)?;
+    device.answer(
+        &sent,
+        SettledRows::Stamped {
+            stamp: 1,
+            named: Vec::new(),
+            archives: true,
+        },
+    )?;
+    let note = |device: &Device, rev_id: &str| -> Result<Option<Value>, Failed> {
+        Ok(device
+            .revision(rev_id)?
+            .and_then(|row| match row.get("value") {
+                Some(Value::Object(value)) => value.get(NOTE).cloned(),
+                _ => None,
+            }))
+    };
+    let mut theirs = Fold::new(Kind::Text);
+    let typed = committed(&mut theirs, (&other, 1), 1, "x", 1)?;
+    let tail = Tail {
+        rows: vec![TailRow {
+            row: typed.encode(),
+            refused: false,
+        }],
+        cursor: Some(Cursor { ts: 1, seq: 0 }),
+        more: false,
+    };
+    let noted = (OUTLINES.to_owned(), device.id.clone(), NOTE.to_owned());
+    device.store.fields().feed(&noted, &tail, None)?;
+    let shown = match device.store.doc().image(OUTLINES, &device.id)? {
+        Some(Value::Object(row)) => row.get(NOTE).cloned(),
+        _ => None,
+    };
+    let under = moved(&mut model, other, 1, false)?;
+    device.page(vec![(&under, false)], true)?;
+    let kept = device.page(Vec::new(), false)?;
+    let revisions = device.revisions()?;
+    let archived = match kept.first() {
+        Some(rev) => note(&device, &rev.archived_rev_id)?,
+        None => None,
+    };
+    let want = Value::String("n".to_owned());
+    let pass = kept.len() == 1
+        && revisions == 1
+        && shown.as_ref() != Some(&want)
+        && archived.as_ref() == Some(&want);
+    println!(
+        "deep headed: the note shown {shown:?} when the outline is refused, {} refused, \
+         {revisions} revisions, the revision keeps the note {archived:?} (want \"n\"): {pass}",
+        kept.len(),
+    );
+    Ok(pass)
+}
+
+/// docs/spec/mutations/revisions.yaml, Denial: the revision an insert's Head answer keeps names the
+/// row by the hosted id its settlement files it under.
+fn minted(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open_on(dir, "fold-minted", OUTLINES, NOTE)?;
+    let mut row = Object::new();
+    row.insert(NOTE, Value::String("a".to_owned()));
+    let inserted = device.insert(crate::fixture::minted(OUTLINES, 1), row)?;
+    let minted = device.id.clone();
+    let kept = device.hosted(&inserted, convex_id(2), true)?;
+    let revisions = device.revisions()?;
+    let named: Vec<_> = kept
+        .iter()
+        .map(|rev| {
+            (
+                rev.local_document_id == device.id,
+                rev.local_document_id == minted,
+            )
+        })
+        .collect();
+    let listed = match kept.first() {
+        Some(rev) => {
+            device
+                .revision(&rev.archived_rev_id)?
+                .and_then(|row| match row.get("rowId") {
+                    Some(Value::String(id)) => Some(id.clone()),
+                    _ => None,
+                })
+        }
+        None => None,
+    };
+    let pass =
+        revisions == 1 && named == [(true, false)] && listed.as_deref() == Some(device.id.as_str());
+    println!(
+        "minted: the insert's Head answer kept {revisions} revisions, reported naming (hosted, \
+         minted) {named:?}, listed under the hosted id {}: {pass}",
+        listed.as_deref() == Some(device.id.as_str()),
+    );
+    Ok(pass)
+}
+
 /// docs/spec/sync/reclaim.yaml, Rotate
 fn rotated(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open(dir, "fold-rotated")?;
@@ -2566,6 +2731,8 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     held &= deep_pushed(dir)?;
     held &= deep_foreign(dir)?;
     held &= deep_shared(dir)?;
+    held &= deep_headed(dir)?;
+    held &= minted(dir)?;
     held &= rotated(dir)?;
     held &= returned(dir)?;
     held &= unspent(dir)?;

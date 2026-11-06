@@ -13,7 +13,7 @@ import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Deferred, Settled } from "../../../docs/spec/fields/log.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
-import type { Aliases } from "../../../docs/spec/sync/reclaim.yaml";
+import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
 
 const seed = makeFunctionReference<"mutation">("cards:seed");
 const one = makeFunctionReference<"query">("cards:one");
@@ -52,7 +52,7 @@ type Case = "absent" | "collected" | "pulled";
  * loading, through its settling and reopened, then its later write's, which is the device's,
  * sends no forward call and leaves the text B never saw beside it ({@link Forwarded}), as the
  * deployment's settle renders it ({@link Deferred}); a copy of B restored after a twin spent its counters shows it across the
- * rotation ({@link Aliases}); B's later write lands, and the query shows the deployment's note
+ * rotation ({@link Rotate}); B's later write lands, and the query shows the deployment's note
  * once a page discloses it.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes

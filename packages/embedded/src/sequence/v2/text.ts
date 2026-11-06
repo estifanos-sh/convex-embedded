@@ -46,7 +46,6 @@ import { Lazy } from "./summary";
 import { Tag } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
 import type { Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.yaml";
-import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Expiry, Positions } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -581,7 +580,7 @@ export class Text {
     else this.#view.load(page, key);
   }
 
-  /** A reclaim ({@link AliasesLaw}) of this text: `Lane.reclaim`. */
+  /** A reclaim of this text: `Lane.reclaim`. */
   reclaim(from: Writer, to: Writer): void {
     new Lane(this).reclaim(from, to);
   }

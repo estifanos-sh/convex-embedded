@@ -53,7 +53,6 @@ import { type Lists, type Placed, type Placing, type Roots, Text } from "./text"
 import { Hashes, Item, type Leaf, Row, View } from "./view";
 import type { Drop, Purge as PurgeLaw } from "../../../../../docs/spec/fields/drops.yaml";
 import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Aliases as AliasesLaw } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Claimed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Json } from "../../../../../docs/spec/storage/component/rendered.md";
 import type { History, Paged } from "../../../../../docs/spec/storage/component/trees.md";
@@ -1070,7 +1069,7 @@ export class Field implements Base {
   }
 
   /**
-   * A reclaim ({@link AliasesLaw}): the fresh writer `to` takes `from`'s frame in every
+   * A reclaim: the fresh writer `to` takes `from`'s frame in every
    * container, once: the field keeps the reclaims it took (`lists`), so it takes none again.
    */
   reclaim(from: Writer, to: Writer): void {

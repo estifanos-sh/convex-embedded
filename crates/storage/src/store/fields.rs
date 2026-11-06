@@ -1423,6 +1423,7 @@ impl Txn<'_> {
         Ok((listed, flipped))
     }
 
+    /// docs/spec/mutations/revisions.yaml, Denial
     #[cold]
     #[inline(never)]
     fn fields_flip_archive(
@@ -1450,7 +1451,15 @@ impl Txn<'_> {
             Some(Value::Float64(time)) => *time,
             _ => 0.0,
         };
-        let mut object = Object::clone(&doc);
+        let kept = if self.rev_refused_held(&deferred.mutation_id, table, id)? {
+            self.rev_refused_value(&deferred.mutation_id, table, id)?
+        } else {
+            None
+        };
+        let mut object = match kept {
+            Some(Value::Object(kept)) => kept,
+            _ => Object::clone(&doc),
+        };
         object.remove("_id");
         object.remove("_creationTime");
         put_path(&mut object, field, Some(value));
@@ -1743,6 +1752,29 @@ impl Txn<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// The writes a field of row `row` refuses (docs/spec/fields/log.yaml, Deep).
+    pub(super) fn fields_refusers(
+        &self,
+        table: &str,
+        row: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let identity = self.fields_identity();
+        let runtime = self.store().runtime(table)?;
+        let mut writes = Vec::new();
+        for def in &runtime.def.merge_fields {
+            let at = Place {
+                identity: &identity,
+                table,
+                row,
+                field: &def.field,
+            };
+            if let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
+                writes.extend(meta.refused.into_iter().map(|refused| refused.mutation_id));
+            }
+        }
+        Ok(writes)
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept
@@ -2233,14 +2265,15 @@ impl Txn<'_> {
         Ok(images)
     }
 
-    /// The id the store files `row` under now: a row its settled insert moved to its hosted id.
+    /// The id the store files `row` under now: a minted id while its row's mapping is filed under
+    /// it, else the hosted id its lineage names once the insert's settlement moved the row
+    /// (docs/spec/storage/ids.md, Settled).
     pub(super) fn fields_row_now(&self, table: &str, row: &str) -> Result<String, StorageError> {
-        if value::Minted::decode(row).is_none() {
+        if value::Minted::decode(row).is_none() || self.id_read(table, row)?.is_some() {
             return Ok(row.to_owned());
         }
         Ok(self
-            .id_read(table, row)?
-            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+            .lineage_read(table, row)?
             .unwrap_or_else(|| row.to_owned()))
     }
 
@@ -2364,9 +2397,9 @@ impl Txn<'_> {
         let mut renames = Renames::new(from, to);
         let mut pushes = Vec::with_capacity(queue.len());
         for id in queue {
-            let Some(push) = self.queued_push_held(&id)? else {
-                continue;
-            };
+            let push = self
+                .queued_push_held(&id)?
+                .ok_or_else(|| corrupt("a queued record's envelope"))?;
             renames.add(count(push.clock), count(push.minted), count(push.clock));
             renames.count(count(push.counter) + 1, renames.counted() + 1);
             pushes.push((id, push));
@@ -2440,9 +2473,9 @@ impl Txn<'_> {
         let mut next = clock;
         let mut pushes = Vec::new();
         for id in queue {
-            let Some(mut push) = self.queued_push_held(&id)? else {
-                continue;
-            };
+            let mut push = self
+                .queued_push_held(&id)?
+                .ok_or_else(|| corrupt("a queued record's envelope"))?;
             if count(push.counter) < counter {
                 continue;
             }
