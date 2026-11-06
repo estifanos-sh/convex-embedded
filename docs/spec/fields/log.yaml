@@ -434,11 +434,19 @@ Deep:
     counter order, rendered at the view naming it and the rows kept before it, one past the bound
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, kept as a `rejected` revision holding what it
     rendered, its counter spent, and the field rendered without it, so the feed and the session go
-    on. A render past the bound without any of them refuses none and is `limitExceeded` itself. Its
-    record still goes, moved with its spent row by a rotation: an answer refusing it changes
-    nothing more, its revision keeping that image, and a row the log settles after all is filed
-    settled in its place, the fold rebuilt from the log, for the log is the truth, and its revision
-    removed once no field of its row still refuses the record.
+    on. A render past the bound without any of them, other writers' rows alone or a state the log
+    has not finished feeding, refuses none and fails no feed or settle: the document keeps what it
+    held until a render comes within the bound. The view without its writer's held rows names that
+    writer below its first held counter, for a writer's settled rows of a field sit below its held
+    ones: pushes answer in order and the log settles them in counter order. Under two live copies
+    a copy's row settled above a held one puts that held one at or below the reclaimed sequence,
+    so its push is refused and the store rotates (sync/reclaim.yaml, Copies, Refused, Rotate), and
+    a view misreading the copy's row until then misjudges only a row that answer refuses. Its record
+    still goes, moved with its spent row by a rotation: an answer refusing it changes nothing more,
+    its revision keeping that image, and a row the log settles after all is filed settled in its
+    place, the fold rebuilt from the log, for the log is the truth, and its revision removed once
+    no field of its row still refuses the record, when refusals alone archived it
+    (mutations/revisions.yaml, Kept).
   from:
     [
       runtime/limits/fields.Depth,
@@ -448,6 +456,7 @@ Deep:
       Flipped,
       principles.NoLoss,
       mutations/revisions.Origin,
+      sync/reclaim.Copies,
     ]
 
 Followed:

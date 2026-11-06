@@ -19,7 +19,9 @@ Rotate:
   rule: >-
     Once nothing at or below the reclaimed counter is unanswered and no answered record awaits its
     entries, the store rotates in one transaction: a fresh writer under the kept root, every unresolved
-    record moved to it with its clocks, its minted ids renamed wherever named.
+    record moved to it with its clocks, its minted ids renamed wherever named, and each row it
+    moves naming the retired writer's settled rows it saw under the retired writer and the moved
+    rows it saw under their new counters, as the deployment folds it.
   from: [Settled]
 
 Moved:

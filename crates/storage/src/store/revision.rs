@@ -194,6 +194,24 @@ impl Txn<'_> {
             .and_then(|row| row.get("value").cloned()))
     }
 
+    /// docs/spec/mutations/revisions.yaml, Kept
+    pub(super) fn rev_refused_held(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self
+            .read_rev(&RevKey {
+                rev_id: super::snapshot::refused_rev_id(mutation_id, table, local_id),
+                row: RowKey {
+                    table: table.to_owned(),
+                    document_id: local_id.to_owned(),
+                },
+            })?
+            .is_some())
+    }
+
     /// docs/spec/fields/log.yaml, Deep
     pub(super) fn rev_refused_remove(
         &self,
@@ -559,6 +577,9 @@ impl Txn<'_> {
             || super::snapshot::archive_rev_id(&current.snapshot),
             |write| super::snapshot::refused_rev_id(write, table, local_id),
         );
+        if let Some(write) = write {
+            self.fields_disown(write, table, local_id)?;
+        }
         self.rev_checkpoint_write(
             &RevState {
                 key: RevKey {

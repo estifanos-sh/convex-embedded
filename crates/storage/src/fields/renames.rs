@@ -10,6 +10,8 @@ pub(crate) struct Renames {
     to: Writer,
     /// Each moved range as its old first clock, its length and its new first clock, ascending.
     moved: Vec<(u64, u64, u64)>,
+    /// Each moved record's old counter and its new one, ascending.
+    counters: Vec<(u64, u64)>,
 }
 
 impl Renames {
@@ -18,7 +20,16 @@ impl Renames {
             from,
             to,
             moved: Vec::new(),
+            counters: Vec::new(),
         }
+    }
+
+    pub(crate) fn count(&mut self, old: u64, new: u64) {
+        self.counters.push((old, new));
+    }
+
+    pub(crate) fn counted(&self) -> u64 {
+        self.counters.last().map_or(0, |(_, new)| *new)
     }
 
     /// The clocks `old..old + len` mint from `new` instead. Ranges are added in ascending order.
@@ -66,15 +77,7 @@ impl Renames {
         if self.from != self.to {
             let held = row.frontier.get(&self.from);
             if held > 0 {
-                let mut known: Vec<(Writer, u64)> = row
-                    .frontier
-                    .entries()
-                    .iter()
-                    .filter(|(writer, _)| *writer != self.from)
-                    .copied()
-                    .collect();
-                known.push((self.to, held));
-                row.frontier = Frontier::new(known);
+                row.frontier = self.frontier(&row.frontier, held);
             }
             if row.writer == self.from {
                 row.writer = self.to;
@@ -84,6 +87,28 @@ impl Renames {
             self.path(&mut op.path);
             self.form(&mut op.form);
         }
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    fn frontier(&self, frontier: &Frontier, held: u64) -> Frontier {
+        let mut known: Vec<(Writer, u64)> = frontier
+            .entries()
+            .iter()
+            .filter(|(writer, _)| *writer != self.from)
+            .copied()
+            .collect();
+        let settled = self
+            .counters
+            .first()
+            .map_or(held, |(old, _)| held.min(old.saturating_sub(1)));
+        if settled > 0 {
+            known.push((self.from, settled));
+        }
+        let at = self.counters.partition_point(|(old, _)| *old <= held);
+        if let Some((_, new)) = at.checked_sub(1).and_then(|at| self.counters.get(at)) {
+            known.push((self.to, *new));
+        }
+        Frontier::new(known)
     }
 
     fn form(&self, form: &mut Form) {

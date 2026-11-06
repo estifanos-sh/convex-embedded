@@ -49,6 +49,8 @@ pub(crate) struct Refused {
     pub(crate) counter: u64,
     pub(crate) ordinal: u64,
     pub(crate) mutation_id: String,
+    /// docs/spec/mutations/revisions.yaml, Kept
+    pub(crate) sole: bool,
 }
 
 impl Refused {
@@ -117,6 +119,7 @@ impl Meta {
             out.u64(refused.counter);
             out.u64(refused.ordinal);
             out.str(&refused.mutation_id);
+            out.bool(refused.sole);
         }
         out.finish()
     }
@@ -153,6 +156,7 @@ impl Meta {
                 counter: reader.u64()?,
                 ordinal: reader.u64()?,
                 mutation_id: reader.str()?,
+                sole: reader.bool()?,
             });
         }
         reader.finish()?;

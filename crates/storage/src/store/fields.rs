@@ -79,21 +79,6 @@ fn refused_settled() -> StorageError {
 
 #[cold]
 #[inline(never)]
-fn too_nested(place: &FieldPlace) -> StorageError {
-    StorageError::Inadmissible(
-        crate::types::Refusal::LimitExceeded,
-        format!(
-            "Document is too nested (maximum nesting {}): {}.{} of {} without this device's writes",
-            value::Limits::DOCUMENT_NESTING,
-            place.0,
-            place.2,
-            place.1
-        ),
-    )
-}
-
-#[cold]
-#[inline(never)]
 fn too_large() -> StorageError {
     StorageError::Inadmissible(
         crate::types::Refusal::LimitExceeded,
@@ -1406,6 +1391,7 @@ impl Txn<'_> {
                     crate::types::Rejection::Rejected,
                     &mut flipped,
                 )?;
+                self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
                 self.store()
                     .flipped
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1556,13 +1542,13 @@ impl Txn<'_> {
         }
         self.fields_rendering();
         let mut committed = Vec::new();
-        let rendered = self.fields_fold(place, kind, &mut |fold| Ok(fold.value(None)))?;
-        let mut value = match rendered {
-            Ok(value) if !overnested(field, &value) => value,
-            Ok(_) | Err(sequence::Error::Limit(_)) => {
-                self.fields_deep(place, kind, &mut committed, flipped)?
-            }
-            Err(error) => return Err(engine(error)),
+        let rendered = self.fields_fold(place, kind, &mut |fold| shown(field, fold.value(None)))?;
+        let rendered = match rendered {
+            Some(value) => Some(value),
+            None => self.fields_deep(place, kind, &mut committed, flipped)?,
+        };
+        let Some(mut value) = rendered else {
+            return Ok(committed);
         };
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
@@ -1598,7 +1584,7 @@ impl Txn<'_> {
         kind: &Kind,
         committed: &mut Vec<CommitResult>,
         flipped: &mut Vec<RetainedRevision>,
-    ) -> Result<Value, StorageError> {
+    ) -> Result<Option<Value>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let writer = self.fields_replica()?.writer;
@@ -1611,11 +1597,11 @@ impl Txn<'_> {
         })?;
         let (Some(writer), Some(mut meta), Some((first, _))) = (writer, stored, held.first())
         else {
-            return Err(too_nested(place));
+            return Ok(None);
         };
         let base = self.fields_fold(place, kind, &mut |fold| Ok(fold.frontier()))?;
         if self.fields_deep_at(place, kind, &view(&base, writer, first.saturating_sub(1)))? {
-            return Err(too_nested(place));
+            return Ok(None);
         }
         let mut records = None;
         for (counter, ordinal) in held {
@@ -1643,6 +1629,7 @@ impl Txn<'_> {
                     .cloned()
                     .ok_or_else(|| corrupt("a held row names no queued record"))?
             };
+            let sole = self.fields_sole(place, &deferred.mutation_id)?;
             let refused =
                 crate::types::Rejection::Inadmissible(crate::types::Refusal::LimitExceeded);
             committed
@@ -1657,6 +1644,7 @@ impl Txn<'_> {
                 counter,
                 ordinal,
                 mutation_id: deferred.mutation_id,
+                sole,
             });
             self.fields_fold(place, kind, &mut |fold| {
                 fold.replace(&writer, counter, None).map_err(engine)?;
@@ -1666,7 +1654,7 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
         self.fields_rendering();
-        self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))
+        self.fields_fold(place, kind, &mut |fold| shown(&place.2, fold.value(None)))
     }
 
     fn fields_deep_at(
@@ -1715,6 +1703,30 @@ impl Txn<'_> {
                 .into_bytes())
         })?;
         self.store().fields.lock().folds.remove(&key);
+        if !refused.sole
+            || self.fields_peers(place, &|other| other.mutation_id == refused.mutation_id)?
+        {
+            return Ok(None);
+        }
+        self.rev_refused_remove(&refused.mutation_id, &place.0, &place.1)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Kept
+    fn fields_sole(&self, place: &FieldPlace, mutation_id: &str) -> Result<bool, StorageError> {
+        if !self.rev_refused_held(mutation_id, &place.0, &place.1)? {
+            return Ok(true);
+        }
+        self.fields_peers(place, &|other| {
+            other.mutation_id == mutation_id && other.sole
+        })
+    }
+
+    fn fields_peers(
+        &self,
+        place: &FieldPlace,
+        test: &dyn Fn(&Refused) -> bool,
+    ) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
         let (table, id, field) = place;
         let runtime = self.store().runtime(table)?;
         for def in &runtime.def.merge_fields {
@@ -1722,19 +1734,51 @@ impl Txn<'_> {
                 continue;
             }
             let other = (table.clone(), id.clone(), def.field.clone());
-            let shares = self
+            let held = self
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &other)))?
-                .is_some_and(|meta| {
-                    meta.refused
-                        .iter()
-                        .any(|other| other.mutation_id == refused.mutation_id)
-                });
-            if shares {
-                return Ok(None);
+                .is_some_and(|meta| meta.refused.iter().any(test));
+            if held {
+                return Ok(true);
             }
         }
-        self.rev_refused_remove(&refused.mutation_id, table, id)
+        Ok(false)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Kept
+    pub(super) fn fields_disown(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let runtime = self.store().runtime(table)?;
+        for def in &runtime.def.merge_fields {
+            let at = Place {
+                identity: &identity,
+                table,
+                row,
+                field: &def.field,
+            };
+            self.driver.keys(&mut |keys| {
+                let Some(mut meta) = keys.field_meta_read(at)? else {
+                    return Ok(());
+                };
+                let mut owned = false;
+                for refused in &mut meta.refused {
+                    if refused.mutation_id == mutation_id && refused.sole {
+                        refused.sole = false;
+                        owned = true;
+                    }
+                }
+                if owned {
+                    keys.field_meta_write(at, &meta)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/disclosure.yaml, Absent: whether row `id` keeps the marks `lazy` leaves; a
@@ -1995,6 +2039,7 @@ impl Txn<'_> {
                                 crate::types::Rejection::Rejected,
                                 flips,
                             )?);
+                            self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
                             self.store()
                                 .flipped
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2323,6 +2368,7 @@ impl Txn<'_> {
                 continue;
             };
             renames.add(count(push.clock), count(push.minted), count(push.clock));
+            renames.count(count(push.counter) + 1, renames.counted() + 1);
             pushes.push((id, push));
         }
         let mut next = 0;
@@ -2497,6 +2543,18 @@ fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {
         named.push((writer, counter));
     }
     Frontier::new(named)
+}
+
+/// docs/spec/fields/log.yaml, Deep
+fn shown(
+    field: &str,
+    rendered: Result<Value, sequence::Error>,
+) -> Result<Option<Value>, StorageError> {
+    match rendered {
+        Ok(value) if !overnested(field, &value) => Ok(Some(value)),
+        Ok(_) | Err(sequence::Error::Limit(_)) => Ok(None),
+        Err(error) => Err(engine(error)),
+    }
 }
 
 /// docs/spec/runtime/limits/documents.yaml, Document

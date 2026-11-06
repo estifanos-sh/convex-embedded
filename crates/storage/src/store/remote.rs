@@ -1043,6 +1043,7 @@ impl Txn<'_> {
                 "rejected push envelope is missing".to_owned(),
             ));
         }
+        self.fields_disown(mutation_id, table, local_id)?;
         self.archive_row_image(
             mutation_id,
             settling.images.get(table, local_id),
