@@ -20,8 +20,8 @@ Slice:
 Rendered:
   rule: >-
     A row's collaborative value is rendered in the application's row, and that value is authoritative:
-    the row renders `R_row`, the root's state `R` and the tail rows its push or settle rendered
-    (`above`). A row is `rendered` in the fold by `t.rendered || t.counter <= R_row[t.writer]`: the
+    the row renders `R_row`, what `fieldRendered.shown` holds: the root's state `R` and the rows its
+    pushes rendered (Root). A row is `rendered` in the fold by `t.rendered || t.counter <= R_row[t.writer]`: the
     stored flag decides only whether the fold reads the row, so a writer mixing deferred and
     row-writing records is one prefix.
   from: [principles.Convex, Deferred]
@@ -56,16 +56,22 @@ Snapshot:
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
     in memory: a record the call ran before hands its rows, closed as logged, what it showed and the
     digest it rendered to the next in the call's tail (Tail). A rendering record joins the
-    transaction only by the reads Root names and the rows Tail enters; a stale snapshot older than
-    the transaction's is read again in it. Nothing reads its own transaction through a bound at its
-    snapshot, and a nested write hands its rows up. Convex does
-    not count a read on the snapshot, so a run's `getTransactionMetrics` adds the row it read there
-    as the `get` it stands for.
+    transaction only by the reads Root names and the rows Tail enters. Convex runs a stale query on
+    a copy of its transaction's begin snapshot with the transaction's own writes dropped, so a run's
+    row read on the snapshot is the row its transaction reads, which `again` adds to its read set;
+    a field view answering another snapshot is read again in the transaction. Nothing reads its own
+    transaction through a bound at its snapshot, and a nested write, an adopt among them, hands its
+    rows, what it showed and its digest up. Convex does not count a read on the snapshot, so a run's
+    `getTransactionMetrics` and its push's room add the documents and ranges each read there spent,
+    as the reads they stand for.
   from: [Deferred, mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
   source:
     - name: Convex useStaleSnapshot
       what: a nested query reading the transaction's begin snapshot, outside its read set
       url: https://docs.convex.dev/functions/internal-functions
+    - name: convex-backend Transaction::clone_for_snapshot_query
+      what: the stale query's transaction, its read set, writes and pending index updates reset
+      url: https://github.com/get-convex/convex-backend/blob/112d4db067db51fed408ca25b0f2fb00bdc6b0bd/crates/database/src/transaction.rs#L1459
 
 Tail:
   rule: >-
@@ -129,11 +135,14 @@ Root:
     reads and raises it in its transaction, and a fold writes it only when it shows a row not yet
     shown, so a fold of rows already shown, the root, pages and seeds it moves, changes no value a
     push renders and meets none. A rendering record reads the root in its transaction only for a
-    writer not yet shown: a floor meets every shown writer's latest row and a writer's next row's
-    frontier covers its last, so no floor a fold raises after the snapshot passes a shown writer's
-    row, while a writer's first rows may fall under one and are then a Head. Both are the field's
-    size in writers ever: a document holds about 45,000.
-  from: [Cursor, Rendered, Dead, Listed, fields/merge.Frontier]
+    writer not yet shown: a floor meets every shown writer's latest row and the log closes a
+    writer's next row over its last (fields/merge.yaml, Frontier), so no floor a fold raises after
+    the snapshot passes a shown writer's row, while a writer's first rows may fall under one and are
+    then a Head. A list's seed sinks no shown writer's next row: it holds only rows that writer's
+    device saw answered, each stamped at its own push's snapshot (Stamped), a round trip before the
+    next row's snapshot and far past the stamp's microsecond. Both are the field's size in writers
+    ever: a document holds about 45,000.
+  from: [Cursor, Rendered, Dead, Listed, Stamped, fields/merge.Frontier]
 
 Highest:
   rule: >-

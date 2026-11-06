@@ -200,8 +200,8 @@ export class Author {
     args: (written: string) => Record<string, unknown>,
     author: (frontier: ReturnType<Fold["frontier"]>, counter: number, clock: number) => Op[],
     ran?: Value,
+    frontier = this.fold.frontier(),
   ): Record<string, unknown> {
-    const frontier = this.fold.frontier();
     const counter = this.counter;
     const clock = this.clock;
     const ops = author(frontier, counter + 1, clock);

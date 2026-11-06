@@ -248,19 +248,26 @@ export class Log {
     row: Row,
     own: readonly Row[] = [],
   ): Promise<Row | undefined> {
-    const counter = View.of(row.frontier).get(row.writer.hex);
-    if (counter === 0) return undefined;
-    const batched = own.find(
-      (held) => held.writer.hex === row.writer.hex && held.counter === counter,
-    );
-    if (batched !== undefined) return batched;
+    let batched: Row | undefined;
+    for (const held of own)
+      if (
+        held.writer.hex === row.writer.hex &&
+        held.counter < row.counter &&
+        held.counter > (batched?.counter ?? 0)
+      )
+        batched = held;
     const doc = await db
       .query("fieldLog")
       .withIndex("by_dot", (q) =>
-        q.eq("field", field).eq("writer", row.writer.hex).eq("counter", counter),
+        q
+          .eq("field", field)
+          .eq("writer", row.writer.hex)
+          .gt("counter", batched?.counter ?? 0)
+          .lt("counter", row.counter),
       )
+      .order("desc")
       .first();
-    return doc === null ? undefined : Row.decode(Bytes.of(doc.row));
+    return doc === null ? batched : Row.decode(Bytes.of(doc.row));
   }
 
   /** {@link Frontier} */
@@ -268,6 +275,7 @@ export class Log {
     if (prior === undefined) return row;
     const stated = View.of(row.frontier);
     const joined = stated.union(View.of(prior.frontier));
+    joined.raise(prior.writer.hex, prior.counter);
     return joined.same(stated)
       ? row
       : new Row(row.writer, row.counter, row.stamp, joined.frontier, row.ops);

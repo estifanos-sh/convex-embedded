@@ -5,10 +5,18 @@ import { randomBytes } from "node:crypto";
 
 import { canonicalJson } from "../../src/lib/hash";
 import { Minted } from "../../src/lib/minted";
+import { Frontier as Seen, Row } from "../../src/sequence/fold/row";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
-import type { Listed, Settled, Unplaced } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Adopted,
+  Listed,
+  Root,
+  Settled,
+  Snapshot,
+  Unplaced,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Frontier } from "../../../../docs/spec/fields/merge.yaml";
 
@@ -18,6 +26,7 @@ const control = makeFunctionReference<"query">("fieldlog:control");
 const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
+const outside = makeFunctionReference<"mutation">("fieldlog:outside");
 
 const CELL = 400_000;
 
@@ -40,6 +49,8 @@ export class FieldGates {
       ["deferred: a writer whose only row lies past a slice", () => gates.deferred()],
       ["fabricated: a record naming a row no replay inserted", () => gates.fabricated()],
       ["closure: one writer's 32 and 256 records of one field in one push", () => gates.closure()],
+      ["adopted: an outside edit, then two rendering inserts in one push", () => gates.adopted()],
+      ["forged: a merge whose frontier names none of its writer's rows", () => gates.forged()],
     ];
   }
 
@@ -222,6 +233,97 @@ export class FieldGates {
     await gate.idle();
     const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
     print(`  the row holds ${canonicalJson(held?.nested)}`);
+  }
+
+  /**
+   * {@link Adopted}, {@link Snapshot}: a plain write outside the builders moves the row, and the
+   * next push adopts it before two rendering records insert behind it; both land after it.
+   */
+  async adopted(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("abcdefgh", a.run)]);
+    await gate.idle();
+    await a.catchUp();
+    await gate.hosted.mutation(outside, { id: a.id, plain: "XYabcdefgh" });
+    const answers = await a.send([
+      a.edits([{ path: [], change: { kind: "insert", rank: 8, text: "Z" } }], a.run),
+      a.edits([{ path: [], change: { kind: "insert", rank: 9, text: "W" } }], a.run),
+    ]);
+    await gate.idle();
+    await a.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    const failure = (await gate.hosted.query(control, { field: a.ref })) as {
+      failure?: string;
+    } | null;
+    print(
+      `  answers ${answers.map(({ outcome }) => outcome).join(", ")}; the row holds ${JSON.stringify(held?.plain)}, the log ${JSON.stringify(a.text)}`,
+    );
+    gate.check(
+      answers.every(({ outcome }) => outcome === "merge"),
+      `adopted: answered ${answers.map(({ outcome }) => outcome).join(", ")}`,
+    );
+    gate.check(
+      held?.plain === "XYabcdefghZW" && a.text === held.plain,
+      `adopted: the row holds ${JSON.stringify(held?.plain)} and the log ${JSON.stringify(a.text)}, not "XYabcdefghZW"`,
+    );
+    gate.check(failure?.failure === undefined, `adopted: the field wedged: ${failure?.failure}`);
+  }
+
+  /**
+   * {@link Root}: a modified client's rendering record names no row, though its writer's last row
+   * named another writer's; the row the log keeps names both, so no floor passes it.
+   */
+  async forged(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const x = new Author(gate, a.id, a.cap);
+    await x.catchUp();
+    await x.send([x.whole("xy")]);
+    await gate.idle();
+    await a.catchUp();
+    await a.send([a.whole("xy", a.run)]);
+    await gate.idle();
+    await a.catchUp();
+    const record = a.record(
+      "notes:setRun",
+      () => ({ id: a.id, plain: "Q", run: a.run }),
+      (frontier, counter, clock) =>
+        a.fold.author(
+          frontier,
+          [a.writer, counter],
+          [a.writer, clock],
+          [{ path: [], change: { kind: "insert", rank: 0, text: "Q" } }],
+        ),
+      "Q",
+      new Seen(),
+    );
+    const [answer] = await a.send([record]);
+    const named = answer?.fields?.find(({ field }) => field === a.ref);
+    const pushed = (record.fields as { row: ArrayBuffer }[])[0]?.row;
+    const bytes = named?.row ?? pushed;
+    const committed = bytes === undefined ? undefined : Row.decode(new Uint8Array(bytes));
+    const names = committed?.frontier.get(a.writer) ?? 0;
+    const knows = committed?.frontier.get(x.writer) ?? 0;
+    await gate.idle();
+    await a.catchUp();
+    await x.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    const failure = (await gate.hosted.query(control, { field: a.ref })) as {
+      failure?: string;
+    } | null;
+    print(
+      `  answered ${answer?.outcome}; the row the log keeps names its writer's ${names} of 1 and the other's ${knows} of ${x.counter}; the row holds ${JSON.stringify(held?.plain)}`,
+    );
+    gate.check(
+      names === 1 && knows === x.counter,
+      `forged: the kept row names its writer's ${names} and the other's ${knows}, not 1 and ${x.counter}`,
+    );
+    gate.check(failure?.failure === undefined, `forged: the field wedged: ${failure?.failure}`);
+    gate.check(
+      held?.plain === a.text && held.plain === x.text,
+      `forged: the row holds ${JSON.stringify(held?.plain)}, the writers ${JSON.stringify(a.text)} and ${JSON.stringify(x.text)}`,
+    );
   }
 
   /** {@link Frontier}: wall time on a shared machine, so reported and never checked. */

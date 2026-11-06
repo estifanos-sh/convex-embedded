@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { checkpointValidator, countersValidator } from "../component/joins";
 import { answerValidator, epochValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
+import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
 import { tailValidator } from "../component/sequenced/tail";
@@ -104,6 +105,7 @@ const leftValidator = {
   woken: v.array(v.string()),
   named: v.array(namedValidator),
   numbers: v.array(v.object({ table: v.string(), number: v.number() })),
+  unmetered: readValidator,
 };
 
 export const replayedValidator = v.object({ ...recordAnswerValidator.fields, ...leftValidator });

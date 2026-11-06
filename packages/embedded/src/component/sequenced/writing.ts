@@ -15,7 +15,7 @@ import { Field, type Owner } from "./field";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
-import type { Tail } from "./tail";
+import { Tail } from "./tail";
 import { View } from "./view";
 import type {
   Bounded,
@@ -136,10 +136,16 @@ export class Writing {
     await this.db.patch("fieldRendered", rendered._id, { shown: shown.bytes });
   }
 
-  /** {@link Adopted}, {@link Seeded} */
-  async adopt(named: Named, value: Value | undefined, digest: string, ts?: bigint): Promise<void> {
+  /** {@link Adopted}, {@link Seeded}, {@link Snapshot} */
+  async adopt(
+    named: Named,
+    value: Value | undefined,
+    digest: string,
+    tail = new Tail(),
+    ts?: bigint,
+  ): Promise<void> {
     await this.#started(named);
-    const field = await Field.open(this.db, named.field, named.kind);
+    const field = await Field.open(this.db, named.field, named.kind, tail);
     if (field.digest === digest) return;
     const writer = Writer.deployment();
     const counter = field.shown.get(writer.hex) + 1;
@@ -151,10 +157,13 @@ export class Writing {
       this.now,
     );
     if (row.ops.length > 0) {
-      await Log.append(this.db, named.field, row, HOSTED_SEQ + counter, false, ts);
+      const seq = HOSTED_SEQ + counter;
+      await Log.append(this.db, named.field, row, seq, false, ts);
       await field.raise(this.db, [row]);
+      tail.logged(row, seq, false, true);
     }
     await this.shown(named.field, digest);
+    tail.rendered(digest);
   }
 
   /** {@link Adopted} */
@@ -175,7 +184,7 @@ export class Writing {
     stated?: View,
   ): Promise<{ row: Row; cuts: Cut[] }> {
     if (head !== undefined && (await Field.open(this.db, named.field, named.kind)).root === null)
-      await this.adopt(named, head, hashValue(Domain.PLAIN, head));
+      await this.adopt(named, head, hashValue(Domain.PLAIN, head), tail);
     await this.#started(named);
     const field = await Field.open(this.db, named.field, named.kind, tail);
     const stood =

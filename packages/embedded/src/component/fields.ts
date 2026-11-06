@@ -25,6 +25,7 @@ import { type Cut, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import { Lineage, namedValidator } from "./sequenced/lineage";
+import { Meter, readValidator } from "./meter";
 import { Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Replicas } from "./sequenced/replicas";
@@ -45,6 +46,7 @@ import type {
   Idle,
   Seeded,
   Slice,
+  Snapshot,
   Unshown,
   Stated,
   Wedged,
@@ -95,6 +97,7 @@ export const view = query({
     lagged: v.boolean(),
     below: v.boolean(),
     rendered: v.optional(v.array(cutValidator)),
+    read: v.optional(readValidator),
   }),
   handler: async (ctx, { field, kind, after, tail, entered, row, render }) => {
     const held = await Field.open(ctx.db, field, kind, Tail.decode(tail), entered);
@@ -103,7 +106,9 @@ export const view = query({
       decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
     const pushed = decoded === undefined ? undefined : Log.closed(decoded, prior);
     const stated = pushed === undefined ? View.decode(after) : View.of(pushed.frontier);
-    const lagged = pushed !== undefined && prior === undefined && stated.get(pushed.writer.hex) > 0;
+    const lagged =
+      decoded !== undefined &&
+      View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
     const base = {
       snapshot: ctx.meta.getSnapshotTs(),
       lagged,
@@ -111,7 +116,7 @@ export const view = query({
       full: held.scalars > STATE_SCALARS,
       ...(held.digest === undefined ? {} : { digest: held.digest }),
     };
-    const answer = (
+    const answer = async (
       cuts: Cut[],
       rest: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
     ) => ({
@@ -122,23 +127,24 @@ export const view = query({
       below: rest.below === true,
       ...(rest.through === undefined ? {} : { through: rest.through }),
       ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
+      ...(entered ? {} : { read: await Meter.read(ctx.meta) }),
     });
     if (render === true && pushed !== undefined) {
       const shown = held.shown;
       shown.raise(pushed.writer.hex, pushed.counter);
-      return answer([], { rendered: await held.view(shown, pushed) });
+      return await answer([], { rendered: await held.view(shown, pushed) });
     }
     if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
-      return answer([], { unstated: true });
-    if (held.floor.past(stated).length > 0) return answer([], { below: true });
+      return await answer([], { unstated: true });
+    if (held.floor.past(stated).length > 0) return await answer([], { below: true });
     const cuts = await held.through(stated);
-    if (cuts === undefined) return answer([], { below: true });
-    if (pushed === undefined) return answer(cuts);
+    if (cuts === undefined) return await answer([], { below: true });
+    if (pushed === undefined) return await answer(cuts);
     const past = stated.copy;
     past.raise(pushed.writer.hex, pushed.counter);
     const through = await held.through(past, pushed);
-    if (through === undefined) return answer(cuts, { below: true });
-    return answer(cuts, { through });
+    if (through === undefined) return await answer(cuts, { below: true });
+    return await answer(cuts, { through });
   },
 });
 
@@ -375,7 +381,13 @@ export const seed = mutation({
       const opened = await Field.open(ctx.db, field, kind);
       const seeded = opened.root === null;
       if (seeded)
-        await writing.adopt({ field, owner, kind, started: false }, value, digest, snapshot);
+        await writing.adopt(
+          { field, owner, kind, started: false },
+          value,
+          digest,
+          undefined,
+          snapshot,
+        );
       const lone = !seeded && opened.digest === digest ? await Log.seed(ctx.db, field) : undefined;
       const bound = seeded ? snapshot : lone !== undefined && lone > held ? lone : held;
       out.push({ field, cap: capabilities.cap(identity, field, bound), upTo: bound, seeded });
@@ -384,7 +396,7 @@ export const seed = mutation({
   },
 });
 
-/** {@link Adopted} */
+/** {@link Adopted}, {@link Snapshot} */
 export const adopt = mutation({
   args: {
     field: v.string(),
@@ -392,14 +404,16 @@ export const adopt = mutation({
     kind: v.any(),
     value: v.optional(v.any()),
     digest: v.string(),
+    tail: v.optional(tailValidator),
   },
-  returns: v.null(),
-  handler: async (ctx, { field, owner, kind, value, digest }) => {
+  returns: tailValidator,
+  handler: async (ctx, { field, owner, kind, value, digest, tail }) => {
     await Stamp.admit(ctx);
     await Secret.open(ctx.db);
     const writing = new Writing(ctx.db, stamp(ctx.meta.getSnapshotTs()));
-    await writing.adopt({ field, owner, kind, started: false }, value, digest);
-    return null;
+    const held = Tail.decode(tail);
+    await writing.adopt({ field, owner, kind, started: false }, value, digest, held);
+    return held.wire;
   },
 });
 
@@ -637,11 +651,13 @@ export const lineages = query({
 
 /** {@link Unhosted} */
 export const pairs = query({
-  args: { field: v.string(), kind: v.any() },
-  returns: v.array(namedValidator),
-  handler: async (ctx, { field, kind }) => {
+  args: { field: v.string(), kind: v.any(), entered: v.boolean() },
+  returns: v.object({ named: v.array(namedValidator), read: v.optional(readValidator) }),
+  handler: async (ctx, { field, kind, entered }) => {
     const held = await Field.open(ctx.db, field, kind);
-    return held.root === null ? [] : await new Lineage(ctx.db).pairs([await Render.value(held)]);
+    const named =
+      held.root === null ? [] : await new Lineage(ctx.db).pairs([await Render.value(held)]);
+    return entered ? { named } : { named, read: await Meter.read(ctx.meta) };
   },
 });
 

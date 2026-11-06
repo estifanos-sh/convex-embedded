@@ -3,11 +3,11 @@ import type {
   GenericDataModel,
   GenericDocument,
   GenericMutationCtx,
-  TransactionMetrics,
 } from "convex/server";
 import { type Value } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 
+import { Meter, type Read } from "../component/meter";
 import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
@@ -70,7 +70,7 @@ export class Bases {
   readonly #tails: Map<string, Tailed>;
   #entered: boolean;
   readonly #joined: boolean;
-  readonly #unmetered = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
+  #unmetered = Meter.UNREAD;
 
   constructor(
     private readonly ctx: Ctx,
@@ -175,27 +175,17 @@ export class Bases {
       { table, id: rowId },
       { useStaleSnapshot: true },
     );
-    this.#unmetered.databaseQueries += 1;
-    if (row !== null) {
-      this.#unmetered.documentsRead += 1;
-      this.#unmetered.bytesRead += DocumentSize.value(row);
-    }
+    this.#unmetered = Meter.more(this.#unmetered, {
+      databaseQueries: 1,
+      documentsRead: row === null ? 0 : 1,
+      bytesRead: row === null ? 0 : DocumentSize.value(row),
+    });
     return row;
   }
 
-  /** {@link Snapshot}: `metrics` with the rows read on the snapshot, as their `get`s would spend. */
-  metered(metrics: TransactionMetrics): TransactionMetrics {
-    const unmetered = this.#unmetered;
-    const spend = (metric: keyof typeof unmetered) => ({
-      used: metrics[metric].used + unmetered[metric],
-      remaining: metrics[metric].remaining - unmetered[metric],
-    });
-    return {
-      ...metrics,
-      databaseQueries: spend("databaseQueries"),
-      documentsRead: spend("documentsRead"),
-      bytesRead: spend("bytesRead"),
-    };
+  /** {@link Snapshot} */
+  get unmetered(): Read {
+    return this.#unmetered;
   }
 
   async overlay(table: string, row: GenericDocument): Promise<Record<string, Value>> {
@@ -231,7 +221,8 @@ export class Bases {
       { ...args, entered: false },
       { useStaleSnapshot: true },
     );
-    return read.snapshot < this.ctx.meta.getSnapshotTs()
+    if (read.read !== undefined) this.#unmetered = Meter.more(this.#unmetered, read.read);
+    return read.snapshot !== this.ctx.meta.getSnapshotTs()
       ? await this.ctx.runQuery(view, { ...args, entered: true })
       : read;
   }
@@ -293,15 +284,20 @@ export class Bases {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
     const digest = hashValue(Domain.PLAIN, value ?? null);
     if (digest !== (view.digest ?? NOTHING) && value !== undefined) {
-      await this.ctx.runMutation(component.fields.adopt, {
+      const adopted = await this.ctx.runMutation(component.fields.adopt, {
         field: ref,
         owner: { table, rowId, name: field },
         kind,
         value: await this.lineage(table, field, value, ref),
         digest,
+        tail: view.tail,
       });
       this.#adopted.push({ table, rowId, field, ref });
-      view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
+      view = await this.ctx.runQuery(component.fields.view, {
+        ...args,
+        tail: adopted,
+        entered: true,
+      });
     }
     this.#tails.set(ref, view.tail);
     if (view.full && ranged)

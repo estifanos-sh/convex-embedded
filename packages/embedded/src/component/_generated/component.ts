@@ -49,9 +49,32 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           kind: any;
           owner: { name: string; rowId: string; table: string };
+          tail?: {
+            covered: ArrayBuffer;
+            digest?: string;
+            fixed: ArrayBuffer;
+            rows: Array<{
+              refused?: true;
+              row: ArrayBuffer;
+              seq: number;
+              ts: bigint;
+            }>;
+            shown: ArrayBuffer;
+          };
           value?: any;
         },
-        null,
+        {
+          covered: ArrayBuffer;
+          digest?: string;
+          fixed: ArrayBuffer;
+          rows: Array<{
+            refused?: true;
+            row: ArrayBuffer;
+            seq: number;
+            ts: bigint;
+          }>;
+          shown: ArrayBuffer;
+        },
         Name
       >;
       caps: FunctionReference<
@@ -201,8 +224,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       pairs: FunctionReference<
         "query",
         "internal",
-        { field: string; kind: any },
-        Array<{ id: string; lineage: string; table: string }>,
+        { entered: boolean; field: string; kind: any },
+        {
+          named: Array<{ id: string; lineage: string; table: string }>;
+          read?: {
+            bytesRead: number;
+            databaseQueries: number;
+            documentsRead: number;
+          };
+        },
         Name
       >;
       push: FunctionReference<
@@ -459,6 +489,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           digest?: string;
           full: boolean;
           lagged: boolean;
+          read?: {
+            bytesRead: number;
+            databaseQueries: number;
+            documentsRead: number;
+          };
           rendered?: Array<
             | {
                 after: string;

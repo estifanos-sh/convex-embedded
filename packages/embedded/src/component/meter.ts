@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 import type {
   AdvancedRunQueryOptions,
   ArgsAndOptions,
@@ -15,9 +15,18 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
+
+/** {@link Snapshot} */
+export const readValidator = v.object({
+  databaseQueries: v.number(),
+  documentsRead: v.number(),
+  bytesRead: v.number(),
+});
+export type Read = Infer<typeof readValidator>;
 
 /**
  * Convex's `FUNCTION_LIMIT_WARNING_RATIO` (convex-backend `crates/common/src/knobs.rs`, 0.8 at
@@ -42,6 +51,8 @@ const NESTED = /in a single function execution \(limit: \d+( bytes)?\)/;
  * back a reserve for the work after a step.
  */
 export class Meter {
+  static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
+
   /**
    * What a push reads after a replay to settle it refused: the failure settlement's commit, which
    * stays within this. A refused replay's writes roll back and its reads stay counted, so only
@@ -194,6 +205,38 @@ export class Meter {
     const most = { ...a };
     for (const metric of Limit.METRICS) most[metric] = Math.max(a[metric] ?? 0, b[metric] ?? 0);
     return most;
+  }
+
+  /** {@link Snapshot}: what this query read, its transaction a stale snapshot's own. */
+  static async read(this: void, meta: QueryMeta): Promise<Read> {
+    const { databaseQueries, documentsRead, bytesRead } = await meta.getTransactionMetrics();
+    return {
+      databaseQueries: databaseQueries.used,
+      documentsRead: documentsRead.used,
+      bytesRead: bytesRead.used,
+    };
+  }
+
+  static more(this: void, a: Read, b: Read): Read {
+    return {
+      databaseQueries: a.databaseQueries + b.databaseQueries,
+      documentsRead: a.documentsRead + b.documentsRead,
+      bytesRead: a.bytesRead + b.bytesRead,
+    };
+  }
+
+  /** {@link Snapshot} */
+  static spent(this: void, metrics: TransactionMetrics, read: Read): TransactionMetrics {
+    const spend = (metric: keyof Read) => ({
+      used: metrics[metric].used + read[metric],
+      remaining: metrics[metric].remaining - read[metric],
+    });
+    return {
+      ...metrics,
+      databaseQueries: spend("databaseQueries"),
+      documentsRead: spend("documentsRead"),
+      bytesRead: spend("bytesRead"),
+    };
   }
 
   /** Per metric, `a` and `b` together. */

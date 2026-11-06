@@ -9,6 +9,7 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
+import { Meter, type Read } from "../component/meter";
 import { Tail } from "../component/sequenced/tail";
 import type { Carried } from "../component/uploads";
 import { Bases, type RecordField } from "./bases";
@@ -21,7 +22,7 @@ import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
-import type { Collected } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -218,6 +219,14 @@ export class Run {
     return this.#join !== undefined;
   }
 
+  /** {@link Snapshot} */
+  get unmetered(): Read {
+    const { lineages } = this.capture;
+    return this.source === undefined
+      ? lineages.unmetered
+      : Meter.more(this.source.unmetered, lineages.unmetered);
+  }
+
   /** What the run wrote and made since the join last took it up, handed to the join. */
   async #flush(): Promise<void> {
     const id = this.#join;
@@ -341,10 +350,8 @@ export class Run {
       db: this.capture,
       meta: {
         ...ctx.meta,
-        getTransactionMetrics: async () => {
-          const metrics = await ctx.meta.getTransactionMetrics();
-          return this.source === undefined ? metrics : this.source.metered(metrics);
-        },
+        getTransactionMetrics: async () =>
+          Meter.spent(await ctx.meta.getTransactionMetrics(), this.unmetered),
       },
       runQuery: queryCall(async (reference, args, options) => {
         if (applicationName(reference) !== undefined) this.#stream?.word();

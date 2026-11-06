@@ -348,6 +348,7 @@ export class Mutation {
       woken: fresh.map(({ ref }) => ref),
       named: capture.lineages.known(),
       numbers: capture.lineages.numbers,
+      unmetered: run.unmetered,
     };
   }
 

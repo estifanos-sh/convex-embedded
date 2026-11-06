@@ -1,5 +1,6 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
 
+import { Meter, type Read } from "../component/meter";
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
@@ -16,6 +17,7 @@ import type {
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
+import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">
@@ -47,11 +49,17 @@ export class Lineages {
   readonly #lineaged = new Map<string, string | null>();
   readonly #numbers = new Map<string, number | undefined>();
   readonly #groups = new Set<string>();
+  #unmetered = Meter.UNREAD;
 
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
   ) {}
+
+  /** {@link Snapshot} */
+  get unmetered(): Read {
+    return this.#unmetered;
+  }
 
   /** Names a row this replay inserted by the id its replica minted for it. */
   inserted(table: string, hosted: string, lineage: string): void {
@@ -150,11 +158,12 @@ export class Lineages {
     const { ctx } = this;
     const { pairs: reference } = this.installation.component.fields;
     const args = { field: ref, kind: this.installation.kinds.get(table)?.get(field) };
-    const pairs =
+    const { named, read } =
       "runMutation" in ctx
-        ? await ctx.runQuery(reference, args, { useStaleSnapshot: true })
-        : await ctx.runQuery(reference, args);
-    this.hand(pairs, []);
+        ? await ctx.runQuery(reference, { ...args, entered: false }, { useStaleSnapshot: true })
+        : await ctx.runQuery(reference, { ...args, entered: true });
+    if (read !== undefined) this.#unmetered = Meter.more(this.#unmetered, read);
+    this.hand(named, []);
   }
 
   /** The lineage id of each hosted row `references` names, looking up only those not yet known. */

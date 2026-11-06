@@ -94,10 +94,11 @@ Frontier:
     saw whatever order the rows reached it, never by one known seq. A device raises it only for a
     row it folded applied, wrote itself or holds from an answer, a row it wrote itself named even
     while held out of its fold (Replaced), so the deployment's run of its next row reads that row's
-    committed version; and a Head row's names only rows the head folded. A committed row's frontier is closed: a row resolved at the deployment after
-    a row of its writer it names resolves at, and names, the join of its own frontier and that
-    row's, for an order among rows that share a view holds only where each names what the rows it
-    names name.
+    committed version; and a Head row's names only rows the head folded. A committed row's frontier is closed: a row resolved at the deployment
+    after its writer's last row logged in the field resolves at, and names, that row and the join of
+    its own frontier and that row's, whatever its own frontier named of its writer, for an order
+    among rows that share a view holds only where each names what the rows it names name, and a
+    writer's next row covering its last is what a floor stands on (fields/log.yaml, Root).
   from: [Row]
 
 Fold:

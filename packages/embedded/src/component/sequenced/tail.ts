@@ -4,7 +4,7 @@ import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
 import { View } from "./view";
-import type { Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
 
 export const tailValidator = v.object({
   covered: v.bytes(),
@@ -28,17 +28,19 @@ export class Tail {
   readonly #covered: View;
   readonly #fixed: View;
   readonly #shown: View;
+  #digest: string | undefined;
 
   constructor(
     covered = new View(),
     fixed = new View(),
     rows: Iterable<Logged> = [],
     shown = new View(),
-    readonly digest?: string,
+    digest?: string,
   ) {
     this.#covered = covered;
     this.#fixed = fixed;
     this.#shown = shown;
+    this.#digest = digest;
     for (const logged of rows) this.#hold(logged);
   }
 
@@ -74,7 +76,7 @@ export class Tail {
       covered: this.#covered.bytes,
       fixed: this.#fixed.bytes,
       shown: this.#shown.bytes,
-      ...(this.digest === undefined ? {} : { digest: this.digest }),
+      ...(this.#digest === undefined ? {} : { digest: this.#digest }),
       rows: this.#all.map(({ row, ts, seq, refused }) => ({
         row: Bytes.buffer(row.encode()),
         ts,
@@ -98,6 +100,16 @@ export class Tail {
 
   get shown(): View {
     return this.#shown;
+  }
+
+  /** {@link Adopted} */
+  get digest(): string | undefined {
+    return this.#digest;
+  }
+
+  /** {@link Adopted} */
+  rendered(digest: string): void {
+    this.#digest = digest;
   }
 
   async take(
