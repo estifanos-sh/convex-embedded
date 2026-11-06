@@ -219,7 +219,7 @@ impl Txn<'_> {
         } else {
             let (_, reader) = self.fields_writer()?;
             let mut fold = Fold::new(kind.clone());
-            let (mut waiting, mut held) = (Vec::new(), Vec::new());
+            let (mut waiting, mut held) = (Parked::default(), Parked::default());
             self.driver.keys(&mut |keys| {
                 keys.field_rows(at, &mut |logged| match logged {
                     Logged::Held(_) => {
@@ -231,18 +231,18 @@ impl Txn<'_> {
             })?;
             // A row an answer replaced keeps its ordinal though its frontier may name rows
             // filed after it (docs/spec/fields/merge.yaml, Ready, Replaced).
-            while !waiting.is_empty() || !held.is_empty() {
-                let before = waiting.len() + held.len();
-                for logged in std::mem::take(&mut waiting) {
+            while !waiting.rows.is_empty() || !held.rows.is_empty() {
+                let before = waiting.rows.len() + held.rows.len();
+                for logged in waiting.take() {
                     replay(&mut fold, logged, &reader, &mut waiting)?;
                 }
-                if waiting.len() + held.len() < before {
+                if waiting.rows.len() + held.rows.len() < before {
                     continue;
                 }
-                for logged in std::mem::take(&mut held) {
+                for logged in held.take() {
                     replay(&mut fold, logged, &reader, &mut held)?;
                 }
-                if waiting.len() + held.len() == before {
+                if waiting.rows.len() + held.rows.len() == before {
                     return Err(corrupt("a field's row before a row its frontier names"));
                 }
             }
@@ -1176,6 +1176,18 @@ impl Txn<'_> {
                 if held.refused && holds {
                     return Err(refused_settled());
                 }
+                let refused = meta
+                    .refused
+                    .iter()
+                    .position(|(counter, _)| own && *counter == row.counter);
+                if let Some(refused) = refused {
+                    let (_, ordinal) = meta.refused.remove(refused);
+                    if !held.refused {
+                        self.fields_unrefuse(place, ordinal, &row)?;
+                        moved = true;
+                    }
+                    continue;
+                }
                 if holds || held.refused {
                     continue;
                 }
@@ -1230,10 +1242,12 @@ impl Txn<'_> {
                 return Ok((Fed::Applied { moved: false }, committed));
             }
         }
+        let render = meta.landed && (moved || landing || meta.unrendered);
+        meta.unrendered = render && tail.more;
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-        if meta.landed && (moved || landing) {
-            committed.extend(self.fields_render(place, &kind)?);
+        if render && !tail.more {
+            committed.extend(self.fields_render(place, &kind, flipped)?);
         }
         if answered {
             self.fields_unfollow(&place.0, &place.1)?;
@@ -1369,7 +1383,14 @@ impl Txn<'_> {
         let (mut listed, mut flipped) = (None, Vec::new());
         if refused {
             if let Some(deferred) = deferred {
-                listed = self.fields_flip_archive(place, kind, &mine, deferred, &mut flipped)?;
+                listed = self.fields_flip_archive(
+                    place,
+                    kind,
+                    &mine,
+                    deferred,
+                    crate::types::Rejection::Rejected,
+                    &mut flipped,
+                )?;
                 self.store()
                     .flipped
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1409,6 +1430,7 @@ impl Txn<'_> {
         kind: &Kind,
         row: &Row,
         deferred: &Deferred,
+        rejection: crate::types::Rejection,
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
@@ -1447,10 +1469,7 @@ impl Txn<'_> {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
             left: &[],
-            refused: Some(super::revision::Refused::of(
-                crate::types::Rejection::Rejected,
-                None,
-            )),
+            refused: Some(super::revision::Refused::of(rejection, None)),
         };
         let listed = self.rev_list_archived(
             &archive,
@@ -1501,24 +1520,43 @@ impl Txn<'_> {
     }
 
     /// Moves the document's value of a landed field to what its fold renders, writing nothing
-    /// where it already holds that.
+    /// where it already holds that (docs/spec/fields/log.yaml, Unrendered).
     fn fields_render(
         &self,
         place: &FieldPlace,
         kind: &Kind,
-    ) -> Result<Option<CommitResult>, StorageError> {
+        flipped: &mut Vec<RetainedRevision>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
         let (table, id, field) = place;
         let Some(doc) = self.doc_before(table, id)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let value = self.fields_value(place, kind)?;
+        let identity = self.fields_identity();
+        let unrendered = self
+            .driver
+            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
+            .is_some_and(|meta| meta.unrendered);
+        if unrendered {
+            return Ok(Vec::new());
+        }
+        self.fields_rendering();
+        let mut committed = Vec::new();
+        let rendered = self.fields_fold(place, kind, &mut |fold| Ok(fold.value(None)))?;
+        let mut value = match rendered {
+            Ok(value) if !overnested(field, &value) => value,
+            Ok(_) | Err(sequence::Error::Limit(_)) => {
+                self.fields_deep(place, kind, &mut committed, flipped)?
+            }
+            Err(error) => return Err(engine(error)),
+        };
         let runtime = self.store().runtime(table)?;
+        self.localize_ids(&runtime.def, field, &mut value)?;
         if at_path(&doc, field) == Some(&value) {
-            return Ok(None);
+            return Ok(committed);
         }
         let mut object = Object::clone(&doc);
         put_path(&mut object, field, Some(value));
-        let commit = self.commit(
+        committed.push(self.commit(
             WriteBatch {
                 doc_writes: vec![DocWrite::listed(
                     runtime.def.as_ref(),
@@ -1532,8 +1570,129 @@ impl Txn<'_> {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()
             },
-        )?;
-        Ok(Some(commit))
+        )?);
+        Ok(committed)
+    }
+
+    /// docs/spec/fields/log.yaml, Deep
+    #[cold]
+    #[inline(never)]
+    fn fields_deep(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        committed: &mut Vec<CommitResult>,
+        flipped: &mut Vec<RetainedRevision>,
+    ) -> Result<Value, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let writer = self.fields_replica()?.writer;
+        let (held, stored) = self.driver.keys(&mut |keys| {
+            let held = match &writer {
+                Some(writer) => keys.field_own_after(at, writer, 0)?,
+                None => Vec::new(),
+            };
+            Ok((held, keys.field_meta_read(at)?))
+        })?;
+        let (Some(writer), Some(mut meta)) = (writer, stored) else {
+            return self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine));
+        };
+        let base = self.fields_fold(place, kind, &mut |fold| Ok(fold.frontier()))?;
+        let mut records = None;
+        for (counter, ordinal) in held {
+            let mut named: Vec<_> = base
+                .entries()
+                .iter()
+                .filter(|(other, _)| *other != writer)
+                .copied()
+                .collect();
+            named.push((writer, counter));
+            let view = Frontier::new(named);
+            self.fields_rendering();
+            let deep =
+                self.fields_fold(place, kind, &mut |fold| match fold.value(Some(&view)) {
+                    Ok(value) => Ok(overnested(&place.2, &value)),
+                    Err(sequence::Error::Limit(_)) => Ok(true),
+                    Err(error) => Err(engine(error)),
+                })?;
+            if !deep {
+                continue;
+            }
+            let Some(Logged::Held(mine)) = self
+                .driver
+                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+            else {
+                return Err(corrupt("a held row's entry names no held row"));
+            };
+            let deferred = self
+                .driver
+                .keys(&mut |keys| keys.field_deferred_read(at, &writer, counter))?;
+            let deferred = if let Some(deferred) = deferred {
+                deferred
+            } else {
+                if records.is_none() {
+                    records = Some(self.fields_records()?);
+                }
+                records
+                    .as_ref()
+                    .and_then(|records| records.get(&counter))
+                    .cloned()
+                    .ok_or_else(|| corrupt("a held row names no queued record"))?
+            };
+            let refused =
+                crate::types::Rejection::Inadmissible(crate::types::Refusal::LimitExceeded);
+            committed
+                .extend(self.fields_flip_archive(place, kind, &mine, &deferred, refused, flipped)?);
+            self.driver.keys(&mut |keys| {
+                keys.field_row_write(at, ordinal, &Logged::Spent(writer, counter))?;
+                keys.field_own_delete(at, &writer, counter)?;
+                keys.field_deferred_delete(at, &writer, counter)
+            })?;
+            meta.refused.push((counter, ordinal));
+            self.fields_fold(place, kind, &mut |fold| {
+                fold.replace(&writer, counter, None).map_err(engine)?;
+                fold.spend(&writer, counter).map_err(engine)
+            })?;
+        }
+        self.driver
+            .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+        self.fields_rendering();
+        self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))
+    }
+
+    fn fields_records(&self) -> Result<FxHashMap<u64, Deferred>, StorageError> {
+        let mut records = FxHashMap::default();
+        for id in self.fields_queued()? {
+            if let Some(push) = self.queued_push(&id)? {
+                records.insert(
+                    count(push.counter) + 1,
+                    Deferred {
+                        mutation_id: push.mutation_id,
+                        time: push.mutation_time,
+                    },
+                );
+            }
+        }
+        Ok(records)
+    }
+
+    /// docs/spec/fields/log.yaml, Deep
+    fn fields_unrefuse(
+        &self,
+        place: &FieldPlace,
+        ordinal: u64,
+        row: &Row,
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let key = self.driver.keys(&mut |keys| {
+            keys.field_row_write(at, ordinal, &Logged::Settled(row.clone()))?;
+            Ok(keys
+                .place(crate::keyspace::table::Table::FieldMeta, at)?
+                .into_bytes())
+        })?;
+        self.store().fields.lock().folds.remove(&key);
+        Ok(())
     }
 
     /// docs/spec/fields/disclosure.yaml, Absent: whether row `id` keeps the marks `lazy` leaves; a
@@ -1721,6 +1880,20 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_own_read(at, &writer, dot))?
             else {
+                let answered = match resolved {
+                    SettledRows::Refused { .. } => true,
+                    SettledRows::Stamped { named, .. } => named.iter().any(|answer| {
+                        answer.row.is_none()
+                            && answer.field == super::reference(&place.0, &place.1, &place.2)
+                    }),
+                };
+                let before = meta.refused.len();
+                meta.refused
+                    .retain(|(counter, _)| !(answered && *counter == dot));
+                if meta.refused.len() < before {
+                    self.driver
+                        .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+                }
                 continue;
             };
             let kind = self.fields_kind(&place.0, &place.2)?;
@@ -1761,7 +1934,7 @@ impl Txn<'_> {
                                 fold.replace(&writer, dot, Some(&head)).map_err(engine)
                             })?;
                         }
-                        moved.extend(self.fields_render(&place, &kind)?);
+                        moved.extend(self.fields_render(&place, &kind, flips)?);
                     }
                 }
                 Err(flipped) => {
@@ -1770,9 +1943,14 @@ impl Txn<'_> {
                             .driver
                             .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
                         if let Some(Logged::Held(mine)) = held {
-                            moved.extend(
-                                self.fields_flip_archive(&place, &kind, &mine, &deferred, flips)?,
-                            );
+                            moved.extend(self.fields_flip_archive(
+                                &place,
+                                &kind,
+                                &mine,
+                                &deferred,
+                                crate::types::Rejection::Rejected,
+                                flips,
+                            )?);
                             self.store()
                                 .flipped
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1785,10 +1963,11 @@ impl Txn<'_> {
                     spent.insert((place.0.clone(), place.1.clone()));
                     if resident {
                         self.fields_fold(&place, &kind, &mut |fold| {
-                            fold.replace(&writer, dot, None).map_err(engine)
+                            fold.replace(&writer, dot, None).map_err(engine)?;
+                            fold.spend(&writer, dot).map_err(engine)
                         })?;
                     }
-                    moved.extend(self.fields_render(&place, &kind)?);
+                    moved.extend(self.fields_render(&place, &kind, flips)?);
                 }
             }
             self.driver
@@ -1813,7 +1992,7 @@ impl Txn<'_> {
                             follow.row.clone(),
                             follow.field.clone(),
                         );
-                        moved.extend(self.fields_written(&place, answer, &deferred)?);
+                        moved.extend(self.fields_written(&place, answer, &deferred, flips)?);
                     }
                 }
             }
@@ -1861,6 +2040,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         answer: &crate::types::FieldAnswer,
         deferred: &Deferred,
+        flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -1889,7 +2069,7 @@ impl Txn<'_> {
         }
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-        Ok(self.fields_render(place, &kind)?.into_iter().collect())
+        self.fields_render(place, &kind, flipped)
     }
 
     /// What each row of `push` shows of its fields, the value its device showed: read before the
@@ -1912,6 +2092,27 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_own_read(at_place(&identity, &place), &writer, dot))?
             else {
+                let refused = self
+                    .driver
+                    .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
+                    .is_some_and(|meta| meta.refused.iter().any(|(counter, _)| *counter == dot));
+                let kept = if refused {
+                    self.rev_refused_value(&push.mutation_id, &place.0, &place.1)?
+                } else {
+                    None
+                };
+                if let Some(Value::Object(kept)) = kept {
+                    if let Some(value) = at_path(&kept, &place.2) {
+                        images.push((
+                            (
+                                wrote.table.clone(),
+                                wrote.row_id.clone(),
+                                wrote.field.clone(),
+                            ),
+                            value.clone(),
+                        ));
+                    }
+                }
                 continue;
             };
             let Some(Logged::Held(authored)) = self
@@ -2170,15 +2371,48 @@ impl Txn<'_> {
     }
 }
 
+#[derive(Default)]
+struct Parked {
+    rows: Vec<Logged>,
+    writers: FxHashSet<Writer>,
+}
+
+impl Parked {
+    fn push(&mut self, logged: Logged) {
+        let writer = match &logged {
+            Logged::Settled(row) | Logged::Held(row) => row.writer,
+            Logged::Spent(writer, _) => *writer,
+        };
+        self.writers.insert(writer);
+        self.rows.push(logged);
+    }
+
+    fn take(&mut self) -> Vec<Logged> {
+        self.writers.clear();
+        std::mem::take(&mut self.rows)
+    }
+}
+
+/// docs/spec/fields/merge.yaml, Ready
 fn replay(
     fold: &mut Fold,
     logged: Logged,
     reader: &Writer,
-    waiting: &mut Vec<Logged>,
+    waiting: &mut Parked,
 ) -> Result<(), StorageError> {
-    let held = match &logged {
-        Logged::Settled(row) | Logged::Held(row) => row,
-        Logged::Spent(writer, counter) => return fold.spend(writer, *counter).map_err(engine),
+    let (writer, held) = match &logged {
+        Logged::Settled(row) | Logged::Held(row) => (row.writer, Some(row)),
+        Logged::Spent(writer, _) => (*writer, None),
+    };
+    if waiting.writers.contains(&writer) {
+        waiting.push(logged);
+        return Ok(());
+    }
+    let Some(held) = held else {
+        let Logged::Spent(writer, counter) = logged else {
+            return Ok(());
+        };
+        return fold.spend(&writer, counter).map_err(engine);
     };
     if !fold.ready(held) {
         waiting.push(logged);
@@ -2190,6 +2424,11 @@ fn replay(
         Logged::Spent(..) => Ok(()),
     }
     .map_err(engine)
+}
+
+/// docs/spec/runtime/limits/documents.yaml, Document
+fn overnested(field: &str, value: &Value) -> bool {
+    field.split('.').count() + value.nesting() > value::Limits::DOCUMENT_NESTING
 }
 
 /// Where a field's unlanded writes sit: a local fold, beside the field's and never its log.

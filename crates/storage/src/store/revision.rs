@@ -177,6 +177,23 @@ impl Txn<'_> {
         .map(Some)
     }
 
+    /// docs/spec/fields/log.yaml, Deep
+    pub(super) fn rev_refused_value(
+        &self,
+        mutation_id: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        if self.store().def(REVISIONS).is_err() {
+            return Ok(None);
+        }
+        let rev_id = super::snapshot::refused_rev_id(mutation_id, table, local_id);
+        let id = self.rev_local_id(&rev_id)?;
+        Ok(self
+            .doc_before(REVISIONS, &id)?
+            .and_then(|row| row.get("value").cloned()))
+    }
+
     /// The id this replica holds a revision under: its own copy's, whichever way that arrived
     /// first, else the one derived from the revision's id, so one revision is one row here.
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {

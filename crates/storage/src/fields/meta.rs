@@ -36,6 +36,10 @@ pub(crate) struct Meta {
     pub(crate) known: Frontier,
     pub(crate) landed: bool,
     pub(crate) unlanded: Option<Unlanded>,
+    /// docs/spec/fields/log.yaml, Unrendered
+    pub(crate) unrendered: bool,
+    /// docs/spec/fields/log.yaml, Deep: `(counter, ordinal)`.
+    pub(crate) refused: Vec<(u64, u64)>,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
@@ -91,6 +95,12 @@ impl Meta {
             out.u64(unlanded.next);
             out.bool(unlanded.opened);
         });
+        out.bool(self.unrendered);
+        out.count(self.refused.len());
+        for (counter, ordinal) in &self.refused {
+            out.u64(*counter);
+            out.u64(*ordinal);
+        }
         out.finish()
     }
 
@@ -117,6 +127,12 @@ impl Meta {
                 opened: reader.bool()?,
             })
         })?;
+        let unrendered = reader.bool()?;
+        let count = reader.count()?;
+        let mut refused = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            refused.push((reader.u64()?, reader.u64()?));
+        }
         reader.finish()?;
         Ok(Self {
             next,
@@ -124,6 +140,8 @@ impl Meta {
             known,
             landed,
             unlanded,
+            unrendered,
+            refused,
         })
     }
 }

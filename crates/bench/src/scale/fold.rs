@@ -36,9 +36,10 @@ use sequence::fold::{Fold, Frontier, Row};
 use sequence::{Kind, Writer};
 use storage::{
     AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, RemoteMember, RemotePageWrite, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite,
-    SettledRows, StorageError, StoreSchema, TableDef, TablePlacement, Tail, TailRow, Value,
+    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RetainedRevision, RunEffects,
+    RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows, StorageError, StoreSchema,
+    TableDef, TablePlacement, Tail, TailRow, Value,
 };
 use value::Object;
 
@@ -47,6 +48,8 @@ use crate::fixture::fresh;
 use crate::HEAP;
 
 const NOTES: &str = "notes";
+const OUTLINES: &str = "outlines";
+const OUTLINE: &str = "outline";
 const CARDS: &str = "cards";
 const SUMMARY: &str = "summary";
 const BODY: &str = "body";
@@ -130,6 +133,26 @@ fn schema() -> StoreSchema {
                     member: None,
                 }],
             ),
+            table(
+                OUTLINES,
+                vec![MergeFieldDef {
+                    field: OUTLINE.to_owned(),
+                    kind: MergeFieldKind::Doc,
+                    optional: true,
+                    projection: None,
+                    shape: Some(value::Encoded::from(&Value::Object(Object::from([
+                        ("kind".to_owned(), Value::String("tree".to_owned())),
+                        (
+                            "item".to_owned(),
+                            Value::Object(Object::from([(
+                                "kind".to_owned(),
+                                Value::String("map".to_owned()),
+                            )])),
+                        ),
+                    ])))),
+                    member: None,
+                }],
+            ),
             std::sync::Arc::new(TableDef {
                 name: REVISIONS.to_owned(),
                 placement: TablePlacement::Replicated,
@@ -160,6 +183,8 @@ struct Sent {
 struct Device {
     store: EmbeddedStore,
     path: String,
+    table: &'static str,
+    field: &'static str,
     id: String,
     cursor: i64,
     made: usize,
@@ -168,6 +193,15 @@ struct Device {
 
 impl Device {
     fn open(dir: &Path, label: &str) -> Result<Self, Failed> {
+        Self::open_on(dir, label, NOTES, BODY)
+    }
+
+    fn open_on(
+        dir: &Path,
+        label: &str,
+        table: &'static str,
+        field: &'static str,
+    ) -> Result<Self, Failed> {
         let path = fresh(dir, label);
         let store = Self::store(&path)?;
         store.migration().prepare(&schema())?;
@@ -179,11 +213,11 @@ impl Device {
         store.remote().page().write(RemotePageWrite {
             subscription: "s".to_owned(),
             members: Membership::Whole(vec![RemoteMember {
-                table: NOTES.to_owned(),
+                table: table.to_owned(),
                 server_document_id: id.clone(),
             }]),
             projections: vec![AuthoritativeRow {
-                table: NOTES.to_owned(),
+                table: table.to_owned(),
                 local_document_id: None,
                 server_document_id: id.clone(),
                 plain_hash: "0".repeat(64),
@@ -204,6 +238,8 @@ impl Device {
         Ok(Self {
             store,
             path,
+            table,
+            field,
             id,
             cursor: 0,
             made: 0,
@@ -220,6 +256,8 @@ impl Device {
         let Self {
             store,
             path,
+            table,
+            field,
             id,
             cursor,
             made,
@@ -231,6 +269,8 @@ impl Device {
         Ok(Self {
             store,
             path,
+            table,
+            field,
             id,
             cursor,
             made,
@@ -239,11 +279,24 @@ impl Device {
     }
 
     fn place(&self) -> (String, String, String) {
-        (NOTES.to_owned(), self.id.clone(), BODY.to_owned())
+        (
+            self.table.to_owned(),
+            self.id.clone(),
+            self.field.to_owned(),
+        )
     }
 
     /// One queued mutation that writes `body`, or the title beside it.
     fn write(&mut self, body: Option<&str>) -> Result<Sent, Failed> {
+        let mut patch = Object::new();
+        match body {
+            Some(body) => patch.insert(BODY, Value::String(body.to_owned())),
+            None => patch.insert(TITLE, Value::Float64(1.0)),
+        };
+        self.put(patch)
+    }
+
+    fn put(&mut self, patch: Object) -> Result<Sent, Failed> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
         self.store.run().start(RunStart {
@@ -258,14 +311,9 @@ impl Device {
                 module_graph_hash: "0".repeat(64),
             }),
         })?;
-        let mut patch = Object::new();
-        match body {
-            Some(body) => patch.insert(BODY, Value::String(body.to_owned())),
-            None => patch.insert(TITLE, Value::Float64(1.0)),
-        };
         self.store.run().write(
             &RunWrite::Patch {
-                table: NOTES.to_owned(),
+                table: self.table.to_owned(),
                 id: self.id.clone(),
                 unset: Vec::new(),
                 time: None,
@@ -336,7 +384,32 @@ impl Device {
     }
 
     fn reference(&self) -> String {
-        storage::reference(NOTES, &self.id, BODY)
+        storage::reference(self.table, &self.id, self.field)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Origin
+    fn rejected(&self, sent: &Sent) -> Result<(), Failed> {
+        self.store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: sent.mutation.clone(),
+                expected_commit_seq: sent.seq,
+                now_ms: 1,
+                outcome: RemoteSettlementOutcome::Rejected {
+                    rejection: Rejection::Inadmissible(Refusal::LimitExceeded),
+                    schedules: Vec::new(),
+                    targets: vec![RemoteRowTarget {
+                        table: self.table.to_owned(),
+                        local_document_id: self.id.clone(),
+                        retain: true,
+                    }],
+                    projections: Vec::new(),
+                },
+                rows: Some(SettledRows::Refused { data: None }),
+                observed: None,
+            })?;
+        Ok(())
     }
 
     /// Answers `sent` naming the field: refusing the row, or with the row its run wrote at head.
@@ -373,6 +446,14 @@ impl Device {
     }
 
     fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<usize, Failed> {
+        Ok(self.page(rows, false)?.len())
+    }
+
+    fn page(
+        &mut self,
+        rows: Vec<(&Row, bool)>,
+        more: bool,
+    ) -> Result<Vec<RetainedRevision>, Failed> {
         self.cursor += 1;
         let tail = Tail {
             rows: rows
@@ -386,10 +467,32 @@ impl Device {
                 ts: self.cursor,
                 seq: 0,
             }),
-            more: false,
+            more,
         };
         let (_, _, flipped) = self.store.fields().feed(&self.place(), &tail, None)?;
-        Ok(flipped.len())
+        Ok(flipped)
+    }
+
+    fn revision(&self, rev_id: &str) -> Result<Option<Object>, Failed> {
+        let hash = value::Domain::REVISION_ROW.hash(rev_id.as_bytes());
+        let mut bits = [0; 16];
+        bits.copy_from_slice(&hash[..16]);
+        let id = value::Minted {
+            table: REVISIONS,
+            bits,
+        }
+        .text();
+        Ok(match self.store.doc().image(REVISIONS, &id)? {
+            Some(Value::Object(row)) => Some(row),
+            _ => None,
+        })
+    }
+
+    fn value(&self) -> Result<Option<Value>, Failed> {
+        let Some(Value::Object(row)) = self.store.doc().image(self.table, &self.id)? else {
+            return Err(invariant("the row is gone".to_owned()));
+        };
+        Ok(row.get(self.field).cloned())
     }
 
     fn body(&self) -> Result<Option<String>, Failed> {
@@ -1552,6 +1655,33 @@ fn spent(dir: &Path) -> Result<bool, Failed> {
     Ok(rendered && typed)
 }
 
+/// docs/spec/fields/merge.yaml, Ready
+fn parked(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-parked")?;
+    let first = device.write(Some("a"))?;
+    let second = device.write(Some("ab"))?;
+    let Some(one) = first.row.clone() else {
+        return Err(invariant("the write carried no row".to_owned()));
+    };
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Text);
+    let theirs = committed(&mut model, (&other, 1), 1, "Q", 1)?;
+    let head = committed(&mut model, (&one.writer, one.counter), 1 << 40, "Qa", 2)?;
+    device.carried(&first, &head, &[&theirs])?;
+    device.named(&second, None)?;
+    device.feed(vec![(&theirs, false), (&head, false)])?;
+    let settled = device.body()?;
+    let mut device = device.reopen()?;
+    let typed = device.write(Some("Qaz")).and_then(|_| device.body());
+    let pass =
+        settled.as_deref() == Some("Qa") && matches!(&typed, Ok(Some(body)) if body == "Qaz");
+    println!(
+        "parked: settled {settled:?}, reopened and typed {typed:?}, want \"Qa\" then \"Qaz\": \
+         {pass}"
+    );
+    Ok(pass)
+}
+
 /// docs/spec/fields/merge.yaml, Ready, Replaced: an own row answered merged and held, a later own
 /// row refused, and a later own row typed on the first: a reopened fold restores the first behind
 /// the spent counter and renders what the device showed.
@@ -1583,6 +1713,269 @@ fn behind(dir: &Path) -> Result<bool, Failed> {
         "behind: refused {after:?}, typed {live:?}, reopened with another row {reopened:?}, \
          want \"Zabd\": {pass}"
     );
+    Ok(pass)
+}
+
+fn chain(levels: usize) -> Value {
+    let node = |children| {
+        Value::Object(Object::from([(
+            "children".to_owned(),
+            Value::Array(children),
+        )]))
+    };
+    let mut held = node(Vec::new());
+    for _ in 1..levels {
+        held = node(vec![held]);
+    }
+    held
+}
+
+fn children(node: &mut Value) -> Result<&mut Vec<Value>, Failed> {
+    match node {
+        Value::Object(fields) => match fields.get_mut("children") {
+            Some(Value::Array(children)) => Ok(children),
+            _ => Err(invariant("a node holds no children".to_owned())),
+        },
+        _ => Err(invariant("a node is no object".to_owned())),
+    }
+}
+
+fn roots(tree: &mut Value) -> Result<&mut Vec<Value>, Failed> {
+    match tree {
+        Value::Array(roots) => Ok(roots),
+        _ => Err(invariant("a tree is no array".to_owned())),
+    }
+}
+
+fn under_last(chain: &mut Value, node: Value) -> Result<(), Failed> {
+    let held = children(chain)?;
+    if let Some(next) = held.first_mut() {
+        return under_last(next, node);
+    }
+    held.push(node);
+    Ok(())
+}
+
+fn take_last(chain: &mut Value) -> Result<Value, Failed> {
+    let held = children(chain)?;
+    let Some(next) = held.first_mut() else {
+        return Err(invariant(
+            "a chain of one node has no last to take".to_owned(),
+        ));
+    };
+    if children(next)?.is_empty() {
+        return Ok(held.remove(0));
+    }
+    take_last(next)
+}
+
+fn outline(value: Value) -> Object {
+    Object::from([(OUTLINE.to_owned(), value)])
+}
+
+fn levels(tree: &Value) -> usize {
+    let below = |nodes: &[Value]| {
+        nodes
+            .iter()
+            .map(|node| match node {
+                Value::Object(fields) => fields
+                    .get("children")
+                    .map_or(1, |children| 1 + levels(children)),
+                _ => 1,
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    match tree {
+        Value::Array(nodes) => below(nodes),
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Deep {
+    Answered,
+    Local,
+    Settled,
+}
+
+/// docs/spec/fields/log.yaml, Deep
+fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
+    const CHAIN: usize = 4;
+    const PLACED: usize = 6;
+    let label = match how {
+        Deep::Answered => "answered",
+        Deep::Local => "local",
+        Deep::Settled => "settled",
+    };
+    let mut device = Device::open_on(dir, &format!("fold-deep-{label}"), OUTLINES, OUTLINE)?;
+    let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(kind);
+    let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    model.apply(&base).map_err(sequence_error)?;
+    let Some(mut mine) = device.value()? else {
+        return Err(invariant("the outline did not land".to_owned()));
+    };
+    *children(&mut roots(&mut mine)?[1])? = vec![chain(PLACED)];
+    let sent = device.put(outline(mine))?;
+    let Some(own) = sent.row.clone() else {
+        return Err(invariant("the write carried no row".to_owned()));
+    };
+    let written = device.value()?;
+    let moved = |model: &mut Fold, counter: u64, to_root: bool| -> Result<Row, Failed> {
+        let frontier = model.frontier();
+        let mut tree = model.value(None).map_err(sequence_error)?;
+        let nodes = roots(&mut tree)?;
+        if to_root {
+            let node = take_last(&mut nodes[0])?;
+            nodes.push(node);
+        } else {
+            let node = nodes.remove(1);
+            under_last(&mut nodes[0], node)?;
+        }
+        let ops = model
+            .write(None, (&other, counter), (&other, 1_000 * counter), &tree)
+            .map_err(sequence_error)?;
+        model
+            .settle(&other, counter, counter + 1)
+            .map_err(sequence_error)?;
+        Ok(Row {
+            writer: other,
+            counter,
+            stamp: counter + 1,
+            frontier,
+            ops,
+        })
+    };
+    let under = moved(&mut model, 1, false)?;
+    let want = model.value(None).map_err(sequence_error)?;
+    let paged = device.page(vec![(&under, false)], true);
+    let between = device.value()?;
+    let mut kept = match paged {
+        Ok(kept) => kept,
+        Err(error) => {
+            println!("deep {label}: the first page failed: {error}");
+            return Ok(false);
+        }
+    };
+    if matches!(how, Deep::Answered) {
+        device.rejected(&sent)?;
+    }
+    let rendered = device.store.fields().rendered();
+    let last = device.page(Vec::new(), false);
+    let renders = device.store.fields().rendered() - rendered;
+    match last {
+        Ok(more) => kept.extend(more),
+        Err(error) => {
+            println!("deep {label}: the last page failed: {error}");
+            return Ok(false);
+        }
+    }
+    let refused = device.value()?;
+    let mut pass = between == written && refused.as_ref() == Some(&want);
+    let image = |device: &Device,
+                 kept: &[RetainedRevision]|
+     -> Result<(Option<String>, Option<usize>), Failed> {
+        let Some(rev) = kept.first() else {
+            return Ok((None, None));
+        };
+        let row = device.revision(&rev.archived_rev_id)?;
+        let code = row.as_ref().and_then(|row| match row.get("code") {
+            Some(Value::String(code)) => Some(code.clone()),
+            _ => None,
+        });
+        let nodes = row.as_ref().and_then(|row| match row.get("value") {
+            Some(Value::Object(value)) => value.get(OUTLINE).map(levels),
+            _ => None,
+        });
+        Ok((code, nodes))
+    };
+    let (code, nodes) = image(&device, &kept)?;
+    let local = !matches!(how, Deep::Answered);
+    if local {
+        pass &= kept.len() == 1
+            && code.as_deref() == Some("EMBEDDED_INADMISSIBLE")
+            && nodes == Some(1 + PLACED);
+    }
+    let mut settled = None;
+    match how {
+        Deep::Answered => {}
+        Deep::Local => device.rejected(&sent)?,
+        Deep::Settled => {
+            let back = moved(&mut model, 2, true)?;
+            let landed = stamped(&own, 4);
+            model.apply(&landed).map_err(sequence_error)?;
+            device.merged(&sent)?;
+            device.feed(vec![(&back, false), (&landed, false)])?;
+            settled = Some(model.value(None).map_err(sequence_error)?);
+        }
+    }
+    let after = device.value()?;
+    let (code_after, nodes_after) = image(&device, &kept)?;
+    let revisions = device.revisions()?;
+    let device = device.reopen()?;
+    let reopened = device.value()?;
+    let last = settled.as_ref().unwrap_or(&want);
+    pass &= after.as_ref() == Some(last) && reopened.as_ref() == Some(last) && revisions == 1;
+    if local {
+        pass &= code_after == code && nodes_after == nodes;
+    }
+    println!(
+        "deep {label}: written {} levels, between pages {} levels, refused {} levels \
+         (want {}) in {renders} renders, {} revisions ({code:?}, {nodes:?} levels kept, then {code_after:?}, \
+         {nodes_after:?}), last {} levels, reopened {} levels (want {}): {pass}",
+        written.as_ref().map_or(0, levels),
+        between.as_ref().map_or(0, levels),
+        refused.as_ref().map_or(0, levels),
+        levels(&want),
+        revisions,
+        after.as_ref().map_or(0, levels),
+        reopened.as_ref().map_or(0, levels),
+        levels(last),
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/log.yaml, Answer
+fn unspent(dir: &Path) -> Result<bool, Failed> {
+    let mut device = Device::open(dir, "fold-unspent")?;
+    let sent = device.write(Some("a"))?;
+    let Some(own) = sent.row.clone() else {
+        return Err(invariant("the write carried no row".to_owned()));
+    };
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Text);
+    model
+        .spend(&own.writer, own.counter)
+        .map_err(sequence_error)?;
+    let ops = model
+        .write(
+            None,
+            (&other, 1),
+            (&other, 1),
+            &Value::String("Q".to_owned()),
+        )
+        .map_err(sequence_error)?;
+    let theirs = Row {
+        writer: other,
+        counter: 1,
+        stamp: 1,
+        frontier: Frontier::new(vec![(own.writer, own.counter)]),
+        ops,
+    };
+    device.rejected(&sent)?;
+    let live = device.feed(vec![(&theirs, false)]).map(|_| device.body());
+    let device = device.reopen()?;
+    let reopened = device.body()?;
+    let pass =
+        matches!(&live, Ok(Ok(Some(body))) if body == "Q") && reopened.as_deref() == Some("Q");
+    println!("unspent: live {live:?}, reopened {reopened:?}, want \"Q\": {pass}");
     Ok(pass)
 }
 
@@ -1827,6 +2220,7 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     held &= killed(dir)?;
     held &= spent(dir)?;
     held &= behind(dir)?;
+    held &= parked(dir)?;
     for how in [Arrives::Answer, Arrives::Feed, Arrives::Reopened] {
         for head in [false, true] {
             held &= ordered(dir, how, head)?;
@@ -1860,6 +2254,10 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         landing_large,
     );
     held &= wedged(dir)?;
+    for how in [Deep::Answered, Deep::Local, Deep::Settled] {
+        held &= deep(dir, how)?;
+    }
+    held &= unspent(dir)?;
     held &= stripped(dir)?;
     let ((operations, bytes), (operations_m, bytes_m)) =
         (restripped(dir, 64)?, restripped(dir, 640)?);

@@ -402,7 +402,8 @@ Wedged:
 
 Answer:
   rule: >-
-    A device holds each row it authored or an answer carried until the log answers it: the feed's
+    A device holds each row it authored or an answer carried until the log answers it, save a row
+    Deep refuses: the feed's
     row settles it at the feed's stamp, replacing it if the row differs, and the feed's refused row
     takes it out of the fold, spending its counter. A push's answer only names what stands or is
     replaced, so the device writes no settled state outside the row's own arrival.
@@ -415,6 +416,37 @@ Flipped:
     arrives refused the same way. The log hands only rows the deployment showed and a row flips only
     before it is shown, so the log refusing a row the device holds settled is `EMBEDDED_INVARIANT`.
   from: [Answer, Refused, fields/merge.Unheld, principles.NoLoss, mutations/revisions.Named]
+
+Unrendered:
+  rule: >-
+    A feed answer read in pages files each page's rows as it comes and renders the field's row only
+    with the page that answers no more: a page before it renders nothing, nor does an answer to a
+    push of the field meanwhile, and that rows wait unrendered stands in the field's state, so a
+    reopen between pages renders them with the last. No row renders part of a tail the log answered
+    whole.
+  from: [Feed, Rendered, principles.Deterministic]
+
+Deep:
+  rule: >-
+    A render the device's own held rows push past what its row holds, a document's 16 levels of
+    nesting or Depth, once rows the log showed moved a tree under them, refuses those rows on the
+    device as the deployment refuses them against its head, at its compile or at the settle whose
+    row Convex will not store: each held row of its writer in counter order, rendered at the view
+    naming it and the rows kept before it, one nesting past the bound refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, kept
+    as a `rejected` revision holding what it rendered, its counter spent, and the field rendered
+    without it, so the feed and the session go on. Its record still goes: an answer refusing it
+    changes nothing more, its revision keeping that image, and a row the log settles after all is
+    filed settled in its place and the fold rebuilt from the log, for the log is the truth.
+  from:
+    [
+      runtime/limits/fields.Depth,
+      runtime/limits/documents.Document,
+      Settled,
+      Answer,
+      Flipped,
+      principles.NoLoss,
+      mutations/revisions.Origin,
+    ]
 
 Followed:
   rule: >-
