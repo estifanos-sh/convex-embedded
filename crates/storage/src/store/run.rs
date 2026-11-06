@@ -723,10 +723,7 @@ impl Txn<'_> {
                     .def
                     .merge_fields
                     .iter()
-                    .filter(|field| {
-                        !field.field.contains('.')
-                            && !write.written.iter().any(|held| **held == *field.field)
-                    })
+                    .filter(|field| !write.written.iter().any(|held| **held == *field.field))
                     .cloned()
                     .collect();
                 let mut set =

@@ -1,14 +1,16 @@
-//! `dotted [dir]`: a deployment's copy of a row, read through `doc().returned` and `doc().read`,
-//! on a table whose collaborative field is nested (`a.b`): a held field is rendered into the row
-//! whole and by key (docs/spec/fields/disclosure.yaml, Manifest), a field the device holds no
-//! state of is waited for whole and by its root key, and a key of another root never waits on it.
+//! `dotted [dir]`: a deployment's copy of a row, read through `doc().returned`, `doc().read` and a
+//! run's `run().read`, on a table whose collaborative field is nested (`a.b`): a held field is
+//! rendered into its root field whole and by key (docs/spec/fields/disclosure.yaml, Manifest), a
+//! field the device holds no state of is waited for whole and by its root key, and a key of another
+//! root never waits on it.
 
 use std::path::Path;
 
 use sequence::Writer;
 use storage::{
     EmbeddedStore, Field, FieldAt, MergeFieldDef, MergeFieldKind, RunEffects, RunFinish, RunPush,
-    RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    RunRoom, RunRow, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    Value,
 };
 use value::Object;
 
@@ -66,18 +68,7 @@ fn schema() -> StoreSchema {
 }
 
 fn insert(store: &EmbeddedStore, id: &str) -> Result<(), StorageError> {
-    store.run().start(RunStart {
-        device: false,
-        args: Some(Value::Object(Object::new())),
-        call: None,
-        push: Some(RunPush {
-            mutation_id: "insert".to_owned(),
-            function: "dots:insert".to_owned(),
-            id_paths: Vec::new(),
-            schema_hash: "0".repeat(64),
-            module_graph_hash: "0".repeat(64),
-        }),
-    })?;
+    start(store, "insert")?;
     let mut row = Object::new();
     row.insert("a", Value::Object(Object::new()));
     row.insert("n", Value::Float64(1.0));
@@ -99,6 +90,74 @@ fn insert(store: &EmbeddedStore, id: &str) -> Result<(), StorageError> {
         effects: RunEffects::default(),
         changes: false,
     })?;
+    Ok(())
+}
+
+fn start(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: format!("dots:{mutation}"),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    Ok(())
+}
+
+fn rendered(read: Result<Option<RunRow>, StorageError>) -> bool {
+    let Ok(Some(read)) = read else {
+        return false;
+    };
+    let Ok(Value::Object(row)) = Value::decode(&read.row) else {
+        return false;
+    };
+    let inner = match row.get("a") {
+        Some(Value::Object(inner)) => inner.get("b"),
+        _ => None,
+    };
+    row.get("a.b").is_none() && inner == Some(&Value::String(NEEDLE.to_owned()))
+}
+
+fn run_reads(
+    store: &EmbeddedStore,
+    id: &str,
+    check: &mut dyn FnMut(&str, bool),
+) -> Result<(), StorageError> {
+    start(store, "reads")?;
+    check(
+        "held, a mutation's read of an untouched row",
+        rendered(store.run().read(TABLE, id, true)),
+    );
+    check(
+        "held, a nested query's read of an untouched row",
+        rendered(store.run().read(TABLE, id, false)),
+    );
+    let mut patch = Object::new();
+    patch.insert("n", Value::Float64(2.0));
+    store.run().write(
+        &RunWrite::Patch {
+            table: TABLE.to_owned(),
+            id: id.to_owned(),
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        },
+        RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &Value::Object(patch).encode(),
+    )?;
+    check(
+        "held, a mutation's read of a patched row",
+        rendered(store.run().read(TABLE, id, true)),
+    );
+    store.run().finish(RunFinish::Threw)?;
     Ok(())
 }
 
@@ -184,6 +243,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
         "unheld, returned by another key does not wait",
         doc.returned(TABLE, &ids(&bare), &key("n")).is_ok(),
     );
+    run_reads(&store, &held, &mut check)?;
 
     println!(
         "{}",
@@ -191,7 +251,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
             "Manifest",
             "reads of a nested collaborative field answered wrongly",
             "reads",
-            (7, 7),
+            (10, 10),
             (failures, failures),
             "= 0",
             failures == 0,

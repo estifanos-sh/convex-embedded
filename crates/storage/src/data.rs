@@ -214,12 +214,13 @@ impl Data {
         bytes: &[u8],
         set: &[(String, Value)],
     ) -> Result<usize, StorageError> {
-        let roots = self.rooted(bytes, set)?;
-        let mut encoded: Vec<(&str, Vec<u8>)> = set
-            .iter()
-            .filter(|(name, _)| !name.contains('.'))
-            .chain(&roots)
-            .map(|(name, value)| (name.as_str(), value.encode()))
+        let roots = if set.iter().any(|(name, _)| name.contains('.')) {
+            Self::rooted(&mut self.shape.fields(bytes).map_err(refused)?, set)?
+        } else {
+            Vec::new()
+        };
+        let mut encoded: Vec<(&str, Vec<u8>)> = Self::spliced(set, &roots)
+            .map(|(name, value)| (name, value.encode()))
             .collect();
         encoded.sort_unstable_by(|left, right| left.0.cmp(right.0));
         let encoded: Vec<(&str, &[u8])> = encoded
@@ -230,11 +231,11 @@ impl Data {
             .map_err(refused)
     }
 
-    /// The top-level fields of the row `bytes` encode that the dotted paths of `set` fall under,
-    /// each as the row holds it with those paths set; a shape names top-level fields only.
-    fn rooted(
-        &self,
-        bytes: &[u8],
+    /// The top-level fields of the row whose fields are `stored` that the dotted paths of `set`
+    /// fall under, each as the row holds it with those paths set; a shape names top-level fields
+    /// only.
+    fn rooted<'f>(
+        stored: &mut dyn Iterator<Item = (&'f str, &'f [u8])>,
         set: &[(String, Value)],
     ) -> Result<Vec<(String, Value)>, StorageError> {
         let nested: Vec<&(String, Value)> =
@@ -245,7 +246,7 @@ impl Data {
         let mut fields = Fields::new();
         let mut heads: Vec<&str> = nested.iter().map(|(name, _)| Self::head(name)).collect();
         heads.sort_unstable();
-        for (name, value) in self.shape.fields(bytes).map_err(refused)? {
+        for (name, value) in stored {
             if heads.binary_search(&name).is_ok() {
                 fields.insert(name, Value::decode(value).map_err(refused)?);
             }
@@ -255,6 +256,16 @@ impl Data {
             .into_iter()
             .map(|(name, value)| (name.to_string(), value))
             .collect())
+    }
+
+    fn spliced<'s>(
+        set: &'s [(String, Value)],
+        roots: &'s [(String, Value)],
+    ) -> impl Iterator<Item = (&'s str, &'s Value)> {
+        set.iter()
+            .filter(|(name, _)| !name.contains('.'))
+            .chain(roots)
+            .map(|(name, value)| (name.as_str(), value))
     }
 
     /// The document a row stored as `bytes` holds, with each of `set` in place of its own value
@@ -268,7 +279,9 @@ impl Data {
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
         let stored = self.shape.fields(bytes).map_err(refused)?;
-        Self::object_of(stored, self.shape.names().len(), id, creation_time, set)
+        let roots = Self::rooted(&mut stored.clone(), set)?;
+        let set: Vec<(&str, &Value)> = Self::spliced(set, &roots).collect();
+        Self::object_of(stored, self.shape.names().len(), id, creation_time, &set)
     }
 
     /// [`Self::object`] of the object `document` encodes, whose fields are read as they stand.
@@ -279,8 +292,10 @@ impl Data {
         set: &[(String, Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
         let fields = Entries::new(document).map_err(refused)?;
+        let roots = Self::rooted(&mut fields.clone(), set)?;
+        let set: Vec<(&str, &Value)> = Self::spliced(set, &roots).collect();
         let width = fields.size_hint().1.unwrap_or_default();
-        Self::object_of(fields, width, id, creation_time, set)
+        Self::object_of(fields, width, id, creation_time, &set)
     }
 
     fn object_of<'f>(
@@ -288,7 +303,7 @@ impl Data {
         width: usize,
         id: &str,
         creation_time: f64,
-        set: &[(String, Value)],
+        set: &[(&str, &Value)],
     ) -> Result<(Vec<u8>, usize), StorageError> {
         enum Held<'a> {
             Stored(&'a [u8]),
@@ -299,12 +314,12 @@ impl Data {
         let mut fields: Vec<(&str, Held<'_>)> = Vec::with_capacity(width + set.len() + 2);
         let mut size = 2;
         for (name, value) in stored {
-            if !set.iter().any(|(given, _)| given == name) {
+            if !set.iter().any(|(given, _)| *given == name) {
                 size += name.len() + 1 + Value::measure(value).map_err(refused)?;
                 fields.push((name, Held::Stored(value)));
             }
         }
-        for (name, value) in set {
+        for &(name, value) in set {
             size += name.len() + 1 + value.size();
             fields.push((name, Held::Set(value)));
         }

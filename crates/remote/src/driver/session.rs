@@ -7,7 +7,7 @@ use storage::{Epoch, CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
 use super::{
-    clock::{Close, Silence},
+    clock::{Close, Silence, SOCKET_FAILED},
     ops::{Host, OpId, Operations, Waiter},
     Effect,
 };
@@ -114,6 +114,23 @@ pub(crate) enum Down {
     Unreachable,
 }
 
+/// docs/spec/mutations/online.yaml, Offline
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Failed,
+    Kept,
+}
+
+impl End {
+    fn closed(reason: &str, close: Close) -> Self {
+        if close == Close::Client || reason.starts_with(SOCKET_FAILED) {
+            Self::Failed
+        } else {
+            Self::Kept
+        }
+    }
+}
+
 /// The session's link to the deployment, each wait naming the input that ends it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -185,12 +202,11 @@ pub(crate) struct Session {
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
-    /// The session's failed attempts since the deployment last answered it: a socket it answered
-    /// ending is none, nor is a transfer's wait on the shared clock
-    /// (docs/spec/mutations/online.yaml, Offline).
+    /// The session's failed attempts in a row, none while a socket the deployment answered stands,
+    /// nor a transfer's wait on the shared clock (docs/spec/mutations/online.yaml, Offline).
     drops: u32,
-    /// The socket the deployment answered since it opened.
-    answered: Option<OpId>,
+    /// The socket the deployment answered since it opened, and the failed attempts in a row before.
+    answered: Option<(OpId, u32)>,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
@@ -370,6 +386,7 @@ impl Session {
             Err(error) => self.down(
                 format!("no token to resume the session: {error}"),
                 Close::Unknown,
+                End::Failed,
             ),
         }
         Ok(())
@@ -386,7 +403,7 @@ impl Session {
         }
         if let Err(error) = result {
             let close = Close::reported(&error);
-            self.down(error, close);
+            self.down(error, close, End::Failed);
             return Some(false);
         }
         self.link = Link::Open { socket };
@@ -419,7 +436,8 @@ impl Session {
         match self.link {
             Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
                 let close = Close::reported(&reason);
-                self.down(reason, close);
+                let end = End::closed(&reason, close);
+                self.down(reason, close, end);
                 true
             }
             _ => {
@@ -430,7 +448,7 @@ impl Session {
     }
 
     /// The session's socket is gone, as `close` says: it waits for the clock, or for the network.
-    fn down(&mut self, reason: String, close: Close) {
+    fn down(&mut self, reason: String, close: Close, end: End) {
         let open = match self.link {
             Link::Open { socket } => {
                 self.ops.abandon(socket);
@@ -447,10 +465,11 @@ impl Session {
             Link::Down(_) | Link::Ended => None,
         };
         self.last_close_reason = reason;
-        let answered = self.answered.take();
-        if answered.is_none() || answered != open {
-            self.drops = self.drops.saturating_add(1);
-        }
+        self.drops = match self.answered.take() {
+            Some((socket, _)) if Some(socket) == open && end == End::Kept => self.drops,
+            Some((socket, before)) if Some(socket) == open => before.saturating_add(1),
+            _ => self.drops.saturating_add(1),
+        };
         self.close = close;
         self.silence.off();
         self.decoder.reset();
@@ -463,18 +482,18 @@ impl Session {
 
     /// Ends the socket for `reason` and waits to connect again, as Convex's client's
     /// `closeAndReconnect` does on a protocol failure or a silent server.
-    fn restart(&mut self, reason: String, close: Close) {
+    fn restart(&mut self, reason: String, close: Close, end: End) {
         if let Link::Open { socket } | Link::Connecting { socket } = self.link {
             self.effects.push(Effect::Close { socket });
         }
-        self.down(reason, close);
+        self.down(reason, close, end);
     }
 
     /// The socket has been silent for `Clocks::SILENCE_MS` while the session waited on it for a
     /// frame: it is closed, as Convex's client closes it (`InactiveServer`). Whether it was open.
     pub(crate) fn silent(&mut self) -> bool {
         let open = self.open();
-        self.restart("InactiveServer".to_owned(), Close::Client);
+        self.restart("InactiveServer".to_owned(), Close::Client, End::Failed);
         open
     }
 
@@ -495,7 +514,7 @@ impl Session {
             (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin()?,
             (false, Link::Down(Down::Retrying)) => self.link = Link::Down(Down::Unreachable),
             (false, Link::Open { .. } | Link::Connecting { .. }) => {
-                self.restart("offline".to_owned(), Close::Unknown);
+                self.restart("offline".to_owned(), Close::Unknown, End::Kept);
             }
             _ => {}
         }
@@ -566,7 +585,11 @@ impl Session {
             Ok(Some(message)) => message,
             Ok(None) => return Received::Nothing,
             Err(error) => {
-                self.restart(format!("TransportReceiveError: {error}"), Close::Client);
+                self.restart(
+                    format!("TransportReceiveError: {error}"),
+                    Close::Client,
+                    End::Failed,
+                );
                 tick.connected = Some(false);
                 return Received::Nothing;
             }
@@ -579,8 +602,10 @@ impl Session {
                 end_version,
                 ..
             } => {
+                if self.answered.is_none_or(|(answered, _)| answered != socket) {
+                    self.answered = Some((socket, self.drops));
+                }
                 self.drops = 0;
-                self.answered = Some(socket);
                 if end_version.identity > start_version.identity {
                     self.auth_rejections = 0;
                     self.confirming = false;
@@ -618,7 +643,7 @@ impl Session {
             Ok(None) if transition => Received::Transition,
             Ok(None) => Received::Nothing,
             Err(reason) => {
-                self.restart(reason, Close::Client);
+                self.restart(reason, Close::Client, End::Failed);
                 tick.connected = Some(false);
                 Received::Nothing
             }

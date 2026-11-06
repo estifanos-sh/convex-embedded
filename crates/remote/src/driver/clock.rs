@@ -39,6 +39,10 @@ impl Wake {
 /// Convex's `closeAndReconnect("FailedToSendMessage")` does.
 pub const SEND_FAILED: &str = "FailedToSendMessage";
 
+/// How every host's reason begins for a socket that failed, or closed with no reason of the
+/// deployment's: `websocket error` or `websocket closed`.
+pub(crate) const SOCKET_FAILED: &str = "websocket ";
+
 /// How the session's last connection ended, which picks the reconnect backoff's first wait as
 /// Convex's `nextBackoff` does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

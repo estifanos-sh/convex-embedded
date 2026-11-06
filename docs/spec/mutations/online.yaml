@@ -25,9 +25,13 @@ Offline:
     the answer. The deployment is out of reach once an attempt of the session failed since it last
     answered and no socket is open: the first failed dial, or a dial unanswered until Convex's
     inactivity close, ends the wait, though watches still read a `starting` session connected
-    (queries/watches.yaml, Connected). A socket the deployment answered that ends, as it closes one
-    whose mutation failed its retries, is no failed attempt: the dial after it decides, as Convex's
-    client sends a mutation once its socket opens again, though watches read the store meanwhile.
+    (queries/watches.yaml, Connected). A socket the deployment answered and then closed with its
+    reason, as it closes one whose mutation failed its retries, or one the host's network took, is no
+    failed attempt: the dial after it decides, as Convex's client sends a mutation once its socket
+    opens again, though watches read the store meanwhile. Every other end of an answered socket is
+    one, after the attempts that failed in a row before it: the client closing it on a protocol
+    failure or Convex's inactivity close, a frame it could not send, a socket error, or a close
+    naming no reason.
   from: [Deployment, principles.Deterministic, principles.Events, principles.Convex]
   checked: [inserts, copied]
 
