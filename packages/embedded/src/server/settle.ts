@@ -54,7 +54,6 @@ const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.
 const drivingReturns = v.object({
   live: v.boolean(),
   term: v.number(),
-  snapshot: v.int64(),
   owner: v.optional(ownerValidator),
 });
 type Driving = Infer<typeof drivingReturns>;
@@ -109,15 +108,14 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
       args: { ref: v.string() },
       returns: drivingReturns,
       handler: async (ctx: GenericQueryCtx<GenericDataModel>, { ref }) => {
-        const snapshot = ctx.meta.getSnapshotTs();
         const control = await ctx.runQuery(component.fields.control, { field: ref });
-        if (control === null) return { live: false, term: 0, snapshot };
+        if (control === null) return { live: false, term: 0 };
         const { owner, term, job } = control;
         const id =
           job === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", job);
         const held = id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
         const live = held?.state.kind === "pending" || held?.state.kind === "inProgress";
-        return { live, term, snapshot, owner };
+        return { live, term, owner };
       },
     });
     this.fold = internalMutationGeneric({
@@ -189,7 +187,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           view.owner ?? (await ctx.runQuery(component.fields.control, { field: ref }))?.owner;
         if (owner === undefined) return null;
         const mine = term !== undefined && term === view.term;
-        if (!mine && view.live && view.snapshot >= ctx.meta.getSnapshotTs()) return null;
+        if (!mine && view.live) return null;
         const { table, rowId, name: field } = owner;
         const held: Named = { table, rowId, field, ref, ...(limit === undefined ? {} : { limit }) };
         let folded: { more: boolean; term: number };

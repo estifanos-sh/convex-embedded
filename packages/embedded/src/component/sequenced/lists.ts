@@ -9,6 +9,7 @@ import { type Frontier, type Op, Row } from "../../sequence/fold/row";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Logged } from "./log";
+import type { Listed as Carried } from "./tail";
 import { Routes } from "./route";
 import { View } from "./view";
 import type {
@@ -34,14 +35,17 @@ const UNHELD = new Set([
 interface Stored {
   readonly bytes: Uint8Array | undefined;
   readonly parts: readonly Doc<"fieldSeeds">[];
-  readonly tail: readonly Doc<"fieldLists">[];
+  readonly tail: readonly Carried[];
 }
 
 interface Loaded extends Stored {
   readonly fold: Fold;
 }
 
-export type Read = Map<string, Promise<Stored>>;
+export interface Read {
+  readonly held: Map<string, Promise<Stored>>;
+  readonly carried: Map<string, readonly Carried[]>;
+}
 
 /** {@link Whole}, {@link Unheld}, {@link Listed} */
 export class Lists {
@@ -114,8 +118,8 @@ export class Lists {
     read?: Read,
   ): Promise<Loaded> {
     const slot = Routes.slot(path);
-    const held = read?.get(slot) ?? Lists.#stored(db, field, slot);
-    read?.set(slot, held);
+    const held = read?.held.get(slot) ?? Lists.#stored(db, field, slot, read?.carried);
+    read?.held.set(slot, held);
     const { bytes, parts, tail } = await held;
     try {
       return {
@@ -148,6 +152,7 @@ export class Lists {
     db: QueryCtx["db"],
     field: string,
     slot: string,
+    carried?: Map<string, readonly Carried[]>,
   ): Promise<Stored> {
     const parts = await db
       .query("fieldSeeds")
@@ -155,14 +160,17 @@ export class Lists {
       .collect();
     const first = parts[0];
     const bytes = first === undefined ? undefined : Lists.#joined(parts);
-    const tail: Doc<"fieldLists">[] = [];
-    for await (const doc of db.query("fieldLists").withIndex("by_cursor", (q) =>
+    const held = carried?.get(slot);
+    if (held !== undefined) return { bytes, parts, tail: held };
+    const tail: Carried[] = [];
+    for await (const { row, ts, seq } of db.query("fieldLists").withIndex("by_cursor", (q) =>
       q
         .eq("field", field)
         .eq("slot", slot)
         .gte("ts", first?.ts ?? 0n),
     ))
-      if (first === undefined || doc.ts > first.ts || doc.seq > first.seq) tail.push(doc);
+      if (first === undefined || ts > first.ts || seq > first.seq) tail.push({ row, ts, seq });
+    carried?.set(slot, tail);
     return { bytes, parts, tail };
   }
 

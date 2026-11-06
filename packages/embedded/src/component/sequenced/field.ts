@@ -73,7 +73,7 @@ export class Field {
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
   readonly #read = new Map<string, Logged[]>();
-  readonly #lists: Read = new Map();
+  readonly lists: Read;
 
   private constructor(
     readonly db: QueryCtx["db"],
@@ -83,7 +83,9 @@ export class Field {
     readonly rendered: Doc<"fieldRendered"> | null,
     readonly tail: Tail,
     readonly entered: boolean,
-  ) {}
+  ) {
+    this.lists = { held: new Map(), carried: tail.lists };
+  }
 
   /** {@link TailLaw} */
   static async open(
@@ -324,7 +326,7 @@ export class Field {
             route.path,
             route.at,
             rows,
-            this.#lists,
+            this.lists,
           ).catch(Field.#unheld);
           out.push({
             kind: "value",

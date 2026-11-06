@@ -256,6 +256,7 @@ export class Log {
         held.counter > (batched?.counter ?? 0)
       )
         batched = held;
+    if ((batched?.counter ?? 0) + 1 >= row.counter) return batched;
     const doc = await db
       .query("fieldLog")
       .withIndex("by_dot", (q) =>

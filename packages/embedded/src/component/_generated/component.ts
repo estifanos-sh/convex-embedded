@@ -53,6 +53,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            lists?: Array<{
+              rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+              slot: string;
+            }>;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
@@ -67,6 +71,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           covered: ArrayBuffer;
           digest?: string;
           fixed: ArrayBuffer;
+          lists?: Array<{
+            rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+            slot: string;
+          }>;
           rows: Array<{
             refused?: true;
             row: ArrayBuffer;
@@ -321,6 +329,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               covered: ArrayBuffer;
               digest?: string;
               fixed: ArrayBuffer;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
               rows: Array<{
                 refused?: true;
                 row: ArrayBuffer;
@@ -400,6 +412,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               covered: ArrayBuffer;
               digest?: string;
               fixed: ArrayBuffer;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
               rows: Array<{
                 refused?: true;
                 row: ArrayBuffer;
@@ -450,6 +466,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            lists?: Array<{
+              rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+              slot: string;
+            }>;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
@@ -519,12 +539,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { kind: "value"; path: Array<string>; value?: any }
           >;
-          snapshot: bigint;
           started: boolean;
           tail: {
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            lists?: Array<{
+              rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+              slot: string;
+            }>;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
@@ -785,6 +808,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 covered: ArrayBuffer;
                 digest?: string;
                 fixed: ArrayBuffer;
+                lists?: Array<{
+                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                  slot: string;
+                }>;
                 rows: Array<{
                   refused?: true;
                   row: ArrayBuffer;
@@ -835,6 +862,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 covered: ArrayBuffer;
                 digest?: string;
                 fixed: ArrayBuffer;
+                lists?: Array<{
+                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                  slot: string;
+                }>;
                 rows: Array<{
                   refused?: true;
                   row: ArrayBuffer;

@@ -86,7 +86,6 @@ export const view = query({
     render: v.optional(v.literal(true)),
   },
   returns: v.object({
-    snapshot: v.int64(),
     tail: tailValidator,
     started: v.boolean(),
     cuts: v.array(cutValidator),
@@ -110,7 +109,6 @@ export const view = query({
       decoded !== undefined &&
       View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
     const base = {
-      snapshot: ctx.meta.getSnapshotTs(),
       lagged,
       started: held.root !== null,
       full: held.scalars > STATE_SCALARS,
@@ -209,7 +207,7 @@ export const push = mutation({
     };
     const closed = async (at: number, field: string): Promise<Row> => {
       const row = admitted(at);
-      return Log.closed(row, await Log.prior(ctx.db, field, row));
+      return Log.closed(row, await Log.prior(ctx.db, field, row, tailed(field).rows));
     };
     const stated = async (at: number, field: string): Promise<View> => {
       const view = View.of((await closed(at, field)).frontier);

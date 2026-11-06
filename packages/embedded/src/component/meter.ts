@@ -229,7 +229,7 @@ export class Meter {
   static spent(this: void, metrics: TransactionMetrics, read: Read): TransactionMetrics {
     const spend = (metric: keyof Read) => ({
       used: metrics[metric].used + read[metric],
-      remaining: metrics[metric].remaining - read[metric],
+      remaining: Math.max(0, metrics[metric].remaining - read[metric]),
     });
     return {
       ...metrics,

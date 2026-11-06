@@ -210,7 +210,12 @@ export class Mutation {
     // validator refuses keeps the call's writes: the join keeps them, and the refusal goes back.
     const refused = this.#refusal(value, run.capture);
     const embeddedJoined = await run.answer();
-    return { embeddedJoined, value, ...(refused === undefined ? {} : { refused }) };
+    return {
+      embeddedJoined,
+      value,
+      unmetered: run.unmetered,
+      ...(refused === undefined ? {} : { refused }),
+    };
   }
 
   #refusal(value: unknown, ids: HostedIds): string | undefined {

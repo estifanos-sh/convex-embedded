@@ -76,6 +76,9 @@ export class Run {
   /** The counters as the join last held them. */
   #held: Counters;
   readonly #fields: readonly RecordField[];
+  /** {@link Snapshot} */
+  readonly #before: Read;
+  #joins: Read = Meter.UNREAD;
 
   constructor(
     private readonly ctx: Ctx,
@@ -86,6 +89,7 @@ export class Run {
     const { component } = installation;
     this.#owns = joining === undefined;
     this.#join = joining?.id;
+    this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
     const hosting = async (table: string, field: string, value: Value) =>
       await this.capture.lineages.hosted(table, field, value);
@@ -222,9 +226,8 @@ export class Run {
   /** {@link Snapshot} */
   get unmetered(): Read {
     const { lineages } = this.capture;
-    return this.source === undefined
-      ? lineages.unmetered
-      : Meter.more(this.source.unmetered, lineages.unmetered);
+    const own = Meter.more(this.#joins, lineages.unmetered);
+    return this.source === undefined ? own : Meter.more(this.source.unmetered, own);
   }
 
   /** What the run wrote and made since the join last took it up, handed to the join. */
@@ -351,7 +354,10 @@ export class Run {
       meta: {
         ...ctx.meta,
         getTransactionMetrics: async () =>
-          Meter.spent(await ctx.meta.getTransactionMetrics(), this.unmetered),
+          Meter.spent(
+            await ctx.meta.getTransactionMetrics(),
+            Meter.more(this.#before, this.unmetered),
+          ),
       },
       runQuery: queryCall(async (reference, args, options) => {
         if (applicationName(reference) !== undefined) this.#stream?.word();
@@ -395,15 +401,20 @@ export class Run {
     this.#join ??= await this.#open();
     await this.#flush();
     try {
-      const { embeddedJoined, value, refused }: Joined = await this.ctx.runMutation(
+      const { embeddedJoined, value, refused, unmetered }: Joined = await this.ctx.runMutation(
         Transport.reference<"mutation">(getFunctionName(reference)),
         {
           ...args,
           [Transport.FIELD]: {
-            join: { id: this.#join, ...(entropy === undefined ? {} : { entropy }) },
+            join: {
+              id: this.#join,
+              ...(entropy === undefined ? {} : { entropy }),
+              unmetered: Meter.more(this.#before, this.unmetered),
+            },
           },
         },
       );
+      this.#joins = Meter.more(this.#joins, unmetered);
       this.#hold(embeddedJoined);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
       return value;

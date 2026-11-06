@@ -215,16 +215,15 @@ export class Bases {
   /** {@link Snapshot} */
   async #read(args: Omit<FunctionArgs<Installation["component"]["fields"]["view"]>, "entered">) {
     const { view } = this.installation.component.fields;
-    if (this.#joined) return await this.ctx.runQuery(view, { ...args, entered: true });
-    const read = await this.ctx.runQuery(
-      view,
-      { ...args, entered: false },
-      { useStaleSnapshot: true },
-    );
-    if (read.read !== undefined) this.#unmetered = Meter.more(this.#unmetered, read.read);
-    return read.snapshot !== this.ctx.meta.getSnapshotTs()
+    return this.#joined
       ? await this.ctx.runQuery(view, { ...args, entered: true })
-      : read;
+      : await this.ctx.runQuery(view, { ...args, entered: false }, { useStaleSnapshot: true });
+  }
+
+  /** {@link Snapshot} */
+  #kept<Viewed extends { read?: Read | undefined }>(view: Viewed): Viewed {
+    if (view.read !== undefined) this.#unmetered = Meter.more(this.#unmetered, view.read);
+    return view;
   }
 
   /** {@link Rendered} */
@@ -233,14 +232,16 @@ export class Bases {
     if (named?.row === undefined) return [];
     const { ref, after, row } = named;
     const tail = this.#tails.get(ref);
-    const view = await this.#read({
-      field: ref,
-      kind: this.installation.kinds.get(table)?.get(field),
-      after,
-      row,
-      render: true,
-      ...(tail === undefined ? {} : { tail }),
-    });
+    const view = this.#kept(
+      await this.#read({
+        field: ref,
+        kind: this.installation.kinds.get(table)?.get(field),
+        after,
+        row,
+        render: true,
+        ...(tail === undefined ? {} : { tail }),
+      }),
+    );
     this.#tails.set(ref, view.tail);
     return view.rendered ?? [];
   }
@@ -280,6 +281,7 @@ export class Bases {
     let view = await this.#read(args);
     if ((view.unstated || view.lagged) && !this.#joined)
       view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
+    else this.#kept(view);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
     const digest = hashValue(Domain.PLAIN, value ?? null);

@@ -7,7 +7,7 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/replicas";
-import { Meter, type Read } from "../component/meter";
+import { Meter } from "../component/meter";
 import { Lineage } from "../component/sequenced/lineage";
 import type { Tailed } from "../component/sequenced/tail";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
@@ -173,7 +173,7 @@ export class Push {
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return {
         answers: request.records.map(() => Push.#unbound()),
-        room: await Push.#room(meter, Meter.UNREAD, {}, undefined, 0, { bytes: 0, largest: 0 }),
+        room: await Push.#room(meter, {}, undefined, 0, { bytes: 0, largest: 0 }),
       };
     const lineages = new Lineages(ctx, this.installation);
     const answers: RecordAnswer[] = [];
@@ -215,9 +215,9 @@ export class Push {
     let fieldsMost = 0;
     let cut = false;
     let unmetered = Meter.UNREAD;
-    const spent = (): Read => Meter.more(unmetered, lineages.unmetered);
+    const unnamed = new Set<string>();
     for (const [at, pushed] of request.records.entries()) {
-      const used = Meter.usage(Meter.spent(await meter.metrics(), spent()));
+      const used = Meter.usage(await meter.metrics());
       if (ran !== undefined) most = Meter.most(most, ran, used);
       ran = used;
       fieldsMost = Math.max(fieldsMost, pushed.fields.length);
@@ -254,9 +254,10 @@ export class Push {
       await lineages.find([args, pushed.fields.map(({ rowId }) => rowId)]);
       const authored = await lineages.bind(recordOf(args) ?? {});
       const fields = await lineages.bindFields(pushed.fields);
-      const refs = new Set(
+      const named = new Set(
         fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
       );
+      const refs = new Set([...named, ...unnamed]);
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         if (Object.hasOwn(authored, Transport.FIELD))
@@ -287,6 +288,7 @@ export class Push {
                   woken: [...refs].filter((field) => woken.has(field)),
                   named: lineages.known(),
                   numbers: lineages.numbers,
+                  unmetered: Meter.more(unmetered, lineages.unmetered),
                 },
               },
             },
@@ -297,15 +299,18 @@ export class Push {
           written: wrote,
           tails: read,
           woken: moved,
-          named,
+          named: known,
           numbers,
           unmetered: snapshot,
           ...replied
         } = replayed;
         unmetered = Meter.more(unmetered, snapshot);
-        lineages.hand(named, numbers);
+        lineages.hand(known, numbers);
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
-        for (const { field, tail } of read) tails.set(field, tail);
+        for (const { field, tail } of read) {
+          tails.set(field, tail);
+          if (!named.has(field)) unnamed.add(field);
+        }
         for (const field of moved) woken.add(field);
         answer(replied);
       } catch (error) {
@@ -320,20 +325,19 @@ export class Push {
     }
     return {
       answers,
-      room: cut ? 0 : await Push.#room(meter, spent(), most, ran, fieldsMost, result),
+      room: cut ? 0 : await Push.#room(meter, most, ran, fieldsMost, result),
     };
   }
 
   /** {@link Carried}, {@link Snapshot} */
   static async #room(
     meter: Meter,
-    unmetered: Read,
     most: Partial<Usage>,
     ran: Usage | undefined,
     fields: number,
     result: { readonly bytes: number; readonly largest: number },
   ): Promise<number> {
-    const metrics = Meter.spent(await meter.metrics(), unmetered);
+    const metrics = await meter.metrics();
     const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
     const need = Meter.max(
       Meter.plus(Push.#LATER, Meter.record(fields)),

@@ -131,7 +131,14 @@ export class Compile {
       }
       case "list":
       case "tree": {
-        const fold = await Lists.fold(this.field.db, this.field.ref, path, kind, this.tail);
+        const fold = await Lists.fold(
+          this.field.db,
+          this.field.ref,
+          path,
+          kind,
+          this.tail,
+          this.field.lists,
+        );
         const ops = fold.write(this.frontier, this.dot, [this.#minter, this.#clock], written ?? []);
         for (const op of ops) {
           this.#clock += Ops.minted(op);

@@ -52,7 +52,7 @@ export class Render {
       case "list":
       case "tree":
         return Lists.value(
-          await Lists.fold(field.db, field.ref, path, kind, this.tail),
+          await Lists.fold(field.db, field.ref, path, kind, this.tail, field.lists),
           field.shown.frontier,
         );
       case "value":

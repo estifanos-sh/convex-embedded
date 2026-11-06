@@ -133,6 +133,7 @@ export const replayValidator = v.object({
   woken: leftValidator.woken,
   named: leftValidator.named,
   numbers: leftValidator.numbers,
+  unmetered: readValidator,
 });
 export type Replay = Infer<typeof replayValidator>;
 
@@ -141,7 +142,11 @@ export type Replay = Infer<typeof replayValidator>;
  * join its caller's transaction holds (`component/joins.ts`), and the state the nested call's
  * generator starts from, the caller's next draw.
  */
-export const joinValidator = v.object({ id: v.string(), entropy: v.optional(v.number()) });
+export const joinValidator = v.object({
+  id: v.string(),
+  entropy: v.optional(v.number()),
+  unmetered: readValidator,
+});
 export type Join = Infer<typeof joinValidator>;
 
 /**
@@ -150,6 +155,7 @@ export type Join = Infer<typeof joinValidator>;
  */
 export const joinedValidator = v.object({
   embeddedJoined: countersValidator,
+  unmetered: readValidator,
   value: v.any(),
   refused: v.optional(v.string()),
 });

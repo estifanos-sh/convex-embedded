@@ -15,6 +15,7 @@ import type {
   Root,
   Settled,
   Snapshot,
+  Tail,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
@@ -51,6 +52,12 @@ export class FieldGates {
       ["closure: one writer's 32 and 256 records of one field in one push", () => gates.closure()],
       ["adopted: an outside edit, then two rendering inserts in one push", () => gates.adopted()],
       ["forged: a merge whose frontier names none of its writer's rows", () => gates.forged()],
+      [
+        "headed: 16 and 64 records at head in one push, past as many unsettled",
+        () => gates.headed(),
+      ],
+      ["honest: three records of one writer, the middle rejected", () => gates.honest()],
+      ["lists: 8 and 32 list records in one push past as many stored", () => gates.lists()],
     ];
   }
 
@@ -235,10 +242,7 @@ export class FieldGates {
     print(`  the row holds ${canonicalJson(held?.nested)}`);
   }
 
-  /**
-   * {@link Adopted}, {@link Snapshot}: a plain write outside the builders moves the row, and the
-   * next push adopts it before two rendering records insert behind it; both land after it.
-   */
+  /** {@link Adopted}, {@link Snapshot} */
   async adopted(): Promise<void> {
     const { gate } = this;
     const a = await gate.note();
@@ -270,10 +274,7 @@ export class FieldGates {
     gate.check(failure?.failure === undefined, `adopted: the field wedged: ${failure?.failure}`);
   }
 
-  /**
-   * {@link Root}: a modified client's rendering record names no row, though its writer's last row
-   * named another writer's; the row the log keeps names both, so no floor passes it.
-   */
+  /** {@link Root} */
   async forged(): Promise<void> {
     const { gate } = this;
     const a = await gate.note();
@@ -323,6 +324,116 @@ export class FieldGates {
     gate.check(
       held?.plain === a.text && held.plain === x.text,
       `forged: the row holds ${JSON.stringify(held?.plain)}, the writers ${JSON.stringify(a.text)} and ${JSON.stringify(x.text)}`,
+    );
+  }
+
+  /** {@link Tail} */
+  async headed(): Promise<void> {
+    const { gate } = this;
+    const each = new Map<number, number>();
+    for (const count of [16, 64]) {
+      const a = await gate.note();
+      const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+      let text = "";
+      const unnamed = (): Record<string, unknown> => {
+        text += "h";
+        return { ...a.whole(text), fields: [] };
+      };
+      const answers = await a.send(Array.from({ length: count }, unnamed));
+      const records = Array.from({ length: count }, unnamed);
+      const spent = await gate.spent(async () => {
+        answers.push(...(await a.send(records)));
+      });
+      await gate.hosted.mutation(release, {
+        job,
+        table: "notes",
+        rowId: a.id,
+        field: "plain",
+        ref: a.ref,
+      });
+      await gate.idle();
+      const pushed = spent.get("embedded:push");
+      const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+      each.set(count, (pushed?.documents ?? 0) / count);
+      print(
+        `  ${count} records past ${count} unsettled: ${pushed?.runs ?? 0} pushes, ${pushed?.documents ?? 0} documents, ${((pushed?.documents ?? 0) / count).toFixed(1)} a record; answers ${[...new Set(answers.map(({ outcome }) => outcome))].join(", ")}`,
+      );
+      gate.check(
+        answers.every(({ outcome }) => outcome === "head"),
+        `headed: ${count} answered ${answers.map(({ outcome }) => outcome).join(", ")}`,
+      );
+      gate.check(held?.plain === text, `headed: the row holds ${held?.plain?.length} scalars`);
+    }
+    const ratio = (each.get(64) ?? 0) / (each.get(16) ?? 1);
+    print(`  documents a record at 64 over 16: ${ratio.toFixed(2)}x`);
+    gate.check(ratio <= 1.5, `headed: documents a record at 64 are ${ratio.toFixed(2)}x 16's`);
+  }
+
+  /** {@link Tail} */
+  async lists(): Promise<void> {
+    const { gate } = this;
+    const each = new Map<number, number>();
+    for (const count of [8, 32]) {
+      const { id, make } = await this.#nested(`lists-${count}`);
+      const a = await make();
+      const c = await make();
+      const grown = () => a.put(FieldGates.#grown(a, a.counter));
+      await a.send(Array.from({ length: count }, grown));
+      await gate.idle();
+      const spent = await gate.spent(async () => {
+        const answers = await a.send(Array.from({ length: count }, grown));
+        gate.check(
+          answers.every(({ outcome }) => outcome === "merge"),
+          `lists: ${count} answered ${answers.map(({ outcome }) => outcome).join(", ")}`,
+        );
+      });
+      const pushed = spent.get("embedded:push");
+      each.set(count, (pushed?.documents ?? 0) / count);
+      print(
+        `  ${count} records past ${count} stored: ${pushed?.runs ?? 0} pushes, ${pushed?.documents ?? 0} documents, ${((pushed?.documents ?? 0) / count).toFixed(1)} a record`,
+      );
+      await this.#same(id, [a, c], `lists ${count}`);
+    }
+    const ratio = (each.get(32) ?? 0) / (each.get(8) ?? 1);
+    print(`  documents a record at 32 over 8: ${ratio.toFixed(2)}x`);
+    gate.check(ratio <= 1.5, `lists: documents a record at 32 are ${ratio.toFixed(2)}x 8's`);
+  }
+
+  /** {@link Frontier} */
+  async honest(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("ab")]);
+    await gate.idle();
+    await a.catchUp();
+    const insert = (rank: number, text: string) =>
+      a.edits([{ path: [], change: { kind: "insert", rank, text } }]);
+    const answers = await a.send([
+      insert(2, "c"),
+      { ...insert(3, "d"), failed: "the device's call failed untyped" },
+    ]);
+    await gate.idle();
+    await a.catchUp();
+    answers.push(...(await a.send([insert(0, "e")])));
+    const closed = answers.flatMap((answer, at) =>
+      answer.fields?.some(({ field, row }) => field === a.ref && row !== undefined) === true
+        ? [at]
+        : [],
+    );
+    await gate.idle();
+    await a.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    print(
+      `  answers ${answers.map(({ outcome }) => outcome).join(", ")}; rows the deployment closed: ${closed.length}; the row holds ${JSON.stringify(held?.plain)}`,
+    );
+    gate.check(
+      answers[0]?.outcome === "merge" && answers[2]?.outcome === "merge",
+      `honest: answered ${answers.map(({ outcome }) => outcome).join(", ")}`,
+    );
+    gate.check(closed.length === 0, `honest: the deployment closed records ${closed.join(", ")}`);
+    gate.check(
+      held?.plain === "eabc" && held.plain === a.text,
+      `honest: the row holds ${JSON.stringify(held?.plain)}, the writer ${JSON.stringify(a.text)}`,
     );
   }
 

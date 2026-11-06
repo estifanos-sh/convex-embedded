@@ -6,6 +6,9 @@ import { Log, type Logged } from "./log";
 import { View } from "./view";
 import type { Adopted, Tail as TailLaw } from "../../../../../docs/spec/fields/log.yaml";
 
+const listedValidator = v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });
+export type Listed = Infer<typeof listedValidator>;
+
 export const tailValidator = v.object({
   covered: v.bytes(),
   fixed: v.bytes(),
@@ -19,12 +22,14 @@ export const tailValidator = v.object({
       refused: v.optional(v.literal(true)),
     }),
   ),
+  lists: v.optional(v.array(v.object({ slot: v.string(), rows: v.array(listedValidator) }))),
 });
 export type Tailed = Infer<typeof tailValidator>;
 
 /** {@link TailLaw} */
 export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
+  readonly lists: Map<string, readonly Listed[]>;
   readonly #covered: View;
   readonly #fixed: View;
   readonly #shown: View;
@@ -36,7 +41,9 @@ export class Tail {
     rows: Iterable<Logged> = [],
     shown = new View(),
     digest?: string,
+    lists: Iterable<readonly [string, readonly Listed[]]> = [],
   ) {
+    this.lists = new Map(lists);
     this.#covered = covered;
     this.#fixed = fixed;
     this.#shown = shown;
@@ -68,6 +75,7 @@ export class Tail {
       })),
       View.decode(wire.shown),
       wire.digest,
+      (wire.lists ?? []).map(({ slot, rows }) => [slot, rows] as const),
     );
   }
 
@@ -83,6 +91,7 @@ export class Tail {
         seq,
         ...(refused ? { refused: true as const } : {}),
       })),
+      lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
     };
   }
 
