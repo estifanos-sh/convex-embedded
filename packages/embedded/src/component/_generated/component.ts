@@ -543,10 +543,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       rendered: FunctionReference<
         "mutation",
         "internal",
-        {
-          unmoved: Array<{ digest: string; field: string }>;
-          writes: Array<{ digest: string; log: string }>;
-        },
+        { writes: Array<{ digest: string; log: string; moved: boolean }> },
         null,
         Name
       >;

@@ -4,6 +4,7 @@ import {
   mutationGeneric,
   queryGeneric,
   type DataModelFromSchemaDefinition,
+  type GenericMutationCtx,
   type MutationBuilder,
   type QueryBuilder,
 } from "convex/server";
@@ -48,22 +49,24 @@ export const busy = query({
   },
 });
 
+const held = async (ctx: GenericMutationCtx<Model>, field: string) => {
+  const control = await ctx.runQuery(components.embedded.fields.control, { field });
+  const job = await ctx.scheduler.runAfter(
+    HOUR_MS,
+    makeFunctionReference<"mutation">("fieldlog:owner"),
+    {},
+  );
+  await ctx.runMutation(components.embedded.fields.hand, {
+    field,
+    term: control?.term ?? 0,
+    job,
+  });
+  return job;
+};
+
 export const hold = mutation({
   args: { field: v.string() },
-  handler: async (ctx, { field }) => {
-    const control = await ctx.runQuery(components.embedded.fields.control, { field });
-    const job = await ctx.scheduler.runAfter(
-      HOUR_MS,
-      makeFunctionReference<"mutation">("fieldlog:owner"),
-      {},
-    );
-    await ctx.runMutation(components.embedded.fields.hand, {
-      field,
-      term: control?.term ?? 0,
-      job,
-    });
-    return job;
-  },
+  handler: async (ctx, { field }) => await held(ctx, field),
 });
 
 export const release = mutation({
@@ -97,12 +100,14 @@ export const slow = mutation({
     field: v.string(),
     ref: v.string(),
     spins: v.number(),
+    limit: v.optional(v.number()),
+    keep: v.optional(v.boolean()),
   },
-  handler: async (ctx, { spins, ...named }) => {
+  handler: async (ctx, { spins, keep, ...named }) => {
     let spun = 0;
     for (let n = 0; n < spins; n += 1) spun = (spun + n) % 7;
     await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), named);
-    return spun;
+    return keep === true ? await held(ctx, named.ref) : spun;
   },
 });
 

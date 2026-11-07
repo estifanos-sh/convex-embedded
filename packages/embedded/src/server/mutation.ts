@@ -209,7 +209,7 @@ export class Mutation {
       const stands = appended !== null;
       const logs = new Map((appended ?? []).map(({ field, log }) => [field, log]));
       const cuts = new Map(compiled.map((entry) => [entry.field, entry.cuts]));
-      const stamped: { log: string; digest: string }[] = [];
+      const stamped: { log: string; digest: string; moved: boolean }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
         const log = logs.get(ref);
         const row = await run.capture.base(table, rowId);
@@ -220,11 +220,10 @@ export class Mutation {
         await run.capture.store(table, rowId, field, stored);
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null))
-          stamped.push({ log, digest });
+          stamped.push({ log, digest, moved: true });
         if (stands) await Settle.wake(ctx, ref);
       }
-      if (stamped.length > 0)
-        await ctx.runMutation(component.fields.rendered, { writes: stamped, unmoved: [] });
+      if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
@@ -370,8 +369,7 @@ export class Mutation {
       const writes = await this.#store(capture, verdicts, rendered, digests);
       if (writes.length > 0)
         await ctx.runMutation(component.fields.rendered, {
-          writes: writes.map(({ log, digest }) => ({ log, digest })),
-          unmoved: writes.flatMap(({ field, digest, moved }) => (moved ? [] : [{ field, digest }])),
+          writes: writes.map(({ log, digest, moved }) => ({ log, digest, moved })),
         });
     }
     const woken = new Set([...replay.woken, ...unlogged]);

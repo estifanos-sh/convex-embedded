@@ -19,6 +19,7 @@ import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
 import { OpenCheck } from "./open";
 import { PagedCheck } from "./paged";
+import { Marks } from "./marks";
 import { RefusedCheck } from "./refused";
 import { RefileCheck } from "./refile";
 import { SwappedCheck } from "./swapped";
@@ -372,7 +373,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * intended Head and rejection happened (each record's after-image archived, and no refused
  * keystroke applied), every typed keystroke is in the final value, deleted, or in an archived
  * image, every device went idle, and the devices committed writes at all. A device that cannot go
- * on (a throw, or a wait its bound ended) or a run past its guard ends the check red with the
+ * on (a throw, or a wait its bound ended), a record the deployment refused `EMBEDDED_INVARIANT`
+ * (read off the function log as it lands) or a run past its guard ends the check red with the
  * reason, the device's replication error among it, in the report the run owes (`verdict.ts`,
  * `device.ts`). The field's root is not one the product exposes, so it is reported as such. It
  * writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
@@ -1354,6 +1356,17 @@ async function device(index: number): Promise<void> {
 /** Seeds the run, drives one process a device through the check, and reports what they showed. */
 async function parent(): Promise<void> {
   const stage = { at: "start", detail: (): string => "" };
+  let scanned = 0;
+  void new Marks(`${out}.backend.functions.jsonl`)
+    .until(Date.now() / 1000, (events) => {
+      const fresh = events.slice(scanned);
+      scanned = events.length;
+      return fresh.some(({ logLines }) => JSON.stringify(logLines).includes("EMBEDDED_INVARIANT"));
+    })
+    .then(
+      () => verdict.fail(`the deployment refused a record EMBEDDED_INVARIANT at ${stage.at}`),
+      () => undefined,
+    );
   const guard = setTimeout(() => {
     console.error(stage.detail());
     send({ go: "stall" });

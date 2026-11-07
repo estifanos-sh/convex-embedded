@@ -233,6 +233,24 @@ export class Writing {
       });
   }
 
+  /** {@link Shown} */
+  async unmoved(log: Id<"fieldLog">, digest: string): Promise<void> {
+    const logged = await this.db.get("fieldLog", log);
+    if (logged === null) return;
+    const rendered = await this.db
+      .query("fieldRendered")
+      .withIndex("by_field", (q) => q.eq("field", logged.field))
+      .unique();
+    if (rendered === null) return;
+    const shown = View.decode(rendered.shown);
+    shown.raise(logged.writer, logged.counter);
+    await this.db.patch("fieldRendered", rendered._id, {
+      digest,
+      at: this.snapshot,
+      shown: shown.bytes,
+    });
+  }
+
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
   async head(
     named: Named,

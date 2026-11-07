@@ -49,7 +49,7 @@ Fence:
 
 Shown:
   rule: >-
-    A push writes no component document a fold reads, so what a field shows at a snapshot has one definition: `fieldRendered.shown`, which only a fold raises, and every row past the root's
+    A push writes no component document a fold reads, so what a field shows at a snapshot has one definition: `fieldRendered.shown`, which a fold and an unmoved rendering record raise, and every row past the root's
     cursor at or below the snapshot flagged `rendered`, read by the index
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
@@ -57,9 +57,11 @@ Shown:
     on and writes the digest through `fields.shown`, the one push path to `fieldRendered`, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. A rendering record that
-    leaves its row's value as it found it stamps `fieldRendered` the same way: Convex takes a patch
-    that changes nothing for no write, so only this conflicts with a fold on a snapshot under the
-    record, which would render the writer's deferred rows the record's own view already passed. The newest digest is the last flagged row's past the cursor
+    leaves its row's value as it found it stamps `fieldRendered` the same way and raises `shown` to
+    its own row: Convex takes a patch that changes nothing for no write, so only this conflicts with
+    a fold on a snapshot under the record, which would render the writer's deferred rows the
+    record's own view already passed, and its own row, which no earlier write shows, keeps the stamp
+    a write when the digest and the snapshot it stamps are the ones the last fold committed. The newest digest is the last flagged row's past the cursor
     that names one, else `fieldRendered.digest`. A fold's digest goes through `fields.shown`
     and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows raises

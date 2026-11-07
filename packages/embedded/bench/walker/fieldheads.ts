@@ -92,6 +92,7 @@ export class FieldHeads {
       ["heads omitted: a nested key one writer omits, another empties", () => heads.omitted()],
       ["heads nested: a nested call's adopt, handed up", () => heads.nested()],
       ["heads unmoved: a rendering record its row stands past a fold", () => heads.unmoved()],
+      ["heads stamped: an unmoved record on the snapshot a fold stamped", () => heads.stamped()],
     ];
   }
 
@@ -146,6 +147,40 @@ export class FieldHeads {
     gate.check(answer?.outcome === "merge", `unmoved: the record answered ${answer?.outcome}`);
     gate.check(held?.plain === "ab", `unmoved: the row holds ${held?.plain}, not "ab"`);
     gate.check(a.text === "ab", `unmoved: the log renders ${a.text}, not "ab"`);
+  }
+
+  /** {@link Shown}: an unmoved record and a fold, both on the snapshot a fold's stamp committed. */
+  async stamped(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("ab")]);
+    await gate.idle();
+    await a.catchUp();
+    const b = new Author(gate, a.id, undefined);
+    await b.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    await b.send([b.whole("xab")]);
+    await a.send([a.whole("abc")]);
+    await gate.idle();
+    const named = { table: "notes", rowId: a.id, field: "plain", ref: a.ref };
+    const kept: unknown = await gate.hosted.mutation(slow, {
+      ...named,
+      spins: 0,
+      limit: 1,
+      keep: true,
+    });
+    const fold = gate.hosted.mutation(slow, { ...named, spins: SPINS }, { skipQueue: true });
+    await new Promise((resolve) => setTimeout(resolve, BEGUN_MS));
+    const [answer] = await a.send([a.whole("ab", a.run)]);
+    await fold;
+    await gate.hosted.mutation(release, { job: kept, ...named });
+    await gate.hosted.mutation(release, { job, ...named });
+    await gate.idle();
+    await a.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    gate.check(answer?.outcome === "merge", `stamped: the record answered ${answer?.outcome}`);
+    gate.check(held?.plain === "xab", `stamped: the row holds ${held?.plain}, not "xab"`);
+    gate.check(a.text === "xab", `stamped: the log renders ${a.text}, not "xab"`);
   }
 
   /** {@link Unplaced}, {@link Dead} */
