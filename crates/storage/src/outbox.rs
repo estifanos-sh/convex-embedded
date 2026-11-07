@@ -1008,12 +1008,33 @@ struct Rows {
     newest: FxHashMap<Row, usize>,
 }
 
-/// Where a row's newest base lies: docs/spec/storage/outbox.md, Placed.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Where a row's newest base lies, and its fields: docs/spec/storage/outbox.md, Placed.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Placed {
     pub(crate) epoch: u64,
     pub(crate) at: u64,
     pub(crate) length: u64,
+    pub(crate) fields: Vec<(String, value::Digest)>,
+}
+
+impl Placed {
+    fn new(epoch: u64, at: u64, length: u64, base: &Object) -> Self {
+        Self {
+            epoch,
+            at,
+            length,
+            fields: base
+                .iter()
+                .map(|(field, value)| (field.to_owned(), digest(value)))
+                .collect(),
+        }
+    }
+}
+
+fn digest(value: &Value) -> value::Digest {
+    let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+    hasher.value(value);
+    hasher.finish()
 }
 
 /// What holds each [`Placed`] outside the outbox, which reads nothing of the store itself.
@@ -1116,7 +1137,7 @@ impl Index {
     /// Takes a frame an append wrote at `at` into the index.
     fn taken(&mut self, taken: Taken<'_>, at: u64, length: u64) -> Result<(), StorageError> {
         match taken {
-            Taken::Base(row) => {
+            Taken::Base(row, _) => {
                 self.take_base(row, at, length);
                 Ok(())
             }
@@ -1483,7 +1504,6 @@ impl Outbox {
             outbox.end = scanned.end;
             outbox.held = size;
             outbox.index = scanned.index;
-            outbox.placed = header.epoch;
             outbox.holding = true;
             header.mend(outbox.files[index].as_ref());
             outbox.cut(scanned.last)?;
@@ -1532,9 +1552,7 @@ impl Outbox {
         if frames.is_empty() && self.naming.is_none() {
             return Ok(self.end);
         }
-        if self.placed != self.epoch && placing.clear() {
-            self.placed = self.epoch;
-        }
+        let clearing = self.placed != self.epoch && placing.clear();
         let naming = self.naming.clone();
         let (
             Sealed {
@@ -1554,20 +1572,16 @@ impl Outbox {
             return Err(self.withdraw(self.end + size, error));
         }
         self.written = true;
+        if clearing {
+            self.placed = self.epoch;
+        }
         let base = self.end;
         let first = laid
             .get(usize::from(naming.is_some()))
             .map_or(size, |&(at, _)| at);
         for (taken, &(at, length)) in taken.into_iter().zip(&laid) {
-            if let Taken::Base(row) = &taken {
-                placing.place(
-                    row,
-                    Placed {
-                        epoch: self.epoch,
-                        at: base + at,
-                        length,
-                    },
-                );
+            if let Taken::Base(row, whole) = &taken {
+                placing.place(row, Placed::new(self.epoch, base + at, length, whole));
             }
             self.index.taken(taken, base + at, length)?;
         }
@@ -1607,7 +1621,7 @@ impl Outbox {
         struct Memo<'a>(&'a mut FxHashMap<Row, Placed>);
         impl Placing for Memo<'_> {
             fn placed(&mut self, row: &Row) -> Result<Option<Placed>, StorageError> {
-                Ok(self.0.get(row).copied())
+                Ok(self.0.get(row).cloned())
             }
 
             fn place(&mut self, row: &Row, placed: Placed) {
@@ -1780,14 +1794,14 @@ impl Outbox {
             };
             let row = (identity.to_owned(), table.clone(), row_id.clone());
             let base = if let Some(&base) = staged.fresh.get(&row) {
-                Cow::Borrowed(base)
-            } else if let Some(base) = self.based(&row, placing.placed(&row)?)? {
-                Cow::Owned(base)
+                Against::Value(base)
+            } else if let Some(fields) = self.based(placing.placed(&row)?) {
+                Against::Digests(fields)
             } else {
                 staged.frame(&mut |out| base_payload(identity, table, row_id, whole, out));
-                staged.taken.push(Taken::Base(row.clone()));
+                staged.taken.push(Taken::Base(row.clone(), whole));
                 staged.fresh.insert(row, whole);
-                Cow::Borrowed(whole)
+                Against::Value(whole)
             };
             shown.push(Shown::Written {
                 table,
@@ -1801,30 +1815,15 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Placed
-    fn based(&self, row: &Row, placed: Option<Placed>) -> Result<Option<Object>, StorageError> {
-        let Some(placed) = placed.filter(|placed| {
-            placed.epoch == self.epoch
-                && placed.at.saturating_add(placed.length) <= self.end
-                && placed.length > FRAME as u64
-        }) else {
-            return Ok(None);
-        };
-        let bytes = self.read_at(placed.at, placed.length)?;
-        let (head, payload) = bytes.split_at(FRAME);
-        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
-        let sum = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
-        if length as usize != payload.len() || checksum(payload) != sum {
-            return Ok(None);
-        }
-        Ok(match Written::decode(payload) {
-            Ok(Written::Base {
-                identity,
-                table,
-                row: id,
-                value,
-            }) if *identity == *row.0 && *table == *row.1 && *id == *row.2 => Some(value),
-            _ => None,
-        })
+    fn based(&self, placed: Option<Placed>) -> Option<Vec<(String, value::Digest)>> {
+        placed
+            .filter(|placed| {
+                placed.epoch == self.epoch
+                    && self.placed == self.epoch
+                    && placed.at.saturating_add(placed.length) <= self.end
+                    && placed.length > FRAME as u64
+            })
+            .map(|placed| placed.fields)
     }
 
     fn look(&mut self) -> Result<(), StorageError> {
@@ -2715,7 +2714,7 @@ impl<'a> Staged<'a> {
 
 /// What an append takes into the index for one frame it wrote.
 enum Taken<'a> {
-    Base(Row),
+    Base(Row, &'a Object),
     Call {
         id: &'a str,
         identity: &'a str,
@@ -2736,9 +2735,33 @@ enum Shown<'a> {
         table: &'a str,
         row_id: &'a str,
         creation_time: f64,
-        base: Cow<'a, Object>,
+        base: Against<'a>,
         whole: &'a Object,
     },
+}
+
+/// A written image's base: its value, staged by the same append, or its place's digests.
+enum Against<'a> {
+    Value(&'a Object),
+    Digests(Vec<(String, value::Digest)>),
+}
+
+impl Against<'_> {
+    fn holds(&self, field: &str, value: &Value) -> bool {
+        match self {
+            Self::Value(base) => base.get(field) == Some(value),
+            Self::Digests(fields) => fields
+                .binary_search_by(|(held, _)| held.as_str().cmp(field))
+                .is_ok_and(|at| fields[at].1 == digest(value)),
+        }
+    }
+
+    fn names(&self, each: &mut dyn FnMut(&str)) {
+        match self {
+            Self::Value(base) => base.keys().for_each(each),
+            Self::Digests(fields) => fields.iter().for_each(|(field, _)| each(field)),
+        }
+    }
 }
 
 impl Shown<'_> {
@@ -2768,7 +2791,7 @@ fn delta(
     table: &str,
     row: &str,
     creation_time: f64,
-    base: &Object,
+    base: &Against<'_>,
     whole: &Object,
     out: &mut String,
 ) {
@@ -2781,7 +2804,7 @@ fn delta(
     out.push_str(",{");
     let mut first = true;
     for (field, value) in whole.iter() {
-        if base.get(field) == Some(value) {
+        if base.holds(field, value) {
             continue;
         }
         if !std::mem::take(&mut first) {
@@ -2793,12 +2816,15 @@ fn delta(
     }
     out.push_str("},[");
     let mut first = true;
-    for field in base.keys().filter(|field| !whole.contains_key(field)) {
+    base.names(&mut |field| {
+        if whole.contains_key(field) {
+            return;
+        }
         if !std::mem::take(&mut first) {
             out.push(',');
         }
         json::write_text(field, out);
-    }
+    });
     out.push_str("]]");
 }
 

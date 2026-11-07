@@ -1,5 +1,5 @@
-//! Each row's place, `[BASES][the row's hash]` → varints (docs/spec/storage/outbox.md, Placed):
-//! the frame a place names answers whose base it is, so a hash needs no name.
+//! Each row's place, `[BASES][the row's hash]` → its names, varints and each base field's name and
+//! digest (docs/spec/storage/outbox.md, Placed): a place naming another row is no place of it.
 
 use std::hash::{Hash, Hasher};
 
@@ -20,30 +20,45 @@ fn key(row: &Row) -> Vec<u8> {
         .into_bytes()
 }
 
-fn decode(bytes: &[u8]) -> Option<Placed> {
+fn decode(bytes: &[u8], row: &Row) -> Option<Placed> {
     let mut reader = value::Reader::new(bytes);
-    let placed = Placed {
-        epoch: reader.u64().ok()?,
-        at: reader.u64().ok()?,
-        length: reader.u64().ok()?,
-    };
-    reader.finish().ok().map(|()| placed)
+    for name in [&row.0, &row.1, &row.2] {
+        if reader.text().ok()? != name {
+            return None;
+        }
+    }
+    let (epoch, at, length) = (reader.u64().ok()?, reader.u64().ok()?, reader.u64().ok()?);
+    let count = reader.count().ok()?;
+    let mut fields = Vec::with_capacity(count.min(reader.rest().len()));
+    for _ in 0..count {
+        fields.push((reader.str().ok()?, reader.array().ok()?));
+    }
+    reader.finish().ok().map(|()| Placed {
+        epoch,
+        at,
+        length,
+        fields,
+    })
 }
 
 impl Placing for Keys<'_> {
     fn placed(&mut self, row: &Row) -> Result<Option<Placed>, StorageError> {
-        Ok(self.read(&key(row))?.and_then(|bytes| decode(&bytes)))
+        Ok(self.read(&key(row))?.and_then(|bytes| decode(&bytes, row)))
     }
 
     fn place(&mut self, row: &Row, placed: Placed) {
-        let mut out = value::Writer::with_capacity(
-            value::Writer::width(placed.epoch)
-                + value::Writer::width(placed.at)
-                + value::Writer::width(placed.length),
-        );
+        let mut out = value::Writer::new();
+        for name in [&row.0, &row.1, &row.2] {
+            out.str(name);
+        }
         out.u64(placed.epoch);
         out.u64(placed.at);
         out.u64(placed.length);
+        out.count(placed.fields.len());
+        for (field, digest) in &placed.fields {
+            out.str(field);
+            out.raw(digest);
+        }
         self.write(key(row), out.finish());
     }
 

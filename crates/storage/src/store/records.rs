@@ -1143,6 +1143,7 @@ impl Samples {
                     epoch: 1,
                     at: 16420,
                     length: 64,
+                    fields: vec![("title".to_owned(), [7; 32])],
                 },
             );
             Ok(())

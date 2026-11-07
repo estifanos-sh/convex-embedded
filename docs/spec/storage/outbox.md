@@ -113,12 +113,15 @@ carry or a compaction costs what the file holds.
 
 ## Placed
 
-The store holds where each row's newest base lies: the epoch, offset and length of its frame,
-written in the commit that writes the base, and forgotten by the first commit after a compaction
-moved the bases. A place is a hint the outbox reads nothing else for: an append believes one only
-if it names the current epoch, lies inside the frames, and its frame reads whole as a base of that
-partition, table and row; any other writes a new base. A base is only ever written with no place
-believed, so a place believed is the row's newest base, whatever a power cut left of the store.
+The store holds where each row's newest base lies: its partition, table and row, the epoch, offset
+and length of its frame, and each of the base's fields, its name and the SHA-256 digest of its plain
+value, written in the commit that writes the base, and forgotten by the first commit after an open
+or after a compaction moved the bases. An append believes a place only if it names that row, the
+current epoch and lies inside the frames; any other writes a new base. Every place believed was
+written since this open, by an append whose frame this process laid and no write moves within an
+epoch, so a place believed is the row's newest base, whatever a power cut left of the store, and an
+image is taken against it without reading it: a field whose value's digest is its base's is
+unchanged, and a base name the value lacks is unset.
 
 ## Renames
 
@@ -169,7 +172,8 @@ A holding header of another version, or a holding frame of another kind, refuses
 ## Append
 
 A commit appends its frames forward, O(1) a call, never rewriting the file, so k writes of one d-byte
-row hold k·Δ + d, and d again the first write after a compaction moved its base (Placed). Every argument is copied from where it lies through one buffer of at most a piece
+row hold k·Δ + d, and d again the first write after an open or a compaction (Placed), each reading
+none of the outbox. Every argument is copied from where it lies through one buffer of at most a piece
 (64 KiB), written whenever full, and a frame's checksum is taken over it there, so an append holds no
 copy of it and a commit shorter than a piece is one write; a write torn across pieces fails its
 frame's checksum (Tail).
