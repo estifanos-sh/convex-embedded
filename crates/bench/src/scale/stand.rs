@@ -4,6 +4,7 @@
 //! Reloaded, Complete, Taken, Refused): no row listed twice, missed or out of order, and no early
 //! `done`.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -40,10 +41,14 @@ struct Deployment {
     behind: u32,
     unstood: u32,
     unstood_ends: bool,
-    withheld_ends: bool,
+    ends: usize,
     withheld: Vec<u32>,
     identified: bool,
     items: Items,
+    query_set: u64,
+    inserts: VecDeque<u32>,
+    windows: Vec<(u64, serde_json::Value)>,
+    moved: BTreeMap<u32, f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,7 @@ enum Items {
     Plain,
     Reversed,
     Boxed,
+    Mixed,
 }
 
 impl Items {
@@ -59,6 +65,7 @@ impl Items {
             Self::Plain => "watch:shown",
             Self::Reversed => "watch:reversed",
             Self::Boxed => "watch:boxed",
+            Self::Mixed => "watch:mixed",
         }
     }
 }
@@ -174,22 +181,24 @@ impl Deployment {
 
     fn page(&mut self, open: &serde_json::Value) -> String {
         let ended = self.ended(open);
-        let withheld = if self.items == Items::Reversed {
-            ended.returned.first()
+        let ends = if ended.done { 0 } else { self.ends };
+        let mut withheld: Vec<u32> = if self.items == Items::Reversed {
+            ended.returned.iter().take(ends).copied().collect()
         } else {
-            ended.returned.last()
-        }
-        .copied()
-        .filter(|_| self.withheld_ends && !ended.done);
+            ended.returned.iter().rev().take(ends).copied().collect()
+        };
+        withheld.sort_unstable();
         let stand = ended
             .returned
             .iter()
             .rev()
             .copied()
-            .find(|at| Some(*at) != withheld);
+            .find(|at| !withheld.contains(at));
         let named = stand.filter(|_| !(self.unstood_ends && open.get("end").is_some()));
-        if let Some(at) = withheld.filter(|at| !self.withheld.contains(at)) {
-            self.withheld.push(at);
+        for at in &withheld {
+            if !self.withheld.contains(at) {
+                self.withheld.push(*at);
+            }
         }
         if !ended.done {
             match stand {
@@ -208,7 +217,7 @@ impl Deployment {
                 format!("{at}:")
             };
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
-            if Some(*at) == withheld {
+            if withheld.contains(at) {
                 changes.push(format!(
                     r#"{{"table":"watch","rowId":"{id}","withheld":true}}"#
                 ));
@@ -223,27 +232,21 @@ impl Deployment {
         } else {
             ended.returned.clone()
         };
-        for (index, at) in order.iter().enumerate() {
-            let boxed = self.items == Items::Boxed;
-            if Some(*at) == withheld {
-                let item = format!(r#"{{"_id":"{}","n":{at}}}"#, Self::id(*at));
-                skeleton.push(if boxed {
-                    format!(r#"{{"row":{item},"n":{at}}}"#)
-                } else {
-                    item
-                });
-                continue;
-            }
-            let (item, path) = if boxed {
-                (format!(r#"{{"row":null,"n":{at}}}"#), "/row")
-            } else {
-                ("null".to_owned(), "")
-            };
-            skeleton.push(item);
-            spliced.push(format!(
-                r#"{{"path":"/page/{index}{path}","table":"watch","rowId":"{}"}}"#,
-                Self::id(*at)
+        let author = Self::id(self.count + 1);
+        if self.items == Items::Mixed {
+            members.push(format!(r#"{{"table":"watch","rowId":"{author}"}}"#));
+            changes.push(format!(
+                r#"{{"table":"watch","rowId":"{author}","fields":{{"_creationTime":0,"run":"{RUN}:author","n":0,"body":"author"}}}}"#
             ));
+        }
+        for (index, at) in order.iter().enumerate() {
+            let (item, carried) = self.item(*at, withheld.contains(at), &author);
+            skeleton.push(item);
+            if let Some((path, row)) = carried {
+                spliced.push(format!(
+                    r#"{{"path":"/page/{index}{path}","table":"watch","rowId":"{row}"}}"#
+                ));
+            }
         }
         format!(
             r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],{}"resultHash":"{}:{}"}}"#,
@@ -253,14 +256,42 @@ impl Deployment {
             ended.done,
             Self::cursor(ended.cursor, named),
             spliced.join(","),
-            if withheld.is_some() {
-                r#""withheld":true,"#
-            } else {
+            if withheld.is_empty() {
                 ""
+            } else {
+                r#""withheld":true,"#
             },
             ended.read.first().copied().unwrap_or(self.count),
             ended.cursor,
         )
+    }
+
+    fn item(
+        &self,
+        at: u32,
+        withheld: bool,
+        author: &str,
+    ) -> (String, Option<(&'static str, String)>) {
+        let id = Self::id(at);
+        match (self.items, withheld) {
+            (Items::Mixed, true) => (
+                format!(r#"{{"_id":"{id}","n":{at},"author":null}}"#),
+                Some(("/author", author.to_owned())),
+            ),
+            (Items::Mixed, false) => (
+                format!(
+                    r#"{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:","author":null}}"#
+                ),
+                Some(("/author", author.to_owned())),
+            ),
+            (Items::Boxed, true) => (
+                format!(r#"{{"row":{{"_id":"{id}","n":{at}}},"n":{at}}}"#),
+                None,
+            ),
+            (Items::Boxed, false) => (format!(r#"{{"row":null,"n":{at}}}"#), Some(("/row", id))),
+            (_, true) => (format!(r#"{{"_id":"{id}","n":{at}}}"#), None),
+            (_, false) => ("null".to_owned(), Some(("", id))),
+        }
     }
 
     fn window(&self, request: &serde_json::Value) -> String {
@@ -278,21 +309,27 @@ impl Deployment {
             } else {
                 format!("{at}:")
             };
+            let n = self
+                .moved
+                .get(&at)
+                .copied()
+                .unwrap_or_else(|| f64::from(at));
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
-                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{body}"}}}}"#
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}}}}"#
             ));
             spliced.push(format!(
                 r#"{{"path":"/{index}","table":"watch","rowId":"{id}"}}"#
             ));
         }
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0}}]}}"#,
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}:{}"}}],"spans":[{{"at":0}}]}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; spliced.len()].join(","),
             spliced.join(","),
-            args["lo"]
+            args["lo"],
+            self.moved.len()
         )
     }
 
@@ -302,6 +339,7 @@ impl Deployment {
         match frame["type"].as_str() {
             Some("ModifyQuerySet") => {
                 let new = frame["newVersion"].as_u64().unwrap_or(0);
+                self.query_set = new;
                 let mut updates = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     if add["type"] != "Add" {
@@ -311,6 +349,7 @@ impl Deployment {
                     let request = &add["args"][0]["request"];
                     let value = match request["kind"].as_str() {
                         Some("open") if request["functionName"] == "watch:window" => {
+                            self.windows.push((query, request.clone()));
                             self.window(request)
                         }
                         Some("identity") if self.identified => format!(
@@ -353,9 +392,15 @@ impl Deployment {
                     .into_iter()
                     .flatten()
                     .map(|record| {
+                        let counter = record["counter"].as_i64().unwrap_or(-1);
+                        let Some(at) = self.inserts.pop_front() else {
+                            return format!(
+                                r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
+                            );
+                        };
+                        let id = Self::id(at);
                         format!(
-                            r#"{{"outcome":"rejected","readyThrough":{},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#,
-                            record["counter"].as_i64().unwrap_or(-1)
+                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
                         )
                     })
                     .collect();
@@ -367,6 +412,47 @@ impl Deployment {
             }
             _ => Ok(None),
         }
+    }
+
+    fn ends(&self) -> Vec<u32> {
+        let (mut ends, mut cursor) = (Vec::new(), serde_json::Value::Null);
+        loop {
+            let ended = self
+                .ended(&serde_json::json!({ "args": { "paginationOpts": { "cursor": cursor } } }));
+            if ended.done {
+                return ends;
+            }
+            ends.extend(ended.returned.last());
+            cursor = serde_json::Value::String(format!("s{}", ended.cursor));
+        }
+    }
+
+    fn shift(&mut self, driven: &mut Driven, at: u32, to: f64) -> Result<(), String> {
+        self.moved.insert(at, to);
+        let updates: Vec<String> = self
+            .windows
+            .iter()
+            .map(|(query, request)| {
+                format!(
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                    self.window(request)
+                )
+            })
+            .collect();
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(self.seen),
+            super::driver::timestamp(self.version + 1),
+            updates.join(","),
+            set = self.query_set,
+        );
+        self.version += 1;
+        self.seen = self.version;
+        driven.drive(vec![CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        }])?;
+        self.answer(driven)
     }
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -588,10 +674,14 @@ fn identified(
         behind: 0,
         unstood: 0,
         unstood_ends: false,
-        withheld_ends: false,
+        ends: 0,
         withheld: Vec::new(),
         identified,
         items: Items::Plain,
+        query_set: 0,
+        inserts: VecDeque::new(),
+        windows: Vec::new(),
+        moved: BTreeMap::new(),
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -690,7 +780,7 @@ fn refused(
     withheld: bool,
 ) -> Result<Refused, String> {
     let (mut driven, mut deployment, _) = identified(pack, dir, count, true)?;
-    deployment.withheld_ends = withheld;
+    deployment.ends = usize::from(withheld);
     let mut cursor = Value::Null;
     for page in 1..=held {
         let answer = watched(&mut driven, &mut deployment, page, cursor)?;
@@ -848,7 +938,7 @@ fn shown(count: u32) -> Vec<f64> {
 /// docs/spec/queries/watches.yaml, Unreturned
 fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
     let (mut driven, mut deployment, root) = opened(pack, dir, count)?;
-    deployment.withheld_ends = true;
+    deployment.ends = 1;
     let pages = through(&mut driven, &mut deployment, count)?;
     let shown = shown(count);
     let online = checked(&listed(&driven, pages)?, &shown);
@@ -909,18 +999,61 @@ fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
     })
 }
 
-/// docs/spec/queries/watches.yaml, Upgraded
-fn held(
-    pack: &str,
-    dir: &Path,
-    count: u32,
+/// How a venue's pages end: the rows each page short of the last withholds, how many of them,
+/// from the first, the device then holds whole, and whether it inserted them itself.
+#[derive(Clone, Copy)]
+struct Ends {
     items: Items,
-) -> Result<(Driven, Deployment, u32, Vec<u32>), String> {
-    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
-    deployment.withheld_ends = true;
-    deployment.items = items;
+    withheld: usize,
+    held: usize,
+    own: bool,
+}
+
+impl Ends {
+    const fn one(items: Items) -> Self {
+        Self {
+            items,
+            withheld: 1,
+            held: 1,
+            own: false,
+        }
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Upgraded
+fn held(pack: &str, dir: &Path, count: u32, ends: Ends) -> Result<Kept, String> {
+    let (mut driven, mut deployment, _) = identified(pack, dir, count, ends.own)?;
+    deployment.ends = ends.withheld;
+    deployment.items = ends.items;
+    if ends.own {
+        let inserted = deployment.ends();
+        deployment.inserts = inserted.iter().copied().collect();
+        for at in inserted {
+            driven.call(
+                CallKind::Mutation,
+                "watch:seed",
+                &object(vec![
+                    ("run", Value::String(RUN.to_owned())),
+                    ("count", Value::Float64(1.0)),
+                    ("bytes", Value::Float64(0.0)),
+                    ("from", Value::Float64(f64::from(at))),
+                ]),
+            )?;
+            deployment.answer(&mut driven)?;
+        }
+        if !deployment.inserts.is_empty() {
+            return Err("the device's inserts never settled".to_owned());
+        }
+    }
     let pages = through(&mut driven, &mut deployment, count)?;
-    let held = deployment.withheld.clone();
+    let (mut held, mut unheld) = (Vec::new(), Vec::new());
+    for (at, row) in deployment.withheld.iter().enumerate() {
+        if at % ends.withheld < ends.held {
+            held.push(*row);
+        } else {
+            unheld.push(*row);
+        }
+    }
     for (watch, at) in (pages + 1..).zip(&held) {
         let args = object(vec![
             ("run", Value::String(RUN.to_owned())),
@@ -935,19 +1068,46 @@ fn held(
         }])?;
         deployment.answer(&mut driven)?;
     }
-    Ok((driven, deployment, pages, held))
+    Ok(Kept {
+        driven,
+        deployment,
+        pages,
+        held,
+        unheld,
+    })
+}
+
+struct Kept {
+    driven: Driven,
+    deployment: Deployment,
+    pages: u32,
+    held: Vec<u32>,
+    unheld: Vec<u32>,
 }
 
 /// docs/spec/queries/watches.yaml, Upgraded
-fn upgraded(pack: &str, dir: &Path, count: u32, items: Items) -> Result<Withheld, String> {
-    let reversed = items == Items::Reversed;
-    let (mut driven, mut deployment, pages, held) = held(pack, dir, count, items)?;
+fn upgraded(pack: &str, dir: &Path, count: u32, ends: Ends) -> Result<Withheld, String> {
+    let reversed = ends.items == Items::Reversed;
+    let Kept {
+        mut driven,
+        mut deployment,
+        pages,
+        held,
+        unheld,
+    } = held(pack, dir, count, ends)?;
     let first = held
         .first()
         .copied()
         .ok_or("no page ended on a withheld row")?;
     let mut shown = shown(count);
     let online = checked(&ordered(&driven, pages, reversed)?.0, &shown);
+    let copies = (1..=pages)
+        .map(|page| {
+            answered(&driven, page)
+                .map(|answer| rows(&answer))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     driven.drive(vec![CoreInput::Network { online: false }])?;
     deployment.answer(&mut driven)?;
     let inserted = f64::from(first) + 0.5;
@@ -963,7 +1123,23 @@ fn upgraded(pack: &str, dir: &Path, count: u32, items: Items) -> Result<Withheld
     )?;
     shown.push(inserted);
     shown.sort_by(f64::total_cmp);
+    shown.retain(|n| {
+        !unheld
+            .iter()
+            .any(|at| f64::from(*at).to_bits() == n.to_bits())
+    });
     let (offline, refused) = ordered(&driven, pages, reversed)?;
+    if !unheld.is_empty() {
+        for (page, copy) in (1..).zip(copies) {
+            let copy = copy.unwrap_or_default();
+            if answered(&driven, page).is_none() {
+                shown.retain(|n| {
+                    n.to_bits() != inserted.to_bits()
+                        && copy.iter().all(|row| row.to_bits() != n.to_bits())
+                });
+            }
+        }
+    }
     Ok(Withheld {
         online,
         offline: checked(&offline, &shown),
@@ -971,9 +1147,59 @@ fn upgraded(pack: &str, dir: &Path, count: u32, items: Items) -> Result<Withheld
     })
 }
 
+/// docs/spec/sync/pages.yaml, Stand: another device moves the first page's withheld row, held
+/// whole, past the page after it; then a write offline in each of the first three pages runs them.
+fn shifted(pack: &str, dir: &Path, count: u32) -> Result<Refused, String> {
+    let Kept {
+        mut driven,
+        mut deployment,
+        pages,
+        held,
+        ..
+    } = held(pack, dir, count, Ends::one(Items::Plain))?;
+    let (Some(row), Some(past)) = (held.first().copied(), held.get(2).copied()) else {
+        return Err("too few pages ended on a withheld row".to_owned());
+    };
+    let to = f64::from(past) + 0.25;
+    deployment.shift(&mut driven, row, to)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let mut shown = shown(count);
+    shown.retain(|n| n.to_bits() != f64::from(row).to_bits());
+    shown.push(to);
+    for at in held.iter().take(3) {
+        let inserted = f64::from(*at) + 0.5;
+        driven.call(
+            CallKind::Mutation,
+            "watch:seed",
+            &object(vec![
+                ("run", Value::String(RUN.to_owned())),
+                ("count", Value::Float64(1.0)),
+                ("bytes", Value::Float64(8.0)),
+                ("from", Value::Float64(inserted)),
+            ]),
+        )?;
+        shown.push(inserted);
+    }
+    shown.sort_by(f64::total_cmp);
+    let (listed, loading) = answering(&driven, pages)?;
+    let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
+    Ok(Refused {
+        listed: checked(&listed, &shown),
+        loading,
+        foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
+    })
+}
+
 /// docs/spec/sync/pages.yaml, Stand
 fn moved(pack: &str, dir: &Path, count: u32) -> Result<Refused, String> {
-    let (mut driven, mut deployment, pages, held) = held(pack, dir, count, Items::Plain)?;
+    let Kept {
+        mut driven,
+        mut deployment,
+        pages,
+        held,
+        ..
+    } = held(pack, dir, count, Ends::one(Items::Plain))?;
     driven.drive(vec![CoreInput::Network { online: false }])?;
     deployment.answer(&mut driven)?;
     let mut shown = shown(count);
@@ -1125,22 +1351,37 @@ fn upgrades(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         "Upgraded",
         "each withheld row held whole, a row inserted after the first",
         n,
-        &upgraded(pack, &dir.join("upgraded-n"), n, Items::Plain)?,
-        &upgraded(pack, &dir.join("upgraded-10n"), 10 * n, Items::Plain)?,
+        &upgraded(pack, &dir.join("upgraded-n"), n, Ends::one(Items::Plain))?,
+        &upgraded(
+            pack,
+            &dir.join("upgraded-10n"),
+            10 * n,
+            Ends::one(Items::Plain),
+        )?,
     );
     pass &= venue(
         "Stand",
         "each page's rows reversed, its first withheld and held whole, a row inserted after it",
         n,
-        &upgraded(pack, &dir.join("reversed-n"), n, Items::Reversed)?,
-        &upgraded(pack, &dir.join("reversed-10n"), 10 * n, Items::Reversed)?,
+        &upgraded(pack, &dir.join("reversed-n"), n, Ends::one(Items::Reversed))?,
+        &upgraded(
+            pack,
+            &dir.join("reversed-10n"),
+            10 * n,
+            Ends::one(Items::Reversed),
+        )?,
     );
     pass &= venue(
         "Stand",
         "each row wrapped, the page's last withheld and held whole, a row inserted after it",
         n,
-        &upgraded(pack, &dir.join("boxed-n"), n, Items::Boxed)?,
-        &upgraded(pack, &dir.join("boxed-10n"), 10 * n, Items::Boxed)?,
+        &upgraded(pack, &dir.join("boxed-n"), n, Ends::one(Items::Boxed))?,
+        &upgraded(
+            pack,
+            &dir.join("boxed-10n"),
+            10 * n,
+            Ends::one(Items::Boxed),
+        )?,
     );
     let few = moved(pack, &dir.join("moved-n"), n)?;
     let many = moved(pack, &dir.join("moved-10n"), 10 * n)?;
@@ -1150,6 +1391,78 @@ fn upgrades(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         n,
         &few,
         &many,
+    );
+    Ok(pass)
+}
+
+fn mixes(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    let venues = [
+        (
+            "mixed",
+            "each row joined to a carried row, the page's last withheld and held whole, a row inserted after it",
+            Ends::one(Items::Mixed),
+        ),
+        (
+            "own",
+            "each page's last row inserted by this device and withheld, a row inserted after the first",
+            Ends {
+                own: true,
+                ..Ends::one(Items::Plain)
+            },
+        ),
+    ];
+    for (name, venue_name, ends) in venues {
+        pass &= venue(
+            "Stand",
+            venue_name,
+            n,
+            &upgraded(pack, &dir.join(format!("{name}-n")), n, ends)?,
+            &upgraded(pack, &dir.join(format!("{name}-10n")), 10 * n, ends)?,
+        );
+    }
+    let partial = Ends {
+        withheld: 2,
+        ..Ends::one(Items::Plain)
+    };
+    let few = upgraded(pack, &dir.join("partial-n"), n, partial)?;
+    let many = upgraded(pack, &dir.join("partial-10n"), 10 * n, partial)?;
+    let venue_name = "each page's last two rows withheld, the first of them held whole, a row inserted after the first";
+    pass &= listing(
+        "Stand",
+        &format!("online, {venue_name}"),
+        n,
+        few.online,
+        many.online,
+    );
+    pass &= listing(
+        "Stand",
+        &format!("offline, {venue_name}"),
+        n,
+        few.offline,
+        many.offline,
+    );
+    println!(
+        "stand {n} and {} rows, {venue_name}: {} and {} pages pending offline (docs/spec/queries/watches.yaml, Unreturned)",
+        10 * n,
+        few.refused,
+        many.refused
+    );
+    let few = shifted(pack, &dir.join("shifted-n"), n)?;
+    let many = shifted(pack, &dir.join("shifted-10n"), 10 * n)?;
+    println!(
+        "stand {n} and {} rows, offline, a withheld end row held whole moved by another device past the next page (not gated): listed twice {} and {}, missed {} and {}, out of order {} and {}, pages answering nothing {} and {}, listed where they no longer stand {} and {}",
+        10 * n,
+        few.listed.0,
+        many.listed.0,
+        few.listed.1,
+        many.listed.1,
+        few.listed.2,
+        many.listed.2,
+        few.loading,
+        many.loading,
+        few.foreign,
+        many.foreign
     );
     Ok(pass)
 }
@@ -1189,6 +1502,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         &withheld(pack, &dir.join("withheld-10n"), 10 * n)?,
     );
     pass &= upgrades(pack, dir, n)?;
+    pass &= mixes(pack, dir, n)?;
     let (few, few_past) = unheld(pack, &dir.join("unheld-n"), n, 2)?;
     let (many, many_past) = unheld(pack, &dir.join("unheld-10n"), 10 * n, 2)?;
     let venue = "pages opened offline";

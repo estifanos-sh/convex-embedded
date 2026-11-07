@@ -199,3 +199,20 @@ export const boxed = replicated.query({
     return { ...result, page: result.page.map((row) => ({ row, n: row.n })) };
   },
 });
+
+/** `shown`, each row joined to the run's author row, the common join an enriched list returns. */
+export const mixed = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const author = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:author`))
+      .first();
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .filter((q) => q.neq(q.field("body"), "hidden"))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map((row) => ({ ...row, author })) };
+  },
+});

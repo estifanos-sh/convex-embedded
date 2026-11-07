@@ -1925,9 +1925,9 @@ fn past(entry: &ResultEntry) -> Vec<String> {
         .collect();
     let mut past = Vec::new();
     for (at, item) in page.iter().enumerate().rev() {
-        match row_of(item) {
-            Some(id) if !carried.contains(&at) => past.push(id.to_owned()),
-            _ => break,
+        match row_of(item, carried.contains(&at)) {
+            Some(id) => past.push(id.to_owned()),
+            None => break,
         }
     }
     past.reverse();
@@ -1935,13 +1935,16 @@ fn past(entry: &ResultEntry) -> Vec<String> {
 }
 
 /// docs/spec/sync/pages.yaml, Stand
-fn row_of(item: &Value) -> Option<&str> {
+fn row_of(item: &Value, carries: bool) -> Option<&str> {
     if let Some(Value::String(id)) = item.get("_id") {
         return Some(id);
     }
     let Value::Object(fields) = item else {
         return None;
     };
+    if carries {
+        return None;
+    }
     let mut ids = fields.values().filter_map(|field| match field.get("_id") {
         Some(Value::String(id)) => Some(id.as_str()),
         _ => None,

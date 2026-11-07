@@ -17,6 +17,7 @@ export const { replicated, revisions } = new Module({
       gated: "query",
       heads: "query",
       inserted: "query",
+      mixed: "query",
       move: "mutation",
       paged: "query",
       points: "query",

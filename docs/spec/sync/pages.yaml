@@ -110,7 +110,7 @@ Stand:
     device, so its run there answers no row up to it. A withheld row is not one the answer carries,
     so no stand names it (Unreturned), and a page ending on one takes its stand from the row before;
     the device's cursor of that page names the withheld rows it ends on past its stand (an item's
-    own `_id`, else that of the one field of it holding a row), and stands at the last of them the
+    own `_id`, whatever rows its fields carry, else that of the one field of it holding a row), and stands at the last of them the
     store holds once one is held (queries/watches.yaml, Upgraded), as the page's end and the next
     page's start alike, so the row the page lists is never the next page's too. It stands at such a
     row only while the row is where the cursor read it: past the stand, inside the read's equality
