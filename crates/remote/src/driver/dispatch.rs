@@ -19,13 +19,14 @@ use crate::{
     push::{
         Batch, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId, RuntimeWireIdentity,
     },
-    sync::{FunctionResult, Timestamp},
+    sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
     RemoteError, RemoteResult, RemoteTick,
 };
 
 /// The one batch call on the wire, the replica it went under, and the answers read from it that
 /// have yet to settle.
 struct Call {
+    request: SessionRequestSeqNumber,
     sent: VecDeque<Arc<PushEnvelope>>,
     carried: usize,
     room: usize,
@@ -70,7 +71,8 @@ enum Next {
 enum Failed {
     #[default]
     None,
-    /// A call carrying records through the counter `through` failed: each goes alone.
+    /// A call carrying records through the counter `through` failed, or its socket closed under
+    /// it: each goes alone.
     Alone { through: u64 },
     /// A call of the record at `counter` alone failed, with `reason`: the next carries it as its
     /// `failed` stub, which the deployment refuses `EMBEDDED_REJECTED` without running it, and the
@@ -115,21 +117,28 @@ impl Failed {
     /// What a call carrying `sent` that failed untyped with `reason` leaves: the records it carried
     /// go alone, or its one record as its stub.
     fn failed(&self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String) -> Self {
-        let (Some(front), Some(back)) = (sent.front(), sent.back()) else {
-            return self.clone();
-        };
-        let through = match self {
-            Self::None => back.counter,
-            Self::Alone { through } | Self::Refuse { through, .. } => back.counter.max(*through),
-        };
-        if sent.len() == 1 {
-            Self::Refuse {
+        match (sent.front(), self.alone(sent)) {
+            (Some(front), Self::Alone { through }) if sent.len() == 1 => Self::Refuse {
                 counter: front.counter,
                 reason,
                 through,
-            }
-        } else {
-            Self::Alone { through }
+            },
+            (_, alone) => alone,
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Closed
+    fn alone(&self, sent: &VecDeque<Arc<PushEnvelope>>) -> Self {
+        let Some(back) = sent.back() else {
+            return self.clone();
+        };
+        Self::Alone {
+            through: match self {
+                Self::None => back.counter,
+                Self::Alone { through } | Self::Refuse { through, .. } => {
+                    back.counter.max(*through)
+                }
+            },
         }
     }
 
@@ -272,6 +281,21 @@ impl PushLane {
     /// The replica the lane's calls go under.
     pub(crate) const fn replica(&self) -> Option<&ReplicaId> {
         self.replica.as_ref()
+    }
+
+    /// docs/spec/sync/push.yaml, Closed
+    pub(crate) fn reopened(&mut self, session: &mut Session) {
+        let Some(call) = self.call.take_if(|call| {
+            call.sent.len() > 1
+                && call.result.is_none()
+                && call.answers.is_none()
+                && session.base.handed(call.request)
+        }) else {
+            return;
+        };
+        session.base.forget(call.request);
+        session.ops.answered(call.request);
+        self.failure = self.failure.alone(&call.sent);
     }
 
     /// The records the call on the wire carries.
@@ -632,12 +656,13 @@ impl PushLane {
             records: ready.iter().map(|ready| Json::Raw(&ready.entry)).collect(),
         }
         .args();
-        session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
+        let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
         let sent = ready
             .into_iter()
             .map(|ready| ready.envelope)
             .collect::<VecDeque<_>>();
         self.call = Some(Call {
+            request,
             carried: sent.len(),
             room: 0,
             sent,

@@ -895,6 +895,7 @@ impl RemoteDriver {
     ) -> RemoteResult<()> {
         let offline = !self.session.ops.reconnect.online();
         self.rows.connecting(&mut self.session)?;
+        self.pushes.reopened(&mut self.session);
         match self.session.connected(socket, result) {
             Some(true) => self.reconnected(offline, tick),
             Some(false) => {

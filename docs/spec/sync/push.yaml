@@ -94,6 +94,17 @@ Untyped:
   from: [Stub, sync/replication.Terminal, principles.NoLoss, principles.Typed]
   checked: [untyped, thrown]
 
+Closed:
+  rule: >-
+    A call of more than one record handed to a socket that closed before its answer is never sent
+    again as it was: Convex fails a mutation past its retries, a conflict on every one among them,
+    by closing the socket, and its client sends each mutation it holds again on the next, so a
+    batch would run again whole, longer than before, against what failed it. Each record the call
+    carried goes alone, in order, as Convex's client sends each mutation, until the last of them is
+    answered, from its receipt if the call ran (Lost). A call of one record goes again as it was,
+    as Convex's client sends its own, and a close refuses no record.
+  from: [Batch, Serial, Lost, principles.Convex, principles.OnePath, principles.NoLoss]
+
 Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one

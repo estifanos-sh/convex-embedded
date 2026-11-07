@@ -389,6 +389,22 @@ impl SyncClient {
         }
     }
 
+    /// Lets go of the unanswered mutation `request` once the socket it was handed to is gone, which
+    /// alone could answer it: no connection sends it again.
+    pub fn forget(&mut self, request: SessionRequestSeqNumber) {
+        self.mutations.remove(&request);
+        self.handed.remove(&request);
+        self.own.remove(&request);
+        self.withheld.remove(&request);
+        self.older_mutations.remove(&request);
+        if let Some(paused) = &mut self.paused {
+            paused.remove(&request);
+        }
+        self.outgoing.retain(|message| {
+            !matches!(message, ClientMessage::Mutation { request_id, .. } if *request_id == request)
+        });
+    }
+
     /// Lets the withheld mutations go: each a restart passed by, still unanswered, is queued again
     /// in request order, and counts as one that restart sent until the deployment answers it.
     pub fn resume(&mut self) {
