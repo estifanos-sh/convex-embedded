@@ -20,7 +20,7 @@ use super::fold::{stamped, Device, Sent, BODY, KINDS, NOTES};
 use super::stays;
 use crate::HEAP;
 
-type Failed = storage::StorageError;
+pub(super) type Failed = storage::StorageError;
 
 pub(super) fn failed(said: impl std::fmt::Display) -> Failed {
     Failed::Unsatisfiable(said.to_string())
@@ -1363,5 +1363,6 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
     held &= backlogged(dir)?;
     held &= keystrokes(dir)?;
     held &= edits(dir)?;
+    held &= super::exited::run(dir)?;
     Ok(held)
 }

@@ -2,7 +2,8 @@
 //! lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
 //! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in;
-//! - `fielded`: a field's cost under what the device holds (`fielded.rs`), with `<dir>` as `store`;
+//! - `fielded`: a field's cost under what the device holds (`fielded.rs`) and a page write's
+//!   dropped members (`exited.rs`), with `<dir>` as `store`;
 //!   `feed` and `rich` its feed alone, `fold <dir>` the field log's own laws (`fold.rs`);
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `order`: the device's index order against Convex's over drawn values of every type
@@ -28,7 +29,8 @@
 //! - `rows`: the allocations of the host ABI's walk of a page's rows as the rows grow
 //!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
-//!   feature), a rewritten result's holders (`rewritten.rs`), and its reopen of an ended store
+//!   feature), a rewritten result's holders (`rewritten.rs`), a copy answered over rows deleted
+//!   offline (`slotted.rs`), and its reopen of an ended store
 //!   (`reopen.rs`, alone as `reopen <pack>`).
 //! - `deleted <pack> [dir]`: a store's list once the deployment deleted all but a few of its rows,
 //!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
@@ -69,6 +71,8 @@ mod driver;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 pub(crate) mod edited;
 mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+mod exited;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod failover;
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,6 +119,8 @@ mod scheduled;
 mod search;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod sign;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod slotted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod stand;
 #[cfg(not(target_arch = "wasm32"))]

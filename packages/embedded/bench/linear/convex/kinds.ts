@@ -238,6 +238,19 @@ export const nested = replicated.query({
   }),
 });
 
+export const slots = replicated.query({
+  args: { run: v.string(), notes: v.array(v.id("watch")), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, notes, paginationOpts }) => ({
+    ...(await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts)),
+    notes: Object.fromEntries(
+      await Promise.all(notes.map(async (id, at) => [`n${at}`, await ctx.db.get(id)] as const)),
+    ),
+  }),
+});
+
 /**
  * The run's notes whole, as an `ids` edit reads them: a device holding this query holds the notes
  * and every collaborative field of theirs, which a mutation reading a note builds.

@@ -30,6 +30,7 @@ export const { replicated, revisions } = new Module({
       put: "mutation",
       row: "query",
       seed: "mutation",
+      slots: "query",
       spoil: "mutation",
       spread: "mutation",
       write: "mutation",
