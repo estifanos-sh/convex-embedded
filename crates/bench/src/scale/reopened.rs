@@ -1,11 +1,13 @@
 //! The field rows of the driver entry: docs/spec/fields/log.yaml, `Followed`, `Feed`, `Seeded`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use remote::{ChangedRow, Command, Effect, Input, Operations, RemoteDriver, RemoteScope};
 use remote::{RemoteSubscription, TickEvent};
+use sequence::fold::{Fold, Op, Row};
+use sequence::{Kind, Writer};
 use storage::{EmbeddedStore, Value};
 use value::Object;
 
@@ -15,6 +17,7 @@ use crate::fixture::device::schema;
 const ROW: &str = "r0";
 const CAP: &str = "00112233445566778899aabbccddeeff";
 const BODY: &str = "hello";
+const OPENS: usize = 64;
 
 fn subscription(function: &str) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
@@ -34,12 +37,18 @@ enum Answers {
 }
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a harness: each names one way its mock answers"
+)]
 struct Setup {
     answers: Answers,
     sealing: bool,
     count: usize,
     optional: bool,
     lazy: bool,
+    pages: u64,
+    again: bool,
 }
 
 impl Default for Setup {
@@ -50,6 +59,8 @@ impl Default for Setup {
             count: 1,
             optional: false,
             lazy: true,
+            pages: 0,
+            again: false,
         }
     }
 }
@@ -80,6 +91,10 @@ struct Played {
     seeds: usize,
     reads: usize,
     granted: BTreeSet<String>,
+    again: bool,
+    pushed: usize,
+    log: Vec<String>,
+    asked: BTreeMap<u64, usize>,
 }
 
 impl Played {
@@ -187,10 +202,28 @@ impl Played {
         self.feed(&text);
     }
 
-    fn tail(query: u64) -> String {
+    fn tail(&self, query: u64) -> String {
+        let at = self.asked.get(&query).copied().unwrap_or(0);
+        let (rows, cursor, more) = self.log.get(at).map_or_else(
+            || (String::new(), "null".to_owned(), false),
+            |row| {
+                (
+                    format!(r#"{{"row":{{"$bytes":"{row}"}}}}"#),
+                    format!(r#"{{"ts":{},"seq":0}}"#, at + 1),
+                    at + 1 < self.log.len(),
+                )
+            },
+        );
         format!(
-            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"tails":[{{"rows":[],"cursor":null,"more":false,"named":[]}}]}},"logLines":[]}}"#
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"tails":[{{"rows":[{rows}],"cursor":{cursor},"more":{more},"named":[]}}]}},"logLines":[]}}"#
         )
+    }
+
+    fn integer(number: &serde_json::Value) -> usize {
+        let bytes = super::driver::unbase64(number["$integer"].as_str().unwrap_or(""));
+        <[u8; 8]>::try_from(bytes.as_slice()).map_or(0, |bytes| {
+            usize::try_from(i64::from_le_bytes(bytes)).unwrap_or(0)
+        })
     }
 
     fn rotated(query: u64) -> String {
@@ -234,6 +267,8 @@ impl Played {
                     if request["kind"] == "feed" {
                         self.feeds.insert(query);
                         self.reads += 1;
+                        let cursor = &request["fields"][0]["cursor"]["ts"];
+                        self.asked.insert(query, Self::integer(cursor));
                         if self.answers == Answers::Refused {
                             updates.push(format!(
                                 r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
@@ -241,7 +276,7 @@ impl Played {
                         } else if self.answers == Answers::Withheld {
                             self.withheld.push(query);
                         } else {
-                            updates.push(Self::tail(query));
+                            updates.push(self.tail(query));
                         }
                     }
                     if let Some(answer) = self.served.answer(query, request) {
@@ -286,6 +321,13 @@ impl Played {
                         self.sealed.push(frame.to_string());
                         return Ok(());
                     }
+                    if self.seeds > OPENS {
+                        return Ok(());
+                    }
+                }
+                if request["kind"] == "batch" && self.again {
+                    self.pushed += 1;
+                    return Ok(());
                 }
                 let result = match request["kind"].as_str() {
                     Some("open") => self.seeded(request),
@@ -301,7 +343,7 @@ impl Played {
         Ok(())
     }
 
-    /// This feed holds no seed row, so a second `open` answers no capability and ends the asking.
+    /// docs/spec/fields/log.yaml, Seeded: a started field's `open` keeps naming its bound.
     fn seeded(&mut self, request: &serde_json::Value) -> String {
         let granted = request["fields"]
             .as_array()
@@ -313,9 +355,9 @@ impl Played {
                     field["rowId"].as_str().unwrap_or(""),
                     field["field"].as_str().unwrap_or(""),
                 );
-                self.granted
-                    .insert(name.clone())
-                    .then(|| format!(r#"{{"field":"{name}","cap":"{CAP}","upTo":0}}"#))
+                let up_to = Self::integer(&field["upTo"]);
+                (self.granted.insert(name.clone()) || self.again)
+                    .then(|| format!(r#"{{"field":"{name}","cap":"{CAP}","upTo":{up_to}}}"#))
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -327,7 +369,7 @@ impl Played {
         self.sealing = false;
         let updates = std::mem::take(&mut self.withheld)
             .into_iter()
-            .map(Self::tail)
+            .map(|query| self.tail(query))
             .collect::<Vec<_>>();
         if !updates.is_empty() {
             self.transition(&updates);
@@ -432,6 +474,10 @@ impl Played {
             seeds: 0,
             reads: 0,
             granted: BTreeSet::new(),
+            again: setup.again,
+            pushed: 0,
+            log: rows(setup.pages)?,
+            asked: BTreeMap::new(),
         };
         played.drain()?;
         Ok((played, reader))
@@ -442,6 +488,38 @@ impl Played {
         self.call(call + 1, pull());
         self.drain()
     }
+}
+
+fn rows(count: u64) -> Result<Vec<String>, String> {
+    let writer = Writer::deployment();
+    let mut log = Fold::new(Kind::Text, Fold::TOP);
+    let mut clock = 1;
+    let mut text = String::new();
+    let mut rows = Vec::new();
+    for counter in 1..=count {
+        text.push('x');
+        let frontier = log.frontier();
+        let ops = log
+            .write(
+                None,
+                (&writer, counter),
+                (&writer, clock),
+                &Value::String(text.clone()),
+            )
+            .map_err(|error| error.to_string())?;
+        clock += ops.iter().map(Op::minted).sum::<u64>();
+        log.settle(&writer, counter, counter)
+            .map_err(|error| error.to_string())?;
+        let row = Row {
+            writer,
+            counter,
+            stamp: counter,
+            frontier,
+            ops,
+        };
+        rows.push(super::driver::base64(&row.encode()));
+    }
+    Ok(rows)
 }
 
 fn fresh(
@@ -657,6 +735,173 @@ fn met(store: &EmbeddedStore) -> Result<(), String> {
         .ok_or_else(|| "the stripped field was not refused".to_owned())
 }
 
+/// docs/spec/fields/log.yaml, Unrendered.
+fn paged(
+    dir: &Path,
+    pages: u64,
+    left: bool,
+) -> Result<(usize, &'static str, usize, usize, u64), String> {
+    let setup = Setup {
+        answers: if left {
+            Answers::Withheld
+        } else {
+            Answers::Now
+        },
+        pages,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(
+        dir,
+        &format!("paged-{pages}-{left}"),
+        setup,
+        &["notes:lazy"],
+    )?;
+    let operations = || reader.maintenance().counters().operations;
+    let before = operations();
+    met(&reader)?;
+    played.scoped(3, pull())?;
+    if left {
+        played.scoped(5, leave("notes:lazy"))?;
+        played.release()?;
+    }
+    let image = reader
+        .doc()
+        .image("notes", ROW)
+        .map_err(|error| error.to_string())?;
+    let rendered = match image {
+        Some(Value::Object(row)) => match row.get("body") {
+            Some(Value::String(body)) => body.len(),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    let answer = read(&reader)?;
+    Ok((
+        played.reads,
+        answer,
+        rendered,
+        played.followed(),
+        operations() - before,
+    ))
+}
+
+fn paged_gate(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for left in [false, true] {
+        let (few, many) = (3_u64, 30_u64);
+        let small = paged(dir, few, left)?;
+        let large = paged(dir, many, left)?;
+        let shape = if left { "left" } else { "watched" };
+        println!(
+            "H1 paged, {shape}: {few} pages, {} reads, {} store operations ({} a page), a read finds {}, {} characters; {many} pages, {} reads, {} store operations ({} a page), a read finds {}, {} characters",
+            small.0,
+            small.4,
+            small.4 / few,
+            small.1,
+            small.2,
+            large.0,
+            large.4,
+            large.4 / many,
+            large.1,
+            large.2,
+        );
+        let followed = usize::from(!left);
+        for (name, unit, shown, expected, pass) in [
+            (
+                "feed reads sent, a read a page",
+                "feed reads",
+                (small.0, large.0),
+                "= pages",
+                small.0 as u64 == few && large.0 as u64 == many,
+            ),
+            (
+                "a run reads the field",
+                "characters rendered",
+                (small.2, large.2),
+                "= pages",
+                small.2 as u64 == few && large.2 as u64 == many && large.1 == "readable",
+            ),
+            (
+                "reads on the wire once it answered no more",
+                "feed reads on the wire",
+                (small.3, large.3),
+                "= 1 watched, 0 left",
+                small.3 == followed && large.3 == followed,
+            ),
+        ] {
+            println!(
+                "{}",
+                super::gate(
+                    "H1",
+                    &format!("paged, {shape}: {name}"),
+                    unit,
+                    (few, many),
+                    shown,
+                    expected,
+                    pass
+                )
+            );
+            held &= pass;
+        }
+    }
+    Ok(held)
+}
+
+/// docs/spec/fields/log.yaml, Seeded.
+fn opens(dir: &Path) -> Result<(usize, usize, u64, usize), String> {
+    let setup = Setup {
+        answers: Answers::Withheld,
+        again: true,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "opens", setup, &["notes:list"])?;
+    met(&reader)?;
+    played.scoped(3, pull())?;
+    played.scoped(5, hold("notes:get"))?;
+    played.release()?;
+    let asked = played.seeds;
+    super::manifest::put(&reader, "m1", ROW, "written")?;
+    played.call(
+        7,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    Ok((asked, played.seeds, reader.fields().let_go(), played.pushed))
+}
+
+fn opens_gate(dir: &Path) -> Result<bool, String> {
+    let (asked, written, went, pushed) = opens(dir)?;
+    println!(
+        "H1 opens: {asked} fields opened before the reads ended, {written} once a write stood on the value, {went} let go, {pushed} pushes"
+    );
+    let mut held = true;
+    for (name, unit, shown, expected, pass) in [
+        (
+            "a started field with no row under the bound: opens, a page's bound one",
+            "fields opened",
+            asked,
+            "= 2",
+            asked == 2,
+        ),
+        (
+            "a write of it opens once more and goes at head",
+            "fields let go",
+            usize::try_from(went).unwrap_or(0),
+            "= 1",
+            went == 1 && written == asked + 1 && pushed == 1,
+        ),
+    ] {
+        println!(
+            "{}",
+            super::gate("H1", name, unit, (1, 1), (shown, shown), expected, pass)
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
 /// docs/spec/sync/drift.yaml, Rotated
 fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     let (store, mut entropy) = fresh(dir, "rotated", Setup::default())?;
@@ -745,6 +990,8 @@ fn left_gate(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let mut held = left_gate(dir)?;
+    held &= paged_gate(dir)?;
+    held &= opens_gate(dir)?;
     held &= rotated_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(

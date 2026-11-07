@@ -85,6 +85,8 @@ mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 mod lsm;
 #[cfg(not(target_arch = "wasm32"))]
+mod manifest;
+#[cfg(not(target_arch = "wasm32"))]
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
 mod outbox;

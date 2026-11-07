@@ -35,8 +35,9 @@ Durable:
     follows every disclosed field again once a subscribed page discloses it and releases the rest. The
     capability a page hands is stored with its row, in its transaction, so a reopened store follows
     each field under the newest it held. The page's write also keeps which held pages disclose each
-    field, and marks each field a reopen owes work, so a reopen reads the marked fields alone, never
-    every field held.
+    field, and a reopen reads each field the device follows and the pages holding its row, to start
+    asleep those no watched page lists (sync/pages.yaml, Closing), so a reopen costs the fields
+    followed, never a field held and not followed.
   from: [fields/log.Followed, principles.NoLoss, principles.Cost]
   checked: [install]
 

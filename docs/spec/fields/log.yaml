@@ -357,7 +357,10 @@ Seeded:
     a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the secret and answers no capability, so the device
     opens again from the page's rerun. An answer ends the read asked before it, whose bound the
     seed's snapshot may equal: an answer of that read predates the seed, so only a read asked after
-    it lands the field.
+    it lands the field. The device opens a field once a bound: a read under the bound an `open`
+    answered that still holds no row asks nothing more, the row's value standing, until a later
+    bound or a write of the field, so a log no open starts, a started field a plain write moved
+    (Adopted), costs the wire one `open` and ends on that read's answer.
   from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:
@@ -591,7 +594,9 @@ Unrendered:
     with the page that answers no more: a page before it renders nothing, nor does an answer to a
     push of the field meanwhile, and that rows wait unrendered stands in the field's state, so a
     reopen between pages renders them with the last. No row renders part of a tail the log answered
-    whole.
+    whole. Each page's answer names the cursor its rows end at, and the device reads past it at
+    once, the answer that files a page being the event that asks the next, so a field reads to its
+    last page whatever else moves or leaves.
   from: [Feed, Rendered, principles.Deterministic]
 
 Deep:
@@ -640,7 +645,11 @@ Unlanded:
   rule: >-
     A write of a field whose log the device has not landed is not refused: the row's value is what
     it is written on, so it commits at once, online or offline, as a row of a local fold seeded from
-    that value, under the capability and bound the row last carried. A value naming items of the
+    that value, under the capability and bound the row last carried. A blind `patch` of a field the
+    row holds as a manifest stands on no value the device holds, and Principle 1 decides it: it
+    replaces the deployment's as Convex's `patch` does, so its record goes at once carrying no row,
+    runs at head and is kept as a revision (fields/merge.yaml, Head), and a field followed until
+    then is let go. A value naming items of the
     log seeds with its ids stripped, the fold minting its own and the store keeping each pair, so a
     write reaches the fold under the fold's ids and returns under the log's, and none leaves the
     device. Its record waits. The feed
@@ -652,8 +661,8 @@ Unlanded:
     write names an item the value it stands on did not hold, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
     runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its after-image
     holding what its write showed, and no landing holds it. A let-go spends the grant it stood
-    under, so what a later write costs is its own until a page hands another: that write is unlanded
-    anew, and a bound the read already answered applies that answer again at once, for no other
+    under, so what a later write costs is its own until a page hands another, and one a page handed
+    since stands: that write is unlanded anew, and a bound the read already answered applies that answer again at once, for no other
     will come. A read of a
     field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
   from:

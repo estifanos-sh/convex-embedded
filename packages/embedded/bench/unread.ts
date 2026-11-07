@@ -17,6 +17,7 @@ import type { Absent, Forwarded } from "../../../docs/spec/fields/disclosure.yam
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const list = makeFunctionReference<"query">("notes:list");
 const card = makeFunctionReference<"mutation">("cards:seed");
@@ -131,11 +132,11 @@ export class UnreadCheck {
       failures.push("owned: the deployment's text lacks what the device typed offline");
 
     // Each page reads only the rich text and stays open, so the device keeps holding its note.
-    const hold = async (): Promise<GenericId<"notes">> => {
+    const hold = async (read = text): Promise<GenericId<"notes">> => {
       const [id] = (await hosted.mutation(seed, { run, count: 1 })) as GenericId<"notes">[];
       if (id === undefined) throw new Error("unread: the seed made no note");
       await new Promise<void>((resolve) => {
-        device.watch<string | null>(text, { id }, (answer) => {
+        device.watch<unknown>(read, { id }, (answer) => {
           if (answer !== null) resolve();
         });
       });
@@ -347,7 +348,7 @@ export class UnreadCheck {
     }
 
     stage = "base0";
-    const based = await hold();
+    const based = await hold(whole);
     await idle("before it closed");
     await device.close();
     await device.open(false);

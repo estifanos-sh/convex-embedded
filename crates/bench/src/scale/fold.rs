@@ -201,7 +201,7 @@ pub(super) struct Device {
 }
 
 impl Device {
-    fn open(dir: &Path, label: &str) -> Result<Self, Failed> {
+    pub(super) fn open(dir: &Path, label: &str) -> Result<Self, Failed> {
         Self::open_on(dir, label, NOTES, BODY)
     }
 
@@ -297,7 +297,7 @@ impl Device {
     }
 
     /// One queued mutation that writes `body`, or the title beside it.
-    fn write(&mut self, body: Option<&str>) -> Result<Sent, Failed> {
+    pub(super) fn write(&mut self, body: Option<&str>) -> Result<Sent, Failed> {
         let mut patch = Object::new();
         match body {
             Some(body) => patch.insert(BODY, Value::String(body.to_owned())),
@@ -559,7 +559,7 @@ impl Device {
         Ok(row.get(self.field).cloned())
     }
 
-    fn body(&self) -> Result<Option<String>, Failed> {
+    pub(super) fn body(&self) -> Result<Option<String>, Failed> {
         let Some(Value::Object(row)) = self.store.doc().image(NOTES, &self.id)? else {
             return Err(invariant("the note is gone".to_owned()));
         };
@@ -1345,7 +1345,7 @@ fn offline(dir: &Path, k: usize) -> Result<(u64, u64), Failed> {
 /// The store closes between the answer and the log, and between the write and its answer: the
 /// flip still keeps a revision, and a settled row still lands.
 /// A device holding `body` under a grant, with no log.
-fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed> {
+pub(super) fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed> {
     let device = Device::open(dir, label)?;
     let mut row = Object::new();
     row.insert("_id", Value::String(device.id.clone()));
@@ -1440,7 +1440,11 @@ fn sequence_error(error: sequence::Error) -> Failed {
 }
 
 impl Device {
-    fn fed_under(&mut self, rows: Vec<&Row>, up_to: i64) -> Result<storage::Fed, Failed> {
+    pub(super) fn fed_under(
+        &mut self,
+        rows: Vec<&Row>,
+        up_to: i64,
+    ) -> Result<storage::Fed, Failed> {
         self.cursor += 1;
         let tail = Tail {
             rows: rows
@@ -1464,7 +1468,7 @@ impl Device {
     }
 
     /// Every queued record's rows, in order.
-    fn queued_rows(&self) -> Result<(Vec<Row>, usize), Failed> {
+    pub(super) fn queued_rows(&self) -> Result<(Vec<Row>, usize), Failed> {
         let mut after = None;
         let mut rows = Vec::new();
         let mut records = 0;

@@ -31,10 +31,9 @@ Watch:
     same rows of a span hold one subscription key and Convex runs it once for all of them (Caller).
     It answers every row's fingerprint in page order and the rows it returns that are not among
     those it names, with the part when its hash differs from the one it names; only that it holds
-    when its rows are those it names and its part stands, which a page holding a row left out of
-    its watch's fingerprints reads again whole; or `split`; a change
+    when its rows are those it names and its part stands; or `split`; a change
     Convex runs it again for answers the changed rows in that round trip. Once the page holds other
-    rows or another part than its watch names (an answer landed, Untaken, a refused field),
+    rows or another part than its watch names (an answer landed, Untaken),
     the device subscribes the read again naming what the page holds and lets go of the one it
     replaces, off the change's path, as a feed answer hands over the next; an answer of a watch
     naming other rows than the page holds is never taken up. An answer is whole at its own
@@ -191,8 +190,8 @@ Unchanged:
 Untaken:
   rule: >-
     A page write the store takes nothing of, its answer read before a delete this replica has
-    settled since, leaves the page named by what the store holds: its fingerprints, part and refused
-    rows go back to the store's, and its re-run, and its watch held again before that lands, name
+    settled since, leaves the page named by what the store holds: its fingerprints and part go
+    back to the store's, and its re-run, and its watch held again before that lands, name
     its rows against them, so the deployment carries every row the store lacks and no write enters a
     row the store does not hold.
   from: [Unchanged, Watch, principles.Deterministic]
@@ -297,8 +296,9 @@ Closing:
     let go, as a read on the wire can leave it, the read is subscribed anew, so its query loads only
     until that answer lands. A field its pages disclose stops being followed with them, its read
     leaving the deployment, unless a page a client holds also lists its row, a device record of it
-    is unanswered, or its feed waits on an answer: a read on the wire, an answer held behind a push,
-    an `open` on the wire (fields/log.yaml, Followed). Followed on through those, it stops once they
+    is unanswered, or its feed waits on an answer: a read on the wire, the log's next page
+    (fields/log.yaml, Unrendered), an answer held behind a push, an `open` on the wire
+    (fields/log.yaml, Followed). Followed on through those, it stops once they
     end. A read on the wire that lands a left page follows nothing. It follows on from the
     cursor the store holds once a page disclosing it is subscribed
     again; the leave reads its own pages' fields and their disclosers and what ended a wait reads

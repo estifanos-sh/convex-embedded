@@ -95,7 +95,6 @@ struct PageWatch {
     seam: Option<Value>,
     owed: bool,
     prints: Arc<[storage::RemotePrint]>,
-    stale: Vec<[u8; 8]>,
     part: Option<String>,
     taken: Option<u64>,
     /// The console output its answers last printed.
@@ -117,7 +116,6 @@ impl PageWatch {
         self.seam == held.seam
             && self.owed == held.owed
             && self.part == held.part
-            && self.stale == held.stale
             && (Arc::ptr_eq(&self.prints, &held.prints)
                 || self
                     .prints
@@ -157,8 +155,6 @@ pub(crate) struct HeldPage {
     part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
-    /// docs/spec/sync/pages.yaml, Watch: rows whose capability the store refused.
-    stale: Vec<[u8; 8]>,
     /// The page's newest result while the store's record of the page is older: boxed, since a
     /// page holds one only until its write lands and every held page carries the field.
     fresh: Option<Box<Fresh>>,
@@ -227,7 +223,7 @@ struct Fresh {
     stored: Option<Stored>,
 }
 
-type Stored = (Arc<[storage::RemotePrint]>, Option<String>, Vec<[u8; 8]>);
+type Stored = (Arc<[storage::RemotePrint]>, Option<String>);
 
 impl HeldPage {
     /// Whether the scope entry opened it, rather than a split of the page it opened.
@@ -272,7 +268,6 @@ impl HeldPage {
             prints: Arc::clone(&self.prints),
             part: self.part.clone(),
             owed: false,
-            stale: self.stale.clone(),
             fresh: None,
             seam: self.seam.clone(),
         }
@@ -351,7 +346,6 @@ impl HeldPage {
         let stored = (
             std::mem::replace(&mut self.prints, prints.into()),
             self.part.clone(),
-            std::mem::take(&mut self.stale),
         );
         self.owed = false;
         match page.result.take() {
@@ -364,17 +358,7 @@ impl HeldPage {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, sorted,
-    /// but those a capability refused.
-    fn known(&self) -> Vec<u8> {
-        self.prints
-            .iter()
-            .filter(|print| !self.stale.contains(&print.print))
-            .flat_map(|print| print.print)
-            .collect()
-    }
-
-    /// The page's fingerprints, sorted.
+    /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, sorted.
     fn printed(&self) -> Vec<u8> {
         self.prints.iter().flat_map(|print| print.print).collect()
     }
@@ -776,7 +760,7 @@ impl RowsLane {
             (Some(FunctionResult::Value(value)), Some(held)) if watch.names(held) => {
                 match Span::fetched(value.clone(), page_id, &held.prints) {
                     Ok(Spanned::Rows(answer)) => held.holds(&answer),
-                    Ok(Spanned::Holds) => held.stale.is_empty(),
+                    Ok(Spanned::Holds) => true,
                     Ok(Spanned::Refused(_)) => held.owed,
                     _ => false,
                 }
@@ -1438,7 +1422,6 @@ impl RowsLane {
                 prints,
                 part: page.part,
                 owed: page.owed,
-                stale: Vec::new(),
                 fresh: None,
                 seam: page.seam,
             };
@@ -1691,13 +1674,13 @@ impl RowsLane {
         };
         let page_id = &self.page_key(page_id);
         if let Some(page) = self.pages.get_mut(page_id) {
-            if let Some((prints, part, stale)) = page
+            if let Some((prints, part)) = page
                 .fresh
                 .as_mut()
                 .filter(|fresh| fresh.generation == Some(generation))
                 .and_then(|fresh| fresh.stored.take())
             {
-                (page.prints, page.part, page.stale) = (prints, part, stale);
+                (page.prints, page.part) = (prints, part);
             }
         }
         self.lapse(page_id);
@@ -2235,7 +2218,6 @@ impl RowsLane {
             prints: Arc::from([]),
             part: None,
             owed: false,
-            stale: Vec::new(),
             fresh: None,
             seam: None,
         };
@@ -2305,7 +2287,7 @@ impl RowsLane {
         let Some((Some(Value::Object(span)), known)) = self
             .pages
             .get(&page_id)
-            .map(|held| (held.seam.clone(), held.known()))
+            .map(|held| (held.seam.clone(), held.printed()))
         else {
             return Err(RemoteError::protocol("a re-run page names no span"));
         };
@@ -2477,7 +2459,6 @@ impl RowsLane {
                 seam: page.seam.clone(),
                 owed: page.owed,
                 prints: Arc::clone(&page.prints),
-                stale: page.stale.clone(),
                 part: page.part.clone(),
                 taken: Some(stamp),
                 printed: None,
@@ -2974,7 +2955,7 @@ impl RowsLane {
         let args = Span::rows(
             &session.config.runtime,
             seam,
-            page.known(),
+            page.printed(),
             page.part.as_deref(),
             page.owed,
         );
@@ -2986,7 +2967,6 @@ impl RowsLane {
             seam: page.seam.clone(),
             owed: page.owed,
             prints: Arc::clone(&page.prints),
-            stale: page.stale.clone(),
             part: page.part.clone(),
             taken: None,
             first: if self.printed.remove(&page_id) || replaced {
@@ -3115,13 +3095,13 @@ impl RowsLane {
         };
         let answer = match fetched {
             Ok(Spanned::Rows(answer) | Spanned::Refused(answer)) => answer,
-            Ok(Spanned::Holds) if held.stale.is_empty() => {
+            Ok(Spanned::Holds) => {
                 self.refusing.remove(&**page_id);
                 self.held(session, page_id, latest);
                 settled.push(subscriber_id);
                 return Ok(());
             }
-            Ok(Spanned::Split | Spanned::Holds) => {
+            Ok(Spanned::Split) => {
                 self.took_alone(page_id, latest);
                 self.lapse(page_id);
                 self.backlog.push_back(Arc::clone(page_id));
@@ -3236,7 +3216,7 @@ impl RowsLane {
             else {
                 return Ok(None);
             };
-            if page.seam != held.seam || held.owed || !held.stale.is_empty() {
+            if page.seam != held.seam || held.owed {
                 return Ok(None);
             }
             page.against(&held.prints, held.part.as_deref())?;

@@ -62,7 +62,7 @@ impl Refused {
 /// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Unlanded {
-    pub(crate) base: Option<String>,
+    pub(crate) base: String,
     pub(crate) grant: Grant,
     pub(crate) next: u64,
     pub(crate) opened: bool,
@@ -110,7 +110,7 @@ impl Meta {
         write_frontier(&mut out, &self.known);
         out.bool(self.landed);
         out.option(self.unlanded.as_ref(), &mut |out, unlanded| {
-            out.option(unlanded.base.as_ref(), &mut |out, base| out.str(base));
+            out.str(&unlanded.base);
             out.str(&unlanded.grant.cap);
             out.i64(unlanded.grant.up_to);
             out.u64(unlanded.next);
@@ -141,7 +141,7 @@ impl Meta {
         let landed = reader.bool()?;
         let unlanded = reader.option(&mut |reader| {
             Ok(Unlanded {
-                base: reader.option(&mut Reader::str)?,
+                base: reader.str()?,
                 grant: Grant {
                     cap: reader.str()?,
                     up_to: reader.i64()?,
@@ -357,6 +357,7 @@ pub enum Fed {
     /// docs/spec/fields/log.yaml, Seeded: the row holds a value and the log no row; nothing lands
     /// until a push seeds it and a fresher page's capability reaches the row it seeds.
     Unseeded,
-    /// Applied: whether the document's value changed.
-    Applied { moved: bool },
+    /// Applied: whether the document's value changed, and the cursor the log's next page starts
+    /// past when the answer names one (docs/spec/fields/log.yaml, Unrendered).
+    Applied { moved: bool, next: Option<Cursor> },
 }

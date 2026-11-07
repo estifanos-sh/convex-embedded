@@ -187,8 +187,9 @@ impl Feeds {
         self.held.get(name).is_some_and(|held| {
             held.seeding
                 || held.parked.is_some()
-                || held.read.as_ref().is_some_and(|(subscriber, _)| {
-                    session.base.latest_results().get(subscriber).is_none()
+                || held.read.as_ref().is_some_and(|(subscriber, asked)| {
+                    asked.cursor != held.follow.cursor
+                        || session.base.latest_results().get(subscriber).is_none()
                 })
         })
     }
@@ -219,8 +220,10 @@ impl Feeds {
         }
         match self.held.get_mut(&name) {
             Some(held) => {
+                let anew =
+                    held.follow.up_to != follow.up_to || held.follow.unlanded != follow.unlanded;
                 held.follow = follow;
-                if held.follow.cap.is_some() {
+                if anew && held.follow.cap.is_some() {
                     held.opened = false;
                 }
             }
@@ -488,7 +491,7 @@ impl Feeds {
                 },
             });
         }
-        if !named && matches!(fed, Fed::Applied { moved: true }) {
+        if !named && matches!(fed, Fed::Applied { moved: true, .. }) {
             let (table, id, field) = place;
             tick.row(ChangedRow {
                 table,
@@ -510,6 +513,15 @@ impl Feeds {
                     }
                     self.open(session, &[name.to_owned()])?;
                 }
+            }
+            Fed::Applied {
+                next: Some(cursor), ..
+            } => {
+                if let Some(held) = self.held.get_mut(name) {
+                    held.follow.cursor = Some(cursor);
+                    self.moved.insert(name.to_owned());
+                }
+                return Ok(());
             }
             Fed::Applied { .. } => {}
         }

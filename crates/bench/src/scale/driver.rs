@@ -2987,6 +2987,7 @@ pub(crate) fn run() -> ExitCode {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
+        let unlanded = super::manifest::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
         let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;
@@ -3000,6 +3001,7 @@ pub(crate) fn run() -> ExitCode {
             && dispatched
             && begun
             && reopened
+            && unlanded
             && rewatched
             && standing
             && launched

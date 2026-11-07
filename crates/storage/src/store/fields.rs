@@ -492,31 +492,34 @@ impl Txn<'_> {
     ) -> Result<Option<(u64, usize)>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
+        let followed = stored.is_some();
         let mut meta = stored.unwrap_or_default();
         let kind = self.fields_kind(&place.0, &place.2)?;
         let local = local_place(place);
         let there = at_place(&identity, &local);
         if meta.unlanded.is_none() {
+            let Some(base) = base else {
+                if followed {
+                    self.fields_let_go(place)?;
+                }
+                return Ok(None);
+            };
             let Some((cap, up_to)) = self.fields_grant(&place.0, &place.1, &place.2)? else {
                 return Ok(None);
             };
             let mut next = 0;
-            let mut digest = base.map(digest_of);
-            let stripped = base.map(|base| Names::stripped(&kind, base));
-            let seeded = stripped
-                .as_ref()
-                .map(|stripped| seeds(&kind, stripped))
-                .transpose()?;
-            match (base.zip(stripped.as_ref()), seeded) {
-                (Some(_), Some(None)) => return Ok(None),
-                (Some((base, stripped)), Some(Some(true))) => {
+            let mut digest = digest_of(base);
+            let stripped = Names::stripped(&kind, base);
+            match seeds(&kind, &stripped)? {
+                None => return Ok(None),
+                Some(true) => {
                     let deployment = Writer::deployment();
                     let mut row = self.fields_local_row(
                         &local,
                         &kind,
                         (&deployment, 1),
                         (&deployment, 1),
-                        stripped,
+                        &stripped,
                     )?;
                     row.stamp = 1;
                     self.fields_rendering();
@@ -534,8 +537,7 @@ impl Txn<'_> {
                     })?;
                     next = 1;
                 }
-                (Some(_), _) => digest = Some(digest_of(&empty(&kind)?)),
-                (None, _) => {}
+                Some(false) => digest = digest_of(&empty(&kind)?),
             }
             meta.unlanded = Some(Unlanded {
                 base: digest,
@@ -597,20 +599,16 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the frontier whose value is the one the writes were
-    /// made on: the log as far as the grant reaches, the seed that started the log, which a bound
-    /// later than its own page's reads past, or the empty log for a row that held no value.
-    /// `None` when none of them holds it.
+    /// made on: the log as far as the grant reaches, or the seed that started the log, which a
+    /// bound later than its own page's reads past. `None` when neither holds it.
     fn fields_stand(
         &self,
         place: &FieldPlace,
         kind: &Kind,
-        base: Option<&str>,
+        base: &str,
     ) -> Result<Option<Frontier>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let Some(base) = base else {
-            return Ok(Some(Frontier::new(Vec::new())));
-        };
         self.fields_rendering();
         let reached = self.fields_fold(place, kind, &mut |fold| {
             let value = fold.value(None).map_err(engine)?;
@@ -661,9 +659,9 @@ impl Txn<'_> {
         let Some(unlanded) = meta.unlanded.take() else {
             return Ok(true);
         };
-        let Some(stand) = self.fields_stand(place, kind, unlanded.base.as_deref())? else {
+        let Some(stand) = self.fields_stand(place, kind, &unlanded.base)? else {
             self.fields_let_go(place)?;
-            self.fields_spend(place)?;
+            self.fields_spend(place, &unlanded.grant)?;
             return Ok(false);
         };
         let writer = self.fields_writer()?.1;
@@ -800,12 +798,14 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: no frontier under the bound renders what the writes
-    /// stood on, so a later write under it could only fold the same answer again.
-    fn fields_spend(&self, place: &FieldPlace) -> Result<(), StorageError> {
+    /// stood on, so a later write under it could only fold the same answer again. A page's grant
+    /// since names a later bound, which stands.
+    fn fields_spend(&self, place: &FieldPlace, stood: &Grant) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         self.driver
             .keys(&mut |keys| match keys.field_grant_read(at)? {
+                Some(grant) if grant.up_to != stood.up_to => Ok(()),
                 Some(grant) if grant.stripped => keys.field_grant_write(
                     at,
                     &Grant {
@@ -906,7 +906,7 @@ impl Txn<'_> {
             .driver
             .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
             .and_then(|meta| meta.unlanded)
-            .and_then(|unlanded| unlanded.base);
+            .map(|unlanded| unlanded.base);
         if let Some(base) = base {
             return Ok(base);
         }
@@ -979,11 +979,8 @@ impl Txn<'_> {
                 || "none".to_owned(),
                 |unlanded| {
                     format!(
-                        "writes={} opened={} upTo={} base={}",
-                        unlanded.next,
-                        unlanded.opened,
-                        unlanded.grant.up_to,
-                        unlanded.base.is_some()
+                        "writes={} opened={} upTo={}",
+                        unlanded.next, unlanded.opened, unlanded.grant.up_to
                     )
                 },
             );
@@ -1471,7 +1468,13 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
-            return Ok((Fed::Applied { moved: false }, Vec::new()));
+            return Ok((
+                Fed::Applied {
+                    moved: false,
+                    next: None,
+                },
+                Vec::new(),
+            ));
         };
         let writer = self.fields_replica()?.writer;
         let kind = self.fields_kind(&place.0, &place.2)?;
@@ -1567,9 +1570,7 @@ impl Txn<'_> {
         let current = bound.is_some() && bound == up_to;
         if !meta.landed && !tail.more && current && meta.next == 0 {
             let seeded = match &meta.unlanded {
-                Some(unlanded) => {
-                    !unlanded.opened && unlanded.base != Some(digest_of(&empty(&kind)?))
-                }
+                Some(unlanded) => !unlanded.opened && unlanded.base != digest_of(&empty(&kind)?),
                 None => self
                     .doc_before(&place.0, &place.1)?
                     .and_then(|doc| doc.get(place.2.as_str()).cloned())
@@ -1586,7 +1587,13 @@ impl Txn<'_> {
         if landing {
             meta.landed = true;
             if !self.fields_compile(place, &kind, &mut meta)? {
-                return Ok((Fed::Applied { moved: false }, committed));
+                return Ok((
+                    Fed::Applied {
+                        moved: false,
+                        next: None,
+                    },
+                    committed,
+                ));
             }
         }
         let render = meta.landed && (moved || landing || meta.unrendered);
@@ -1602,6 +1609,7 @@ impl Txn<'_> {
         Ok((
             Fed::Applied {
                 moved: landing || !committed.is_empty(),
+                next: meta.cursor.filter(|_| tail.more && !stalled),
             },
             committed,
         ))

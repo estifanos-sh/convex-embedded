@@ -1,0 +1,257 @@
+//! docs/spec/fields/log.yaml, Unlanded: a blind `patch` of a manifest, and a let-go under a grant
+//! older than the one a page handed since.
+
+#![expect(
+    clippy::use_debug,
+    reason = "a harness: its failures name what they saw"
+)]
+
+use std::path::Path;
+
+use sequence::fold::{Fold, Row};
+use sequence::{Kind, Writer};
+use storage::{
+    AuthoritativeRow, EmbeddedStore, Holding, Membership, RemoteMember, RemotePageWrite,
+    RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value,
+};
+use value::Object;
+
+use super::fold::{stamped, unlanded_device, Device, BODY, NOTES};
+
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+pub(super) fn put(store: &EmbeddedStore, id: &str, row: &str, body: &str) -> Result<(), String> {
+    let run = || {
+        store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: id.to_owned(),
+                function: "notes:put".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+            }),
+        })?;
+        store.run().write(
+            &RunWrite::Patch {
+                table: NOTES.to_owned(),
+                id: row.to_owned(),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            },
+            ROOM,
+            &Value::Object(Object::from([(
+                BODY.to_owned(),
+                Value::String(body.to_owned()),
+            )]))
+            .encode(),
+        )?;
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+        Ok::<_, storage::StorageError>(())
+    };
+    run().map_err(|error| error.to_string())
+}
+
+fn seed(text: &str) -> Result<Row, String> {
+    let writer = Writer::deployment();
+    let mut log = Fold::new(Kind::Text, Fold::TOP);
+    let frontier = log.frontier();
+    let ops = log
+        .write(
+            None,
+            (&writer, 1),
+            (&writer, 1),
+            &Value::String(text.to_owned()),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(Row {
+        writer,
+        counter: 1,
+        stamp: 1,
+        frontier,
+        ops,
+    })
+}
+
+fn page(device: &Device, body: Option<&str>, grant: Option<(&str, i64)>) -> Result<(), String> {
+    let id = device.place().1;
+    let mut row = Object::new();
+    row.insert("_id", Value::String(id.clone()));
+    row.insert("_creationTime", Value::Float64(1.0));
+    let lazy = match body {
+        Some(body) => {
+            row.insert(BODY, Value::String(body.to_owned()));
+            Vec::new()
+        }
+        None => vec![BODY.to_owned()],
+    };
+    let member = RemoteMember {
+        table: NOTES.to_owned(),
+        server_document_id: id.clone(),
+    };
+    device
+        .store
+        .remote()
+        .page()
+        .write(RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "s".to_owned(),
+            members: Membership::Whole(vec![member.clone()]),
+            projections: vec![AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: id,
+                plain_hash: "2".repeat(64),
+                row: Some(Value::Object(row)),
+                logical_clock: Some(3),
+                received_time: 3,
+                lazy,
+            }],
+            holdings: vec![Holding {
+                member,
+                files: Vec::new(),
+                grants: grant
+                    .map(|(cap, up_to)| (BODY.to_owned(), cap.to_owned(), up_to))
+                    .into_iter()
+                    .collect(),
+            }],
+            files: Vec::new(),
+            received_time: 3,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
+    let error = |error: storage::StorageError| error.to_string();
+    let mut device = Device::open(dir, "manifest-blind").map_err(error)?;
+    page(&device, None, Some(("cap", 5)))?;
+    device.write(Some("x")).map_err(error)?;
+    let queued = device
+        .store
+        .remote()
+        .envelope()
+        .after(None)
+        .map_err(error)?
+        .ok_or("no record is queued")?;
+    let waited = device.store.fields().landing(&queued.push).map_err(error)?;
+    let log = seed("hello")?;
+    device.fed_under(vec![&log], 5).map_err(error)?;
+    let (rows, _) = device.queued_rows().map_err(error)?;
+    let deployed = if rows.is_empty() {
+        Value::String("x".to_owned())
+    } else {
+        let mut model = Fold::new(Kind::Text, Fold::TOP);
+        model.apply(&log).map_err(|error| error.to_string())?;
+        for row in &rows {
+            model
+                .apply(&stamped(row, 2))
+                .map_err(|error| error.to_string())?;
+        }
+        model.value(None).map_err(|error| error.to_string())?
+    };
+    Ok((waited, rows.len(), deployed, device.body().map_err(error)?))
+}
+
+fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
+    let error = |error: storage::StorageError| error.to_string();
+    let mut device = unlanded_device(dir, "manifest-newer", "base").map_err(error)?;
+    device.write(Some("basex")).map_err(error)?;
+    page(&device, Some("basex"), Some(("newer", 9)))?;
+    let other = seed("other")?;
+    device.fed_under(vec![&other], 5).map_err(error)?;
+    let (table, row, field) = device.place();
+    let bound = device
+        .store
+        .fields()
+        .grant(&table, &row, &field)
+        .map_err(error)?
+        .map(|(_, up_to)| up_to);
+    device.write(Some("basexy")).map_err(error)?;
+    let unlanded = device
+        .store
+        .fields()
+        .followed()
+        .map_err(error)?
+        .iter()
+        .any(|follow| follow.unlanded && follow.up_to == Some(9));
+    Ok((bound, unlanded))
+}
+
+pub(super) fn run(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    let (waited, rows, deployed, shown) = blind(dir)?;
+    println!(
+        "H2 manifest patch: waited {waited}, {rows} rows carried, the deployment renders {deployed:?}, the row shows {shown:?}"
+    );
+    let written = Value::String("x".to_owned());
+    for (name, unit, value, expected, pass) in [
+        (
+            "manifest patch: its record waits on no landing",
+            "records waiting",
+            usize::from(waited),
+            "= 0",
+            !waited,
+        ),
+        (
+            "manifest patch: goes carrying no row",
+            "rows carried",
+            rows,
+            "= 0",
+            rows == 0,
+        ),
+        (
+            "manifest patch: the deployment renders what it wrote",
+            "values beside it",
+            usize::from(deployed != written),
+            "= 0",
+            deployed == written,
+        ),
+        (
+            "manifest patch: the row shows it past the feed",
+            "values beside it",
+            usize::from(shown.as_deref() != Some("x")),
+            "= 0",
+            shown.as_deref() == Some("x"),
+        ),
+    ] {
+        println!(
+            "{}",
+            super::gate("H2", name, unit, (1, 1), (value, value), expected, pass)
+        );
+        held &= pass;
+    }
+    let (bound, unlanded) = newer(dir)?;
+    println!("H2 let-go under an older grant: the device holds bound {bound:?}, a later write stands under it {unlanded}");
+    let bound = bound.unwrap_or(-1);
+    let pass = bound == 9 && unlanded;
+    println!(
+        "{}",
+        super::gate(
+            "H2",
+            "let-go under an older grant: a page's newer grant stands",
+            "bound held",
+            (1, 1),
+            (bound, bound),
+            "= 9",
+            pass
+        )
+    );
+    Ok(held && pass)
+}
