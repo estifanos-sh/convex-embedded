@@ -176,6 +176,19 @@ Paged:
     costs what its runs hold.
   from: [principles.Cost]
 
+Runs:
+  rule: >-
+    A run is one writer's scalars at consecutive clocks, each the right child of the one before it or,
+    in a descending chain, the left child of the one after it, whose inserting counter and each of its
+    deleters' counters move by a fixed step from its lowest clock; a view knows a prefix of each
+    writer's counters, so it cuts a run at one point per counter, where the run is cut, and runs that
+    continue each other are joined again, so a page holds a run per burst, not per record.
+  from: [Paged, fields/ids.Counter, fields/merge.Frontier]
+  source:
+    - name: Run-length encoding
+      what: a sequence stored as runs of a value and its count, here of a clock and its counters' steps
+      url: https://en.wikipedia.org/wiki/Run-length_encoding
+
 Containers:
   rule: >-
     An op's path routes it by its schema: a text or rich slot to pages, a map's key, a set's member and

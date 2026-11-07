@@ -340,7 +340,8 @@ export class Placing {
       let page = 0;
       for (const run of group.fragment.runs) {
         if (run.page >= 0) page = run.page;
-        if (keep(run.writer, run.counter)) pages[page]?.push(run);
+        const kept = Fragment.kept(run, keep);
+        if (kept !== undefined) pages[page]?.push(kept);
       }
       for (const [at, hit] of group.hits.entries()) {
         if (hit.stub === true) continue;
@@ -390,16 +391,8 @@ export class Placing {
           close();
           continue;
         }
-        const first: Run = { ...run, len: take, text: Scalars.slice(run.text, 0, take) };
-        chunk.push(first);
-        run = {
-          ...run,
-          first: run.first.add(take),
-          len: run.len - take,
-          text: Scalars.slice(run.text, take),
-          anchor: run.first.add(take - 1),
-          side: "right",
-        };
+        chunk.push(Fragment.part(run, 0, take));
+        run = Fragment.part(run, take, run.len);
         close();
       }
       chunk.push(run);

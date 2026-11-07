@@ -9,6 +9,7 @@ import { Seat } from "./seat";
 import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Runs } from "../../../../../docs/spec/fields/log.yaml";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -28,15 +29,23 @@ export interface Mark {
   readonly value: Value | undefined;
 }
 
+export interface Deleter {
+  readonly writer: string;
+  readonly counter: number;
+  readonly rise: number;
+}
+
 export interface Run {
   first: Id;
   len: number;
   text: string;
   anchor: Id | undefined;
   side: Side;
+  down: boolean;
   readonly writer: string;
-  readonly counter: number;
-  deleters: Dot[];
+  counter: number;
+  rise: number;
+  deleters: Deleter[];
   marks: Mark[];
   page: number;
   placed: boolean;
@@ -89,17 +98,52 @@ interface Stored {
     len: number,
     anchorWriter: number,
     anchorClock: number,
-    left: 0 | 1,
+    shape: number,
     dotWriter: number,
     counter: number,
     text: string,
-    deleters?: readonly (readonly [number, number])[],
+    deleters?: readonly (readonly [number, number, number?])[],
     marks?: readonly (readonly [string, number, number, number, number, JSONValue | null])[],
-    dead?: 1,
+    dead?: 0 | 1,
+    rise?: number,
   ])[];
 }
 
-/** {@link SeatLaw} */
+const LEFT = 1;
+const DOWN = 2;
+
+const prefix = (len: number, holds: (at: number) => boolean): number => {
+  let [low, high] = [0, len];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (holds(middle)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+};
+
+/** {@link Runs} */
+const known = (
+  writer: string,
+  counter: number,
+  rise: number,
+  len: number,
+  knows: Known,
+): readonly [number, number] =>
+  rise >= 0
+    ? [0, prefix(len, (at) => knows(writer, counter + rise * at))]
+    : [prefix(len, (at) => !knows(writer, counter + rise * at)), len];
+
+const step = (
+  [low, lowRise, lowLen]: readonly [number, number, number],
+  [high, highRise, highLen]: readonly [number, number, number],
+): number | undefined => {
+  if (lowLen > 1 && highLen > 1 && lowRise !== highRise) return undefined;
+  const rise = lowLen > 1 ? lowRise : highLen > 1 ? highRise : high - low;
+  return high === low + rise * lowLen ? rise : undefined;
+};
+
+/** {@link SeatLaw}, {@link Runs} */
 export class Fragment {
   readonly runs: Run[] = [];
   readonly #owned = new Map<string, Run[]>();
@@ -119,13 +163,14 @@ export class Fragment {
         len,
         aw,
         ac,
-        left,
+        shape,
         dw,
         counter,
         text,
         deleters,
         marks,
         dead,
+        rise,
       ] of stored.r) {
         const owner = writers[w];
         if (owner === undefined) throw broken("a page names a writer it does not list");
@@ -135,12 +180,15 @@ export class Fragment {
           len,
           text,
           anchor: anchorOwner === undefined ? undefined : new Id(anchorOwner, ac),
-          side: left === 1 ? "left" : "right",
+          side: (shape & LEFT) === LEFT ? "left" : "right",
+          down: (shape & DOWN) === DOWN,
           writer: stored.w[dw] ?? "",
           counter,
-          deleters: (deleters ?? []).map(([at, by]) => ({
+          rise: rise ?? 0,
+          deleters: (deleters ?? []).map(([at, by, moves]) => ({
             writer: stored.w[at] ?? "",
             counter: by,
+            rise: moves ?? 0,
           })),
           marks: (marks ?? []).map(([key, stamp, at, by, index, value]) => ({
             key,
@@ -171,6 +219,12 @@ export class Fragment {
     }
   }
 
+  #drop(run: Run): void {
+    this.runs.splice(this.runs.indexOf(run), 1);
+    const owned = this.#owned.get(run.first.writer.hex);
+    owned?.splice(owned.indexOf(run), 1);
+  }
+
   #find(id: Id): readonly [Run, number] | undefined {
     const owned = this.#owned.get(id.writer.hex);
     if (owned === undefined) return undefined;
@@ -192,32 +246,123 @@ export class Fragment {
     return this.#find(id) !== undefined;
   }
 
+  static #flip(this: void, run: Run, offset: number): number {
+    return run.down ? run.len - 1 - offset : offset;
+  }
+
+  static #slice(this: void, run: Run, lo: number, hi: number): Run {
+    const len = hi - lo;
+    const [from, to] = run.down ? [run.len - hi, run.len - lo] : [lo, hi];
+    return {
+      ...run,
+      first: run.first.add(lo),
+      len,
+      text: run.dead ? "" : Scalars.slice(run.text, from, to),
+      anchor: lo === 0 ? run.anchor : run.first.add(lo - 1),
+      side: lo === 0 ? run.side : run.down ? "left" : "right",
+      down: len > 1 && run.down,
+      counter: run.counter + run.rise * lo,
+      rise: len > 1 ? run.rise : 0,
+      deleters: run.deleters.map(({ writer, counter, rise }) => ({
+        writer,
+        counter: counter + rise * lo,
+        rise: len > 1 ? rise : 0,
+      })),
+      marks: [...run.marks],
+    };
+  }
+
+  static part(this: void, run: Run, from: number, to: number): Run {
+    return run.down
+      ? Fragment.#slice(run, run.len - to, run.len - from)
+      : Fragment.#slice(run, from, to);
+  }
+
+  /** {@link Runs} */
+  static kept(this: void, run: Run, keep: Known): Run | undefined {
+    const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, keep);
+    if (lo === hi) return undefined;
+    return lo === 0 && hi === run.len ? run : Fragment.#slice(run, lo, hi);
+  }
+
+  #split(run: Run, at: number): Run {
+    const down = run.down;
+    const high = Fragment.#slice(run, at, run.len);
+    Object.assign(run, Fragment.#slice(run, 0, at));
+    const index = this.runs.indexOf(run);
+    this.#add(down ? index : index + 1, high);
+    return high;
+  }
+
+  #cut(at: number, offset: number): void {
+    const run = this.runs[at];
+    if (run !== undefined) this.#split(run, run.down ? run.len - offset : offset);
+  }
+
+  #isolate(run: Run, lo: number, hi: number): Run {
+    if (hi < run.len) this.#split(run, hi);
+    return lo === 0 ? run : this.#split(run, lo);
+  }
+
   #start(id: Id): number {
     const found = this.#find(id);
     if (found === undefined) throw broken("a position its fragment does not hold");
     const [run, offset] = found;
     const at = this.runs.indexOf(run);
-    if (offset === 0) return at;
-    this.#cut(at, offset);
+    const place = Fragment.#flip(run, offset);
+    if (place === 0) return at;
+    this.#cut(at, place);
     return at + 1;
   }
 
-  #cut(at: number, offset: number): void {
-    const run = this.runs[at];
-    if (run === undefined) return;
-    const tail: Run = {
-      ...run,
-      first: run.first.add(offset),
-      len: run.len - offset,
-      text: Scalars.slice(run.text, offset),
-      anchor: run.first.add(offset - 1),
-      side: "right",
-      deleters: [...run.deleters],
-      marks: [...run.marks],
-    };
-    run.text = Scalars.slice(run.text, 0, offset);
-    run.len = offset;
-    this.#add(at + 1, tail);
+  #after(id: Id, what: string): number {
+    const found = this.#find(id);
+    if (found === undefined) throw broken(what);
+    const [run, offset] = found;
+    const at = this.runs.indexOf(run);
+    const place = Fragment.#flip(run, offset);
+    if (place + 1 < run.len) this.#cut(at, place + 1);
+    return at + 1;
+  }
+
+  static #joined(this: void, a: Run, b: Run, held: boolean): Run | undefined {
+    if (a.writer !== b.writer || a.first.writer.hex !== b.first.writer.hex) return undefined;
+    if (a.dead !== b.dead || a.marks.length > 0 || b.marks.length > 0) return undefined;
+    if (held && (a.page !== b.page || a.placed !== b.placed)) return undefined;
+    const up = a.first.clock + a.len === b.first.clock;
+    if (!up && b.first.clock + b.len !== a.first.clock) return undefined;
+    const [low, high] = up ? [a, b] : [b, a];
+    if ((low.len > 1 && low.down === up) || (high.len > 1 && high.down === up)) return undefined;
+    if (high.side !== (up ? "right" : "left")) return undefined;
+    if (!low.first.add(low.len - 1).equals(high.anchor)) return undefined;
+    const rise = step([low.counter, low.rise, low.len], [high.counter, high.rise, high.len]);
+    if (rise === undefined || low.deleters.length !== high.deleters.length) return undefined;
+    const deleters: Deleter[] = [];
+    for (const [at, held] of low.deleters.entries()) {
+      const next = high.deleters[at];
+      if (next?.writer !== held.writer) return undefined;
+      const moves = step([held.counter, held.rise, low.len], [next.counter, next.rise, high.len]);
+      if (moves === undefined) return undefined;
+      deleters.push({ writer: held.writer, counter: held.counter, rise: moves });
+    }
+    return { ...low, len: low.len + high.len, text: a.text + b.text, down: !up, rise, deleters };
+  }
+
+  #join(at: number): void {
+    const [a, b] = [this.runs[at], this.runs[at + 1]];
+    if (a === undefined || b === undefined) return;
+    const joined = Fragment.#joined(a, b, true);
+    if (joined === undefined) return;
+    const [low, high] = a.first.clock < b.first.clock ? [a, b] : [b, a];
+    this.#drop(high);
+    Object.assign(low, joined);
+  }
+
+  #settle(run: Run): void {
+    const at = this.runs.indexOf(run);
+    if (at < 0) return;
+    this.#join(at);
+    this.#join(at - 1);
   }
 
   /** {@link SeatLaw} */
@@ -227,27 +372,26 @@ export class Fragment {
     text: string,
     dot: Dot,
   ): void {
-    let from = 0;
-    if (left !== undefined) {
-      const found = this.#find(left);
-      if (found === undefined) throw broken("a left origin its fragment does not hold");
-      const after = left.add(1);
-      const [run, offset] = found;
-      from = this.runs.indexOf(run) + 1;
-      if (offset + 1 < run.len) from = this.#start(after);
-    }
+    const from =
+      left === undefined ? 0 : this.#after(left, "a left origin its fragment does not hold");
     const to = right === undefined ? this.runs.length : this.#start(right);
     if (from > to) throw broken("origins out of order in a fragment");
     const between: Placed[] = [];
     for (let at = from; at < to; at++) {
       const run = this.runs[at];
       if (run === undefined) continue;
-      for (let offset = 0; offset < run.len; offset++)
+      for (let place = 0; place < run.len; place++) {
+        const offset = Fragment.#flip(run, place);
         between.push(
           offset === 0
             ? { id: run.first, anchor: run.anchor, side: run.side }
-            : { id: run.first.add(offset), anchor: run.first.add(offset - 1), side: "right" },
+            : {
+                id: run.first.add(offset),
+                anchor: run.first.add(offset - 1),
+                side: run.down ? "left" : "right",
+              },
         );
+      }
     }
     let seat = Seat.find(between, Ops.anchor(side, left, right), side, first);
     let at = from;
@@ -264,61 +408,70 @@ export class Fragment {
       }
     }
     const previous = this.runs[at - 1];
-    this.#add(at, {
+    const run: Run = {
       first,
       len: Scalars.count(text),
       text,
       anchor: Ops.anchor(side, left, right),
       side,
+      down: false,
       writer: dot.writer,
       counter: dot.counter,
+      rise: 0,
       deleters: [],
       marks: [],
       page: previous === undefined ? (this.runs[at]?.page ?? -1) : previous.page,
       placed: true,
       dead: false,
-    });
+    };
+    this.#add(at, run);
+    this.#settle(run);
   }
 
-  *#range(first: Id, last: Id): Generator<Run> {
-    let at = this.#start(first);
-    const end = this.#find(last);
-    if (end === undefined) throw broken("a range end its fragment does not hold");
-    const [ending, offset] = end;
-    if (offset + 1 < ending.len) this.#cut(this.runs.indexOf(ending), offset + 1);
-    for (; at < this.runs.length; at++) {
-      const run = this.runs[at];
-      if (run === undefined) return;
-      yield run;
-      if (run === ending) return;
-    }
+  #within(first: Id, last: Id): Run[] {
+    const start = this.#start(first);
+    return this.runs.slice(start, this.#after(last, "a range end its fragment does not hold"));
   }
 
   delete(first: Id, last: Id, dot: Dot, knows: Known): void {
-    for (const run of this.#range(first, last)) {
-      if (run.dead || !knows(run.writer, run.counter)) continue;
+    const touched: Run[] = [];
+    for (const run of this.#within(first, last)) {
+      if (run.dead) continue;
       if (
-        run.deleters.some(({ writer, counter }) => writer === dot.writer && counter === dot.counter)
+        run.deleters.some(
+          ({ writer, counter, rise }) =>
+            writer === dot.writer && counter === dot.counter && rise === 0,
+        )
       )
         continue;
-      run.deleters.push(dot);
+      const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
+      if (lo === hi) continue;
+      const held = this.#isolate(run, lo, hi);
+      held.deleters.push({ writer: dot.writer, counter: dot.counter, rise: 0 });
+      touched.push(held);
     }
+    for (const run of touched) this.#settle(run);
   }
 
   mark(first: Id, last: Id, mark: Mark, knows: Known): void {
-    for (const run of this.#range(first, last)) {
-      if (!Fragment.shown(run, knows)) continue;
+    for (const run of this.#within(first, last)) {
       if (run.marks.some((held) => order(held, mark) === 0)) continue;
-      run.marks.push(mark);
+      const [lo, hi] = Fragment.#shown(run, knows);
+      if (lo === hi) continue;
+      this.#isolate(run, lo, hi).marks.push(mark);
     }
   }
 
-  static shown(this: void, run: Run, known: Known): boolean {
-    return (
-      !run.dead &&
-      known(run.writer, run.counter) &&
-      !run.deleters.some(({ writer, counter }) => known(writer, counter))
-    );
+  /** {@link Runs} */
+  static #shown(this: void, run: Run, knows: Known): readonly [number, number] {
+    if (run.dead) return [0, 0];
+    let [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
+    for (const { writer, counter, rise } of run.deleters) {
+      const [from, to] = known(writer, counter, rise, run.len, knows);
+      if (rise >= 0) lo = Math.max(lo, to);
+      else hi = Math.min(hi, from);
+    }
+    return hi > lo ? [lo, hi] : [0, 0];
   }
 
   render(known: Known): readonly [text: string, stretches: Stretch[], scalars: number] {
@@ -327,7 +480,8 @@ export class Fragment {
     const stretches: Stretch[] = [];
     const open = new Map<string, readonly [number, Value]>();
     for (const run of this.runs) {
-      if (!Fragment.shown(run, known)) continue;
+      const [lo, hi] = Fragment.#shown(run, known);
+      if (lo === hi) continue;
       const winners = new Map<string, Mark>();
       for (const mark of run.marks) {
         if (!known(mark.writer, mark.counter)) continue;
@@ -343,8 +497,13 @@ export class Fragment {
       }
       for (const [key, { value }] of winners)
         if (value !== undefined && !open.has(key)) open.set(key, [rank, value]);
-      text += run.text;
-      rank += run.len;
+      text +=
+        hi - lo === run.len
+          ? run.text
+          : run.down
+            ? Scalars.slice(run.text, run.len - hi, run.len - lo)
+            : Scalars.slice(run.text, lo, hi);
+      rank += hi - lo;
     }
     for (const [key, [from, value]] of open) stretches.push([from, rank, key, value]);
     stretches.sort((a, b) =>
@@ -356,35 +515,61 @@ export class Fragment {
   at(rank: number, known: Known): Id | undefined {
     let left = rank;
     for (const run of this.runs) {
-      if (!Fragment.shown(run, known)) continue;
-      if (left < run.len) return run.first.add(left);
-      left -= run.len;
+      const [lo, hi] = Fragment.#shown(run, known);
+      if (left < hi - lo) return run.first.add(run.down ? hi - 1 - left : lo + left);
+      left -= hi - lo;
     }
     return undefined;
   }
 
   /** {@link Origins} */
-  origin(left: Id | undefined, known: Known): readonly [Id | undefined, Id | undefined, Side] {
-    let from = 0;
-    if (left !== undefined) {
-      const after = left.add(1);
-      const found = this.#find(left);
-      if (found === undefined) throw broken("an origin its fragment does not hold");
-      const [run, offset] = found;
-      from = offset + 1 < run.len ? this.#start(after) : this.runs.indexOf(run) + 1;
-    }
+  origin(left: Id | undefined, knows: Known): readonly [Id | undefined, Id | undefined, Side] {
+    const from = left === undefined ? 0 : this.#after(left, "an origin its fragment does not hold");
     let right: Id | undefined;
     for (let at = from; at < this.runs.length && right === undefined; at++) {
       const run = this.runs[at];
-      if (run !== undefined && known(run.writer, run.counter)) right = run.first;
+      if (run === undefined) continue;
+      const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
+      if (lo < hi) right = run.first.add(run.down ? hi - 1 : lo);
     }
     if (left === undefined) return [undefined, right, right === undefined ? "right" : "left"];
     const child = this.runs
       .slice(from)
       .some(
-        (run) => known(run.writer, run.counter) && run.side === "right" && left.equals(run.anchor),
+        (run) => knows(run.writer, run.counter) && run.side === "right" && left.equals(run.anchor),
       );
     return [left, right, child ? "left" : "right"];
+  }
+
+  /** {@link Runs} */
+  static #stored(this: void, run: Run, keep: Known, floor: Known): Run[] {
+    const cuts = new Set([0, run.len]);
+    for (const [writer, counter, rise, views] of [
+      [run.writer, run.counter, run.rise, [keep]] as const,
+      ...run.deleters.map(
+        ({ writer, counter, rise }) => [writer, counter, rise, [keep, floor]] as const,
+      ),
+    ])
+      for (const view of views)
+        for (const at of known(writer, counter, rise, run.len, view)) cuts.add(at);
+    const points = [...cuts].sort((a, b) => a - b);
+    const parts: Run[] = [];
+    for (const [at, hi] of points.entries()) {
+      const lo = points[at - 1];
+      if (lo === undefined) continue;
+      const part = points.length === 2 ? run : Fragment.#slice(run, lo, hi);
+      if (!keep(part.writer, part.counter)) continue;
+      const deleters = part.deleters.filter(({ writer, counter }) => keep(writer, counter));
+      const dead = part.dead || deleters.some(({ writer, counter }) => floor(writer, counter));
+      parts.push({
+        ...part,
+        text: dead ? "" : part.text,
+        deleters: dead ? [] : deleters,
+        marks: dead ? [] : part.marks.filter(({ writer, counter }) => keep(writer, counter)),
+        dead,
+      });
+    }
+    return run.down ? parts.reverse() : parts;
   }
 
   static encode(
@@ -400,108 +585,50 @@ export class Fragment {
       writers.set(hex, writers.size);
       return writers.size - 1;
     };
+    const parts: Run[] = [];
+    for (const run of runs)
+      for (const part of Fragment.#stored(run, keep, floor)) {
+        const last = parts.at(-1);
+        const joined = last === undefined ? undefined : Fragment.#joined(last, part, false);
+        if (joined === undefined) parts.push(part);
+        else parts[parts.length - 1] = joined;
+      }
     let [n, vis, live] = [0, 0, 0];
     const stored: Stored["r"][number][] = [];
-    for (const run of runs) {
-      if (!keep(run.writer, run.counter)) continue;
-      const deleters = run.deleters.filter(({ writer, counter }) => keep(writer, counter));
-      const marks = run.marks.filter(({ writer, counter }) => keep(writer, counter));
-      const dead = run.dead || deleters.some(({ writer, counter }) => floor(writer, counter));
+    for (const run of parts) {
       n += run.len;
-      if (!dead) live += run.len;
-      if (!dead && deleters.length === 0) vis += run.len;
-      const last = stored.at(-1);
-      const w = name(run.first.writer.hex);
-      const dw = name(run.writer);
-      const a = run.anchor === undefined ? -1 : name(run.anchor.writer.hex);
-      const plain = deleters.length === 0 && marks.length === 0;
-      const follows =
-        last !== undefined &&
-        last[0] === w &&
-        last[6] === dw &&
-        last[7] === run.counter &&
-        last[1] + last[2] === run.first.clock &&
-        run.side === "right" &&
-        a === w &&
-        run.anchor?.clock === run.first.clock - 1;
-      if (dead) {
-        if (follows && last[11] === 1) {
-          stored[stored.length - 1] = [
-            last[0],
-            last[1],
-            last[2] + run.len,
-            last[3],
-            last[4],
-            last[5],
-            last[6],
-            last[7],
-            "",
-            [],
-            [],
-            1,
-          ];
-          continue;
-        }
-        stored.push([
-          w,
-          run.first.clock,
-          run.len,
-          a,
-          run.anchor?.clock ?? 0,
-          run.side === "left" ? 1 : 0,
-          dw,
-          run.counter,
-          "",
-          [],
-          [],
-          1,
-        ]);
-        continue;
-      }
-      if (follows && plain && last[9] === undefined && last[10] === undefined) {
-        stored[stored.length - 1] = [
-          last[0],
-          last[1],
-          last[2] + run.len,
-          last[3],
-          last[4],
-          last[5],
-          last[6],
-          last[7],
-          last[8] + run.text,
-        ];
-        continue;
-      }
+      if (!run.dead) live += run.len;
+      if (!run.dead && run.deleters.length === 0) vis += run.len;
       const held = [
-        w,
+        name(run.first.writer.hex),
         run.first.clock,
         run.len,
-        a,
+        run.anchor === undefined ? -1 : name(run.anchor.writer.hex),
         run.anchor?.clock ?? 0,
-        run.side === "left" ? 1 : 0,
-        dw,
+        (run.side === "left" ? LEFT : 0) | (run.down ? DOWN : 0),
+        name(run.writer),
         run.counter,
         run.text,
       ] as const;
-      const named = deleters.map(({ writer, counter }) => [name(writer), counter] as const);
-      if (plain) stored.push(held);
-      else if (marks.length === 0) stored.push([...held, named]);
-      else
-        stored.push([
-          ...held,
-          named,
-          marks.map(
-            ({ key, stamp, writer, counter, index, value }) =>
-              [
-                key,
-                stamp,
-                name(writer),
-                counter,
-                index,
-                value === undefined ? null : convexToJson(value),
-              ] as const,
-          ),
-        ]);
+      const named = run.deleters.map(({ writer, counter, rise }) =>
+        rise === 0 ? ([name(writer), counter] as const) : ([name(writer), counter, rise] as const),
+      );
+      const marks = run.marks.map(
+        ({ key, stamp, writer, counter, index, value }) =>
+          [
+            key,
+            stamp,
+            name(writer),
+            counter,
+            index,
+            value === undefined ? null : convexToJson(value),
+          ] as const,
+      );
+      if (run.rise !== 0) stored.push([...held, named, marks, run.dead ? 1 : 0, run.rise]);
+      else if (run.dead) stored.push([...held, named, marks, 1]);
+      else if (marks.length > 0) stored.push([...held, named, marks]);
+      else if (named.length > 0) stored.push([...held, named]);
+      else stored.push(held);
     }
     return { body: JSON.stringify({ w: [...writers.keys()], r: stored }), n, vis, live };
   }

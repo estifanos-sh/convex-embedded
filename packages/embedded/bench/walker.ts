@@ -23,6 +23,8 @@
  *   a backend whose function log `log` holds (`walker/fieldlog.ts`);
  * - `publish` counts what republishing a watched answer of `n` and `10n` rows spends, as
  *   `walker/publish.ts` does (H1, H7, H8);
+ * - `runs` counts the runs one push's placing holds and its pages store at `n` and `10n` typed or
+ *   wholly replaced records, as `walker/runs.ts` does;
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
  *   watched queries, as `walker/shells.ts` does;
  * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
@@ -49,6 +51,7 @@ import { Chains } from "./walker/chains";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
+import { RunsCost } from "./walker/runs";
 import { CloneCost } from "./walker/clones";
 import { AuthSwitchCost } from "./walker/authswitch";
 import { CarryCost } from "./walker/carry";
@@ -103,6 +106,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   process.exit();
 } else if (command === "publish") {
   const { lines, flat } = await PublishCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "runs") {
+  const { lines, flat } = RunsCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "shells") {
