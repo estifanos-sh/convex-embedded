@@ -21,29 +21,57 @@ Rotate:
     transaction: a fresh writer under the kept root, every unresolved record moved to it with its
     clocks, its minted ids renamed wherever named, and each row it moves naming the retired writer's
     settled rows that field holds under the retired writer, at most the row a Reclaimed record stood
-    on, and the moved rows it saw under their new counters, as the deployment folds it
-    (fields/log.yaml, Stated). The moved records are a suffix of the retired writer's counters, for
-    pushes answer in order, so every row of the retired writer a field settled sits below the first
-    moved one; a queued record the store holds no envelope of is a broken store, refused, never
-    skipped. The fold reads every row by the writer and counter it names, so no field holds a
-    retired-to-fresh pair. A record answered before the rotation is not moved, and its rows await
-    their entries under the retired writer: a feed settles or refuses a held row by the writer and
-    counter the row names, whichever writer the store holds, so no answered record holds the
-    rotation, which a field no page watches would hold until a page is subscribed again
-    (sync/push.yaml, Settles).
+    on or a later row of its own a receipt answered, which the deployment holds as authored, and the
+    moved rows it saw under their new counters, as the deployment folds it (fields/log.yaml,
+    Stated). The field's known frontier of the retired writer falls to the row the moved row names
+    below every Reclaimed record, never below what it filed (Filed). The moved records are a suffix
+    of the retired writer's counters, for pushes answer in order, so every row of the retired writer
+    a field settled sits below the first moved one; a queued record the store holds no envelope of
+    is a broken store, refused, never skipped. The fold reads every row by the writer and counter it
+    names, so no field holds a retired-to-fresh pair. A record answered before the rotation is not
+    moved, and its rows await their entries under the retired writer: a feed settles or refuses a
+    held row by the writer and counter the row names, whichever writer the store holds, so no
+    answered record holds the rotation, which a field no page watches would hold until a page is
+    subscribed again (sync/push.yaml, Settles).
   from:
-    [Settled, Reclaimed, sync/push.Batch, sync/push.Serial, fields/log.Stated, fields/merge.Pending]
+    [
+      Settled,
+      Reclaimed,
+      Filed,
+      sync/push.Batch,
+      sync/push.Serial,
+      fields/log.Stated,
+      fields/merge.Pending,
+    ]
 
 Reclaimed:
   rule: >-
     A record answered `reclaimed` or `acked` leaves its fields' logs and folds with no counter spent,
     for the deployment's row at that counter is the copy's or none, and the device cannot tell which:
-    the field's known frontier of that writer falls to the row the record stood on, once no held row
-    of the writer stands above it, so the copy's rows at or above that counter arrive as any
-    writer's, before or after the rotation, and the field ends as the log renders it. What each held
+    the field's known frontier of that writer falls to the row the record stood on, never below what
+    it filed (Filed), once no held row of the writer stands above it, so the copy's rows above that
+    counter arrive as any writer's, before or after the rotation, and the field ends as the log
+    renders it. The row it stood on is forgotten once no held row of the writer stands above it,
+    whatever answered them, so it bounds no later rotation or reclaim. What each held
     row above showed goes into its record first, as its after-image, for the rows it stands on are
     about to leave the fold; a later refusal of that record archives what the author saw.
-  from: [Settled, principles.NoLoss, principles.Deterministic]
+  from: [Settled, Filed, principles.NoLoss, principles.Deterministic]
+
+Filed:
+  rule: >-
+    The feed hands a writer's rows in log order, so a field holds every row of a writer through the
+    last row of it the feed passed, filed, answered or already held: its known frontier of that
+    writer stands at least there, and no lowering takes it below, for a later row of any writer
+    naming that counter would otherwise wait for a row the feed never sends again.
+  from: [fields/log.Feed, fields/merge.Ready, principles.NoLoss]
+
+Spent:
+  rule: >-
+    A held row refused by its push answer while a Reclaimed record's row stood below it spends its
+    counter ahead of the feed, which can still bring the copy's rows below that counter; each such
+    row files below the spend, as below a held row (fields/merge.yaml, Ready), until the feed passes
+    the spent counter.
+  from: [Reclaimed, Filed, fields/merge.Ready, principles.NoLoss]
 
 Ahead:
   rule: >-

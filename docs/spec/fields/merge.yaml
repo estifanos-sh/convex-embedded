@@ -123,7 +123,8 @@ Ready:
     applied from the log that names a row its reader holds pending waits the same way until that
     row's answer settles or replaces it, never folding on what its reader authored. Every path
     that hands a reader rows hands each writer's in counter order, a later one before an earlier
-    being a divergence no wait repairs; a held dot whose ops differ, and a committed row its reader
+    being a divergence no wait repairs, save a counter a push answer spent ahead of the feed, which
+    a row the feed brings below it files beneath (sync/reclaim.yaml, Spent); a held dot whose ops differ, and a committed row its reader
     cannot fold, are refused `EMBEDDED_INVARIANT`, never queued behind.
   from: [Fold, Replaced, principles.Typed]
 

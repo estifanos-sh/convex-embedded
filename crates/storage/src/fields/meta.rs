@@ -42,6 +42,10 @@ pub(crate) struct Meta {
     pub(crate) refused: Vec<Refused>,
     /// docs/spec/sync/reclaim.yaml, Reclaimed
     pub(crate) stood: Option<u64>,
+    /// docs/spec/sync/reclaim.yaml, Filed
+    pub(crate) passed: Option<(Writer, u64)>,
+    /// docs/spec/sync/reclaim.yaml, Spent: each spend's writer, counter and ordinal.
+    pub(crate) spent: Vec<(Writer, u64, u64)>,
 }
 
 /// docs/spec/fields/log.yaml, Deep
@@ -102,6 +106,25 @@ impl Typed {
 }
 
 impl Meta {
+    /// docs/spec/sync/reclaim.yaml, Filed
+    pub(crate) fn filed(&self, writer: &Writer) -> u64 {
+        self.passed
+            .filter(|(passed, _)| passed == writer)
+            .map_or(0, |(_, counter)| counter)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Filed: the feed passed `writer`'s row at `counter`.
+    pub(crate) fn pass(&mut self, own: Option<Writer>, writer: Writer, counter: u64) {
+        let tracked = self.passed.is_some_and(|(passed, _)| passed == writer);
+        if own == Some(writer) || tracked {
+            let filed = self.filed(&writer).max(counter);
+            self.passed = Some((writer, filed));
+        }
+        self.known.raise(writer, counter);
+        self.spent
+            .retain(|(spent, at, _)| *spent != writer || *at > counter);
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         out.u64(self.next);
@@ -128,6 +151,16 @@ impl Meta {
             out.bool(refused.sole);
         }
         out.option(self.stood.as_ref(), &mut |out, stood| out.u64(*stood));
+        out.option(self.passed.as_ref(), &mut |out, (writer, counter)| {
+            out.raw(&writer.0);
+            out.u64(*counter);
+        });
+        out.count(self.spent.len());
+        for (writer, counter, ordinal) in &self.spent {
+            out.raw(&writer.0);
+            out.u64(*counter);
+            out.u64(*ordinal);
+        }
         out.finish()
     }
 
@@ -166,6 +199,17 @@ impl Meta {
             });
         }
         let stood = reader.option(&mut |reader| reader.u64())?;
+        let passed =
+            reader.option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), reader.u64()?)))?;
+        let count = reader.count()?;
+        let mut spent = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            spent.push((
+                Writer(reader.array::<WRITER>()?),
+                reader.u64()?,
+                reader.u64()?,
+            ));
+        }
         reader.finish()?;
         Ok(Self {
             next,
@@ -176,6 +220,8 @@ impl Meta {
             unrendered,
             refused,
             stood,
+            passed,
+            spent,
         })
     }
 }

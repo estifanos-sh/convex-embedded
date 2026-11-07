@@ -1622,8 +1622,13 @@ impl Txn<'_> {
         let mut stalled = false;
         let mut answered = false;
         let mut committed = Vec::new();
+        let mut passing = None;
         for held in &tail.rows {
+            if let Some((by, counter)) = passing.take() {
+                meta.pass(writer, by, counter);
+            }
             let row = Row::decode(&held.row).map_err(|_| corrupt("a feed's row"))?;
+            passing = Some((row.writer, row.counter));
             let ordinal = self
                 .driver
                 .keys(&mut |keys| keys.field_own_read(at, &row.writer, row.counter))?;
@@ -1648,6 +1653,7 @@ impl Txn<'_> {
                     held.refused,
                     deferred.as_ref(),
                 )?;
+                self.fields_unstood(at, &mut meta, (&row.writer, row.counter))?;
                 committed.extend(listed);
                 flipped.extend(kept);
                 moved = true;
@@ -1703,6 +1709,9 @@ impl Txn<'_> {
             moved = true;
         }
         if !stalled {
+            if let Some((by, counter)) = passing {
+                meta.pass(writer, by, counter);
+            }
             meta.cursor = tail.cursor.or(meta.cursor);
         }
         let bound = match &meta.unlanded {
@@ -1775,7 +1784,7 @@ impl Txn<'_> {
         } else {
             Logged::Settled(row.clone())
         };
-        self.fields_file(place, kind, meta, &logged, row.writer, row.counter)
+        self.fields_below(place, kind, meta, &logged, row.writer, row.counter)
     }
 
     fn fields_file(
@@ -1816,7 +1825,7 @@ impl Txn<'_> {
     /// docs/spec/fields/merge.yaml, Ready: a row of a writer files below that writer's rows the
     /// device holds above it, which fold again after it: a record's run can write at head a field
     /// the record carried no row of, while the device has written that field since
-    /// (docs/spec/fields/log.yaml, Written).
+    /// (docs/spec/fields/log.yaml, Written), and below a spend (docs/spec/sync/reclaim.yaml, Spent).
     fn fields_below(
         &self,
         place: &FieldPlace,
@@ -1839,22 +1848,50 @@ impl Txn<'_> {
             let Some(Logged::Held(row)) = held else {
                 return Err(corrupt("a held row's entry names no held row"));
             };
-            rows.push(row);
+            rows.push(Logged::Held(row));
             self.driver
                 .keys(&mut |keys| keys.field_row_delete(at, *ordinal))?;
         }
-        if self.fields_resident(at)? {
-            self.fields_fold(place, kind, &mut |fold| {
-                for (held, _) in later.iter().rev() {
-                    fold.replace(&writer, *held, None).map_err(engine)?;
-                }
-                Ok(())
-            })?;
+        let spent: Vec<_> = meta
+            .spent
+            .iter()
+            .filter(|(by, at, _)| *by == writer && *at > counter)
+            .map(|(_, at, ordinal)| (*at, *ordinal))
+            .collect();
+        if spent.is_empty() {
+            if self.fields_resident(at)? {
+                self.fields_fold(place, kind, &mut |fold| {
+                    for (held, _) in later.iter().rev() {
+                        fold.replace(&writer, *held, None).map_err(engine)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        } else {
+            let key = self.fields_key(place)?;
+            self.store().fields.lock().leave(&key);
+            meta.spent
+                .retain(|(by, at, _)| *by != writer || *at <= counter);
+            for (at_counter, ordinal) in &spent {
+                self.driver
+                    .keys(&mut |keys| keys.field_row_delete(at, *ordinal))?;
+                rows.push(Logged::Spent(writer, *at_counter));
+            }
+            rows.sort_by_key(|logged| match logged {
+                Logged::Held(row) | Logged::Settled(row) => row.counter,
+                Logged::Spent(_, counter) => *counter,
+            });
         }
         self.fields_file(place, kind, meta, logged, writer, counter)?;
-        for row in rows {
-            let held = row.counter;
-            self.fields_file(place, kind, meta, &Logged::Held(row), writer, held)?;
+        for logged in rows {
+            if let Logged::Spent(_, spent) = logged {
+                meta.spent.push((writer, spent, meta.next));
+            }
+            let at_counter = match &logged {
+                Logged::Held(row) | Logged::Settled(row) => row.counter,
+                Logged::Spent(_, counter) => *counter,
+            };
+            self.fields_file(place, kind, meta, &logged, writer, at_counter)?;
         }
         Ok(())
     }
@@ -2533,6 +2570,14 @@ impl Txn<'_> {
                         }
                         keys.field_own_delete(at, &writer, dot)
                     })?;
+                    if !reclaimed {
+                        if meta.stood.is_some() {
+                            meta.spent.push((writer, dot, ordinal));
+                        }
+                        self.fields_unstood(at, &mut meta, (&writer, dot))?;
+                        self.driver
+                            .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+                    }
                     spent.insert((place.0.clone(), place.1.clone()));
                     if resident {
                         self.fields_fold(&place, &kind, &mut |fold| {
@@ -2590,16 +2635,33 @@ impl Txn<'_> {
         let at = at_place(&identity, place);
         let row = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
         let first = meta.stood.is_none();
-        let stood = *meta.stood.get_or_insert_with(|| row.frontier.get(writer));
-        let limit = if first { usize::MAX } else { 1 };
+        meta.stood.get_or_insert_with(|| row.frontier.get(writer));
+        if first {
+            let above = self
+                .driver
+                .keys(&mut |keys| keys.field_own_after(at, writer, dot, usize::MAX))?;
+            self.fields_keep(place, kind, &above)?;
+        }
+        self.fields_unstood(at, meta, (writer, dot))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Reclaimed: `stood` stands while a held row of the writer stands
+    /// above it, and the known frontier falls no lower than the rows the feed filed (Filed).
+    fn fields_unstood(
+        &self,
+        at: Place<'_>,
+        meta: &mut Meta,
+        (writer, leaving): (&Writer, u64),
+    ) -> Result<(), StorageError> {
+        let Some(stood) = meta.stood else {
+            return Ok(());
+        };
         let above = self
             .driver
-            .keys(&mut |keys| keys.field_own_after(at, writer, dot, limit))?;
-        if above.is_empty() {
+            .keys(&mut |keys| keys.field_own_after(at, writer, stood, 2))?;
+        if above.iter().all(|(counter, _)| *counter == leaving) {
             meta.stood = None;
-            meta.known = view(&meta.known, *writer, stood);
-        } else if first {
-            self.fields_keep(place, kind, &above)?;
+            meta.known = view(&meta.known, *writer, stood.max(meta.filed(writer)));
         }
         Ok(())
     }
@@ -2930,6 +2992,34 @@ impl Txn<'_> {
             .collect())
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate: the highest of `from`'s rows in (`floor`, `named`] a
+    /// receipt answered, else `floor`.
+    fn fields_stamped(
+        &self,
+        at: Place<'_>,
+        from: &Writer,
+        (floor, named): (u64, u64),
+    ) -> Result<u64, StorageError> {
+        let mut bound = floor;
+        if floor < named {
+            let above = self
+                .driver
+                .keys(&mut |keys| keys.field_own_after(at, from, floor, usize::MAX))?;
+            for (counter, _) in above
+                .into_iter()
+                .take_while(|(counter, _)| *counter <= named)
+            {
+                let stamped = self
+                    .driver
+                    .keys(&mut |keys| keys.field_deferred_read(at, from, counter))?;
+                if stamped.is_some() {
+                    bound = counter;
+                }
+            }
+        }
+        Ok(bound)
+    }
+
     /// docs/spec/sync/reclaim.yaml, Rotate: a fresh writer, every queued record moved to it,
     /// counted from zero, its rows renamed.
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
@@ -2969,6 +3059,8 @@ impl Txn<'_> {
                     ))
                 })?;
                 let mut meta = meta.unwrap_or_default();
+                let filed = meta.filed(&from);
+                let stood = meta.stood.take();
                 let refused = meta
                     .refused
                     .iter_mut()
@@ -2980,10 +3072,10 @@ impl Txn<'_> {
                 let bound = if let Some(bound) = settled.get(&place) {
                     *bound
                 } else {
-                    let bound = renames
-                        .settled(moved.frontier.get(&from))
-                        .min(meta.stood.take().unwrap_or(u64::MAX));
-                    meta.known = view(&meta.known, from, bound);
+                    let named = renames.settled(moved.frontier.get(&from));
+                    let floor = named.min(stood.unwrap_or(u64::MAX));
+                    let bound = self.fields_stamped(at, &from, (floor, named))?;
+                    meta.known = view(&meta.known, from, floor.max(filed));
                     settled.insert(place.clone(), bound);
                     bound
                 };

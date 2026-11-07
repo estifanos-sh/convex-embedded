@@ -94,12 +94,15 @@ struct Played {
 #[derive(Default)]
 struct Calls {
     reclaims: BTreeMap<i64, Option<&'static str>>,
+    refused: BTreeSet<i64>,
+    stamped: BTreeSet<i64>,
     spent: Vec<(Writer, u64)>,
     stamp: u64,
     writer: Option<Writer>,
     early: bool,
     answer: Option<String>,
     unstated: usize,
+    moved: Option<u64>,
 }
 
 impl Played {
@@ -349,8 +352,9 @@ impl Played {
                 let answer = format!(
                     r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
                 );
+                let reclaims = result.contains("reclaimed") || result.contains("acked");
                 match self.calls.as_mut() {
-                    Some(calls) if calls.early && result.contains("reclaimed") => {
+                    Some(calls) if calls.early && reclaims => {
                         calls.answer = Some(answer);
                     }
                     _ => self.feed(&answer),
@@ -366,38 +370,53 @@ impl Played {
         let records = request["records"].as_array().cloned().unwrap_or_default();
         let writer = Writer::replica(request["replicaId"].as_str().unwrap_or(""));
         calls.writer.get_or_insert(writer);
-        let last = calls.reclaims.keys().next_back().copied();
+        let last = calls
+            .reclaims
+            .keys()
+            .chain(calls.stamped.iter())
+            .max()
+            .copied();
         let mut answers = Vec::with_capacity(records.len());
         let mut through = None;
         for record in &records {
             let counter = record["counter"].as_i64().unwrap_or(-1);
-            if let Some(copy) = calls.reclaims.remove(&counter) {
-                let dot = u64::try_from(counter + 1).unwrap_or(0);
-                match copy {
-                    Some(text) => self.copied(writer, dot, text, &calls.spent)?,
-                    None => calls.spent.push((writer, dot)),
-                }
+            let dot = u64::try_from(counter + 1).unwrap_or(0);
+            if calls.refused.remove(&counter) {
+                calls.spent.push((writer, dot));
+                answers.push(format!(
+                    r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
+                ));
+            } else if let Some(copy) = calls.reclaims.remove(&counter) {
+                let outcome = match copy {
+                    Some("") => {
+                        self.logs(record, 150 + dot)?;
+                        "acked"
+                    }
+                    Some(text) => {
+                        self.copied(writer, dot, text, &calls.spent)?;
+                        "reclaimed"
+                    }
+                    None => {
+                        calls.spent.push((writer, dot));
+                        "reclaimed"
+                    }
+                };
                 through = last;
                 let at = last.unwrap_or(counter);
                 answers.push(format!(
-                    r#"{{"outcome":"reclaimed","readyThrough":{at},"rows":[]}}"#
+                    r#"{{"outcome":"{outcome}","readyThrough":{at},"rows":[]}}"#
                 ));
-            } else if let Some(through) = through {
+            } else if let Some(through) = through.filter(|_| !calls.stamped.contains(&counter)) {
                 answers.push(format!(
                     r#"{{"outcome":"out-of-order","readyThrough":{through},"rows":[]}}"#
                 ));
             } else {
                 calls.stamp += 1;
-                for field in record["fields"].as_array().into_iter().flatten() {
-                    let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
-                    let mut row = Row::decode(&super::driver::unbase64(bytes))
-                        .map_err(|_| "a pushed row does not decode")?;
-                    let named = row.frontier.entries().iter();
-                    calls.unstated += named
-                        .filter(|(by, at)| *by != row.writer && !self.logged(by, *at))
-                        .count();
-                    row.stamp = 100 + calls.stamp;
-                    self.log.push(super::driver::base64(&row.encode()));
+                calls.unstated += self.logs(record, 100 + calls.stamp)?;
+                if calls.writer.is_some_and(|first| first != writer) {
+                    let first = calls.writer.unwrap_or(writer);
+                    let named = Self::names(record, &first);
+                    calls.moved = Some(calls.moved.map_or(named, |held| held.min(named)));
                 }
                 answers.push(format!(
                     r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]}}"#,
@@ -410,6 +429,66 @@ impl Played {
             r#"{{"answers":[{}],"room":8192}}"#,
             answers.join(",")
         ))
+    }
+
+    /// Logs a pushed record's rows at `stamp`, counting the frontier entries that name no row.
+    fn logs(&mut self, record: &serde_json::Value, stamp: u64) -> Result<usize, String> {
+        let mut unstated = 0;
+        for field in record["fields"].as_array().into_iter().flatten() {
+            let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
+            let mut row = Row::decode(&super::driver::unbase64(bytes))
+                .map_err(|_| "a pushed row does not decode")?;
+            let named = row.frontier.entries().iter();
+            unstated += named
+                .filter(|(by, at)| *by != row.writer && !self.logged(by, *at))
+                .count();
+            row.stamp = stamp;
+            self.log.push(super::driver::base64(&row.encode()));
+        }
+        Ok(unstated)
+    }
+
+    /// docs/spec/fields/merge.yaml, Frontier: a second writer's row over the whole log.
+    fn other(&mut self, text: &str) -> Result<(), String> {
+        let spent = self
+            .calls
+            .as_ref()
+            .map_or_else(Vec::new, |calls| calls.spent.clone());
+        let mut fold = self.folded(&spent)?;
+        let writer = Writer::replica("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+        let frontier = fold.frontier();
+        let ops = fold
+            .write(
+                None,
+                (&writer, 1),
+                (&writer, 1),
+                &Value::String(text.to_owned()),
+            )
+            .map_err(|error| error.to_string())?;
+        let row = Row {
+            writer,
+            counter: 1,
+            stamp: 900,
+            frontier,
+            ops,
+        };
+        self.log.push(super::driver::base64(&row.encode()));
+        Ok(())
+    }
+
+    /// The least counter of `writer` a pushed record's rows name.
+    fn names(record: &serde_json::Value, writer: &Writer) -> u64 {
+        record["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|field| {
+                let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
+                Row::decode(&super::driver::unbase64(bytes)).ok()
+            })
+            .map(|row| row.frontier.get(writer))
+            .min()
+            .unwrap_or(u64::MAX)
     }
 
     fn logged(&self, writer: &Writer, counter: u64) -> bool {
@@ -991,40 +1070,86 @@ struct Copied {
     name: &'static str,
     records: &'static [Record],
     copy: &'static [(i64, Option<&'static str>)],
+    refused: &'static [i64],
+    stamped: &'static [i64],
     settled: &'static str,
 }
 
-const COPIES: [Copied; 3] = [
+const COPIES: [Copied; 7] = [
     Copied {
         name: "at its counter",
         records: &[Record::Field("xab"), Record::Field("cxab")],
         copy: &[(1, Some("xaT"))],
+        refused: &[],
+        stamped: &[],
         settled: "cxaT",
     },
     Copied {
         name: "below a reclaimed row",
         records: &[Record::Plain, Record::Field("xab"), Record::Field("cxab")],
         copy: &[(1, Some("xaS")), (2, Some("xaST"))],
+        refused: &[],
+        stamped: &[],
         settled: "cxaST",
     },
     Copied {
         name: "no row in the field",
         records: &[Record::Field("xab"), Record::Field("cxab")],
         copy: &[(1, None)],
+        refused: &[],
+        stamped: &[],
         settled: "cxa",
+    },
+    Copied {
+        name: "past the field's own record",
+        records: &[Record::Plain, Record::Plain, Record::Field("xab")],
+        copy: &[(1, Some("xaS")), (2, Some("xaST"))],
+        refused: &[],
+        stamped: &[],
+        settled: "xaSTb",
+    },
+    Copied {
+        name: "under a reclaimed row",
+        records: &[Record::Plain, Record::Field("xab")],
+        copy: &[(1, Some("xaS")), (2, None)],
+        refused: &[],
+        stamped: &[],
+        settled: "xaS",
+    },
+    Copied {
+        name: "below a refused row",
+        records: &[Record::Field("xab"), Record::Field("cxab")],
+        copy: &[(1, Some("xaT"))],
+        refused: &[2],
+        stamped: &[],
+        settled: "xaT",
+    },
+    Copied {
+        name: "under a receipt",
+        records: &[
+            Record::Field("xab"),
+            Record::Field("xabc"),
+            Record::Field("xabcd"),
+        ],
+        copy: &[(1, Some(""))],
+        refused: &[],
+        stamped: &[2],
+        settled: "xabcd",
     },
 ];
 
 /// docs/spec/sync/reclaim.yaml, Reclaimed, Rotate, Wait
-fn copied(dir: &Path, case: &Copied, awake: bool, early: bool) -> Result<Compared, String> {
+fn copied(
+    dir: &Path,
+    (index, case): (usize, &Copied),
+    awake: bool,
+    early: bool,
+) -> Result<(Compared, Option<u64>), String> {
     let setup = Setup {
         pages: 1,
         ..Setup::default()
     };
-    let name = format!(
-        "copied-{}-{awake}-{early}",
-        case.records.len() + case.copy.len()
-    );
+    let name = format!("copied-{index}-{awake}-{early}");
     let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
     played.calls = Some(Calls {
         early,
@@ -1037,6 +1162,8 @@ fn copied(dir: &Path, case: &Copied, awake: bool, early: bool) -> Result<Compare
     }
     if let Some(calls) = played.calls.as_mut() {
         calls.reclaims = case.copy.iter().copied().collect();
+        calls.refused = case.refused.iter().copied().collect();
+        calls.stamped = case.stamped.iter().copied().collect();
     }
     for (at, record) in case.records.iter().enumerate() {
         let id = format!("m{}", at + 1);
@@ -1059,6 +1186,8 @@ fn copied(dir: &Path, case: &Copied, awake: bool, early: bool) -> Result<Compare
         played.scoped(15, scope(&["notes:get"], &[]))?;
     }
     played.tails()?;
+    played.other(&format!("{}Z", case.settled))?;
+    played.tails()?;
     let image = reader
         .doc()
         .image("notes", ROW)
@@ -1068,7 +1197,8 @@ fn copied(dir: &Path, case: &Copied, awake: bool, early: bool) -> Result<Compare
         _ => None,
     };
     let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
-    Ok((shown, played.rendered(), unstated, played.ended))
+    let moved = played.calls.as_ref().and_then(|calls| calls.moved);
+    Ok(((shown, played.rendered(), unstated, played.ended), moved))
 }
 
 /// docs/spec/sync/reclaim.yaml, Ahead
@@ -1157,20 +1287,25 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
         println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}");
         held &= same && unstated == 0 && ended.is_none();
     }
-    for case in &COPIES {
+    for (index, case) in COPIES.iter().enumerate() {
         for (awake, early) in [(true, false), (false, false), (true, true), (false, true)] {
-            let (shown, log, unstated, ended) = copied(dir, case, awake, early)?;
+            let ((shown, log, unstated, ended), moved) = copied(dir, (index, case), awake, early)?;
+            let receipt = case.stamped.iter().max().map_or(0, |at| {
+                let named = moved.unwrap_or(0);
+                usize::from(named <= u64::try_from(*at).unwrap_or(0))
+            });
             let name = format!(
                 "copy's row {}: {}, feed {} rotation",
                 case.name,
                 if awake { "awake" } else { "asleep" },
                 if early { "before" } else { "after" }
             );
-            let wanted = Value::String(case.settled.to_owned());
+            let wanted = Value::String(format!("{}Z", case.settled));
             let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
-            println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}");
+            println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}");
             for (what, measured, expected) in [
                 ("the row against the log", usize::from(!same), 0),
+                ("a moved row naming less than its receipt", receipt, 0),
                 ("frontiers naming no row", unstated, 0),
                 ("the driver ended", usize::from(ended.is_some()), 0),
             ] {
