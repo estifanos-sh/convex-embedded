@@ -1010,6 +1010,24 @@ impl RowsLane {
         }
     }
 
+    pub(crate) fn lulled(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lulled)
+            .into_iter()
+            .filter(|page_id| self.dormant.contains(page_id))
+            .map(|page_id| Self::key(&page_id))
+            .collect()
+    }
+
+    pub(crate) fn awake(&self, key: &str) -> bool {
+        Self::page_id(key).is_some_and(|page_id| {
+            self.pages.contains_key(page_id) && !self.dormant.contains(page_id)
+        })
+    }
+
+    pub(crate) fn woken(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.woken)
+    }
+
     /// The scope's own key for the entry `key`, which every set of entries shares.
     fn entry_key(&self, key: &str) -> Arc<str> {
         self.standings
@@ -1395,6 +1413,7 @@ impl RowsLane {
             let page_id = Arc::<str>::from(page_id);
             self.landed.insert(Arc::clone(&page_id));
             let prints = if self.subscribed.contains(page.scope.as_str()) {
+                self.woken.push(Self::key(&page_id));
                 Self::stored_prints(session, &page_id)?
             } else {
                 self.unprinted.insert(Arc::clone(&page_id));

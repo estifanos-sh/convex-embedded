@@ -1441,6 +1441,13 @@ impl RemoteDriver {
             self.lanes(tick)?;
         }
         self.unreachable();
+        for page in self.rows.woken() {
+            self.pulls.feeds.wake(&self.session, &page)?;
+        }
+        let lulled = self.rows.lulled();
+        self.pulls
+            .feeds
+            .lull(&mut self.session, &lulled, &|key| self.rows.awake(key))?;
         if !mismatched {
             self.pulls.feeds.follow(&mut self.session)?;
             if self.pulls.feeds.take_stood(&mut self.session, tick)?
@@ -1525,7 +1532,13 @@ impl RemoteDriver {
     }
 
     fn require_attempts_resolved(&mut self) -> RemoteResult<()> {
-        self.pulls.feeds.restore(&self.session)?;
+        self.resolve_attempts()?;
+        self.pulls
+            .feeds
+            .restore(&self.session, &|key| self.rows.awake(key))
+    }
+
+    fn resolve_attempts(&mut self) -> RemoteResult<()> {
         if self.attempts_checked {
             return Ok(());
         }

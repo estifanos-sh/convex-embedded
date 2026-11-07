@@ -317,6 +317,36 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    pub(crate) fn membership_row_subscriptions(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self
+            .tabled(Table::MembershipsByRow, identity, table)?
+            .packed(server_document_id);
+        let mut pages = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                pages.push(fields.ordinal()?);
+                Ok(true)
+            },
+        )?;
+        let mut out = Vec::with_capacity(pages.len());
+        for page in pages {
+            let key = self.subscription_ordinal_key(identity, page)?;
+            if let Some(bytes) = self.read(key)? {
+                out.push(Values::new(&bytes).text()?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Whether any subscription holds `table`'s row `server_document_id`.
     pub(crate) fn membership_row_held(
         &mut self,

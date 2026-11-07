@@ -30,6 +30,7 @@ struct Held {
     /// not answered, which applies once it has.
     parked: Option<(Tail, Option<i64>)>,
     opened: bool,
+    seeding: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -53,31 +54,169 @@ pub(crate) struct Feeds {
     /// Each `open` on the wire, by the number it went under, and the fields it names.
     opens: BTreeMap<u32, Vec<String>>,
     next: u32,
+    /// docs/spec/sync/pages.yaml, Closing
+    asleep: BTreeSet<String>,
+    lingering: BTreeSet<String>,
+    lingered: BTreeSet<String>,
 }
 
 impl Feeds {
     /// The fields a store followed before this driver stood up, or before a `reset`; a field an
     /// `open` on the wire names is not opened again.
-    pub(crate) fn restore(&mut self, session: &Session) -> RemoteResult<()> {
+    /// docs/spec/sync/pages.yaml, `CatchUp`
+    pub(crate) fn restore(
+        &mut self,
+        session: &Session,
+        awake: &dyn Fn(&str) -> bool,
+    ) -> RemoteResult<()> {
         if self.restored {
             return Ok(());
         }
         self.restored = true;
-        let followed = session.store.read(|store| Ok(store.fields().followed()?))?;
-        for follow in followed {
+        let followed = session.store.read(|store| {
+            let fields = store.fields();
+            let mut followed = Vec::new();
+            for follow in fields.followed()? {
+                let pages = fields.disclosers(&follow.table, &follow.row)?;
+                let left = !pages.is_empty()
+                    && !pages.iter().any(|page| awake(page))
+                    && !fields.unanswered(&place(&follow))?;
+                followed.push((follow, left));
+            }
+            Ok(followed)
+        })?;
+        for (follow, left) in followed {
+            let name = follow.name.clone();
             self.track(follow);
+            if left {
+                self.asleep.insert(name);
+            }
         }
         for name in self.opens.values().flatten() {
             if let Some(held) = self.held.get_mut(name) {
                 held.opened = true;
+                held.seeding = true;
+                if self.asleep.remove(name) {
+                    self.lingering.insert(name.clone());
+                }
             }
         }
         Ok(())
     }
 
+    pub(crate) fn wake(&mut self, session: &Session, subscription: &str) -> RemoteResult<()> {
+        if self.asleep.is_empty() {
+            return Ok(());
+        }
+        let names = session
+            .store
+            .read(|store| Ok(store.fields().disclosed(subscription)?))?;
+        for name in names {
+            if self.asleep.remove(&name) {
+                self.moved.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Closing
+    pub(crate) fn lull(
+        &mut self,
+        session: &mut Session,
+        pages: &[String],
+        awake: &dyn Fn(&str) -> bool,
+    ) -> RemoteResult<()> {
+        let (changed, (answered, gone)) = session.store.read(|store| {
+            let fields = store.fields();
+            Ok((fields.changed()?, fields.ended()?))
+        })?;
+        for follow in changed {
+            self.track(follow);
+        }
+        for name in gone {
+            self.gone(session, &name);
+        }
+        for name in answered {
+            self.ended(&name);
+        }
+        let ended = std::mem::take(&mut self.lingered);
+        if (pages.is_empty() && ended.is_empty()) || self.held.is_empty() {
+            return Ok(());
+        }
+        let found = session.store.read(|store| {
+            let fields = store.fields();
+            let mut found = BTreeMap::new();
+            let mut look = |name: String| -> RemoteResult<()> {
+                let Some(held) = self.held.get(&name) else {
+                    return Ok(());
+                };
+                if found.contains_key(&name) || self.asleep.contains(&name) {
+                    return Ok(());
+                }
+                let follow = &held.follow;
+                let pages = fields.disclosers(&follow.table, &follow.row)?;
+                let stays = pages.iter().any(|page| awake(page));
+                let owed = !stays && fields.unanswered(&place(follow))?;
+                found.insert(name, (stays, owed));
+                Ok(())
+            };
+            for page in pages {
+                fields
+                    .disclosed(page)?
+                    .into_iter()
+                    .try_for_each(&mut look)?;
+            }
+            ended.into_iter().try_for_each(&mut look)?;
+            Ok(found)
+        })?;
+        for (name, (stays, owed)) in found {
+            if stays {
+                self.lingering.remove(&name);
+            } else if owed || self.waits(session, &name) {
+                self.lingering.insert(name);
+            } else {
+                self.lingering.remove(&name);
+                self.moved.insert(name.clone());
+                self.asleep.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    fn waits(&self, session: &Session, name: &str) -> bool {
+        self.held.get(name).is_some_and(|held| {
+            held.seeding
+                || held.parked.is_some()
+                || held.read.as_ref().is_some_and(|(subscriber, _)| {
+                    session.base.latest_results().get(subscriber).is_none()
+                })
+        })
+    }
+
+    fn ended(&mut self, name: &str) {
+        if self.lingering.remove(name) {
+            self.lingered.insert(name.to_owned());
+        }
+    }
+
+    fn gone(&mut self, session: &mut Session, name: &str) {
+        if let Some((subscriber, _)) = self.held.remove(name).and_then(|held| held.read) {
+            self.queries.remove(&subscriber.query());
+            session.base.unsubscribe(subscriber);
+        }
+        self.moved.remove(name);
+        self.waiting.remove(name);
+        self.asleep.remove(name);
+        self.lingering.remove(name);
+        self.lingered.remove(name);
+    }
+
     fn track(&mut self, follow: Follow) {
         let name = follow.name.clone();
         self.moved.insert(name.clone());
+        if self.asleep.remove(&name) {
+            self.lingering.insert(name.clone());
+        }
         match self.held.get_mut(&name) {
             Some(held) => {
                 held.follow = follow;
@@ -93,6 +232,7 @@ impl Feeds {
                         read: None,
                         parked: None,
                         opened: false,
+                        seeding: false,
                     },
                 );
             }
@@ -110,6 +250,9 @@ impl Feeds {
         self.moved.clear();
         self.waiting.clear();
         self.queries.clear();
+        self.asleep.clear();
+        self.lingering.clear();
+        self.lingered.clear();
         self.restored = false;
     }
 
@@ -168,23 +311,20 @@ impl Feeds {
 
     /// Whether a field the store follows waits on a feed answer with no read on the wire.
     pub(crate) fn follow(&mut self, session: &mut Session) -> RemoteResult<()> {
-        let changed = session.store.read(|store| Ok(store.fields().changed()?))?;
-        for follow in changed {
-            self.track(follow);
-        }
         let mut gone = Vec::new();
         let mut opens = Vec::new();
         for name in std::mem::take(&mut self.moved) {
             let Some(held) = self.held.get_mut(&name) else {
                 continue;
             };
-            let want = held.follow.cap.is_some().then(|| Asked {
+            let asleep = self.asleep.contains(&name);
+            let want = (!asleep && held.follow.cap.is_some()).then(|| Asked {
                 cursor: held.follow.cursor,
                 cap: held.follow.cap.clone(),
                 up_to: held.follow.up_to,
             });
             if held.read.as_ref().map(|(_, asked)| asked) == want.as_ref() {
-                if want.is_none() && !held.opened {
+                if want.is_none() && !held.opened && !asleep {
                     held.opened = true;
                     opens.push(name);
                 } else if held.follow.unlanded {
@@ -308,6 +448,7 @@ impl Feeds {
         held.follow.cap = None;
         held.follow.up_to = None;
         held.opened = true;
+        self.ended(name);
         session
             .store
             .write(move |store| Ok(store.fields().ungrant(&place)?))
@@ -372,6 +513,7 @@ impl Feeds {
             }
             Fed::Applied { .. } => {}
         }
+        self.ended(name);
         Ok(())
     }
 
@@ -417,6 +559,11 @@ impl Feeds {
                 .request();
             let number = self.next;
             self.next = self.next.wrapping_add(1);
+            for name in names {
+                if let Some(held) = self.held.get_mut(name) {
+                    held.seeding = true;
+                }
+            }
             self.opens.insert(number, names.to_vec());
             session.mutation(
                 Waiter::Seed { open: number },
@@ -439,6 +586,12 @@ impl Feeds {
         let Some(names) = self.opens.remove(&number) else {
             return Ok(());
         };
+        for name in &names {
+            if let Some(held) = self.held.get_mut(name) {
+                held.seeding = false;
+            }
+            self.ended(name);
+        }
         let value = match result {
             FunctionResult::Value(value) => value,
             refused => {
@@ -498,6 +651,14 @@ impl Feeds {
         }
         Ok(())
     }
+}
+
+fn place(follow: &Follow) -> (String, String, String) {
+    (
+        follow.table.clone(),
+        follow.row.clone(),
+        follow.field.clone(),
+    )
 }
 
 fn feed_args(session: &Session, name: &str, asked: &Asked) -> crate::ConvexArgs {

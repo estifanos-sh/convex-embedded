@@ -630,7 +630,8 @@ Deep:
 Followed:
   rule: >-
     A device follows a field from its first local write, or a run's read of a field it holds no
-    value of, for as long as it holds the row; a list's read never folds. Pages never overwrite a
+    value of, for as long as it holds the row, reading nothing while the row's pages have left
+    (sync/pages.yaml, Closing); a list's read never folds. Pages never overwrite a
     landed field or one with unlanded writes: the row's value is what its fold renders, or what
     those writes showed.
   from: [Feed, Rendered, Unlanded, principles.Deterministic, principles.NoLoss]

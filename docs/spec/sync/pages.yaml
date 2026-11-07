@@ -295,10 +295,11 @@ Closing:
     rows and retained result are kept, until a client subscribes it again, which catches it up by
     its watch with no open, or until the partition resets; subscribed again before its watch was
     let go, as a read on the wire can leave it, the read is subscribed anew, so its query loads only
-    until that answer lands. A field its pages disclose stops being followed with them, unless a
-    page a client holds also discloses it, a device record is pending in it, or its
-    feed waits on an answer (fields/log.yaml, Followed): followed on through those, it stops once
-    they end. A read on the wire that lands a left page follows nothing. It follows on from the
+    until that answer lands. A field its pages disclose stops being followed with them, its read
+    leaving the deployment, unless a page a client holds also lists its row, a device record of it
+    is unanswered, or its feed waits on an answer: a read on the wire, an answer held behind a push,
+    an `open` on the wire (fields/log.yaml, Followed). Followed on through those, it stops once they
+    end. A read on the wire that lands a left page follows nothing. It follows on from the
     cursor the store holds once a page disclosing it is subscribed
     again; the leave reads its own pages' fields and their disclosers and what ended a wait reads
     that field's, never every field followed. A closing watch keeps its result.

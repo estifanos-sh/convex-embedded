@@ -1493,22 +1493,9 @@ struct Changed {
 /// bodies `hash`, the merge manifest of each of the first `merged` rows (every row is
 /// collaborative: its `body` a text, held at seq 0), and, while `whole`, the page's result, a
 /// list of its `n` rows each spliced in whole.
-fn watch_answer(
-    id: &str,
-    n: usize,
-    (changed, merged): (usize, usize),
-    hash: &str,
-    whole: bool,
-) -> String {
+fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> String {
     let puts = (0..changed)
-        .map(|at| {
-            let merge = if at < merged {
-                format!(r#","merge":[{{"field":"body","ref":"notes-r{at}-body","seq":0}}]"#)
-            } else {
-                String::new()
-            };
-            format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{"title":"{hash}"}}{merge}}}"#)
-        })
+        .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}","fields":{{"title":"{hash}"}}}}"#))
         .collect::<Vec<_>>()
         .join(",");
     let digest = format!("{n:064x}");
@@ -1537,15 +1524,12 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         .cloned()
         .ok_or("no page is watched")?;
     let query_set = deployment.version.0;
-    deployment.transition(
-        query_set,
-        &[(query, watch_answer(&id, n, (n, n), "g", true))],
-    );
+    deployment.transition(query_set, &[(query, watch_answer(&id, n, n, "g", true))]);
     deployment.drain()?;
     let whole = deployment.fetches;
     deployment.blocks = 0;
     deployment.allocated = 0;
-    let template = watch_answer(&id, n, (1, 1), "k", false);
+    let template = watch_answer(&id, n, 1, "k", false);
     let query = deployment
         .watch(&id)
         .ok_or("the changed page is not watched again")?;

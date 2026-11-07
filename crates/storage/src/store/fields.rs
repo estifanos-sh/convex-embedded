@@ -16,8 +16,8 @@ use crate::fields::{
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
-    CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, RetainedRevision, RowKey,
-    SettledRows, WriteBatch,
+    CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, IdMappingContent,
+    RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -31,6 +31,8 @@ pub(crate) struct Residents {
     folds: FxHashMap<Vec<u8>, Fold>,
     wanted: FxHashSet<FieldPlace>,
     changed: FxHashSet<FieldPlace>,
+    answered: FxHashSet<String>,
+    left: FxHashSet<FieldPlace>,
 }
 
 impl Residents {
@@ -1367,6 +1369,92 @@ impl Txn<'_> {
         })
     }
 
+    pub(crate) fn fields_disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
+        let identity = self.fields_identity();
+        let members = self
+            .driver
+            .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+        let mut names = Vec::new();
+        for member in members {
+            let runtime = self.store().runtime(&member.table)?;
+            if runtime.def.merge_fields.is_empty() {
+                continue;
+            }
+            let Some(mapping) = self.id_hosted(&member.table, &member.server_document_id)? else {
+                continue;
+            };
+            let row = self.fields_row_now(&member.table, &mapping.local_id)?;
+            for def in &runtime.def.merge_fields {
+                names.push(super::reference(&member.table, &row, &def.field));
+            }
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn fields_disclosers(
+        &self,
+        table: &str,
+        row: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let identity = self.fields_identity();
+        let hosted = match self.id_read(table, row)?.map(|mapping| mapping.mapping) {
+            Some(
+                IdMappingContent::Mapped { convex_id }
+                | IdMappingContent::Deleted {
+                    convex_id: Some(convex_id),
+                },
+            ) => convex_id,
+            _ => row.to_owned(),
+        };
+        self.driver
+            .keys(&mut |keys| keys.membership_row_subscriptions(&identity, table, &hosted))
+    }
+
+    pub(crate) fn fields_unanswered(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let writer = self.fields_replica()?.writer;
+        self.driver.keys(&mut |keys| {
+            if keys
+                .field_meta_read(at)?
+                .is_some_and(|meta| meta.unlanded.is_some())
+            {
+                return Ok(true);
+            }
+            let Some(writer) = &writer else {
+                return Ok(false);
+            };
+            for (counter, _) in keys.field_own_after(at, writer, 0)? {
+                if keys.field_deferred_read(at, writer, counter)?.is_none() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    pub(crate) fn fields_ended(&self) -> Result<(Vec<String>, Vec<String>), StorageError> {
+        let (answered, left) = {
+            let mut residents = self.store().fields.lock();
+            let answered: Vec<String> = residents.answered.drain().collect();
+            let left: Vec<FieldPlace> = residents.left.drain().collect();
+            (answered, left)
+        };
+        let identity = self.fields_identity();
+        let mut gone = Vec::with_capacity(left.len());
+        for place in left {
+            let at = at_place(&identity, &place);
+            if self
+                .driver
+                .keys(&mut |keys| keys.field_meta_read(at))?
+                .is_none()
+            {
+                gone.push(super::reference(&place.0, &place.1, &place.2));
+            }
+        }
+        Ok((answered, gone))
+    }
+
     /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
     /// what the fold renders once the field has landed (docs/spec/fields/log.yaml, Feed).
     #[expect(
@@ -2278,6 +2366,11 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             let resident = self.fields_resident(at)?;
             let reference = super::reference(&place.0, &place.1, &place.2);
+            self.store()
+                .fields
+                .lock()
+                .answered
+                .insert(reference.clone());
             let named = match resolved {
                 SettledRows::Stamped { named, .. } => {
                     let answer = named.iter().find(|answer| answer.field == reference);
@@ -2606,7 +2699,11 @@ impl Txn<'_> {
                     )?
                     .into_bytes())
             })?;
-            self.store().fields.lock().folds.remove(&key);
+            let mut residents = self.store().fields.lock();
+            residents.folds.remove(&key);
+            residents
+                .left
+                .insert((table.to_owned(), row.to_owned(), def.field.clone()));
         }
         self.driver
             .keys(&mut |keys| keys.fields_forget_row(&identity, table, row))

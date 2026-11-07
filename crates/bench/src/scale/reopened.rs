@@ -78,8 +78,8 @@ struct Played {
     rerun: Option<u64>,
     feeds: BTreeSet<u64>,
     seeds: usize,
-    knowns: Vec<usize>,
     reads: usize,
+    granted: BTreeSet<String>,
 }
 
 impl Played {
@@ -193,6 +193,21 @@ impl Played {
         )
     }
 
+    fn rotated(query: u64) -> String {
+        format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"","identity":null,"epoch":{{"id":"rotated","first":false}},"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
+            storage::CURRENT_WIRE_CONTRACT_ID
+        )
+    }
+
+    /// docs/spec/sync/pages.yaml, Sealed
+    fn foreign(query: u64) -> String {
+        format!(
+            r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"foreign","logLines":[],"errorData":{{"code":"EMBEDDED_PROTOCOL_MISMATCH","expected":["{}"],"message":"foreign"}}}}"#,
+            storage::CURRENT_WIRE_CONTRACT_ID
+        )
+    }
+
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -209,9 +224,12 @@ impl Played {
                     if add["type"] != "Add" {
                         continue;
                     }
-                    if request["kind"] == "rows" {
-                        let known = request["known"]["$bytes"].as_str().unwrap_or("");
-                        self.knowns.push(super::driver::unbase64(known).len() / 8);
+                    if request["kind"] == "rows" && self.answers == Answers::Refused {
+                        updates.push(Self::foreign(query));
+                        continue;
+                    }
+                    if request["kind"] == "identity" && self.answers == Answers::Refused {
+                        updates.push(Self::rotated(query));
                     }
                     if request["kind"] == "feed" {
                         self.feeds.insert(query);
@@ -270,7 +288,7 @@ impl Played {
                     }
                 }
                 let result = match request["kind"].as_str() {
-                    Some("open") => Self::seeded(request),
+                    Some("open") => self.seeded(request),
                     Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
                     _ => "{}".to_owned(),
                 };
@@ -283,18 +301,21 @@ impl Played {
         Ok(())
     }
 
-    fn seeded(request: &serde_json::Value) -> String {
+    /// This feed holds no seed row, so a second `open` answers no capability and ends the asking.
+    fn seeded(&mut self, request: &serde_json::Value) -> String {
         let granted = request["fields"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|field| {
+            .filter_map(|field| {
                 let name = storage::reference(
                     field["table"].as_str().unwrap_or(""),
                     field["rowId"].as_str().unwrap_or(""),
                     field["field"].as_str().unwrap_or(""),
                 );
-                format!(r#"{{"field":"{name}","cap":"{CAP}","upTo":0}}"#)
+                self.granted
+                    .insert(name.clone())
+                    .then(|| format!(r#"{{"field":"{name}","cap":"{CAP}","upTo":0}}"#))
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -409,8 +430,8 @@ impl Played {
             rerun: None,
             feeds: BTreeSet::new(),
             seeds: 0,
-            knowns: Vec::new(),
             reads: 0,
+            granted: BTreeSet::new(),
         };
         played.drain()?;
         Ok((played, reader))
@@ -636,60 +657,45 @@ fn met(store: &EmbeddedStore) -> Result<(), String> {
         .ok_or_else(|| "the stripped field was not refused".to_owned())
 }
 
-/// docs/spec/sync/pages.yaml, Fingerprint
-fn unprinted(dir: &Path, refused: bool) -> Result<usize, String> {
-    let (store, mut entropy) = fresh(dir, &format!("unprinted-{refused}"), Setup::default())?;
+/// docs/spec/sync/drift.yaml, Rotated
+fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
+    let (store, mut entropy) = fresh(dir, "rotated", Setup::default())?;
     let (mut played, reader) =
         Played::over(store, &mut entropy, Setup::default(), &["notes:list"])?;
     met(&reader)?;
     played.scoped(3, hold("notes:other"))?;
-    if played.followed() != 1 {
-        return Err(format!("{} feed reads were sent of 1", played.followed()));
-    }
     let Played { driver, .. } = played;
     drop(driver.retire());
     let setup = Setup {
-        answers: if refused {
-            Answers::Refused
-        } else {
-            Answers::Now
-        },
+        answers: Answers::Refused,
         ..Setup::default()
     };
-    let (mut played, _) = Played::over(Arc::clone(&reader), &mut entropy, setup, &["notes:list"])?;
+    let (mut played, _) = Played::over(reader, &mut entropy, setup, &["notes:list"])?;
     played.call(3, pull());
     played.drain()?;
-    if played.reads != 1 {
-        return Err(format!(
-            "{} feed reads were sent of 1 at restore",
-            played.reads
-        ));
-    }
-    let before = played.knowns.len();
-    played.scoped(4, hold("notes:other"))?;
-    let named = played.knowns.split_off(before);
-    if named.is_empty() {
-        return Err("the woken query's page was not watched".to_owned());
-    }
-    Ok(named.into_iter().max().unwrap_or(0))
+    played.call(4, Command::Identity);
+    played.drain()?;
+    Ok((played.reads, played.ended))
 }
 
-fn unprinted_gate(dir: &Path) -> Result<bool, String> {
-    let (control, known) = (unprinted(dir, false)?, unprinted(dir, true)?);
-    println!("H1 unprinted: {control} rows named known unrefused, {known} after the refusal");
+fn rotated_gate(dir: &Path) -> Result<bool, String> {
+    let (refused, ended) = rotated(dir)?;
+    let reset = matches!(&ended, Some(Err(why)) if why.contains("reset"));
+    println!("H1 rotated: {refused} feed reads refused, the epoch ended the driver: {reset}");
+    let pass = refused == 1 && reset;
     println!(
         "{}",
         super::gate(
             "H1",
-            "unprinted: a refused field's row, the page woken",
-            "rows named known",
+            "rotated: a refused capability ends with its epoch",
+            "drivers running on",
             (1, 1),
-            (known, known),
+            (usize::from(!pass), usize::from(!pass)),
             "= 0",
-            known == 0
+            pass
         )
     );
-    Ok(known == 0)
+    Ok(pass)
 }
 
 fn left_gate(dir: &Path) -> Result<bool, String> {
@@ -739,7 +745,7 @@ fn left_gate(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let mut held = left_gate(dir)?;
-    held &= unprinted_gate(dir)?;
+    held &= rotated_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(
         "H1 reopened field: {manifest}, {opened}, {closed}, {reopened}; first landing named the row {landed}, the second {again}, {whole} rows moved whole"

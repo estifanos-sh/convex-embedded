@@ -62,6 +62,27 @@ impl Fields<'_> {
         })
     }
 
+    /// docs/spec/sync/pages.yaml, Closing
+    pub fn disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.fields_disclosed(subscription))
+    }
+
+    pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.fields_disclosers(table, row))
+    }
+
+    pub fn unanswered(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.fields_unanswered(place))
+    }
+
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn ended(&self) -> Result<(Vec<String>, Vec<String>), StorageError> {
+        self.store.read(|txn| txn.fields_ended())
+    }
+
     /// docs/spec/fields/log.yaml, Feed: one field's feed answer, at the bound it was asked under.
     pub fn feed(
         &self,
