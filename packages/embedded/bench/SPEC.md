@@ -284,7 +284,9 @@ the backend's log read for every search mark it committed, none with another in 
 (`search marks`), `bench/searchhosted.ts`), `batched` (one device's offline edits of a `kinds` row, each reading the row in a
 nested call, go in a push call of one record and of twelve; the push's documents read per document
 written, from the function log over each call's window, must not grow from the smaller call to the
-larger, printed as a `gate` line, docs/spec/mutations/nested.yaml, Join, `bench/batched.ts`), `paged` (a held paginated list of `--scales`
+larger, and no `protocol/heads` call in either answers empty, for every edit writes the one row, so
+an empty answer read a join no flush had handed a value, each printed as a `gate` line,
+docs/spec/mutations/nested.yaml, Join and Unheld, `bench/batched.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once; then the five queries a note's screen subscribes together, the page reads until each
 answers counted; and a 2,000-row list read 64 a page, each page watched the moment the one

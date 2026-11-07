@@ -4,6 +4,7 @@ import { type Json, load, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
+import type { Unheld } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** A workload's timed part, in epoch seconds. */
 export interface Window {
@@ -475,22 +476,26 @@ export class Verdicts {
   /** The most-written push of each call's window, read per written, must not grow. */
   grown(report: Json): Gate[] {
     const stats = record(report.stats) ? report.stats : {};
-    const calls = records(stats.phases).map((phase) => {
-      const pushes = this.functions
+    const committed = records(stats.phases).map((phase) =>
+      this.functions
         .within({ name: "", first: Number(phase.from), last: Number(phase.to) })
-        .filter((event) => event.identifier === "embedded:push" && !event.error && !event.occInfo)
+        .filter((event) => event.identifier === "embedded:push" && !event.error && !event.occInfo),
+    );
+    const calls = committed.map((pushes) =>
+      pushes
         .map((event) => (record(event.usageStats) ? event.usageStats : {}))
         .map((usage) => ({
           read: Number(usage.databaseReadDocuments ?? 0),
           written: Number(usage.databaseWriteDocuments ?? 0),
-        }));
-      return pushes.reduce((most, push) => (push.written > most.written ? push : most), {
-        read: 0,
-        written: 0,
-      });
-    });
+        }))
+        .reduce((most, push) => (push.written > most.written ? push : most), {
+          read: 0,
+          written: 0,
+        }),
+    );
     const [small, large] = calls;
     if (small === undefined || large === undefined) return [];
+    const [empty, emptyM] = committed.map((pushes) => pushes.reduce(Verdicts.#unheld, 0));
     const per = ({ read, written }: { read: number; written: number }) =>
       written === 0 ? 0 : Math.round((100 * read) / written) / 100;
     return [
@@ -505,7 +510,32 @@ export class Verdicts {
         bound: "at M <= at N",
         pass: large.written > 0 && per(large) <= per(small),
       },
+      {
+        item: "batched",
+        gate: "a join's heads read while no flush had handed it a value",
+        unit: "empty protocol/heads answers",
+        n: small.written,
+        m: large.written,
+        at: empty ?? 0,
+        atM: emptyM ?? 0,
+        bound: "0",
+        pass: empty === 0 && emptyM === 0,
+      },
     ];
+  }
+
+  /** {@link Unheld}: the join's `heads` answers of the push `event` that held nothing. */
+  static #unheld(this: void, count: number, event: Json): number {
+    return records(event.logLines).reduce((sum, line) => {
+      const messages = (Array.isArray(line.messages) ? line.messages : []).map((message) =>
+        text(message).replaceAll("'", ""),
+      );
+      const at = messages.findIndex((message) => message === "embedded-bench-call");
+      const [target, , answered] = messages.slice(at + 2, at + 5);
+      return at >= 0 && target?.endsWith("/protocol/heads") === true && answered === "2"
+        ? sum + 1
+        : sum;
+    }, count);
   }
 
   get gates(): string[] {

@@ -25,7 +25,7 @@ import { Transport } from "./transport";
 import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Join as JoinLaw, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** Every counter a join holds, which a run hands it again once any moved. */
 const COUNTERS = [
@@ -301,7 +301,7 @@ export class Run {
     yield batch;
   }
 
-  /** From here on the join holds what the run wrote up to `counters`. */
+  /** From here on the join holds what the run wrote up to `counters` ({@link Unheld}). */
   #hold(counters: Counters): void {
     const id = this.#join;
     if (id === undefined) return;
@@ -309,6 +309,7 @@ export class Run {
     this.capture.ledger.hold(
       {
         heads: async (rows) => {
+          if (counters.flushes === 0) return [];
           const width = LIMITS.arrayItems;
           const out = [];
           for (let at = 0; at < rows.length; at += width)
