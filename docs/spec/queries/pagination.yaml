@@ -38,7 +38,9 @@ Complete:
     are that copy's. Offline, a page with no copy of its own reads, of the copies the store retains
     of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id` its
     `paginationOpts` held them under (a half the hook split, a page from before a reload), the one
-    whose least valid part is known valid latest. A part is valid at the snapshot the deployment
+    whose least valid part is known valid latest. A start is the hosted row the page's cursor
+    stands after, the sealed cursor it starts at (sync/pages.yaml, Stand), or none for the first
+    page, so a page chained from a sealed cursor never takes the copy of the page before it. A part is valid at the snapshot the deployment
     read it at, and while its page's watch holds it, at every transition its session applies once
     the store holds every watch's latest answer, since Convex sends a query's result again only when
     it changes; a page whose watch stops, or whose answer the store does not take as it stands,
@@ -52,16 +54,19 @@ Complete:
     but may end at different rows; either gives a gapless prefix, since the next page starts where
     the copy taken ends and, offline, answers the store's rows from there whether or not a copy of
     that start is retained, so the first in key order stands for them. Reloaded pages so pin along
-    the ends of the pages the store retains, never at an end no copy holds, and never at a staler
-    tiling's, and a copy landing offline runs again the pages that read the copies of its query from
-    the same start, holding no copy of their own and pinning no end. A page its partition never
-    held, as one signed into, pins only once its copy lands, since the store's rows past its cursor
-    are other pages' with this page's missing. Past the end of the copy taken, the next page's rows
+    the ends of the pages the store retains, never at a staler tiling's, and a copy landing offline
+    runs again the pages that read the copies of its query from the same start, holding no copy of
+    their own and pinning no end. A page with no copy to read offline, as one its partition never
+    held, pins where its first answer not done ends, as Convex's journal pins a first answer: the
+    page chained from its cursor starts there, so a page left to float would take that page's rows
+    as rows of its own leave it, listing them twice; online its subscription carries that end
+    (Sent), and the deployment's copy, holding rows the store lacked, grows the page rather than
+    moving its end. Past the end of the copy taken, the next page's rows
     are no fresher than the store: a row only an older copy discloses, deleted since by the
     deployment, stands there until a page holding it is answered again, as every offline read of the
     store answers it.
-  from: [Pin, Halves, queries/watches.Online]
-  checked: [watch]
+  from: [Pin, Sent, Halves, queries/watches.Online, sync/pages.Stand]
+  checked: [watch, session]
 
 Unpinned:
   rule: >-

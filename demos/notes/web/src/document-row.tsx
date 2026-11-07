@@ -25,7 +25,10 @@ export const DocumentRow = memo(
     onTogglePin(documentId: Id<"documents">): void;
   }): ReactElement {
     return (
-      <div className={["documentRow", props.active ? "active" : ""].join(" ")}>
+      <div
+        className={["documentRow", props.active ? "active" : ""].join(" ")}
+        data-document={props.document._id}
+      >
         <button
           className="documentRowSelect"
           type="button"

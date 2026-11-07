@@ -724,16 +724,12 @@ impl Watches {
         let Some(entry) = self.watched.get(&watch) else {
             return Ok(None);
         };
-        let start = formed
-            .cursor
-            .as_ref()
-            .map_or(Value::Null, |cursor| cursor.boundary.clone());
         let mut spanned = formed.args.clone();
         unpaged(&mut spanned);
         let mut keyed = Object::new();
         keyed.insert("functionPath", Value::String(entry.request.name.clone()));
         keyed.insert("args", spanned);
-        keyed.insert("start", start);
+        keyed.insert("start", formed.start);
         keyed.insert("identity", Value::String(lens.partition.to_owned()));
         keyed.insert("schemaHash", Value::String(lens.hashes.0.to_owned()));
         keyed.insert("moduleGraphHash", Value::String(lens.hashes.1.to_owned()));
@@ -796,27 +792,8 @@ impl Watches {
         };
         let view = &entry.view;
         let mut args = Value::decode(&entry.request.args).unwrap_or(Value::Null);
-        let mut pointers = Vec::new();
-        if let Some(walk) = walk {
-            walk.references(&args, "", &mut pointers);
-        }
-        for pointer in pointers {
-            let Some(Value::String(local)) = args.pointer(&pointer) else {
-                return Ok(None);
-            };
-            let Some(id) = value::RowId::decode(local) else {
-                continue;
-            };
-            let Some(table) = id.table() else {
-                continue;
-            };
-            touched.insert((table.to_owned(), local.clone()));
-            let Some(hosted) = self.hosted_id(table, id)? else {
-                return Ok(None);
-            };
-            if let Some(slot) = args.pointer_mut(&pointer) {
-                *slot = Value::String(hosted);
-            }
+        if !self.hosted_args(&mut args, walk, touched)? {
+            return Ok(None);
         }
         let Ok(cursor) = &view.cursor else {
             return Ok(None);
@@ -857,6 +834,7 @@ impl Watches {
         let Some((path, cursor)) = cursor.as_deref() else {
             return Ok(Some(Formed {
                 args,
+                start: Value::Null,
                 cursor: None,
                 end,
             }));
@@ -872,10 +850,11 @@ impl Watches {
             // docs/spec/sync/pages.yaml, Stand
             Boundary::Sealed(sealed) => {
                 if let Some(slot) = args.pointer_mut(path) {
-                    *slot = Value::String(sealed);
+                    *slot = Value::String(sealed.clone());
                 }
                 return Ok(Some(Formed {
                     args,
+                    start: sealed_boundary(sealed),
                     cursor: None,
                     end,
                 }));
@@ -887,12 +866,45 @@ impl Watches {
         }
         Ok(Some(Formed {
             args,
+            start: row.clone(),
             cursor: Some(RemoteCursor {
                 path: path.clone(),
                 boundary: row,
             }),
             end,
         }))
+    }
+
+    /// Swaps each id `args` names for its hosted twin, `false` while one has none yet.
+    fn hosted_args(
+        &self,
+        args: &mut Value,
+        walk: Option<&storage::walk::Walk>,
+        touched: &mut BTreeSet<(String, String)>,
+    ) -> Result<bool, StorageError> {
+        let mut pointers = Vec::new();
+        if let Some(walk) = walk {
+            walk.references(args, "", &mut pointers);
+        }
+        for pointer in pointers {
+            let Some(Value::String(local)) = args.pointer(&pointer) else {
+                return Ok(false);
+            };
+            let Some(id) = value::RowId::decode(local) else {
+                continue;
+            };
+            let Some(table) = id.table() else {
+                continue;
+            };
+            touched.insert((table.to_owned(), local.clone()));
+            let Some(hosted) = self.hosted_id(table, id)? else {
+                return Ok(false);
+            };
+            if let Some(slot) = args.pointer_mut(&pointer) {
+                *slot = Value::String(hosted);
+            }
+        }
+        Ok(true)
     }
 
     /// The hosted id of the row this device minted `id` for, its deleted row's included: `None`
@@ -1365,7 +1377,7 @@ impl Watches {
         let kept = kept(&self.store, &mut entry.view, &key, spans)?;
         if !current || !kept {
             return Ok(Served {
-                pins: kept,
+                pins: kept || spans.is_some(),
                 ..Served::run(false)
             });
         }
@@ -1806,6 +1818,8 @@ impl Watches {
 /// The parts of a hosted subscription a watch formed.
 struct Formed {
     args: Value,
+    /// docs/spec/queries/pagination.yaml, Complete
+    start: Value,
     cursor: Option<RemoteCursor>,
     end: Option<Value>,
 }

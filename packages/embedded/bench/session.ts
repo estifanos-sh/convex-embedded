@@ -18,6 +18,7 @@ import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.yam
 import type { Settled } from "../../../docs/spec/fields/log.yaml";
 import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
 import type { Held } from "../../../docs/spec/storage/opfs.md";
+import type { Paginated } from "../../../docs/spec/queries/pagination.yaml";
 import type { Released } from "../../../docs/spec/sync/driver.yaml";
 
 /** The notes demo as the session drives it: its deployment, its build, and the hop's port. */
@@ -112,7 +113,8 @@ const BURST = 40;
  * 5. `hosted`: online, the device and that client edit the titles of the same two documents and
  *    like the first at once.
  * 6. `search`: the device's search finds the edited documents as the deployment's does, the
- *    page's search lists them, and the page's list loads every page of every document.
+ *    page's search lists them, and the page's list loads every page: exactly the deployment's
+ *    documents, each once, in its order.
  * 7. `handoff`: a second tab opens, the first closes ({@link HandoffRule}), and the page
  *    reloads.
  *
@@ -514,9 +516,10 @@ export class SessionCheck {
       if (!listed) failures.push(`the page's search for ${term} listed nothing`);
       await page.getByLabel("Search documents").fill("");
     }
-    let total = 0;
-    const counted = this.hostedCount().then((count) => (total = count));
-    if (!(await this.within(counted, "the deployment's count", failures))) return failures;
+    let hosted: string[] = [];
+    const counted = this.hostedList().then((ids) => (hosted = ids));
+    if (!(await this.within(counted, "the deployment's list", failures))) return failures;
+    const total = hosted.length;
     let rows = await page.locator(".documentList .documentRow").count();
     const before = rows;
     let scrolls = 0;
@@ -538,8 +541,13 @@ export class SessionCheck {
     this.note(
       `the list grew from ${before} to ${rows} of ${total} documents, ${Math.ceil(rows / 32)} pages, over ${scrolls} scrolls`,
     );
-    if (rows !== total)
-      failures.push(`the page's list shows ${rows} documents, the deployment holds ${total}`);
+    let shown: string[] = [];
+    const read = page
+      .locator(".documentList .documentRow")
+      .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-document")))
+      .then((ids) => (shown = ids.flatMap((id) => id ?? [])));
+    if (!(await this.within(read, "the page's list", failures))) return failures;
+    failures.push(...listed(shown, hosted));
     return failures;
   }
 
@@ -794,17 +802,17 @@ export class SessionCheck {
     return document._id;
   }
 
-  /** Every document the deployment holds, a page at a time as the demo's list reads them. */
-  private async hostedCount(): Promise<number> {
-    let count = 0;
+  /** The ids of every document the deployment holds, in the order the demo's list reads them. */
+  private async hostedList(): Promise<string[]> {
+    const ids: string[] = [];
     let cursor: string | null = null;
     for (;;) {
       const answer: unknown = await this.hosted.query(LIST, {
         paginationOpts: { numItems: 64, cursor },
       });
-      count += pageOf(answer).length;
+      ids.push(...pageOf(answer).map(({ _id }) => _id));
       const next = Object(answer);
-      if (next.isDone === true || typeof next.continueCursor !== "string") return count;
+      if (next.isDone === true || typeof next.continueCursor !== "string") return ids;
       cursor = next.continueCursor;
     }
   }
@@ -839,6 +847,32 @@ function refused(what: string, refusal: string | undefined): string[] {
   if (refusal === undefined || refusal.startsWith("EMBEDDED_STORAGE ConvexEmbeddedStoreHeldError"))
     return [];
   return [`${what} was refused: ${refusal}`];
+}
+
+/** How the page's list `shown` parts from the deployment's `hosted` ({@link Paginated}). */
+function listed(shown: readonly string[], hosted: readonly string[]): string[] {
+  const failures: string[] = [];
+  const held = new Set(hosted);
+  const seen = new Set<string>();
+  let twice = 0;
+  for (const id of shown) {
+    if (seen.has(id)) twice += 1;
+    else seen.add(id);
+  }
+  const foreign = [...seen].filter((id) => !held.has(id)).length;
+  const missed = hosted.filter((id) => !seen.has(id)).length;
+  if (twice > 0 || foreign > 0 || missed > 0)
+    failures.push(
+      `the page's list shows ${shown.length} rows for the deployment's ${hosted.length} documents: ${twice} twice, ${foreign} the deployment does not hold, ${missed} missed`,
+    );
+  else {
+    const apart = shown.findIndex((id, at) => id !== hosted[at]);
+    if (apart >= 0)
+      failures.push(
+        `the page's list parts from the deployment's order at row ${apart}: ${shown[apart]}, the deployment's ${hosted[apart]}`,
+      );
+  }
+  return failures;
 }
 
 /** The documents a `documents:read` answer holds. */
