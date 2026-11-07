@@ -108,7 +108,6 @@ pub(crate) struct Context<'a> {
 pub(crate) struct Reads {
     pub(crate) set: ReadSet,
     pub(crate) pages: Vec<Paged>,
-    pub(crate) anchors: Vec<String>,
     pub(crate) waiting: bool,
     /// The run returned after catching a refusal of a collaborative field the device does not hold
     /// (docs/spec/fields/disclosure.yaml, Manifest).
@@ -124,7 +123,6 @@ impl Reads {
         Self {
             set: ReadSet::empty(),
             pages: Vec::new(),
-            anchors: Vec::new(),
             waiting: false,
             unreached: false,
             unreturned: false,
@@ -519,7 +517,6 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
     Reads {
         set,
         pages,
-        anchors: std::mem::take(&mut state.anchored),
         waiting,
         unreached,
         unreturned,

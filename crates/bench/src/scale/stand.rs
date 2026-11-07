@@ -145,10 +145,14 @@ impl Deployment {
                 if !hidden(row) {
                     returned.push(row);
                 }
-                let counted = |rows: &[u32], most: u32| {
-                    u32::try_from(rows.len()).is_ok_and(|rows| rows >= most)
+                let counted = |rows: &[u32], most: &str, default: u32| {
+                    let most = options[most].as_f64().unwrap_or_else(|| f64::from(default));
+                    u32::try_from(rows.len()).is_ok_and(|rows| f64::from(rows) >= most)
                 };
-                if open && (counted(&returned, PAGE) || counted(&read, READ)) {
+                if open
+                    && (counted(&returned, "numItems", PAGE)
+                        || counted(&read, "maximumRowsRead", READ))
+                {
                     return Ended {
                         read,
                         returned,
@@ -1599,6 +1603,115 @@ fn moved(pack: &str, dir: &Path, count: u32) -> Result<Refused, String> {
     })
 }
 
+fn list(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    first: u32,
+    size: u32,
+) -> Result<Vec<u32>, String> {
+    let (mut cursor, mut pages) = (Value::Null, Vec::new());
+    loop {
+        let watch = first + u32::try_from(pages.len()).unwrap_or(u32::MAX);
+        pages.push(watch);
+        let args = object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            (
+                "paginationOpts",
+                object(vec![
+                    ("numItems", Value::Float64(f64::from(size))),
+                    ("maximumRowsRead", Value::Float64(f64::from(4 * size))),
+                    ("cursor", cursor),
+                ]),
+            ),
+        ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, Items::Plain.query(), &args),
+            hosted: true,
+        }])?;
+        deployment.answer(driven)?;
+        let answer =
+            answered(driven, watch).ok_or_else(|| format!("page {watch} answered nothing"))?;
+        let Some(next) = continued(&answer)? else {
+            return Ok(pages);
+        };
+        cursor = next;
+        if pages.len() > usize::try_from(deployment.count).unwrap_or(usize::MAX) {
+            return Err("the list never ended".to_owned());
+        }
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn lists(pack: &str, dir: &Path, count: u32) -> Result<[Refused; 2], String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    deployment.ends = 1;
+    let short = list(&mut driven, &mut deployment, 1, PAGE)?;
+    let long = list(&mut driven, &mut deployment, 1001, PAGE + 2)?;
+    for (watch, at) in (2001..).zip(deployment.withheld.clone()) {
+        let args = object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("lo", Value::Float64(f64::from(at))),
+            ("hi", Value::Float64(f64::from(at + 1))),
+        ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, "watch:window", &args),
+            hosted: true,
+        }])?;
+        deployment.answer(&mut driven)?;
+    }
+    let lasts = |driven: &Driven, pages: &[u32]| -> Vec<Option<f64>> {
+        pages
+            .iter()
+            .map(|page| {
+                answered(driven, *page)
+                    .and_then(|answer| rows(&answer).ok())
+                    .and_then(|rows| rows.last().copied())
+            })
+            .collect()
+    };
+    let (ends, longer) = (lasts(&driven, &short), lasts(&driven, &long));
+    let (row, to, at) = ends
+        .windows(2)
+        .enumerate()
+        .find_map(|(at, pair)| {
+            let (row, next) = (pair[0]?, pair[1]?);
+            let from = longer.iter().position(|end| *end == Some(row))?;
+            let further = longer.get(from + 1).copied().flatten()?;
+            (further > next + 0.5).then_some((row, next + 0.25, at))
+        })
+        .ok_or("no row ends a page of both lists")?;
+    let moved = deployment
+        .withheld
+        .iter()
+        .copied()
+        .find(|withheld| f64::from(*withheld).to_bits() == row.to_bits())
+        .ok_or("the row both lists end on is not withheld")?;
+    deployment.shift(&mut driven, moved, to)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let mut shown = shown(count);
+    shown.retain(|n| n.to_bits() != row.to_bits());
+    shown.push(to);
+    for watch in short.iter().skip(at).take(3) {
+        shown.extend(inside(&mut driven, *watch)?);
+    }
+    shown.sort_by(f64::total_cmp);
+    let counted = |pages: &[u32]| -> Result<Refused, String> {
+        let (listed, loading) = sequenced(&driven, pages, false)?;
+        let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
+        Ok(Refused {
+            listed: checked(&listed, &shown),
+            loading,
+            foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
+        })
+    };
+    Ok([counted(&short)?, counted(&long)?])
+}
+
 fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
     let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
     let pages = through(&mut driven, &mut deployment, count)?;
@@ -1897,6 +2010,25 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/sync/pages.yaml, Stand
+fn shared(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    let (few, many) = (
+        lists(pack, &dir.join("lists-n"), n)?,
+        lists(pack, &dir.join("lists-10n"), 10 * n)?,
+    );
+    for ((list, few), many) in ["4", "6"].iter().zip(&few).zip(&many) {
+        pass &= refusal(
+            ("Stand", "rows listed where they no longer stand"),
+            &format!("offline, the {list}-row list of two lists of one query, each page ending on a withheld row held whole, the row both end a page on moved by another device past the shorter list's next end"),
+            n,
+            few,
+            many,
+        );
+    }
+    Ok(pass)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
     let small = paged(pack, &dir.join("n"), n)?;
@@ -1982,6 +2114,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         pass &= refusal(("Refused", "refused rows listed"), &venue, n, &few, &many);
     }
     pass &= positions(pack, dir, n)?;
+    pass &= shared(pack, dir, n)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",

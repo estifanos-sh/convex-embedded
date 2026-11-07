@@ -13,7 +13,7 @@ use crate::client::Client;
 use crate::handlers::cursor::{self, Answer, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
 use crate::handlers::tracker::Paged;
-use crate::handlers::{Done, Reads};
+use crate::handlers::{Done, Pins, Reads};
 use crate::outbox::Outbox;
 
 use super::retained::{Edits, Hold, Reading, Retained};
@@ -108,12 +108,10 @@ pub(super) struct View {
     /// query journal. Every later run reads to it, so a row written into a page grows the page
     /// rather than pushing its last row past the cursor the next page starts at.
     pub(super) ends: BTreeMap<String, String>,
-    /// The pages whose pinned end a paginated read of the last run started at.
-    anchors: Vec<String>,
-    closing: Option<String>,
-    /// docs/spec/queries/pagination.yaml, Halves: the pin of its start and its explicit end.
+    seam: Option<String>,
+    /// docs/spec/queries/pagination.yaml, Halves
     half: Option<(String, String)>,
-    follows: Vec<String>,
+    id: String,
     /// The rows, by table and local id, whose remote change may move its subscription.
     filed: BTreeSet<(String, String)>,
     /// docs/spec/storage/ids.md, Unnamed
@@ -136,24 +134,25 @@ impl View {
         let mut cursors = Vec::new();
         let mut ends = Vec::new();
         paginated(args, &mut String::new(), &mut cursors, &mut ends);
-        let (cursor, half) = match (cursors.len(), ends.len()) {
+        let id = match args.pointer("/paginationOpts/id") {
+            Some(Value::String(id)) => id.clone(),
+            Some(Value::Float64(id)) => id.to_bits().to_string(),
+            _ => String::new(),
+        };
+        let (cursor, seam) = match (cursors.len(), ends.len()) {
             (0 | 1, 0 | 1) => {
                 let cursor = cursors.pop();
-                let start = cursor.as_ref().map_or("", |(_, text)| *text);
-                let half = ends.last().map(|((_, end), text)| {
-                    (
-                        cursor::pin(&format!("{}\0{start}", end.scope)),
-                        text.clone(),
-                    )
-                });
-                (Ok(cursor.map(|(cursor, _)| Box::new(cursor))), half)
+                let seam = cursor
+                    .as_ref()
+                    .map(|((_, cursor), text)| seam(&cursor.scope, text, &id));
+                (Ok(cursor.map(|(cursor, _)| Box::new(cursor))), seam)
             }
             _ => (Err(()), None),
         };
         let end = ends.pop();
-        let closing = end
+        let half = end
             .as_ref()
-            .map(|((_, end), text)| cursor::pin(&format!("{}\0{text}", end.scope)));
+            .map(|((_, end), text)| (self::seam(&end.scope, text, &id), text.clone()));
         Self {
             hosted,
             cursor,
@@ -168,10 +167,9 @@ impl View {
             last: Last::None,
             connected: false,
             ends: BTreeMap::new(),
-            anchors: Vec::new(),
-            closing,
+            seam,
             half,
-            follows: Vec::new(),
+            id,
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
         }
@@ -219,17 +217,7 @@ pub(super) struct Hosts {
     /// The watches whose subscription a remote change may move, by the table and local id of the
     /// row whose change can: a row's change, or the settlement that maps it.
     moving: BTreeMap<String, Moving>,
-    /// Where each watched page pinned its end, by its pin: the start of every page chained from
-    /// that page's provisional end.
-    pub(super) starts: BTreeMap<String, String>,
-    /// The watches with a page started at each page's pinned end.
-    anchored: BTreeMap<String, BTreeSet<Watch>>,
-    /// The watches whose pinned end each page starts at, by that page's pin.
-    behind: BTreeMap<String, BTreeSet<Watch>>,
-    /// The watches whose pinned end each entry of `starts` is, by its pin.
-    holders: BTreeMap<String, BTreeSet<Watch>>,
-    /// docs/spec/queries/pagination.yaml, Halves: each half's explicit end, by its start's pin.
-    halves: BTreeMap<String, BTreeMap<Watch, String>>,
+    seams: BTreeMap<String, Seam>,
     /// Each refused retained result's refusal, which every watch answering into it reports.
     refusals: BTreeMap<String, QueryRefusal>,
     /// The identity partition the subscriptions were formed in.
@@ -264,23 +252,18 @@ impl Hosts {
         }
     }
 
-    pub(super) fn nexts(&self, view: &View) -> BTreeMap<String, String> {
-        followed(view)
-            .filter_map(|page| Some((page.clone(), self.bound(page)?.clone())))
-            .collect()
-    }
-
-    /// docs/spec/sync/pages.yaml, Stand
-    fn bound(&self, page: &str) -> Option<&String> {
-        self.halves
-            .get(page)
-            .and_then(|halves| halves.values().next_back())
-            .or_else(|| self.starts.get(page))
+    fn pinned(&self, seam: Option<&String>) -> Option<&String> {
+        self.seams.get(seam?)?.pinned.as_ref()
     }
 }
 
-fn followed(view: &View) -> impl Iterator<Item = &String> {
-    view.follows.iter().chain(&view.closing)
+/// docs/spec/sync/pages.yaml, Stand
+#[derive(Default)]
+struct Seam {
+    before: BTreeMap<Watch, bool>,
+    after: BTreeSet<Watch>,
+    /// docs/spec/queries/pagination.yaml, Provisional
+    pinned: Option<String>,
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -288,13 +271,24 @@ fn withheld(end: &str) -> bool {
     Cursor::decode(end).is_some_and(|end| !end.past.is_empty())
 }
 
-/// The pins of the pages that start at `end`, by its text or chained from the provisional end.
-fn following(read: &str, end: &str) -> [String; 2] {
+/// docs/spec/queries/pagination.yaml, Provisional
+fn seam(scope: &str, text: &str, id: &str) -> String {
+    let id = if Cursor::decode(text).is_some_and(|cursor| cursor.pin.is_some()) {
+        id
+    } else {
+        ""
+    };
+    cursor::pin(&format!("{scope}\0{text}\0{id}"))
+}
+
+fn provisional(read: &str, id: &str) -> String {
     let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
-    [
-        cursor::pin(&format!("{scope}\0{end}")),
-        cursor::pin(&format!("{scope}\0{}", Answer::provisional(scope, read))),
-    ]
+    seam(scope, &Answer::provisional(scope, read), id)
+}
+
+fn following(read: &str, end: &str, id: &str) -> [String; 2] {
+    let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
+    [seam(scope, end, id), provisional(read, id)]
 }
 
 /// The watches filed under one table's rows: by row, and each with how many of its rows it is
@@ -881,8 +875,8 @@ impl Watches {
         let asked = view.end.as_ref().map(|end| {
             let end = &end.1;
             end.pin
-                .as_deref()
-                .and_then(|pin| self.hosts.starts.get(pin))
+                .as_ref()
+                .and_then(|_| self.hosts.pinned(view.half.as_ref().map(|(seam, _)| seam)))
                 .and_then(|start| Cursor::decode(start))
                 .unwrap_or_else(|| end.clone())
         });
@@ -907,8 +901,8 @@ impl Watches {
         };
         let anchored = cursor
             .pin
-            .as_deref()
-            .and_then(|pin| self.hosts.starts.get(pin))
+            .as_ref()
+            .and_then(|_| self.hosts.pinned(view.seam.as_ref()))
             .and_then(|start| Cursor::decode(start));
         let start = anchored.as_ref().unwrap_or(cursor);
         let row = match self.boundary(Some(start), touched)? {
@@ -1082,7 +1076,6 @@ impl Watches {
             let shown = Shown::Error(binding::CoreAnswer::Failed {
                 failure: failure.clone(),
             });
-            self.anchor(watch, &reads.anchors);
             return shown;
         }
         let shown = match done {
@@ -1124,7 +1117,6 @@ impl Watches {
                 }
             }
         };
-        self.anchor(watch, &reads.anchors);
         shown
     }
 
@@ -1618,10 +1610,11 @@ impl Watches {
         let asked = self.watched.get(&watch).and_then(|entry| {
             let end = &entry.view.end.as_ref()?.1;
             let whole = entry.view.described.as_ref()?.whole;
-            let anchored = end
-                .pin
-                .as_deref()
-                .is_some_and(|pin| self.hosts.starts.contains_key(pin));
+            let anchored = end.pin.is_some()
+                && self
+                    .hosts
+                    .pinned(entry.view.half.as_ref().map(|(seam, _)| seam))
+                    .is_some();
             (whole
                 && !anchored
                 && read.pinned
@@ -1710,7 +1703,7 @@ impl Watches {
                         .view
                         .ends
                         .get(&read.key)
-                        .is_some_and(|end| !self.followed_at(watch, end))
+                        .is_some_and(|end| !self.followed_at(watch, &read.key, end))
                 })
                 .map(|read| &read.key)
                 .collect(),
@@ -1756,106 +1749,136 @@ impl Watches {
     }
 
     /// Whether a page other than `watch`'s starts at the end `end`.
-    fn followed_at(&self, watch: Watch, end: &str) -> bool {
-        let Some(end) = Cursor::decode(end) else {
+    fn followed_at(&self, watch: Watch, read: &str, end: &str) -> bool {
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return false;
         };
-        self.watched.iter().any(|(other, entry)| {
-            *other != watch && matches!(&entry.view.cursor, Ok(Some(cursor)) if cursor.1 == end)
-        })
+        let [at, _] = following(read, end, &view.id);
+        self.hosts
+            .seams
+            .get(&at)
+            .is_some_and(|seam| seam.after.iter().any(|other| *other != watch))
     }
 
-    /// Moves the starts of the pages `watch` pinned since `before`, and runs again each page
-    /// chained from one that moved: it reads from the new end and forms its subscription there.
-    fn ended(&mut self, watch: Watch, before: &BTreeMap<String, String>) {
-        let Some(entry) = self.watched.get(&watch) else {
+    pub(super) fn pins(&self, watch: Watch) -> Option<Pins> {
+        let view = &self.watched.get(&watch)?.view;
+        let mut pins = Pins {
+            ends: view.ends.clone(),
+            starts: BTreeMap::new(),
+            from: Vec::new(),
+            bounds: Vec::new(),
+        };
+        let cursor = view.cursor.as_ref().ok().and_then(Option::as_deref);
+        let start = view.chained().zip(self.hosts.pinned(view.seam.as_ref()));
+        if let Some((pin, start)) = start {
+            pins.starts.insert(pin.to_owned(), start.clone());
+        }
+        if let Some(((_, cursor), seam)) = cursor.zip(view.seam.as_ref()) {
+            if !cursor.past.is_empty() || start.is_some() {
+                self.closed(seam, &mut pins.from);
+                if let Some((_, start)) = start {
+                    self.closed(&self::seam(&cursor.scope, start, &view.id), &mut pins.from);
+                }
+            }
+        }
+        for (read, end) in view.ends.iter().filter(|(_, end)| withheld(end)) {
+            for seam in following(read, end, &view.id) {
+                self.closed(&seam, &mut pins.bounds);
+            }
+        }
+        if let Some((seam, _)) = view.half.as_ref().filter(|(_, end)| withheld(end)) {
+            self.closed(seam, &mut pins.bounds);
+        }
+        Some(pins)
+    }
+
+    fn closed(&self, seam: &str, out: &mut Vec<String>) {
+        let Some(seam) = self.hosts.seams.get(seam) else {
             return;
         };
-        let reads: BTreeSet<&String> = before.keys().chain(entry.view.ends.keys()).collect();
-        let mut moved = Vec::new();
-        for read in reads {
-            let end = entry.view.ends.get(read);
-            if end == before.get(read) {
+        for watch in &seam.after {
+            if let Some(view) = self.watched.get(watch).map(|entry| &entry.view) {
+                out.extend(view.half.iter().map(|(_, end)| end.clone()));
+                out.extend(view.ends.values().cloned());
+            }
+        }
+    }
+
+    fn ended(&mut self, watch: Watch, before: &BTreeMap<String, String>) {
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
+            return;
+        };
+        let (ends, id, start) = (view.ends.clone(), view.id.clone(), view.seam.clone());
+        let mut moved = false;
+        let added = ends.keys().filter(|read| !before.contains_key(*read));
+        for read in before.keys().chain(added) {
+            let (old, new) = (before.get(read), ends.get(read));
+            if old == new {
                 continue;
             }
-            moved.push((read.clone(), cursor::pin(read), end.cloned()));
-        }
-        let now: Vec<String> = entry
-            .view
-            .ends
-            .iter()
-            .filter(|(_, end)| withheld(end))
-            .flat_map(|(read, end)| following(read, end))
-            .collect();
-        for page in &now {
-            self.hosts
-                .behind
-                .entry(page.clone())
-                .or_default()
-                .insert(watch);
-        }
-        let gone: Vec<String> = match self.watched.get_mut(&watch) {
-            None => Vec::new(),
-            Some(entry) => std::mem::replace(&mut entry.view.follows, now)
-                .into_iter()
-                .filter(|page| !followed(&entry.view).any(|held| held == page))
-                .collect(),
-        };
-        for page in gone {
-            self.unfollow(watch, &page);
-        }
-        for (read, page, end) in moved {
-            let holders = self.hosts.holders.entry(page.clone()).or_default();
-            if end.is_some() {
-                holders.insert(watch);
-            } else {
-                holders.remove(&watch);
+            moved = true;
+            for seam in old.into_iter().flat_map(|old| following(read, old, &id)) {
+                self.depart(watch, &seam);
             }
-            match end.or_else(|| self.holding(&page, &read)) {
-                None => self.hosts.starts.remove(&page),
-                Some(end) => self.hosts.starts.insert(page.clone(), end),
-            };
-            self.restarted(&page);
+            if let Some(end) = new {
+                for seam in following(read, end, &id) {
+                    let seam = self.hosts.seams.entry(seam).or_default();
+                    seam.before.insert(watch, withheld(end));
+                }
+            }
+            let chained = provisional(read, &id);
+            let pinned = new.cloned().or_else(|| self.holding(&chained, read));
+            self.repin(&chained, pinned);
+        }
+        if let Some(start) = start.filter(|_| moved) {
+            self.bounded(&start);
         }
     }
 
-    /// Where another watch holding `page`'s start pinned the end of `read`.
-    fn holding(&mut self, page: &str, read: &str) -> Option<String> {
-        let holders = self.hosts.holders.get(page)?;
-        let end = holders
-            .iter()
-            .find_map(|held| self.watched.get(held)?.view.ends.get(read).cloned());
-        if holders.is_empty() {
-            self.hosts.holders.remove(page);
-        }
-        end
+    fn holding(&self, seam: &str, read: &str) -> Option<String> {
+        self.hosts
+            .seams
+            .get(seam)?
+            .before
+            .keys()
+            .find_map(|held| self.watched.get(held)?.view.ends.get(read).cloned())
     }
 
-    fn restarted(&mut self, page: &str) {
-        let chained: Vec<Watch> = self
-            .hosts
-            .anchored
-            .get(page)
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect();
+    /// docs/spec/queries/pagination.yaml, Repin
+    fn repin(&mut self, seam: &str, pinned: Option<String>) {
+        let Some(held) = self.hosts.seams.get_mut(seam) else {
+            return;
+        };
+        if held.pinned == pinned {
+            return;
+        }
+        held.pinned = pinned;
+        let chained: Vec<Watch> = held.after.iter().copied().collect();
         for chained in chained {
             self.keep(chained, None);
             self.again(chained);
         }
-        self.bounded(page);
+    }
+
+    fn depart(&mut self, watch: Watch, seam: &str) {
+        if let Some(held) = self.hosts.seams.get_mut(seam) {
+            held.before.remove(&watch);
+            if held.before.is_empty() && held.after.is_empty() {
+                self.hosts.seams.remove(seam);
+            }
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Stand
-    fn bounded(&mut self, page: &str) {
+    fn bounded(&mut self, seam: &str) {
         let behind: Vec<Watch> = self
             .hosts
-            .behind
-            .get(page)
+            .seams
+            .get(seam)
             .into_iter()
-            .flatten()
-            .copied()
+            .flat_map(|seam| &seam.before)
+            .filter(|(_, withheld)| **withheld)
+            .map(|(watch, _)| *watch)
             .collect();
         for behind in behind {
             #[cfg(feature = "bench")]
@@ -1870,72 +1893,31 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        let closing = view
-            .closing
-            .clone()
-            .filter(|_| view.end.as_ref().is_some_and(|end| !end.1.past.is_empty()));
-        let half = view.half.clone();
-        if let Some(page) = closing {
-            self.hosts.behind.entry(page).or_default().insert(watch);
+        let (start, half) = (view.seam.clone(), view.half.clone());
+        if let Some((seam, end)) = &half {
+            let seam = self.hosts.seams.entry(seam.clone()).or_default();
+            seam.before.insert(watch, withheld(end));
         }
-        if let Some((page, end)) = half {
-            let before = self.hosts.bound(&page).cloned();
+        if let Some(seam) = start {
             self.hosts
-                .halves
-                .entry(page.clone())
+                .seams
+                .entry(seam.clone())
                 .or_default()
-                .insert(watch, end);
-            if self.hosts.bound(&page) != before.as_ref() {
-                self.bounded(&page);
-            }
-        }
-    }
-
-    fn unfollow(&mut self, watch: Watch, page: &str) {
-        if let Some(held) = self.hosts.behind.get_mut(page) {
-            held.remove(&watch);
-            if held.is_empty() {
-                self.hosts.behind.remove(page);
-            }
-        }
-    }
-
-    /// Moves `watch` from the pages its last run started at to those `anchors` names.
-    fn anchor(&mut self, watch: Watch, anchors: &[String]) {
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
-        };
-        let old = std::mem::replace(&mut entry.view.anchors, anchors.to_vec());
-        for page in old {
-            if let Some(held) = self.hosts.anchored.get_mut(&page) {
-                held.remove(&watch);
-                if held.is_empty() {
-                    self.hosts.anchored.remove(&page);
-                }
-            }
-        }
-        for page in anchors {
-            self.hosts
-                .anchored
-                .entry(page.clone())
-                .or_default()
+                .after
                 .insert(watch);
+            if half.is_some() {
+                self.bounded(&seam);
+            }
         }
     }
 
     /// Takes `watch` out of the hosted scope as it closes.
     pub(super) fn retire(&mut self, watch: Watch, left: bool) {
-        self.anchor(watch, &[]);
         let Some(entry) = self.watched.get(&watch) else {
             return;
         };
-        let pins: Vec<(String, String)> = entry
-            .view
-            .ends
-            .keys()
-            .map(|read| (read.clone(), cursor::pin(read)))
-            .collect();
-        let half = entry.view.half.as_ref().map(|(page, _)| page.clone());
+        let (ends, id) = (entry.view.ends.clone(), entry.view.id.clone());
+        let (start, half) = (entry.view.seam.clone(), entry.view.half.clone());
         let key = entry
             .view
             .described
@@ -1943,39 +1925,26 @@ impl Watches {
             .and_then(|described| described.held.as_ref())
             .map(|held| held.key().to_owned());
         let filed: Vec<(String, String)> = entry.view.filed.iter().cloned().collect();
-        let followed: Vec<String> = followed(&entry.view).cloned().collect();
-        for (read, page) in pins {
-            if let Some(holders) = self.hosts.holders.get_mut(&page) {
-                holders.remove(&watch);
+        for (read, end) in &ends {
+            for seam in following(read, end, &id) {
+                self.depart(watch, &seam);
             }
-            match self.holding(&page, &read) {
-                Some(end) => {
-                    if self.hosts.starts.get(&page) != Some(&end) {
-                        self.hosts.starts.insert(page.clone(), end);
-                        self.restarted(&page);
-                    }
-                }
-                None => {
-                    if !self.hosts.anchored.contains_key(&page) {
-                        self.hosts.starts.remove(&page);
-                    }
-                }
+            let chained = provisional(read, &id);
+            if let Some(end) = self.holding(&chained, read) {
+                self.repin(&chained, Some(end));
             }
         }
-        if let Some(page) = half {
-            let before = self.hosts.bound(&page).cloned();
-            if let Some(halves) = self.hosts.halves.get_mut(&page) {
-                halves.remove(&watch);
-                if halves.is_empty() {
-                    self.hosts.halves.remove(&page);
-                }
-            }
-            if self.hosts.bound(&page) != before.as_ref() {
-                self.bounded(&page);
-            }
+        if let Some((seam, _)) = &half {
+            self.depart(watch, seam);
         }
-        for page in followed {
-            self.unfollow(watch, &page);
+        if let Some(seam) = start {
+            if let Some(held) = self.hosts.seams.get_mut(&seam) {
+                held.after.remove(&watch);
+            }
+            if half.is_some() || !ends.is_empty() {
+                self.bounded(&seam);
+            }
+            self.depart(watch, &seam);
         }
         self.enroll(watch, false, left);
         for (table, id) in filed {

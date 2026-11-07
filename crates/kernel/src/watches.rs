@@ -212,20 +212,11 @@ impl Watches {
     /// the start of the page its cursor chains from, and the ends of the pages its ends start.
     pub(crate) fn next(&mut self) -> Option<Due> {
         let watch = self.queued.pop_first()?;
+        let pins = self.pins(watch)?;
         let entry = self.watched.get_mut(&watch)?;
         entry.run = entry.run.wrapping_add(1);
         entry.kept = None;
         self.runs += 1;
-        let mut pins = Pins {
-            ends: entry.view.ends.clone(),
-            starts: BTreeMap::new(),
-            nexts: self.hosts.nexts(&entry.view),
-        };
-        if let Some(pin) = entry.view.chained() {
-            if let Some(start) = self.hosts.starts.get(pin) {
-                pins.starts.insert(pin.to_owned(), start.clone());
-            }
-        }
         Some(Due {
             watch,
             run: entry.run,

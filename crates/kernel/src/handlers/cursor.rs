@@ -258,7 +258,7 @@ pub(crate) struct Answer {
 /// What a watch's journal holds of a paginated read.
 pub(crate) trait Journal {
     fn pinned(&self, key: &str) -> Option<String>;
-    fn anchor(&mut self, pin: &str) -> Option<String>;
+    fn anchor(&self, pin: &str) -> Option<String>;
 }
 
 impl Answer {
@@ -266,7 +266,7 @@ impl Answer {
         cursor: Option<&str>,
         end_cursor: Option<&str>,
         scope: &str,
-        journal: &mut dyn Journal,
+        journal: &dyn Journal,
     ) -> Result<Self, String> {
         let cursor_read = Cursor::read(cursor, scope)?;
         let anchor = cursor_read

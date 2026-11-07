@@ -112,16 +112,17 @@ Stand:
     the device's cursor of that page names the withheld rows it ends on past its stand (an item's
     own `_id`, whatever rows its fields carry, else that of the one field of it holding a row), and stands at the last of them the
     store holds once one is held (queries/watches.yaml, Upgraded), as the page's end and the next
-    page's start alike, so the row the page lists is never the next page's too. It stands at such a
-    row only while the row is where the cursor read it: past the stand, inside the read's equality
-    prefix and bounds, its key the one the deployment last sent it at, and before the stand of the
-    pinned end of the page the cursor starts (for a page's start, its own end; for its end, the
-    next page's: a split half's explicit end while a half starts there, else the end pinned while
-    any watch of that page holds it, which the page, its end naming withheld rows, runs again
-    when it moves or the half opens or closes; a page whose end names none reads no next end and
-    runs again on neither). A row this device's write moved, or
-    another device moved past that end, stands elsewhere, so the cursor keeps its stand, and the
-    row is listed where it now stands, as a Convex cursor is a position a moved row does not move.
+    page's start alike, so the row the page lists is never the next page's too. It stands at that
+    row's key as the deployment last sent it, while that key is past the stand, inside the read's
+    equality prefix and bounds, and before the nearest, in the read's order, of the ends of the
+    pages starting at that cursor text, of every list of the query: the ends they pinned, and a
+    split half's explicit end. The page ending there and the pages starting there read the same
+    ends, so they stand at one place; a page whose end names withheld rows runs again when a page
+    starting at it pins or moves its end, or a half opens or closes, and a page whose end names
+    none reads no next end and runs again on neither. A row this device's write moved leaves the
+    cursor where the deployment sent the row, and one another device moved past that end leaves it
+    at its stand; either way the row is listed where it now stands, as a Convex cursor is a
+    position a moved row does not move.
   from:
     [
       Sealed,

@@ -263,13 +263,19 @@ fn signature(stream: &Stream) -> String {
     out
 }
 
+/// docs/spec/sync/pages.yaml, Stand
+fn nearest(stream: &Stream, ends: &[String]) -> Option<Vec<ColValue>> {
+    ends.iter()
+        .filter_map(|end| Cursor::decode(end)?.key())
+        .min_by(|a, b| compare_keys(a, b, stream.order))
+}
+
 /// A search's ranked row: its document, and for a stored one the bytes the store read it as.
 type Ranked<'r> = (Object, Option<&'r [u8]>);
 
 /// A watch's journal over the pins a run was handed.
 struct Pinned<'a> {
     pins: &'a super::state::Pins,
-    anchored: &'a mut Vec<String>,
 }
 
 impl Journal for Pinned<'_> {
@@ -277,8 +283,7 @@ impl Journal for Pinned<'_> {
         self.pins.ends.get(key).cloned()
     }
 
-    fn anchor(&mut self, pin: &str) -> Option<String> {
-        self.anchored.push(pin.to_owned());
+    fn anchor(&self, pin: &str) -> Option<String> {
         self.pins.starts.get(pin).cloned()
     }
 }
@@ -918,15 +923,12 @@ impl Session<'_, '_> {
         let fields = order_fields(&stream.index_fields);
         let scope = cursor::scope("query", &signature(&stream));
         let pins = self.state.pins.clone();
-        let mut journal = Pinned {
-            pins: &pins,
-            anchored: &mut self.state.anchored,
-        };
+        let journal = Pinned { pins: &pins };
         let answer = Answer::open(
             given(argument, "cursor").and_then(Value::as_str),
             given(argument, "endCursor").and_then(Value::as_str),
             &scope,
-            &mut journal,
+            &journal,
         )
         .map_err(|message| fault("EMBEDDED_INVALID_ARGUMENT", &message))?;
         let equal: Vec<ColValue> = stream
@@ -980,24 +982,15 @@ impl Session<'_, '_> {
         }
         let after = match answer.start.as_ref().filter(|start| !start.is_start()) {
             None => None,
-            Some(start) => Some(self.standing(&stream, start, answer.end.as_ref(), &fields)?),
+            Some(start) => {
+                let next = nearest(&stream, &pins.from);
+                Some(self.standing(&stream, start, next, &fields)?)
+            }
         };
         let end_key = match &answer.end {
             Some(end) if !end.is_end() => {
-                let next = answer
-                    .end_cursor
-                    .as_ref()
-                    .filter(|_| !end.past.is_empty())
-                    .and_then(|text| {
-                        let chained = Answer::provisional(&scope, &answer.key);
-                        let next = [text.as_str(), chained.as_str()]
-                            .into_iter()
-                            .find_map(|from| {
-                                pins.nexts.get(&cursor::pin(&format!("{scope}\0{from}")))
-                            });
-                        next.and_then(|next| Cursor::decode(next))
-                    });
-                Some(self.standing(&stream, end, next.as_ref(), &fields)?)
+                let next = nearest(&stream, &pins.bounds);
+                Some(self.standing(&stream, end, next, &fields)?)
             }
             _ => None,
         };
@@ -1113,13 +1106,11 @@ impl Session<'_, '_> {
         &mut self,
         stream: &Stream,
         cursor: &Cursor,
-        next: Option<&Cursor>,
+        next: Option<Vec<ColValue>>,
         fields: &[String],
     ) -> Result<Vec<ColValue>, Fault> {
         // docs/spec/sync/pages.yaml, Stand
-        let next = next
-            .filter(|_| !cursor.past.is_empty())
-            .and_then(Cursor::key);
+        let next = next.filter(|_| !cursor.past.is_empty());
         for hosted in cursor.past.iter().rev() {
             let Some(id) = value::RowId::decode(hosted) else {
                 continue;
@@ -1132,8 +1123,10 @@ impl Session<'_, '_> {
                 continue;
             };
             let current = key_of(&row, fields);
-            if self.read_there(stream, (cursor, next.as_deref()), &local, &current, fields)? {
-                return Ok(current);
+            if let Some(sent) =
+                self.sent(stream, (cursor, next.as_deref()), &local, current, fields)?
+            {
+                return Ok(sent);
             }
         }
         let key = cursor.key().unwrap_or_default();
@@ -1153,27 +1146,14 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/sync/pages.yaml, Stand
-    fn read_there(
+    fn sent(
         &self,
         stream: &Stream,
         (cursor, next): (&Cursor, Option<&[ColValue]>),
         local: &str,
-        current: &[ColValue],
+        current: Vec<ColValue>,
         fields: &[String],
-    ) -> Result<bool, Fault> {
-        let inside = stream
-            .bounds
-            .iter()
-            .zip(current)
-            .all(|(bound, held)| bound.holds(held));
-        let past = cursor
-            .key()
-            .is_none_or(|stand| compare_keys(current, &stand, stream.order) == Ordering::Greater);
-        let before =
-            next.is_none_or(|next| compare_keys(current, next, stream.order) == Ordering::Less);
-        if !(inside && past && before) {
-            return Ok(false);
-        }
+    ) -> Result<Option<Vec<ColValue>>, Fault> {
         let Some(Value::Object(base)) = self
             .env
             .store
@@ -1182,13 +1162,24 @@ impl Session<'_, '_> {
             .base(&stream.def.name, local)
             .map_err(typed)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        let hosted = key_of(&base, fields);
-        Ok(fields
+        let sent: Vec<ColValue> = fields
             .iter()
-            .zip(current.iter().zip(&hosted))
-            .all(|(field, (now, read))| field == "_id" || now.compare(read).is_eq()))
+            .zip(current.into_iter().zip(key_of(&base, fields)))
+            .map(|(field, (now, sent))| if field == "_id" { now } else { sent })
+            .collect();
+        let inside = stream
+            .bounds
+            .iter()
+            .zip(&sent)
+            .all(|(bound, held)| bound.holds(held));
+        let past = cursor
+            .key()
+            .is_none_or(|stand| compare_keys(&sent, &stand, stream.order) == Ordering::Greater);
+        let before =
+            next.is_none_or(|next| compare_keys(&sent, next, stream.order) == Ordering::Less);
+        Ok((inside && past && before).then_some(sent))
     }
 
     /// Tracks a page's window: the keys past its start up to the key it stops at.
@@ -1227,15 +1218,12 @@ impl Session<'_, '_> {
         ];
         let scope = cursor::scope("query", &signature(stream));
         let pins = self.state.pins.clone();
-        let mut journal = Pinned {
-            pins: &pins,
-            anchored: &mut self.state.anchored,
-        };
+        let journal = Pinned { pins: &pins };
         let answer = Answer::open(
             given(argument, "cursor").and_then(Value::as_str),
             given(argument, "endCursor").and_then(Value::as_str),
             &scope,
-            &mut journal,
+            &journal,
         )
         .map_err(|message| fault("EMBEDDED_INVALID_ARGUMENT", &message))?;
         let _ = options;

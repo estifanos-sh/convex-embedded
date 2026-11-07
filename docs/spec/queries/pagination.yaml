@@ -208,7 +208,8 @@ Provisional:
     A done page's `continueCursor` is a provisional end, wherever the page first pins, which the
     device never contradicts: a page chained from it starts at the end of the range until then and
     re-anchors in place at the pin, so pages tile in any order their loads and the first complete
-    answer come.
+    answer come. Two lists of one query sharing a provisional end each re-anchor at their own
+    page's pin, told apart by the pagination `id` each list's options carry.
   from: [Pin, principles.Deterministic]
 
 Repin:

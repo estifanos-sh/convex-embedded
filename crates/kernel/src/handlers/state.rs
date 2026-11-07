@@ -355,7 +355,8 @@ pub(crate) struct Pins {
     pub(crate) ends: BTreeMap<String, String>,
     pub(crate) starts: BTreeMap<String, String>,
     /// docs/spec/sync/pages.yaml, Stand
-    pub(crate) nexts: BTreeMap<String, String>,
+    pub(crate) from: Vec<String>,
+    pub(crate) bounds: Vec<String>,
 }
 
 pub(crate) struct State {
@@ -372,7 +373,6 @@ pub(crate) struct State {
     pub(crate) meter: Meter,
     pub(crate) tracker: Tracker,
     pub(crate) pins: Pins,
-    pub(crate) anchored: Vec<String>,
     pub(crate) streams: FxHashMap<u64, Stream>,
     pub(crate) next_stream: u64,
     pub(crate) effects: Effects,
@@ -417,7 +417,6 @@ impl State {
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),
             pins: grant.pins,
-            anchored: Vec::new(),
             streams: FxHashMap::default(),
             next_stream: 0,
             effects: Effects::default(),
