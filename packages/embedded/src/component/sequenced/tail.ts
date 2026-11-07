@@ -12,6 +12,7 @@ import type {
   Adopted,
   Carrying,
   Delta,
+  Highest,
   Shown,
   Tail as TailLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
@@ -34,6 +35,7 @@ export const tailValidator = v.object({
     }),
   ),
   lists: v.optional(v.array(v.object({ slot: v.string(), rows: v.array(listedValidator) }))),
+  ids: v.optional(v.array(v.object({ id: v.string(), key: v.optional(v.string()) }))),
 });
 export type Tailed = Infer<typeof tailValidator>;
 
@@ -51,6 +53,9 @@ export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
   readonly #added = new Map<string, Logged>();
   readonly lists: Map<string, readonly Listed[]>;
+  /** {@link Highest} */
+  readonly keys: Map<string, string | undefined>;
+  readonly #keyed: ReadonlySet<string>;
   readonly seeds = new Map<string, Promise<Stored>>();
   readonly marks = new Map<string, Promise<Doc<"fieldSeeded"> | null>>();
   readonly #given = new Map<string, boolean>();
@@ -69,10 +74,13 @@ export class Tail {
     digest?: string,
     lists: Iterable<readonly [string, readonly Listed[]]> = [],
     opened = false,
+    keys: Iterable<readonly [string, string | undefined]> = [],
   ) {
     this.#opened = opened;
     this.lists = new Map(lists);
     this.#listed = new Set(this.lists.keys());
+    this.keys = new Map(keys);
+    this.#keyed = new Set(this.keys.keys());
     this.#covered = covered;
     this.#fixed = fixed;
     this.#shown = shown;
@@ -128,6 +136,7 @@ export class Tail {
       wire.digest,
       (wire.lists ?? []).map(({ slot, rows }) => [slot, rows] as const),
       wire.opened === true,
+      (wire.ids ?? []).map(({ id, key }) => [id, key] as const),
     );
   }
 
@@ -146,6 +155,7 @@ export class Tail {
       ...this.#stated,
       rows: this.#all.map(encoded),
       lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
+      ids: Tail.#ids(this.keys),
     };
   }
 
@@ -160,7 +170,15 @@ export class Tail {
       lists: [...this.lists]
         .filter(([slot]) => !this.#listed.has(slot))
         .map(([slot, rows]) => ({ slot, rows: [...rows] })),
+      ids: Tail.#ids([...this.keys].filter(([id]) => !this.#keyed.has(id))),
     };
+  }
+
+  static #ids(
+    this: void,
+    keys: Iterable<readonly [string, string | undefined]>,
+  ): NonNullable<Tailed["ids"]> {
+    return [...keys].map(([id, key]) => (key === undefined ? { id } : { id, key }));
   }
 
   static key(this: void, held: { readonly ts: bigint; readonly seq: number }): string {

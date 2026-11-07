@@ -286,9 +286,9 @@ export class Field {
     return next !== undefined;
   }
 
-  #ids(): Ids {
+  #ids(known?: Map<string, string | undefined>): Ids {
     const clocks = this.root === null ? new View() : View.decode(this.root.clocks);
-    return new Ids(this.db, this.ref, new Map(clocks.held));
+    return new Ids(this.db, this.ref, new Map(clocks.held), known);
   }
 
   #tree(slot: string): Tree {
@@ -328,7 +328,7 @@ export class Field {
     stood = after,
   ): Promise<Cut[]> {
     const out: Cut[] = [];
-    const ids = (this.#viewing ??= this.#ids());
+    const ids = (this.#viewing ??= this.#ids(this.tail.keys));
     const writes: Write[] = [];
     const differing: Write[] = [];
     const routes = this.#routes(rows, regions);

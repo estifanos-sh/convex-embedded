@@ -6,6 +6,7 @@ import type { Delta } from "../../../../../docs/spec/fields/log.yaml";
 export class Handed {
   readonly #rows = new Map<string, Tailed["rows"][number]>();
   readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
+  readonly #ids = new Map<string, NonNullable<Tailed["ids"]>[number]>();
   readonly #covered = new View();
   readonly #fixed = new View();
   readonly #shown = new View();
@@ -31,6 +32,7 @@ export class Handed {
     this.#raise(delta);
     for (const row of delta.rows) this.#rows.set(Tail.key(row), row);
     for (const listed of delta.lists ?? []) this.#lists.set(listed.slot, listed);
+    for (const keyed of delta.ids ?? []) this.#ids.set(keyed.id, keyed);
     return this;
   }
 
@@ -43,6 +45,7 @@ export class Handed {
       ...(this.#opened ? { opened: true as const } : {}),
       rows: [...(this.base?.rows ?? []), ...this.#rows.values()],
       lists: [...(this.base?.lists ?? []), ...this.#lists.values()],
+      ids: [...(this.base?.ids ?? []), ...this.#ids.values()],
     };
   }
 }

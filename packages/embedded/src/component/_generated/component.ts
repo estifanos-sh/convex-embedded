@@ -53,6 +53,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            ids?: Array<{ id: string; key?: string }>;
             lists?: Array<{
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
@@ -72,6 +73,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           covered: ArrayBuffer;
           digest?: string;
           fixed: ArrayBuffer;
+          ids?: Array<{ id: string; key?: string }>;
           lists?: Array<{
             rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
             slot: string;
@@ -230,6 +232,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            ids?: Array<{ id: string; key?: string }>;
             lists?: Array<{
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
@@ -425,6 +428,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               covered: ArrayBuffer;
               digest?: string;
               fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
               lists?: Array<{
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
@@ -517,6 +521,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               covered: ArrayBuffer;
               digest?: string;
               fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
               lists?: Array<{
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
@@ -583,6 +588,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            ids?: Array<{ id: string; key?: string }>;
             lists?: Array<{
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
@@ -674,6 +680,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
+            ids?: Array<{ id: string; key?: string }>;
             lists?: Array<{
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
@@ -945,6 +952,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 covered: ArrayBuffer;
                 digest?: string;
                 fixed: ArrayBuffer;
+                ids?: Array<{ id: string; key?: string }>;
                 lists?: Array<{
                   rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                   slot: string;
@@ -1000,6 +1008,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 covered: ArrayBuffer;
                 digest?: string;
                 fixed: ArrayBuffer;
+                ids?: Array<{ id: string; key?: string }>;
                 lists?: Array<{
                   rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                   slot: string;

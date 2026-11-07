@@ -123,8 +123,8 @@ Tail:
     read (Listed), as the push first read them, and the rows at or below the state a view moves back over (Reads), for no fold rewrites
     those and each record of a push behind them names the same ones (Carrying): a push never
     writes these, so it reads them once, and a call reads a slot's seed once however many times
-    it opens the field. The tail is dropped when the
-    push ends. A record that writes a field it does not name is handed no tail of it, and no index
+    it opens the field. The tail also carries the ids its views resolved. The tail is dropped when
+    the push ends. A record that writes a field it does not name is handed no tail of it, and no index
     bounded by a snapshot reads its push's own rows: its head write reads its writer's rows and the
     deployment's past what it holds by their dots, in the transaction, for only its own replica and
     an earlier record's adopt log them. The tail
@@ -210,10 +210,11 @@ Root:
 Highest:
   rule: >-
     A row's origin above its writer's highest folded clock is not looked up, an id minted by the batch
-    is known in memory, and a lookup's miss is kept for the batch: a push reads ids only where a page
-    splits. The map holds replica writers alone: a Head writer's clock names no record, and its origins
-    are always read.
-  from: [Root, principles.Cost]
+    is known in memory, and a lookup, found or missed, is kept in the push's tail (Tail), for only a
+    fold places an id: a push reads an id once however many of its records' views resolve it, and
+    reads ids only where a page splits. The map holds replica writers alone: a Head writer's clock
+    names no record, and its origins are always read.
+  from: [Root, Tail, principles.Cost]
 
 Started:
   rule: >-
