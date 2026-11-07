@@ -161,6 +161,13 @@ export class Backend {
     throw new Error(`convex-local-backend: no answer on ${this.url}`);
   }
 
+  /** A counter `/metrics` serves since the backend started, its series summed. */
+  async metric(name: string): Promise<number> {
+    const text = await (await fetch(`${this.url}/metrics`)).text();
+    const sample = new RegExp(`^convex_local_backend_${name}(?:\\{[^}]*\\})? (\\S+)$`, "gm");
+    return [...text.matchAll(sample)].reduce((sum, [, value]) => sum + Number(value), 0);
+  }
+
   /** Stop the backend and start it again on its ports and what it persisted, as a deployment restarts. */
   async restart(): Promise<void> {
     await this.stop();

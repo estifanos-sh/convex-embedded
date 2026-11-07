@@ -95,11 +95,14 @@ export class Functions {
   readonly events: readonly Json[];
   readonly windows: readonly Window[];
   readonly revisions: Map<string, Record<string, number>>;
+  /** The subscription reruns each workload's run caused that answered what their last run did. */
+  readonly unchanged: ReadonlyMap<string, number>;
 
   constructor(
     path: string,
     windows: readonly Window[],
     revisions: Map<string, Record<string, number>>,
+    unchanged: ReadonlyMap<string, number>,
   ) {
     const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n") : [];
     this.events = lines.flatMap((line) => {
@@ -112,6 +115,7 @@ export class Functions {
     });
     this.windows = windows;
     this.revisions = revisions;
+    this.unchanged = unchanged;
   }
 
   report(): Json {
@@ -121,6 +125,7 @@ export class Functions {
         {
           functions: Object.fromEntries(this.functions(window)),
           revisions: this.revisions.get(window.name) ?? null,
+          unchanged: this.unchanged.get(window.name) ?? null,
           conflicts: this.conflicts(window),
           limits: this.limits(window),
         },
@@ -598,6 +603,7 @@ export class Verdicts {
       let cached = 0;
       let documents = 0;
       let settled = 0;
+      const unchanged = this.functions.unchanged.get(name);
       let conflicts = "-";
       let nearest = "-";
       if (window !== undefined) {
@@ -623,6 +629,9 @@ export class Verdicts {
         (keystrokes ? cached / keystrokes : 0).toFixed(1),
         (keystrokes ? documents / keystrokes : 0).toFixed(1),
         (keystrokes ? settled / keystrokes : 0).toFixed(2),
+        unchanged === undefined
+          ? "-"
+          : `${unchanged} (${(keystrokes ? unchanged / keystrokes : 0).toFixed(2)})`,
         conflicts,
         nearest,
         `${text(happened.heads)}/${text(intended.heads)}`,
@@ -633,7 +642,7 @@ export class Verdicts {
         String(devices.filter((device) => !device.idle).length),
       ];
     });
-    for (const name of this.silent) rows.push([name, "red", ...Array<string>(14).fill("-")]);
+    for (const name of this.silent) rows.push([name, "red", ...Array<string>(15).fill("-")]);
     return new Table(
       [
         "check",
@@ -644,6 +653,7 @@ export class Verdicts {
         "cached/key",
         "docs/key",
         "settled/key",
+        "unchanged",
         "occ",
         "limit",
         "heads",
@@ -655,10 +665,10 @@ export class Verdicts {
       ],
       rows,
       "Product checks (calls/key: calls that ran, cached/key: query results Convex's cache " +
-        "answered; settled/key: pulls that ran after a settle's commit, not a push's; occ: write conflicts/mutations failed after their retries; limit: the " +
+        "answered; settled/key: pulls that ran after a settle's commit, not a push's; unchanged: subscription reruns that answered what their last run did, and per key, over the whole run; occ: write conflicts/mutations failed after their retries; limit: the " +
         "nearest a transaction came to one; heads and rejected: happened/intended; cascade: " +
         "unintended Heads and rejections, and their share of records; parted and busy: devices)",
-      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     );
   }
 }

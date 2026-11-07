@@ -188,6 +188,10 @@ const CHECKS = [
   "typists-10-fields-5",
 ];
 const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$/;
+// Convex's sync worker reruns an invalidated subscription and sends nothing when the rerun answers
+// what the last run did (`crates/sync/src/state.rs`, `complete_fetch`); this counts those reruns.
+// A restart of the backend zeroes it, so a workload that restarts it has no count.
+const DEDUPLICATED = "sync_query_result_dedup_total";
 // The product checks on browser devices, in the order they run: `restart` last, so a function log
 // stream its restart breaks loses no other check's functions.
 const BROWSER_CHECKS = [
@@ -902,6 +906,7 @@ const backendRace = async (
   const windows: Window[] = [];
   const spans: Span[] = [];
   let counted = new Map<string, Record<string, number>>();
+  const unchanged = new Map<string, number>();
   let marks = { marks: 0, fields: 0, gapped: 0 };
   const backend = await Backend.open(
     `bench-${process.pid}`,
@@ -964,6 +969,7 @@ const backendRace = async (
           for (const host of browsers ?? [runtime]) {
             const from = nanoseconds();
             const started = Date.now() / 1000;
+            const deduplicated = await backend.metric(DEDUPLICATED);
             /** Whether the devices are this race's runtime's processes, not browser pages. */
             const native = browsers === undefined;
             const check =
@@ -993,6 +999,8 @@ const backendRace = async (
               },
             );
             const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
+            const reran = (await backend.metric(DEDUPLICATED)) - deduplicated;
+            if (reran >= 0) unchanged.set(name, reran);
             if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
             if (code !== 0) red.push(name);
             const [first, last] = timed(report, [started, Date.now() / 1000]);
@@ -1023,7 +1031,7 @@ const backendRace = async (
   writeFileSync(at(prefix, "backend.marks.json"), JSON.stringify(marks, null, 2));
   if (marks.marks > 0) console.log(`search marks: ${JSON.stringify(marks)}`);
   if (marks.gapped > 0) red.push("search marks");
-  const stats = new Functions(functions, windows, counted);
+  const stats = new Functions(functions, windows, counted, unchanged);
   writeFileSync(at(prefix, "backend.functions.json"), JSON.stringify(stats.report(), null, 2));
   // A browser check's row is its parent process's, which drives the devices and measures none.
   if (browsers === undefined) {
