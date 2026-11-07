@@ -27,7 +27,6 @@ export const resolve = replicated.query({
   handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
 
-/** Every attachment of `documentId` with its file's metadata and URL, as a page renders them. */
 export const list = replicated.query({
   args: { documentId: v.id("documents") },
   returns: v.any(),
@@ -38,9 +37,7 @@ export const list = replicated.query({
       .collect();
     return await Promise.all(
       rows.map(async (row) => ({
-        id: row._id,
-        name: row.name,
-        storageId: row.storageId,
+        ...row,
         file: await ctx.db.system.get("_storage", row.storageId),
         url: await ctx.storage.getUrl(row.storageId),
       })),

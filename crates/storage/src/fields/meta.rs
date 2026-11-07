@@ -145,7 +145,6 @@ impl Meta {
                 grant: Grant {
                     cap: reader.str()?,
                     up_to: reader.i64()?,
-                    stripped: false,
                 },
                 next: reader.u64()?,
                 opened: reader.bool()?,
@@ -181,9 +180,6 @@ impl Meta {
 pub(crate) struct Grant {
     pub(crate) cap: String,
     pub(crate) up_to: i64,
-    /// docs/spec/fields/disclosure.yaml, Absent: a page stripped the field and the row holds no
-    /// value of it, whatever capability a later page or `open` grants.
-    pub(crate) stripped: bool,
 }
 
 impl Grant {
@@ -191,7 +187,6 @@ impl Grant {
         let mut out = Bytes::new();
         out.str(&self.cap);
         out.i64(self.up_to);
-        out.bool(self.stripped);
         out.finish()
     }
 
@@ -199,13 +194,8 @@ impl Grant {
         let mut reader = Reader::new(bytes);
         let cap = reader.str()?;
         let up_to = reader.i64()?;
-        let stripped = reader.bool()?;
         reader.finish()?;
-        Ok(Self {
-            cap,
-            up_to,
-            stripped,
-        })
+        Ok(Self { cap, up_to })
     }
 }
 

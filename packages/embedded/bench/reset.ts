@@ -33,6 +33,7 @@ const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
 const markRich = makeFunctionReference<"mutation">("resets:mark");
 const rows = makeFunctionReference<"query">("resets:rows");
+const whole = makeFunctionReference<"query">("resets:whole");
 const texts = makeFunctionReference<"query">("resets:texts");
 const tie = makeFunctionReference<"mutation">("ties:insert");
 const ties = makeFunctionReference<"query">("ties:page");
@@ -339,6 +340,7 @@ export class ResetCheck {
     const reader = device("reader", { taps: { sent: sent.tap }, late: true });
     const firsts: Kinds[][] = [];
     await reader.open(true);
+    reader.watch(whole, { run }, () => undefined);
     const stopFirst = reader.watch<Kinds[]>(rows, { run }, (answer) => firsts.push(answer));
     phase = "midway";
     await resetting;
@@ -490,8 +492,8 @@ export class ResetCheck {
     );
     // A device holds only what a held query disclosed, and a field's value only once a read of it
     // loaded it: the watch of whole rows keeps the row its write reads, every field loaded.
-    const unhold = survivor.watch(rows, { run: survived }, () => undefined);
-    await survivor.until<Kinds[]>(rows, { run: survived }, (answer) => answer.length === 1);
+    const unhold = survivor.watch(whole, { run: survived }, () => undefined);
+    await survivor.until<Kinds[]>(whole, { run: survived }, (answer) => answer.length === 1);
     await survivor.idle();
     await survivor.online(false);
     await survivor.replication((state) => state.status !== "online");
@@ -511,6 +513,7 @@ export class ResetCheck {
     }[];
     diagnose = () => `: the survivor ${JSON.stringify(survivor.state())}`;
     await survivor.online(true);
+    survivor.watch(whole, { run: survived }, () => undefined);
     const survivorRejected = await survivor.until<{ origin: string; code: string | null }[]>(
       rejected,
       { run: survived },

@@ -233,6 +233,6 @@ export class TiesCheck {
   }
 
   static #sorted(this: void, held: readonly Held[]): string {
-    return JSON.stringify([...held].sort((a, b) => a.n - b.n));
+    return JSON.stringify(held.map(({ n, at }) => ({ n, at })).sort((a, b) => a.n - b.n));
   }
 }

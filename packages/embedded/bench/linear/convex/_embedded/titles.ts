@@ -13,6 +13,7 @@ export const { replicated, revisions } = new Module({
     titles: {
       annotate: "mutation",
       archive: "query",
+      caught: "mutation",
       clear: "mutation",
       cut: "mutation",
       edit: "mutation",

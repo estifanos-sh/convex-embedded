@@ -25,7 +25,7 @@ export const DocumentMeta = memo(function DocumentMeta(props: {
   const updateReview = useMutation(api.review.update);
   const [tagDraft, setTagDraft] = useState("");
   const likes = held?.likes ?? null;
-  const tags = held?.tags ?? [];
+  const tags = [...(held?.tags ?? [])].sort();
 
   const run = (write: Promise<unknown>): void => void write.catch(reportError);
   const addTag = (): void => {

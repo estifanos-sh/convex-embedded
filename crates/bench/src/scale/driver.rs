@@ -367,7 +367,6 @@ pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRo
         row: Some(Value::Object(row)),
         logical_clock: Some(1),
         received_time: 1,
-        lazy: Vec::new(),
     }
 }
 
@@ -778,6 +777,7 @@ impl Served {
         self.standing.push((query, answer.to_owned()));
     }
 
+    #[cfg(feature = "device")]
     pub(super) fn moved(&mut self) -> Result<Vec<(u64, String)>, String> {
         rerun_moved(std::mem::take(&mut self.standing))
     }
@@ -2240,7 +2240,6 @@ fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError>
                     row: Some(Value::Object(row)),
                     logical_clock: Some(1),
                     received_time: 1,
-                    lazy: Vec::new(),
                 }
             })
             .collect(),
@@ -2987,7 +2986,7 @@ pub(crate) fn run() -> ExitCode {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
-        let unlanded = super::manifest::run(&dir)?;
+        let unlanded = super::lacked::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?;
         let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;

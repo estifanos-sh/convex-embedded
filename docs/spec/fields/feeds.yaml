@@ -3,8 +3,8 @@
 Disclose:
   rule: >-
     A page discloses exactly, for each row it carries, each field's
-    `fieldRef` with `{cap, upTo}`, or a lazy manifest for a field no run read; opening a page reads
-    its rows and their membership whatever their fields hold.
+    `fieldRef` with `{cap, upTo}`; opening a page reads its rows and their membership whatever
+    their fields hold.
   from: [fields/disclosure.Capability, fields/disclosure.Lazy, principles.Authorization]
 
 Piece:

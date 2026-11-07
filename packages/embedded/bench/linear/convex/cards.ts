@@ -27,7 +27,7 @@ export const one = replicated.query({
       .query("cards")
       .withIndex("by_n", (q) => q.eq("n", n))
       .first();
-    return card === null ? null : { note: card.note ?? null };
+    return card === null ? null : { ...card, note: card.note ?? null };
   },
 });
 

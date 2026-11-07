@@ -818,7 +818,6 @@ export class Page {
           fields: body,
           ...(files.length === 0 ? {} : { files }),
           ...(held.length === 0 ? {} : { caps: held }),
-          ...(row.lazy === undefined ? {} : { lazy: row.lazy }),
         };
       }),
       files: await this.files(ctx, sent, named.stored),

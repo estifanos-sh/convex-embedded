@@ -47,10 +47,10 @@ type Case = "absent" | "collected" | "pulled";
  * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
  * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note. Then B holds a late note's row by a page that reads no note offline while
- * only a device-only query reads it, and comes back: that query shows B's write from then on, never
- * loading, through its settling and reopened, then its later write's, which is the device's,
- * sends no forward call and leaves the text B never saw beside it ({@link Forwarded}), as the
+ * note. Then B holds a late note's row whole offline while only a device-only query reads the
+ * note, and comes back: that query shows B's write, then both writers' note, never loading,
+ * through its settling and reopened, then its later write's, which is the device's and
+ * sends no forward call ({@link Forwarded}), replacing the note it saw once the
  * deployment's settle renders it ({@link Deferred}); a copy of B restored after a twin spent its counters shows it across the
  * rotation ({@link Rotate}); B's later write lands, and the query shows the deployment's note
  * once a page discloses it.
@@ -358,9 +358,15 @@ export class BasezeroCheck {
     );
     await idle(b, "B's note to settle");
     const settledLocal = shownLocal.slice(shownLocal.indexOf("world"));
-    if (settledLocal.length !== 1 || settledLocal[0] !== "world")
+    const merged = settledLocal.at(-1);
+    if (
+      settledLocal[0] !== "world" ||
+      settledLocal.includes("(loading)") ||
+      typeof merged !== "string" ||
+      !merged.includes("hello")
+    )
       failures.push(
-        `local: B's device-only watch showed ${JSON.stringify(settledLocal)} from its write on, not "world" alone`,
+        `local: B's device-only watch showed ${JSON.stringify(settledLocal)} from its write on, not "world" then both notes`,
       );
     await b.close();
     await b.open(true);
@@ -369,9 +375,9 @@ export class BasezeroCheck {
     b.watch<unknown>(lateHeld, { n: nLocal }, () => undefined);
     await idle(b, "B's reopened watch to answer");
     const reopenedShown = reopened.slice(reopened[0] === "(loading)" ? 1 : 0);
-    if (reopenedShown.length !== 1 || reopenedShown[0] !== "world")
+    if (reopenedShown.length !== 1 || reopenedShown[0] !== merged)
       failures.push(
-        `local: reopened, B's device-only watch answered ${JSON.stringify(reopened)}, not "world" alone`,
+        `local: reopened, B's device-only watch answered ${JSON.stringify(reopened)}, not ${JSON.stringify(merged)}`,
       );
 
     stage = "forward";
@@ -387,14 +393,13 @@ export class BasezeroCheck {
       "the deployment to render B's later note",
     );
     const anew = note(await hosted.query(lateOne, { n: nLocal }));
-    if (anew !== "anewhello" && anew !== "helloanew")
+    if (anew !== "anew")
       failures.push(
-        `forward: the deployment holds ${JSON.stringify(anew)} after B's write, not "anew" beside the "hello" B never saw`,
+        `forward: the deployment holds ${JSON.stringify(anew)} after B's write, not "anew" over the note B saw`,
       );
-    const fromWorld = forwarded.slice(forwarded.indexOf("world"));
-    if (fromWorld.length !== 2 || fromWorld[0] !== "world" || fromWorld[1] !== "anew")
+    if (forwarded.length !== 2 || forwarded[0] !== merged || forwarded[1] !== "anew")
       failures.push(
-        `forward: B's device-only watch showed ${JSON.stringify(forwarded)}, not "world" then "anew"`,
+        `forward: B's device-only watch showed ${JSON.stringify(forwarded)}, not ${JSON.stringify(merged)} then "anew"`,
       );
     if (forwards.sent.length !== 0)
       failures.push(`forward: B sent ${forwards.sent.length} forward calls for a blind patch`);

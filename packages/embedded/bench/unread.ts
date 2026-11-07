@@ -13,6 +13,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Absent, Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Settled } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -20,6 +21,7 @@ const text = makeFunctionReference<"query">("notes:text");
 const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const list = makeFunctionReference<"query">("notes:list");
+const stored = makeFunctionReference<"query">("notes:whole");
 const card = makeFunctionReference<"mutation">("cards:seed");
 const cardOne = makeFunctionReference<"query">("cards:one");
 const cardSet = makeFunctionReference<"mutation">("cards:note");
@@ -45,10 +47,9 @@ const REWRITES = 3;
  * 4. `restored`: the device holds a hosted note and closes; a hosted write starts its plain text
  *    while it is closed, and the device reopens online.
  *
- * In each, the page runs again without reading the text, so the device drops it and holds it only
- * as a manifest: online, a mutation reading the plain text goes to the deployment, which answers
- * the text the hosted write started, never the empty value the device held
- * ({@link Forwarded}). Reopened offline, a query of each note's plain text is refused
+ * In each, the page returns none of the row, so the device holds it withheld: online, a mutation
+ * reading the plain text goes to the deployment, which answers the text the hosted write started,
+ * never an empty value ({@link Forwarded}). Reopened offline, a query of each note's plain text is refused
  * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
  * deployment's text.
  *
@@ -63,7 +64,7 @@ const REWRITES = 3;
  *    reads. Back online, its record merges and the device follows the field under the
  *    capability the push answered until the record resolves: it goes idle, and a note it inserts
  *    next reaches the deployment, which holds the typed text.
- * 5. `base0`: the device holds another note, whose plain text it holds at seq 0 and so pins
+ * 5. `base0`: the device holds another note whole, whose plain text it holds at seq 0 and so pins
  *    nowhere, goes offline and types into the text on base 0 while hosted
  *    rewrites start it and move its floor on. A record at base 0 reads the same past any floor,
  *    so it merges when the device returns: the deployment's text holds the
@@ -263,7 +264,9 @@ export class UnreadCheck {
         new Promise<undefined>((resolve) => setTimeout(resolve, settleMs)),
       ]);
       if (answer === undefined) failures.push(`absent: ${what} loaded for ${settleMs} ms`);
-      else if (JSON.stringify(answer) !== JSON.stringify({ note }))
+      else if (typeof answer !== "object" || answer === null || !("note" in answer))
+        failures.push(`absent: ${what} answered ${JSON.stringify(answer)}, not a card`);
+      else if (answer.note !== note)
         failures.push(`absent: ${what} answered ${JSON.stringify(answer)}, not ${note}`);
       return stop;
     };
@@ -276,7 +279,16 @@ export class UnreadCheck {
       );
       return () => {};
     };
-    const deployment = (n: number) => once(() => hosted.query(cardOne, { n }));
+    /** The card `n` as the deployment renders it, which follows a push's answer ({@link Settled}). */
+    const deployment = (n: number, note: string | null = null) =>
+      once(async () => {
+        for (const deadline = performance.now() + settleMs; performance.now() < deadline;) {
+          const held = (await hosted.query(cardOne, { n })) as { note: string | null } | null;
+          if (held?.note === note) return held;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return await hosted.query(cardOne, { n });
+      });
     const mine = 2 ** 40 + Number.parseInt(run, 16) * 2;
     const deployed = mine + 1;
     const cards = [mine, deployed];
@@ -334,7 +346,9 @@ export class UnreadCheck {
       [mine, "m"],
       [deployed, "d"],
     ] as const) {
-      (await answers(`the deployment's query of card ${n} once written`, deployment(n), note))();
+      (
+        await answers(`the deployment's query of card ${n} once written`, deployment(n, note), note)
+      )();
       const seen = await Promise.race([
         device.until<{ note: string | null } | null>(
           cardOne,
@@ -349,6 +363,11 @@ export class UnreadCheck {
 
     stage = "base0";
     const based = await hold(whole);
+    await new Promise<void>((resolve) => {
+      device.watch<unknown>(stored, { id: based }, (answer) => {
+        if (answer !== null) resolve();
+      });
+    });
     await idle("before it closed");
     await device.close();
     await device.open(false);

@@ -19,6 +19,7 @@ import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
 const create = reference("create");
 const snapshot = makeFunctionReference<"query">("structured:snapshot");
+const held = makeFunctionReference<"query">("structured:held");
 
 type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
 
@@ -175,6 +176,7 @@ export class StructuredCheck {
       await replica.open(replicating);
       devices[device] = replica;
       online[device] = replicating;
+      if (replicating) replica.watch(held, { run }, () => undefined);
       stops[device] = replicating
         ? replica.watch(snapshot, { run }, blank(`device ${device}`))
         : () => {};
@@ -194,11 +196,12 @@ export class StructuredCheck {
     const unwatch = watcher.onUpdate(snapshot, { run }, blank("the deployment"));
     for (const device of devices.keys()) {
       await reopen(device, true);
-      const held = await bounded(
+      const reached = await bounded(
         devices[device]?.until<Sheet>(snapshot, { run }, (sheet) => sheet !== null) ??
           Promise.resolve(undefined),
       );
-      if (held === undefined) failures.push(`seed ${seed}: device ${device} never held the sheet`);
+      if (reached === undefined)
+        failures.push(`seed ${seed}: device ${device} never held the sheet`);
     }
     if (failures.length > 0) return { devices: count, pending, failures };
 

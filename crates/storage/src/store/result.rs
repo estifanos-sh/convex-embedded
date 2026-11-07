@@ -188,6 +188,28 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/queries/watches.yaml, Upgraded
+    pub(crate) fn result_withheld(&self, key: &str) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            for subscription in keys.result_withheld(&identity, key)? {
+                let Some(page) = keys.membership_page(&identity, &subscription)? else {
+                    return Ok(true);
+                };
+                for member in keys.withheld(&identity, page)? {
+                    if !keys.membership_row_held(
+                        &identity,
+                        &member.table,
+                        &member.server_document_id,
+                    )? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })
+    }
+
     /// Deletes every part of the result at `key`, and every mark of a part whose page left.
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();

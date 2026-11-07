@@ -15,7 +15,7 @@ import type { Marked } from "../../../docs/spec/sync/drift.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
-const rows = makeFunctionReference<"query">("resets:rows");
+const rows = makeFunctionReference<"query">("resets:whole");
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
 const issue = makeFunctionReference<"query">("local/linear:get");
 

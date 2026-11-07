@@ -20,8 +20,6 @@ pub struct PullChange {
     pub files: Vec<String>,
     /// docs/spec/fields/log.yaml, Feed: each field the page hands a capability of.
     pub caps: Vec<(String, String, i64)>,
-    /// docs/spec/fields/disclosure.yaml, Absent: the collaborative fields the page stripped.
-    pub lazy: Vec<String>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
 }
@@ -49,7 +47,6 @@ impl PullChange {
                 fingerprint,
                 files: Vec::new(),
                 caps: Vec::new(),
-                lazy: Vec::new(),
                 withheld: true,
             });
         }
@@ -62,7 +59,6 @@ impl PullChange {
             Some(Value::Array(caps)) => each(caps, decode_grant)?,
             Some(_) => return Err(wire.invalid("caps", "an array")),
         };
-        let lazy = strings(wire.optional("lazy"), "a page change's lazy fields")?;
         Ok(Self {
             row: RowChange {
                 op: RowChangeOp::Write,
@@ -74,7 +70,6 @@ impl PullChange {
             fingerprint,
             files: strings(wire.optional("files"), "a row's files")?,
             caps,
-            lazy,
             withheld: false,
         })
     }

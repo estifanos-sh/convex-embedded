@@ -168,7 +168,7 @@ private struct MetaBar: View {
             .accessibilityLabel("Review status \(review.status)")
             .transition(.blurReplace)
         }
-        ForEach(meta?.tags ?? [], id: \.self) { held in
+        ForEach((meta?.tags ?? []).sorted(), id: \.self) { held in
           HStack(spacing: 4) {
             Text("#\(held)")
             Button("Remove tag \(held)", systemImage: "xmark") {

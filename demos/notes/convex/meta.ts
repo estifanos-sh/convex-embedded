@@ -6,20 +6,28 @@ import { replicated } from "./_embedded/meta";
 const TAG_LENGTH = 32;
 
 /**
- * A document's likes and tags, or `null` until the device holds the row a document is created
- * with. A device writes them only once it holds that row: one that wrote a row of its own
- * meanwhile would insert a row the deployment's run of the same mutation does not.
+ * A document's row of likes and tags, whole so a device holds it, or `null` until the device holds
+ * the row a document is created with. A device writes them only once it holds that row: one that
+ * wrote a row of its own meanwhile would insert a row the deployment's run of the same mutation
+ * does not.
  */
 export const get = replicated.query({
   args: { id: v.id("documents") },
-  returns: v.union(v.null(), v.object({ likes: v.number(), tags: v.array(v.string()) })),
-  handler: async (ctx, args) => {
-    const meta = await ctx.db
+  returns: v.union(
+    v.null(),
+    v.object({
+      _creationTime: v.number(),
+      _id: v.id("meta"),
+      documentId: v.id("documents"),
+      likes: v.number(),
+      tags: v.array(v.string()),
+    }),
+  ),
+  handler: async (ctx, args) =>
+    await ctx.db
       .query("meta")
       .withIndex("by_documentId", (q) => q.eq("documentId", args.id))
-      .first();
-    return meta === null ? null : { likes: meta.likes, tags: [...meta.tags].sort() };
-  },
+      .first(),
 });
 
 /**

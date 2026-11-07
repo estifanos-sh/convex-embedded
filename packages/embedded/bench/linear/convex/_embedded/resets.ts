@@ -24,6 +24,7 @@ export const { replicated, revisions } = new Module({
       sizes: "query",
       texts: "query",
       touch: "mutation",
+      whole: "query",
     },
   },
 });

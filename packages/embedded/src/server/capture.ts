@@ -77,10 +77,11 @@ export class Capture implements HostedWriter {
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
   /**
-   * The documents and bytes the run's paginated read yielded, which count toward Convex's limits
-   * alone, never a page's own (`PAGE_LIMITS`), as on the device (`Meter::paged`).
+   * The documents and bytes the run's paginated read yielded, and a search's hits, each a read
+   * range of its own to Convex, which count toward Convex's limits alone, never a page's own
+   * (`PAGE_LIMITS`), as on the device (`Meter::paged`).
    */
-  paged = { documentsRead: 0, bytesRead: 0 };
+  paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
   /** The boundary the run's first paginated read without a cursor starts past, until it does. */
   seek: Boundary | undefined;
   /** The hosted cursor that boundary resolved to. */
@@ -310,7 +311,13 @@ export class Capture implements HostedWriter {
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
-    return await read();
+    const page = await read();
+    for (const row of page.page) {
+      this.paged.documentsRead += 1;
+      this.paged.bytesRead += DocumentSize.value(row);
+      this.paged.databaseQueries += 1;
+    }
+    return page;
   }
 
   /**

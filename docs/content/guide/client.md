@@ -37,8 +37,8 @@ deployment's copy of what it reads has landed on the device, and loads (`undefin
 `useQuery`) until then; offline it answers from the local store, which is then the device's whole
 truth. A `usePaginatedQuery` list is its pages, whole and in order, up to the first still loading.
 
-A device holds a row only while a query it holds lists it, or its own pending write stands on
-it. A collaborative field no held query has read is held as a manifest: it loads online and is
+A device holds a row only while a query it holds returns it whole, or its own pending write stands
+on it ([What a device holds](/guide/functions#what-a-device-holds)). A collaborative field no held query has read is held as a manifest: it loads online and is
 refused `EMBEDDED_FIELD_PENDING` offline, never read as empty. The store and the calls it serves
 end on an event, never because time passed: a store slow by any amount is waited for.
 

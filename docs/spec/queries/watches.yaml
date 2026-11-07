@@ -121,23 +121,47 @@ Throws:
 
 Unreturned:
   rule: >-
-    A held result with a withheld member (sync/pages.yaml, Unreturned) is that query's answer alone:
-    the device's own run sees none of its withheld rows, so such a watch is never covered and no run
-    of it answers. Online it answers the deployment's copy. Offline the result stands until a write
-    of this device moves what it read, a row a run of it reads or a row its page holds withheld that
-    no run reads, and is then refused `EMBEDDED_FIELD_PENDING` until the deployment's copy at or
-    after the write lands; online it holds its last answer meanwhile (Holds). Offline a query naming
-    by id a row a held page withholds is refused the same. A query that projects its rows thus goes
-    pending offline where one returning them whole runs again: the cost of holding only what
-    queries return.
+    A held result with a withheld member (sync/pages.yaml, Unreturned) that the store does not hold
+    (Upgraded) is that query's answer alone: the device's own run sees none of those rows, so such
+    a watch is never covered and no run of it answers. Online it answers the deployment's copy.
+    Offline the result stands until a write of this device moves what it read, a row a run of it
+    reads or a row its page holds withheld that no run reads, and is then refused
+    `EMBEDDED_FIELD_PENDING` until the deployment's copy at or after the write lands; online it
+    holds its last answer meanwhile (Holds). A query that projects its rows thus goes pending
+    offline where one returning them whole runs again: the cost of holding only what queries
+    return.
   from:
     [
       Holds,
+      Upgraded,
       sync/pages.Unreturned,
       principles.Authorization,
       principles.Deterministic,
       principles.Typed,
     ]
+  checked: [disclose, disclosed]
+
+Upgraded:
+  rule: >-
+    A row any held query returns whole is a stored row, whatever other pages withhold it, so a held
+    result every withheld member of which a held page returns reads as any other query's: it runs
+    again offline, it is covered, and a device's own write reads back in it. Its last such page
+    dropped and the row released, the result is withheld again at its next run. Whether it is
+    withheld is asked at each run, one probe of a member's memberships, ending at the first member
+    no page returns.
+  from: [sync/pages.Held, sync/pages.Release, principles.Convex, principles.Cost]
+  checked: [disclose]
+
+Named:
+  rule: >-
+    A read by id of a row a held page withholds that the store does not hold, whether its id's
+    mapping is known or was kept past a release, refuses `EMBEDDED_FIELD_PENDING` offline and
+    answers the deployment's copy online (Throws), a query of the device alone, with no copy to
+    show, loading until a held query returns the row: `null` would say the row is gone, and a
+    retained result of another query is no answer for this one. A row this device's own pending
+    write deleted reads absent. An indexed read over withheld rows names none of them: it runs on what the store
+    holds, as it does over rows no page ever listed.
+  from: [Unreturned, Throws, principles.Deterministic, principles.Typed]
   checked: [disclose, disclosed]
 
 OwnWrites:

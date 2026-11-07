@@ -175,6 +175,59 @@ connected, so a device that has never connected refuses it `EMBEDDED_OFFLINE`.
 `getRequestMetadata()` has no `ip` or `userAgent` on the device, and a local function's
 `getTransactionMetrics()` reads `Infinity` for each limit.
 
+## What a device holds
+
+A device holds what its queries return, as a Convex client does, and a query that returns a row
+whole is how a row reaches its store. Whole means the result holds an object with every key of the
+row, system fields included, at the row's value; other keys beside them are fine, so
+`{ ...row, url }` counts. A projection, a derived value and a row with a key deleted are not whole:
+the device receives that query's answer and nothing of the row.
+
+So return rows from the queries a screen holds, and let the rest project:
+
+```ts
+export const list = replicated.query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) =>
+    await ctx.db.query("documents").order("desc").paginate(paginationOpts),
+});
+
+export const outline = replicated.query({
+  args: { id: v.id("documents") },
+  handler: async (ctx, { id }) => (await ctx.db.get(id))?.body.blocks ?? [],
+});
+```
+
+Offline:
+
+| What the device holds                                         | A query over the row               | A mutation naming the row           |
+| ------------------------------------------------------------- | ---------------------------------- | ----------------------------------- |
+| The row, returned whole by a query held now                   | runs and shows the device's writes | runs, and replays on the deployment |
+| Only a projection, no write of this device moved what it read | answers its last result            | refused `EMBEDDED_FIELD_PENDING`    |
+| Only a projection, a write of this device moved what it read  | refused `EMBEDDED_FIELD_PENDING`   | refused `EMBEDDED_FIELD_PENDING`    |
+
+`outline` above needs no list of its own: while `list` or any other held query returns the document,
+it runs offline over the stored row. Drop the last such query and the row leaves the store, and
+`outline` goes pending again after a local write. Online nothing is refused: a watch answers the
+deployment's copy, and the deployment runs a mutation naming a row the device does not hold. A
+device-only query naming such a row has no copy to answer: it loads until a held query returns the
+row.
+
+Three patterns are worth knowing:
+
+- **A check before a write reads a row too.** A mutation guarded by `ctx.db.get(parent)` needs
+  `parent` held, or it refuses offline. Hold what your mutations read, not just what a screen shows.
+- **An indexed read names no row.** A mutation or query reading a range runs over the rows the
+  store holds, with withheld ones missing, and only the deployment's replay of the mutation
+  corrects what it decided from them. `.first()` or `.collect()` over rows the device does not hold
+  answers `null` or a shorter list offline, as the same read does on rows no query ever listed.
+- **A whole row brings all its fields.** A list returning rows sends every field of every listed
+  row to the device. Keep what a list should not carry in a table of its own, which a detail query
+  returns, as the notes demo keeps a document's likes and tags in `meta`.
+- **Hold only what the caller may see.** A row returned is a row on the device, so the access
+  check goes in the handler, before the row is returned; a row a query reads and does not return
+  stays on the deployment. Return `null` or filter a row out and nothing of it travels but its id.
+
 ## Testing
 
 `@estifanos-sh/convex-embedded/test` registers the component with a

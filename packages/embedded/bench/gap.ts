@@ -642,7 +642,6 @@ export class GapCheck {
         const since = await work.mark();
         const targets = rich ? [written.replicated] : [written.ours, written.replicated];
         const stringTypist = at("ours", "stringTypist");
-        if (!rich && stringTypist instanceof Device) stringTypist.frames.take();
         await hosted.mutation(keyed, {
           ...(rich ? { body: row(typed.ids, SMALL - 1) } : {}),
           strings: targets.map(({ run }) => ({ run, n: SMALL - 1 })),
@@ -661,8 +660,6 @@ export class GapCheck {
           "the plain list's rerun to be logged",
           work.flushed(sincePlain, "controls:keyed", "controls:heads"),
         );
-        if (!rich && stringTypist instanceof Device)
-          await bounded("the string typist's rows fetch to land", stringTypist.frames.settled());
         await bounded(
           "the typists to settle",
           Promise.all([typist.settle(), settle(stringTypist)]),

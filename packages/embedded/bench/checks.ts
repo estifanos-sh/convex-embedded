@@ -62,6 +62,7 @@ import { RemovedCheck } from "./removed";
 import { UnreadCheck } from "./unread";
 import { DisclosedCheck } from "./disclosed";
 import { DiscloseCheck } from "./disclose";
+import { DraftsCheck } from "./drafts";
 import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { SigninCheck } from "./signin";
@@ -194,6 +195,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   at a seq nor carried, and offline a query of it is refused (`disclosed.ts`).
  * - `disclose`: a mutation that patches a row its handler never read answers nothing of the row,
  *   and the device that wrote it settles it from its pages (`disclose.ts`).
+ * - `drafts`: the notes demo's editing with no network, each write and read named, and what the
+ *   deployment shows once it returns (`drafts.ts`).
  * - `signin`: Principle 4 for a row the device never held: a query call and a watch read it online
  *   only once the deployment's copy lands, signed out and right after a mid-session `setAuth` whose
  *   token names it, a call whose handler throws without the row included (`signin.ts`).
@@ -498,6 +501,7 @@ const SPECS: Record<string, Spec> = {
   reload: { devices: 1, notes: 0, into: one },
   carried: { devices: 1, notes: 0, into: one },
   session: { devices: 1, notes: 0, into: one },
+  drafts: { devices: 1, notes: 0, into: one },
   editor: { devices: 1, notes: 0, into: one },
   paged: { devices: 1, notes: 0, into: one },
   persisted: { devices: 1, notes: 0, into: one },
@@ -810,7 +814,7 @@ if (workload === "search") {
     browser,
     built,
   ).run();
-} else if (workload === "session" || workload === "editor") {
+} else if (workload === "session" || workload === "editor" || workload === "drafts") {
   const demo = env.EMBEDDED_CHECKS_DEMO;
   const deployed = env.EMBEDDED_CHECKS_DEMO_URL;
   const port = Number(env.EMBEDDED_CHECKS_DEMO_PORT);
@@ -823,7 +827,9 @@ if (workload === "search") {
   await (
     workload === "session"
       ? new SessionCheck(setting, browser, venue)
-      : new EditorCheck(setting, browser, venue)
+      : workload === "drafts"
+        ? new DraftsCheck(setting, browser, venue)
+        : new EditorCheck(setting, browser, venue)
   ).run();
 } else if (workload === "idle") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();

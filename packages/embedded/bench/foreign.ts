@@ -14,7 +14,7 @@ import type { Adopted, Epoch, Foreign } from "../../../docs/spec/sync/reset.md";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
-const rows = makeFunctionReference<"query">("resets:rows");
+const rows = makeFunctionReference<"query">("resets:whole");
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
 const issue = makeFunctionReference<"query">("local/linear:get");
 

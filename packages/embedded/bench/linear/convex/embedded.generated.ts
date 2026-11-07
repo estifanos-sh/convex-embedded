@@ -266,6 +266,7 @@ export const embeddedManifest = {
     sizes: { kind: "query", placement: "replicated", visibility: "public" },
     texts: { kind: "query", placement: "replicated", visibility: "public" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
+    whole: { kind: "query", placement: "replicated", visibility: "public" },
   },
   scheduler: {
     begun: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -322,6 +323,7 @@ export const embeddedManifest = {
     add: { kind: "mutation", placement: "replicated", visibility: "public" },
     block: { kind: "query", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    held: { kind: "query", placement: "replicated", visibility: "public" },
     listing: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     outline: { kind: "query", placement: "replicated", visibility: "public" },
@@ -344,6 +346,7 @@ export const embeddedManifest = {
   titles: {
     annotate: { kind: "mutation", placement: "replicated", visibility: "public" },
     archive: { kind: "query", placement: "replicated", visibility: "public" },
+    caught: { kind: "mutation", placement: "replicated", visibility: "public" },
     clear: { kind: "mutation", placement: "replicated", visibility: "public" },
     cut: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -394,7 +397,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "631d11a8ce425cc8ef522e896f5697a6c0cbaa614afa04736f4f102051dbf9f6";
+export const moduleGraphHash = "faf5cd520180f0501e4a8b782850c3469181bd8c0cf65be39e9109b9a2ed050d";
 
 export const schemaHash = "8fc4b8963872172d11c6b68dded8e04dff2de5e3dbc62a80c84a07ce13a15df9";
 

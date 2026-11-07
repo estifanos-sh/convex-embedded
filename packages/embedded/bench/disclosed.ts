@@ -6,8 +6,6 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
-import { unbase64 } from "../src/lib/base64";
-import { Reader } from "../src/lib/reader";
 import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -23,9 +21,9 @@ const one = makeFunctionReference<"query">("titles:one");
 
 /** What the device's `embedded:pull` answers disclosed of one row's title. */
 interface Seen {
-  /** Merge entries naming the title at a seq, rather than lazily. */
+  /** Capabilities of the title a change carries. */
   disclosed: number;
-  /** Carried opens of the title (`opened`). */
+  /** Changes carrying the title's value. */
   carried: number;
 }
 
@@ -110,6 +108,8 @@ export class DisclosedCheck {
         failures.push(
           `${variant}: the unreturned row's title was disclosed ${other.disclosed} times and carried ${other.carried}`,
         );
+      if (!read && (seen.get(first)?.carried ?? 0) === 0)
+        failures.push(`${variant}: no change carried the returned row's title`);
       stop();
       counts[variant] = { returned: seen.get(first) ?? Zero, unreturned: other ?? Zero };
       await device.destroy();
@@ -158,39 +158,23 @@ export class DisclosedCheck {
     return answer instanceof EmbeddedError && answer.code === "EMBEDDED_FIELD_PENDING";
   }
 
-  /** Counts each row's title as the `embedded:pull` answers in frame `text` name it. */
+  /** Counts each change of frame `text` naming one of `seen`'s rows, at any depth of the frame. */
   private static count(text: string, seen: ReadonlyMap<string, Seen>): void {
-    const frame = record(JSON.parse(text));
-    if (frame?.type !== "Transition" || !Array.isArray(frame.modifications)) return;
-    for (const change of frame.modifications) {
-      const value = record(record(change)?.value);
-      if (value === undefined || !Array.isArray(value.pages)) continue;
-      const places: (string | undefined)[] = [];
-      for (const page of value.pages) {
-        const changes = record(page)?.changes;
-        for (const row of Array.isArray(changes) ? changes : []) {
-          const named = record(row);
-          const merge = named?.merge;
-          for (const entry of Array.isArray(merge) ? merge : [])
-            places.push(DisclosedCheck.entry(named?.rowId, entry, seen));
-        }
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
       }
-      const packed = record(value.opened)?.$bytes;
-      if (typeof packed !== "string") continue;
-      const reader = new Reader(unbase64(packed));
-      for (let count = reader.count(); count > 0; count--) {
-        const held = seen.get(places[reader.count()] ?? "");
-        if (held !== undefined) held.carried += 1;
+      const fields = record(value);
+      if (fields === undefined) return;
+      const held = typeof fields.rowId === "string" ? seen.get(fields.rowId) : undefined;
+      if (held !== undefined && fields.withheld !== true) {
+        if (record(fields.fields)?.title !== undefined) held.carried += 1;
+        if (Array.isArray(fields.caps))
+          held.disclosed += fields.caps.filter((cap) => record(cap)?.field === "title").length;
       }
-    }
-  }
-
-  private static entry(rowId: unknown, entry: unknown, seen: ReadonlyMap<string, Seen>) {
-    const named = record(entry);
-    if (typeof rowId !== "string" || named?.field !== "title") return undefined;
-    const held = seen.get(rowId);
-    if (held === undefined) return undefined;
-    if (typeof named.seq === "number" && named.seq > 0) held.disclosed += 1;
-    return rowId;
+      for (const field of Object.values(fields)) visit(field);
+    };
+    visit(JSON.parse(text));
   }
 }

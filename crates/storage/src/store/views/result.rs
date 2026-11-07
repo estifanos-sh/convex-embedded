@@ -18,6 +18,11 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_since(key, known))
     }
 
+    /// docs/spec/queries/watches.yaml, Upgraded
+    pub fn withheld(&self, key: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.result_withheld(key))
+    }
+
     pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| txn.result_latest(prefix, except))
     }

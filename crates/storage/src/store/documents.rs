@@ -24,7 +24,6 @@ pub(super) struct TableRuntime {
     /// The document validator a written row is checked against.
     pub(super) validator: Option<value::Validator>,
     /// docs/spec/fields/disclosure.yaml, Accessors: [`Self::validator`], collaborative fields optional.
-    pub(super) manifest: Option<value::Validator>,
     /// Each collaborative field's member validator, beside `def.merge_fields`: a set's.
     pub(super) members: Vec<Option<value::Validator>>,
     /// Each collaborative field's kind, beside `def.merge_fields`.
@@ -64,14 +63,6 @@ impl TableRuntime {
         let validator = document
             .as_ref()
             .map(|document| value::Validator::compile(document, &[]));
-        let paths: Vec<&str> = def
-            .merge_fields
-            .iter()
-            .map(|field| field.field.as_str())
-            .collect();
-        let manifest = document
-            .as_ref()
-            .map(|document| value::Validator::compile(document, &paths));
         let mut members = Vec::with_capacity(def.merge_fields.len());
         let mut kinds = Vec::with_capacity(def.merge_fields.len());
         for field in &def.merge_fields {
@@ -86,7 +77,6 @@ impl TableRuntime {
             layout,
             walk,
             validator,
-            manifest,
             members,
             kinds,
         })
@@ -530,7 +520,7 @@ impl Txn<'_> {
                 .merge_fields
                 .iter()
                 .any(|def| def.field == field && def.optional);
-            if !optional || self.fields_stripped(table, &id, &field)? {
+            if !optional {
                 return Err(super::fields::pending(table, &id, &field));
             }
         }

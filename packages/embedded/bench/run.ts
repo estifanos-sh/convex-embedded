@@ -58,7 +58,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
                             in the browsers converge, offline, failover, carried, reload, unlanded, logs,
-                            restart, settled, handshake, session, editor
+                            restart, settled, handshake, session, editor, drafts
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -200,6 +200,7 @@ const BROWSER_CHECKS = [
   "settled",
   "handshake",
   "session",
+  "drafts",
   "editor",
 ];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
@@ -762,7 +763,7 @@ const deploy = async (
 };
 
 /**
- * What the `session` and `editor` checks drive: the notes demo's functions on a private backend of
+ * What the `session`, `editor` and `drafts` checks drive: the notes demo's functions on a private backend of
  * their own, since the race's backend holds the bench's application, and the demo's production
  * build made against a hop's port, which the check listens on.
  */
@@ -907,7 +908,8 @@ const backendRace = async (
   );
   let project: string | undefined;
   const demo =
-    browsers !== undefined && (names.includes("session") || names.includes("editor"))
+    browsers !== undefined &&
+    (names.includes("session") || names.includes("editor") || names.includes("drafts"))
       ? await demoVenue()
       : undefined;
   const foreign = names.includes("foreign") ? await foreignVenue() : undefined;

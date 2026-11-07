@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
@@ -15,6 +15,7 @@ import type { Release } from "../../../docs/spec/sync/pages.yaml";
 import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Cold as ColdRule } from "../../../docs/spec/runtime/shell.yaml";
 import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.yaml";
+import type { Settled } from "../../../docs/spec/fields/log.yaml";
 import type { Held } from "../../../docs/spec/storage/opfs.md";
 import type { Released } from "../../../docs/spec/sync/driver.yaml";
 
@@ -406,6 +407,18 @@ export class SessionCheck {
     return failures;
   }
 
+  /** {@link Settled}: a pushed field renders on the deployment after its push answers. */
+  private counted(id: string, likes: number): Promise<void> {
+    const live = new ConvexClient(this.demo.url);
+    return new Promise((resolve) => {
+      const stop = live.onUpdate(META, { id }, (answer) => {
+        if (likesOf(answer) !== likes) return;
+        stop();
+        void live.close().then(resolve);
+      });
+    });
+  }
+
   /** Online, the device and the deployment edit the same documents at once. */
   private async concurrent(device: BrowserReplica): Promise<string[]> {
     const [twice, , first, second] = [0, 1, 2, 3].map((n) => this.document(n));
@@ -571,6 +584,7 @@ export class SessionCheck {
           `the device counts ${likes} likes of ${written.slug}, ${written.likes} written`,
         );
       if (!online) continue;
+      await this.within(this.counted(id, written.likes), "the deployment's likes", failures);
       const theirs = likesOf(await this.hosted.query(META, { id }));
       if (theirs !== written.likes)
         failures.push(

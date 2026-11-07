@@ -550,11 +550,7 @@ impl Txn<'_> {
             meta.unlanded = Some(Unlanded {
                 base: digest,
                 opened: false,
-                grant: Grant {
-                    cap,
-                    up_to,
-                    stripped: false,
-                },
+                grant: Grant { cap, up_to },
                 next,
             });
             self.store().fields.lock().changed.insert(place.clone());
@@ -814,14 +810,6 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| match keys.field_grant_read(at)? {
                 Some(grant) if grant.up_to != stood.up_to => Ok(()),
-                Some(grant) if grant.stripped => keys.field_grant_write(
-                    at,
-                    &Grant {
-                        cap: String::new(),
-                        up_to: 0,
-                        stripped: true,
-                    },
-                ),
                 Some(_) => keys.field_grant_delete(at),
                 None => Ok(()),
             })
@@ -1112,34 +1100,14 @@ impl Txn<'_> {
             .merge_fields
             .iter()
             .any(|def| def.field == field && def.optional);
-        if !optional || self.fields_stripped(table, row, field)? {
+        if !optional {
             return Ok(false);
         }
         let held = self.doc_before(table, row)?;
         Ok(held.is_none_or(|doc| doc.get(field).is_none()))
     }
 
-    /// The refusal of a write of a field the device has not landed, which the driver then follows.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn fields_wanted(&self, table: &str, row: &str, field: &str) -> StorageError {
-        let mut residents = self.store().fields.lock();
-        residents
-            .wanted
-            .insert((table.to_owned(), row.to_owned(), field.to_owned()));
-        drop(residents);
-        if self
-            .fields_grant(table, row, field)
-            .is_ok_and(|grant| grant.is_some())
-        {
-            self.store()
-                .loads
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        pending(table, row, field)
-    }
-
-    /// Counts a read that met a field a page stripped: a query that caught the refusal answers
+    /// Counts a read that met a field the row lacks: a query that caught the refusal answers
     /// nothing online until the field lands.
     pub(super) fn fields_met(&self) {
         self.store()
@@ -1171,21 +1139,6 @@ impl Txn<'_> {
         for field in fields {
             if at_path(&picked, field).is_none() {
                 unheld.push((id.to_owned(), field.clone()));
-            }
-        }
-        Ok(())
-    }
-
-    /// Refuses the first of `unheld` a page stripped (docs/spec/fields/disclosure.yaml, Absent).
-    pub(super) fn fields_refuse(
-        &self,
-        table: &str,
-        unheld: &[(String, String)],
-    ) -> Result<(), StorageError> {
-        for (id, field) in unheld {
-            if self.fields_stripped(table, id, field)? {
-                self.fields_met();
-                return Err(self.fields_wanted(table, id, field));
             }
         }
         Ok(())
@@ -1234,15 +1187,11 @@ impl Txn<'_> {
                 field,
             };
             let followed = self.driver.keys(&mut |keys| {
-                let stripped = keys
-                    .field_grant_read(at)?
-                    .is_some_and(|grant| grant.stripped);
                 keys.field_grant_write(
                     at,
                     &Grant {
                         cap: cap.clone(),
                         up_to: *up_to,
-                        stripped,
                     },
                 )?;
                 Ok(keys.field_meta_read(at)?.is_some())
@@ -1280,7 +1229,6 @@ impl Txn<'_> {
                     unlanded.grant = Grant {
                         cap: cap.to_owned(),
                         up_to,
-                        stripped: false,
                     };
                     unlanded.opened = true;
                     keys.field_meta_write(at, &meta)?;
@@ -2177,65 +2125,14 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/disclosure.yaml, Absent: whether row `id` keeps the marks `lazy` leaves; a
-    /// landed field's mark is never read, so it agrees.
-    pub(super) fn fields_marked(
-        &self,
-        table: &str,
-        id: &str,
-        lazy: &[String],
-    ) -> Result<bool, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        let identity = self.fields_identity();
-        let mut doc = None;
-        for def in &runtime.def.merge_fields {
-            let at = Place {
-                identity: &identity,
-                table,
-                row: id,
-                field: &def.field,
-            };
-            let marked = self
-                .driver
-                .keys(&mut |keys| keys.field_grant_read(at))?
-                .is_some_and(|grant| grant.stripped);
-            let stripped = lazy.contains(&def.field);
-            if marked == stripped
-                || self
-                    .driver
-                    .keys(&mut |keys| keys.field_meta_read(at))?
-                    .is_some_and(|meta| meta.landed)
-            {
-                continue;
-            }
-            if marked {
-                return Ok(false);
-            }
-            if doc.is_none() {
-                doc = Some(self.doc_before(table, id)?);
-            }
-            if doc
-                .as_ref()
-                .and_then(Option::as_ref)
-                .is_none_or(|doc| at_path(doc, &def.field).is_none())
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    /// The landed collaborative fields of the row `id`, and those a page stripped (`lazy`), keep
-    /// what the device's document holds of them: the fold renders the first, and a page's value of
-    /// one only trails it (docs/spec/fields/log.yaml, Feed). A stripped field the document does
-    /// not hold is marked pending until the document holds it, or a page (`lazy` given) carries
-    /// the row neither stripping nor holding it: the deployment holds it absent.
+    /// The landed collaborative fields of the row `id` keep what the device's document holds of
+    /// them: the fold renders them, and a page's value of one only trails it
+    /// (docs/spec/fields/log.yaml, Feed).
     pub(super) fn fields_overlay(
         &self,
         table: &str,
         id: &str,
         row: &mut Value,
-        lazy: Option<&[String]>,
     ) -> Result<(), StorageError> {
         let runtime = self.store().runtime(table)?;
         if runtime.def.merge_fields.is_empty() {
@@ -2253,13 +2150,15 @@ impl Txn<'_> {
                 row: id,
                 field: &def.field,
             };
-            let stripped = lazy.is_some_and(|lazy| lazy.contains(&def.field));
             let (landed, unlanded) = self
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at))?
                 .map_or((false, false), |meta| {
                     (meta.landed, meta.unlanded.is_some())
                 });
+            if !landed && !unlanded {
+                continue;
+            }
             let kept = match held.as_ref() {
                 Some(doc) => at_path(doc, &def.field).cloned(),
                 None if landed => {
@@ -2269,67 +2168,9 @@ impl Txn<'_> {
                 }
                 None => None,
             };
-            if landed || unlanded || stripped {
-                put_path(object, &def.field, kept);
-            }
-            let holds = at_path(object, &def.field).is_some();
-            let unmarked = holds || (lazy.is_some() && !stripped);
-            self.driver.keys(&mut |keys| {
-                let grant = keys.field_grant_read(at)?;
-                let marked = grant.as_ref().is_some_and(|grant| grant.stripped);
-                match grant {
-                    Some(grant) if marked && unmarked && grant.cap.is_empty() => {
-                        keys.field_grant_delete(at)
-                    }
-                    Some(grant) if marked && unmarked => keys.field_grant_write(
-                        at,
-                        &Grant {
-                            stripped: false,
-                            ..grant
-                        },
-                    ),
-                    grant if stripped && !holds && !marked => keys.field_grant_write(
-                        at,
-                        &grant.map_or_else(
-                            || Grant {
-                                cap: String::new(),
-                                up_to: 0,
-                                stripped: true,
-                            },
-                            |grant| Grant {
-                                stripped: true,
-                                ..grant
-                            },
-                        ),
-                    ),
-                    _ => Ok(()),
-                }
-            })?;
+            put_path(object, &def.field, kept);
         }
         Ok(())
-    }
-
-    /// docs/spec/fields/disclosure.yaml, Absent: whether a page stripped this field of the row and
-    /// the device holds no value of it, a grant since notwithstanding, until it lands.
-    pub(super) fn fields_stripped(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-    ) -> Result<bool, StorageError> {
-        let identity = self.fields_identity();
-        self.driver.keys(&mut |keys| {
-            let at = Place {
-                identity: &identity,
-                table,
-                row,
-                field,
-            };
-            Ok(keys
-                .field_grant_read(at)?
-                .is_some_and(|grant| grant.stripped)
-                && !keys.field_meta_read(at)?.is_some_and(|meta| meta.landed))
-        })
     }
 
     /// Resolves the rows of the queued `push` by its answer: each stands stamped, is replaced by

@@ -50,9 +50,8 @@ Absent:
     An optional field no write has started is absent, as Convex holds an optional field no write
     set: no read builds it, no page discloses it, the device holds nothing of it and a handler's row
     has no key for it, on the deployment and the device, online, offline and reopened. A field the
-    device holds nothing of is absent there unless a page it holds discloses it lazily: then it is started, a manifest. A write of a value
-    starts an absent field as any field starts, offline too, under no capability; a required field
-    is never absent.
+    device holds nothing of is absent there. A write of a value starts an absent field as any field
+    starts, offline too, under no capability; a required field is never absent.
   from: [principles.Convex, principles.Deterministic]
   checked: [unread]
 
@@ -75,6 +74,25 @@ Forwarded:
     holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Unlanded).
   from: [Manifest, fields/log.Unlanded, principles.Authorization]
   checked: [unread]
+
+Withheld:
+  rule: >-
+    A mutation naming a row a held page withholds that the store does not hold (sync/pages.yaml,
+    Unreturned), by `get`, `patch`, `replace` or `delete`, a blind `patch` too, or in its arguments,
+    commits and records nothing, though its handler caught the refusal: reachable, the deployment
+    runs the call (mutations/online.yaml, Deployment) and its answer carries nothing of the row,
+    which arrives by a page if a query returns it; offline, `EMBEDDED_FIELD_PENDING`. A mutation's
+    indexed read over withheld rows names none of them: it runs on the device with them missing,
+    and only the deployment's replay of it corrects what it decided from that read.
+  from:
+    [
+      Forwarded,
+      mutations/online.Deployment,
+      sync/pages.Unreturned,
+      principles.Authorization,
+      principles.NoLoss,
+    ]
+  checked: [disclose]
 
 Landing:
   rule: >-

@@ -740,16 +740,25 @@ impl Handlers {
                     }
                 }
                 if !query {
-                    unmapped.get_or_insert_with(|| tables.join(" or "));
+                    let (_, withheld) =
+                        unmapped.get_or_insert_with(|| (tables.join(" or "), false));
+                    for table in tables {
+                        *withheld = *withheld || store.remote().doc().named(table, id)?;
+                    }
                 }
                 Ok(None)
             };
             walk.rewrite(&mut args, &mut bind).map_err(typed)?;
-            if let Some(tables) = unmapped {
+            if let Some((tables, withheld)) = unmapped {
+                let shown = format!(
+                    "mutation argument references a hosted {tables} id that is not disclosed locally"
+                );
                 return Err(Refused {
-                    fault: unsupported(&format!(
-                        "mutation argument references a hosted {tables} id that is not disclosed locally"
-                    )),
+                    fault: if withheld {
+                        typed(StorageError::FieldPending(shown))
+                    } else {
+                        unsupported(&shown)
+                    },
                     unheld: true,
                 });
             }
@@ -1089,6 +1098,11 @@ impl Handlers {
             cx.store.run().finish(RunFinish::Threw).ok();
         };
         let bytes = match finished {
+            Some(Finished::Returned(_)) if state.forwarded => {
+                failure(cx);
+                let refused = StorageError::FieldPending(name.to_owned());
+                return Ran::done(Done::Threw(typed(refused)));
+            }
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed)) if loading(cx.store, loads, &failed) => {
                 failure(cx);

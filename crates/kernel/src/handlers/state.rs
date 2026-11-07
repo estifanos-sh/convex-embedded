@@ -363,6 +363,8 @@ pub(crate) struct State {
     pub(crate) partition: String,
     /// Whether the store's run is open: the handler is a mutation, and reads see its writes.
     pub(crate) mutation: bool,
+    /// docs/spec/fields/disclosure.yaml, Withheld
+    pub(crate) forwarded: bool,
     /// The run is a device-only function's.
     pub(crate) device: bool,
     pub(crate) meter: Meter,
@@ -408,6 +410,7 @@ impl State {
             identity: grant.identity,
             partition: grant.partition,
             mutation: false,
+            forwarded: false,
             device: placement == Placement::Local,
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),

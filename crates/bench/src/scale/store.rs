@@ -445,7 +445,6 @@ fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
         row: Some(Value::Object(row)),
         logical_clock: Some(1),
         received_time: 1,
-        lazy: Vec::new(),
     }
 }
 
@@ -550,7 +549,6 @@ fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 row: Some(Value::Object(row)),
                 logical_clock: Some(1),
                 received_time: 1,
-                lazy: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -749,7 +747,6 @@ fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
                 row: Some(Value::Object(row)),
                 logical_clock: Some(1),
                 received_time: 1,
-                lazy: Vec::new(),
             }
         })
         .collect::<Vec<_>>();

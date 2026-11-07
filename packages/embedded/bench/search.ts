@@ -430,8 +430,10 @@ export class SearchCheck {
     send({ go: "show" });
     const shown = await new Promise<string[][]>((resolve) => {
       let settling: number | undefined;
-      live.onUpdate(busy, {}, (running) => {
-        settling = running as number;
+      const pending = { paginationOpts: { numItems: 4096, cursor: null } };
+      live.onUpdate(busy, pending, (running) => {
+        const { count, isDone } = Object(running);
+        settling = isDone === true ? Number(count) : Number.POSITIVE_INFINITY;
         agree();
       });
       agree = () => {

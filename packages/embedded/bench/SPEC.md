@@ -326,9 +326,9 @@ docs/spec/sync/pages.yaml, Watch, Cost, Lean and Stateless,
 `bench/listed.ts`), `lazy` (1 and then 10 devices hold a list of 64 notes that reads each note's
 plain text and never its rich body, and the deployment types 8 keystrokes into one body after the
 one that starts it, each followed by a write of every device it waits to see answered: the runs of
-`embedded:pull` a keystroke, counted from the backend's log, are 0, reported with the documents they read,
-a round of the devices' writes alone and the page answers each device receives,
-docs/spec/fields/disclosure.yaml, Lazy,
+`embedded:pull` a keystroke, counted from the backend's log, are at most one a device, the row being
+what the page read, reported with the documents they read and a round of the devices' writes alone;
+the page answers a device receives are 0, docs/spec/fields/disclosure.yaml, Lazy,
 `bench/lazy.ts`), `edited` (two devices hold the first page of 64 plain rows and one rewrites a
 row's plain field 8 times, each once the other shows the last: each edit takes one push, which
 makes one component call, counted off the function log through a bench-only log of the bench
@@ -521,7 +521,7 @@ every page of the list, and hands the store to a second tab and reloads; after e
 write stands once, the device equals the deployment once idle, `connectionState()` reads
 connected exactly when the hop carries a connection, every watch and the page's list answer and
 nothing is thrown or logged on the page, with each step's milliseconds, dials and events
-reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). Beside it, `editor` types into the
+reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). Beside it, `drafts` opens one document of the same build, the deployment listing eight more, and with the network down retitles it and types into a block through the page, likes, tags, saves a revision and deletes a document never opened: each write commits, each query the page holds answers it, what a never opened document leaves pending is named, and once the network returns the deployment shows every write and the device reads as it does, the rows each side holds reported (docs/spec/queries/watches.yaml, Upgraded, `bench/drafts.ts`), and `editor` types into the
 same build's block editor as a person types, each case on a fresh profile and user and each run a new document made by one click on
 create and one on "Start writing", the deployment keeping every document so the list grows past its first page: first three walks
 through the documents (reopening a document with text and an empty one twice each, two new documents once the deployment holds

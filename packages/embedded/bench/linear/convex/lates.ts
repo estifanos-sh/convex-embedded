@@ -16,7 +16,7 @@ export const held = replicated.query({
       .query("lates")
       .withIndex("by_n", (q) => q.eq("n", n))
       .first();
-    return late === null ? null : { n: late.n };
+    return late;
   },
 });
 

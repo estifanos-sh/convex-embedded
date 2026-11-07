@@ -18,20 +18,11 @@ export const toggle = local.mutation({
   },
 });
 
-/** The pinned documents this device holds, with what a list row shows of each. */
 export const pinned = local.query({
   args: {},
   handler: async (ctx) => {
     const pins = await ctx.db.query("pins").collect();
     const documents = await Promise.all(pins.map((pin) => ctx.db.get(pin.documentId)));
-    return documents
-      .filter((document) => document !== null)
-      .map(({ _creationTime, _id, slug, title, updatedAt }) => ({
-        _creationTime,
-        _id,
-        slug,
-        title,
-        updatedAt,
-      }));
+    return documents.filter((document) => document !== null);
   },
 });

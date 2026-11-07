@@ -35,7 +35,7 @@ import {
 } from "convex/react";
 
 import { api } from "~convex/_generated/api";
-import type { DocumentSummary } from "~convex/documents";
+import type { Note } from "~convex/documents";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
@@ -229,7 +229,7 @@ export function App(): ReactElement {
     if (title === null || selectedDocumentId === null) return;
     const watch = client.watchQuery(api.documents.read, { id: selectedDocumentId });
     const read = (): void => {
-      let row: DocumentSummary | undefined;
+      let row: Note | undefined;
       try {
         row = watch.localQueryResult()?.[0];
       } catch {

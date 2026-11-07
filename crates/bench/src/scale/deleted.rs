@@ -152,21 +152,15 @@ impl Deployment {
         token.strip_prefix('s')?.parse().ok()
     }
 
-    /// The note `at`'s fields as a page discloses them: `ready` whole, with its capability, and
-    /// `lazy` stripped (docs/spec/fields/disclosure.yaml, Manifest).
-    fn disclosed(at: usize, ready: &str, lazy: &[&str]) -> String {
+    /// The note `at`'s fields as a page discloses them: `ready` whole, with its capability.
+    fn disclosed(at: usize, ready: &str) -> String {
         let value = if ready == "body" {
             r#"{"text":"","marks":[]}"#
         } else {
             r#""""#
         };
-        let lazy = lazy
-            .iter()
-            .map(|field| format!(r#""{field}""#))
-            .collect::<Vec<_>>()
-            .join(",");
         format!(
-            r#""fields":{{"_creationTime":{at},"run":"{RUN}","{ready}":{value}}},"caps":[{{"field":"{ready}","cap":"00112233445566778899aabbccddeeff","upTo":0}}],"lazy":[{lazy}]"#
+            r#""fields":{{"_creationTime":{at},"run":"{RUN}","{ready}":{value}}},"caps":[{{"field":"{ready}","cap":"00112233445566778899aabbccddeeff","upTo":0}}]"#
         )
     }
 
@@ -176,7 +170,7 @@ impl Deployment {
         let id = Self::id(at);
         format!(
             r#"{{"members":[{{"table":"notes","rowId":"{id}"}}],"changes":[{{"table":"notes","rowId":"{id}",{}}}],"files":[],"result":[null],"resultRows":[{{"path":"/0","table":"notes","rowId":"{id}"}}],"resultHash":"notes:text:{at}"}}"#,
-            Self::disclosed(at, "plain", &["body", "doc"]),
+            Self::disclosed(at, "plain"),
         )
     }
 
@@ -194,9 +188,9 @@ impl Deployment {
                     r#"{{"table":"notes","rowId":"{}",{}}}"#,
                     Self::id(*at),
                     if self.bare {
-                        Self::disclosed(*at, "plain", &["doc"])
+                        Self::disclosed(*at, "plain")
                     } else {
-                        Self::disclosed(*at, "body", &["plain", "doc"])
+                        Self::disclosed(*at, "body")
                     }
                 )
             })
@@ -592,7 +586,7 @@ fn short(pack: &str, dir: &Path, n: usize) -> Result<(Option<bool>, usize), Stri
     Ok((device.done(1), deployment.opens))
 }
 
-/// The list's answers over notes no page carried the rich text of nor named it stripped: each
+/// The list's answers over notes no page carried the rich text of: each
 /// connected, then the last reopened offline.
 fn bare(
     pack: &str,

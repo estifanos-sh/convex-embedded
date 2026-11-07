@@ -11,8 +11,8 @@ const kept = (): void => {};
 
 /**
  * The reads of every document opened this session, held until the page closes so a document
- * opened again answers at once and opens offline: its row, its outline, every page of its
- * blocks, its likes and tags, and its review. The editor's watches of the same queries share
+ * opened again answers at once and edits offline: its row, its outline, every page of its
+ * blocks, its likes and tags, its attachments, and its review. The editor's watches of the same queries share
  * these subscriptions; a document whose row is gone lets go of its own.
  */
 export class Held {
@@ -43,6 +43,7 @@ export class Held {
         if (pages.snapshot.status === "CanLoadMore") pages.loadMore();
       }),
       this.client.watchQuery(api.meta.get, args).onUpdate(kept),
+      this.client.watchQuery(api.files.list, { documentId: id }).onUpdate(kept),
       this.client.watchQuery(api.review.get, args).onUpdate(kept),
     ];
     this.#stops.set(id, () => {

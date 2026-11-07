@@ -6,7 +6,9 @@ use crate::store::{
     RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{Holding, Membership, Origin, OriginKind, ResultEntry};
+use crate::types::{
+    Holding, IdMapping, IdMappingContent, Membership, Origin, OriginKind, ResultEntry,
+};
 
 /// What a write that moves no row answers.
 fn unwritten() -> RemotePageWriteResult {
@@ -568,6 +570,26 @@ impl RemoteDoc<'_> {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.withheld_row_held(&identity, table, hosted_id))
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Named: whether the row a mapping names is withheld, no page
+    /// returns it and no write of this device stands on it.
+    pub fn unstored(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let Some(IdMapping {
+                mapping: IdMappingContent::Mapped { convex_id },
+                ..
+            }) = txn.id_read(table, local_document_id)?
+            else {
+                return Ok(false);
+            };
+            let identity = txn.identity_key.read();
+            let held = txn.driver.keys(&mut |keys| {
+                Ok(keys.withheld_row_held(&identity, table, &convex_id)?
+                    && !keys.membership_row_held(&identity, table, &convex_id)?)
+            })?;
+            Ok(held && !txn.row_has_pending_edit(table, local_document_id)?)
         })
     }
 

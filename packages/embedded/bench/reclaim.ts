@@ -15,6 +15,7 @@ import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
 const text = makeFunctionReference<"query">("notes:text");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const ids = makeFunctionReference<"query">("notes:ids");
 
@@ -115,6 +116,7 @@ export class ReclaimCheck {
     /** The device holds the note while a watch reads its text, until its client closes. */
     const holds = () =>
       new Promise<void>((resolve) => {
+        device.watch(whole, { id }, () => undefined);
         device.watch<string | null>(text, { id, plain: true }, (answer) => {
           if (answer !== null) resolve();
         });

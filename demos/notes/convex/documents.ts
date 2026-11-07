@@ -9,15 +9,18 @@ import { replicated } from "./_embedded/documents";
 import { read as readTime } from "./time";
 import { rebase } from "../lib/title";
 
-const summaryValidator = v.object({
+const documentValidator = v.object({
   _creationTime: v.number(),
   _id: v.id("documents"),
+  body: v.object({ blocks: v.optional(v.array(v.id("blocks"))) }),
+  reviewer: v.optional(v.string()),
   slug: v.string(),
+  status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
   title: v.string(),
   updatedAt: v.number(),
 });
 
-export type DocumentSummary = Infer<typeof summaryValidator>;
+export type Note = Infer<typeof documentValidator>;
 
 const textSpliceValidator = v.object({
   delete: v.number(),
@@ -35,10 +38,11 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
 }
 
 /**
- * Document metadata without the document body. `title` is a merge string: it backs the search
- * index, which searches its rendered text, and no database index.
- * `slug` is an opaque indexed selector for remote replication tests; the demos use the merge title
- * as the document's visible name.
+ * Documents, each returned whole, so a device holds them: every other query and mutation of a
+ * document then runs offline over the row (docs/content/guide/functions.md, Where the device
+ * differs). `title` is a merge string: it backs the search index, which searches its rendered
+ * text, and no database index. `slug` is an opaque indexed selector for remote replication tests;
+ * the demos use the merge title as the document's visible name.
  */
 export const read = replicated.query({
   args: {
@@ -47,11 +51,11 @@ export const read = replicated.query({
     limit: v.number().optional(),
     prefix: v.string().optional(),
   },
-  returns: v.array(summaryValidator),
+  returns: v.array(documentValidator),
   handler: async (ctx, args) => {
     if (args.id !== undefined) {
       const document = await ctx.db.get(args.id);
-      return document ? [summary(document)] : [];
+      return document ? [document] : [];
     }
     if (args.slug !== undefined) {
       const slug = args.slug;
@@ -59,71 +63,45 @@ export const read = replicated.query({
         .query("documents")
         .withIndex("by_slug", (q) => q.eq("slug", slug))
         .unique();
-      return document ? [summary(document)] : [];
+      return document ? [document] : [];
     }
     const limit = documentLimit(args.limit);
     if (args.prefix !== undefined) {
       const prefix = args.prefix;
-      const rows = await ctx.db
+      return await ctx.db
         .query("documents")
         .withIndex("by_slug", (q) => q.gte("slug", prefix).lt("slug", `${prefix}\uffff`))
         .take(limit);
-      return rows.map(summary);
     }
-    const rows = await ctx.db
-      .query("documents")
-      .withIndex("by_updatedAt")
-      .order("desc")
-      .take(limit);
-    return rows.map(summary);
+    return await ctx.db.query("documents").withIndex("by_updatedAt").order("desc").take(limit);
   },
 });
 
 /** Every document, most recently updated first, a page at a time. */
 export const list = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(summaryValidator),
-  handler: async (ctx, args) => {
-    const result = await ctx.db
+  returns: paginationResultValidator(documentValidator),
+  handler: async (ctx, args) =>
+    await ctx.db
       .query("documents")
       .withIndex("by_updatedAt")
       .order("desc")
-      .paginate(pageOptions(args.paginationOpts));
-    return { ...result, page: result.page.map(summary) };
-  },
+      .paginate(pageOptions(args.paginationOpts)),
 });
 
 /** The documents whose collaborative title matches `query`, most relevant first, a page at a time. */
 export const search = replicated.query({
   args: { query: v.string(), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(summaryValidator),
-  handler: async (ctx, args) => {
-    const result = await ctx.db
+  returns: paginationResultValidator(documentValidator),
+  handler: async (ctx, args) =>
+    await ctx.db
       .query("documents")
       .withSearchIndex("search_title", (q) => q.search("title", args.query))
-      .paginate(pageOptions(args.paginationOpts));
-    return { ...result, page: result.page.map(summary) };
-  },
+      .paginate(pageOptions(args.paginationOpts)),
 });
 
 function pageOptions(options: PaginationOptions): PaginationOptions {
   return { ...options, numItems: Math.min(options.numItems, MAX_DOCUMENTS) };
-}
-
-function summary(document: {
-  _creationTime: number;
-  _id: GenericId<"documents">;
-  slug: string;
-  title: string;
-  updatedAt: number;
-}) {
-  return {
-    _creationTime: document._creationTime,
-    _id: document._id,
-    slug: document.slug,
-    title: document.title,
-    updatedAt: document.updatedAt,
-  };
 }
 
 function documentLimit(value: number | undefined): number {
@@ -149,7 +127,7 @@ export const write = replicated.mutation({
     updatedAt: v.number().optional(),
     splices: v.array(textSpliceValidator).optional(),
   },
-  returns: summaryValidator,
+  returns: documentValidator,
   handler: async (ctx, args) => {
     if (args.id === undefined) {
       const id = await ctx.db.insert("documents", {
@@ -161,7 +139,7 @@ export const write = replicated.mutation({
       await ctx.db.insert("meta", { documentId: id, likes: 0, tags: [] });
       const created = await ctx.db.get(id);
       if (!created) throw new Error("Document was not created.");
-      return summary(created);
+      return created;
     }
     const existing = await ctx.db.get(args.id);
     if (!existing) throw new Error("Document not found.");
@@ -190,7 +168,7 @@ export const write = replicated.mutation({
     }
     const updated = await ctx.db.get(args.id);
     if (!updated) throw new Error("Document not found.");
-    return summary(updated);
+    return updated;
   },
 });
 

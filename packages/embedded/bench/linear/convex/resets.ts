@@ -96,6 +96,16 @@ export const rows = replicated.query({
   },
 });
 
+/** The rows of `run` whole, which a device stores and `rows` then runs over offline. */
+export const whole = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
 /** The texts of `run`'s rows a page at a time, as a paginated list reads them. */
 export const texts = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

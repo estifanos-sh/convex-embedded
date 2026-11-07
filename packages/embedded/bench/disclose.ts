@@ -15,7 +15,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Written as Answered } from "../../../docs/spec/mutations/settlement.yaml";
-import type { Unreturned } from "../../../docs/spec/queries/watches.yaml";
+import type { Withheld as Refused } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Named, Unreturned, Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { Sealed, Stand, Unreturned as Withheld } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
@@ -23,6 +24,8 @@ const seedMany = makeFunctionReference<"mutation">("titles:seedMany");
 const annotate = makeFunctionReference<"mutation">("titles:annotate");
 const move = makeFunctionReference<"mutation">("titles:move");
 const edit = makeFunctionReference<"mutation">("titles:edit");
+const caught = makeFunctionReference<"mutation">("titles:caught");
+const point = makeFunctionReference<"query">("titles:one");
 const ids = makeFunctionReference<"query">("titles:ids");
 const shown = makeFunctionReference<"query">("titles:shown");
 const open = makeFunctionReference<"query">("titles:open");
@@ -89,13 +92,42 @@ interface Wire {
 
 type Listing = { _id: GenericId<"titles">; title: string }[];
 
+type Outcome = string;
+
+interface Upgrade {
+  held: boolean;
+  reran: number;
+  refused: number;
+  released: boolean;
+  pending: boolean;
+  named: Outcome;
+  point: Outcome;
+}
+
+interface Forward {
+  offline: Outcome;
+  read: Outcome;
+  caught: Outcome;
+  committed: number;
+  online: Outcome;
+  edited: Outcome;
+  moved: number;
+  title: string | undefined;
+  secret: number;
+  held: boolean;
+}
+
 /**
  * The `disclose` product check ({@link Answered}), stage `mover`: Bob's device moves Alice's note
  * with `titles:move`, a blind `patch`; no push answer carries her body, and his lists keep the note
  * and end as the deployment holds them. Stage `edge` ({@link Sealed}): Bob's device holds
  * `titles:shown`, whose page ends at a row it filters out; no span bound or cursor it receives,
  * nor its page's cursors ({@link Stand}), hold that row's `n` or `_id`. Stages `redactions`,
- * `window`, `written` and `wire`: {@link Withheld}, {@link Unreturned}. Writes `PREFIX.backend.SCALE.disclose.json`.
+ * `window`, `written` and `wire`: {@link Withheld}, {@link Unreturned}. Stage `upgrade`
+ * ({@link Upgraded}, {@link Named}): a projecting watch reruns offline while another query returns
+ * its rows whole, and is pending once that query left. Stage `forward` ({@link Refused}): a
+ * mutation naming a withheld row refuses pending offline, and online the deployment runs it, its
+ * answers carrying nothing of the row. Writes `PREFIX.backend.SCALE.disclose.json`.
  */
 export class DiscloseCheck {
   constructor(private readonly setting: Setting) {}
@@ -172,6 +204,10 @@ export class DiscloseCheck {
     const windowed = await this.windowed(run, bounded);
     stage = "written";
     const written = await this.written(run, bounded);
+    stage = "upgrade";
+    const upgraded = await this.upgraded(run, bounded);
+    stage = "forward";
+    const forwarded = await this.forwarded(run, bounded);
     stage = "wire";
     const wire = {
       withheld: [await this.wire(run, ids, WIRE), await this.wire(run, ids, WIRE * 10)],
@@ -229,8 +265,38 @@ export class DiscloseCheck {
       failures.push(`written: ${written.reverted} answers restored the row bob's write edited`);
     if (written.held) failures.push("written: the row leaving bob's query stayed in the store");
     if (!written.blind) failures.push("written: the blind patch never left bob's list");
+    if (!upgraded.held) failures.push("upgrade: the store never held the row returned whole");
+    if (upgraded.reran === 0)
+      failures.push("upgrade: the projecting watch never answered the device's edit offline");
+    if (upgraded.refused > 0)
+      failures.push(`upgrade: the projecting watch was refused ${upgraded.refused} times`);
+    if (!upgraded.released) failures.push("upgrade: the row stayed once its query left");
+    if (!upgraded.pending)
+      failures.push("upgrade: the projecting watch was not pending once the row left");
+    if (upgraded.named !== "pending")
+      failures.push(`upgrade: a mutation naming the released row ended ${upgraded.named}`);
+    if (upgraded.point !== "pending")
+      failures.push(`upgrade: a read by id of the released row ended ${upgraded.point}`);
+    for (const [name, outcome] of [
+      ["blind patch", forwarded.offline],
+      ["read and patch", forwarded.read],
+      ["caught patch", forwarded.caught],
+    ] as const)
+      if (outcome !== "pending") failures.push(`forward: the ${name} ended ${outcome} offline`);
+    if (forwarded.committed > 0)
+      failures.push(`forward: ${forwarded.committed} offline writes reached the deployment`);
+    if (forwarded.online !== "committed" || forwarded.edited !== "committed")
+      failures.push(`forward: online ended ${forwarded.online} and ${forwarded.edited}`);
+    if (forwarded.moved !== 1)
+      failures.push(`forward: the deployment moved ${forwarded.moved} rows, not 1`);
+    if (forwarded.title?.startsWith("bob's ") !== true)
+      failures.push(`forward: the deployment's title is ${forwarded.title ?? "unread"}`);
+    if (forwarded.secret > 0)
+      failures.push(`forward: the frames carried ${forwarded.secret} bytes of the body`);
+    if (forwarded.held) failures.push("forward: the store holds the row no query returned whole");
     console.log(`disclose: ${JSON.stringify({ mover, hosted, edge })}`);
     console.log(`disclose: ${JSON.stringify({ redacted, windowed, written, wire })}`);
+    console.log(`disclose: ${JSON.stringify({ upgraded, forwarded })}`);
 
     const row: Row = {
       browser: "node",
@@ -253,6 +319,8 @@ export class DiscloseCheck {
       redacted,
       windowed,
       written,
+      upgraded,
+      forwarded,
       wire,
       check: {
         pass: failures.length === 0,
@@ -454,6 +522,169 @@ export class DiscloseCheck {
     await bounded("bob's writes", bob.idle());
     seen.held = await bob.holds("titles", read);
     stop();
+    await bob.destroy();
+    return seen;
+  }
+
+  private static async outcome(call: Promise<unknown>, done: Outcome): Promise<Outcome> {
+    return await call.then(
+      () => done,
+      (error: unknown) =>
+        error instanceof EmbeddedError && error.code === "EMBEDDED_FIELD_PENDING"
+          ? "pending"
+          : String(error).slice(0, 200),
+    );
+  }
+
+  private async upgraded(
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Upgrade> {
+    const { url, stores } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:upgrade`;
+    await alice.mutation(seedMany, { run: of, n: 3, title: "upgraded" });
+    const [row] = ((await alice.query(ids, { run: of })) as Listed).map(({ id }) => id);
+    if (row === undefined) throw new Error("disclose: the seed made no upgraded row");
+    const seen: Upgrade = {
+      held: false,
+      reran: 0,
+      refused: 0,
+      released: false,
+      pending: false,
+      named: "unrun",
+      point: "unrun",
+    };
+    const bob = new Replica(join(stores, `disclose-${run}-upgrade.db`), url);
+    await bob.open(true);
+    const args = { run: of, count: 10 };
+    let offline = false;
+    let refused = (): void => undefined;
+    const pending = new Promise<true>((resolve) => {
+      refused = () => resolve(true);
+    });
+    let reran = (): void => undefined;
+    const rerun = new Promise<true>((resolve) => {
+      reran = () => resolve(true);
+    });
+    let leaving = false;
+    const projecting = bob.watch<Listed>(
+      ids,
+      { run: of },
+      (answer) => {
+        if (!offline || !answer.some(({ title }) => title.startsWith("bob's "))) return;
+        seen.reran += 1;
+        reran();
+      },
+      (error) => {
+        if (!(error instanceof EmbeddedError) || error.code !== "EMBEDDED_FIELD_PENDING") return;
+        if (leaving) refused();
+        else if (offline) seen.refused += 1;
+      },
+    );
+    let whole = (): void => undefined;
+    const landed = new Promise<true>((resolve) => {
+      whole = () => resolve(true);
+    });
+    const returning = bob.watch<Listing>(open, args, (answer) => {
+      if (answer.length === 3) whole();
+    });
+    await bounded("the whole rows", landed);
+    await bounded("the whole rows idle", bob.idle());
+    seen.held = await bob.holds("titles", row);
+    await bob.online(false);
+    offline = true;
+    await bounded("bob's edit", bob.mutation(edit, { id: row, pos: 0, remove: 0, text: "bob's " }));
+    await bounded("the rerun", rerun);
+    offline = false;
+    await bob.online(true);
+    await bounded("the edit's landing", bob.idle());
+    returning();
+    await bounded("the release", bob.idle());
+    for (let tries = 0; tries < 64 && (await bob.holds("titles", row)); tries += 1)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    seen.released = !(await bob.holds("titles", row));
+    await bob.online(false);
+    leaving = true;
+    await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
+    seen.pending = (await bounded("the projecting refusal", pending)) === true;
+    seen.named = await DiscloseCheck.outcome(
+      bob.mutation(move, { id: row, run: `${of}:moved` }),
+      "committed",
+    );
+    seen.point = await DiscloseCheck.outcome(bob.query(point, { id: row }), "answered");
+    projecting();
+    await bob.destroy();
+    return seen;
+  }
+
+  private async forwarded(
+    run: string,
+    bounded: <T>(what: string, wait: Promise<T>) => Promise<T | undefined>,
+  ): Promise<Forward> {
+    const { url, stores } = this.setting;
+    const alice = new ConvexHttpClient(url);
+    const of = `${run}:forward`;
+    const to = `${of}:moved`;
+    await alice.mutation(seedMany, { run: of, n: 2, title: "forwarded" });
+    const [moved, edited] = ((await alice.query(ids, { run: of })) as Listed).map(({ id }) => id);
+    if (moved === undefined || edited === undefined)
+      throw new Error("disclose: the seed made no forwarded rows");
+    await alice.mutation(annotate, { id: moved, body: SECRET });
+    await alice.mutation(annotate, { id: edited, body: SECRET });
+    let secret = 0;
+    const bob = new Replica(join(stores, `disclose-${run}-forward.db`), url, {
+      taps: {
+        sent: () => undefined,
+        received: (text) => {
+          secret += (text.split(SECRET).length - 1) * SECRET.length;
+        },
+      },
+    });
+    await bob.open(true);
+    await bounded(
+      "bob's ids",
+      bob.hold<Listed>(ids, { run: of }, (answer) => answer.length === 2),
+    );
+    await bounded("bob's ids idle", bob.idle());
+    await bob.online(false);
+    const blind = await DiscloseCheck.outcome(
+      bob.mutation(move, { id: moved, run: to }),
+      "committed",
+    );
+    const read = await DiscloseCheck.outcome(
+      bob.mutation(edit, { id: edited, pos: 0, remove: 0, text: "offline " }),
+      "committed",
+    );
+    const held = await DiscloseCheck.outcome(
+      bob.mutation(caught, { id: moved, run: to }),
+      "committed",
+    );
+    await bob.online(true);
+    await bounded("bob's reconnect", bob.idle());
+    const committed = ((await alice.query(ids, { run: to })) as Listed).length;
+    const online = await DiscloseCheck.outcome(
+      bob.mutation(move, { id: moved, run: to }),
+      "committed",
+    );
+    const answered = await DiscloseCheck.outcome(
+      bob.mutation(edit, { id: edited, pos: 0, remove: 0, text: "bob's " }),
+      "committed",
+    );
+    await bounded("bob's forwards", bob.idle());
+    const titles = (await alice.query(ids, { run: of })) as Listed;
+    const seen: Forward = {
+      offline: blind,
+      read,
+      caught: held,
+      committed,
+      online,
+      edited: answered,
+      moved: ((await alice.query(ids, { run: to })) as Listed).length,
+      title: titles.find(({ id }) => id === edited)?.title,
+      secret,
+      held: await bob.holds("titles", edited),
+    };
     await bob.destroy();
     return seen;
   }

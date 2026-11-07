@@ -784,8 +784,8 @@ Unlanded:
   rule: >-
     A write of a field whose log the device has not landed is not refused: the row's value is what
     it is written on, so it commits at once, online or offline, as a row of a local fold seeded from
-    that value, under the capability and bound the row last carried. A blind `patch` of a field the
-    row holds as a manifest stands on no value the device holds, and Principle 1 decides it: it
+    that value, under the capability and bound the row last carried. A blind `patch` of a required
+    field the row lacks stands on no value the device holds, and Principle 1 decides it: it
     replaces the deployment's as Convex's `patch` does, so its record goes at once carrying no row,
     runs at head and is kept as a revision (fields/merge.yaml, Head), and a field followed until
     then is let go. A value naming items of the

@@ -19,6 +19,7 @@ const create = makeFunctionReference<"mutation">("settled:create");
 const approve = makeFunctionReference<"mutation">("settled:approve");
 const note = makeFunctionReference<"mutation">("settled:note");
 const parents = makeFunctionReference<"query">("settled:shown");
+const rows = makeFunctionReference<"query">("settled:parents");
 const one = makeFunctionReference<"query">("settled:one");
 const notes = makeFunctionReference<"query">("settled:notes");
 const publish = makeFunctionReference<"mutation">("settled:publish");
@@ -175,6 +176,7 @@ export class SettledCheck {
     await hosted.mutation(seed, { run, count: SEEDED });
     const device = new Reloading(url, join(stores, `settled-${run}`), this.browser, (replica) => {
       replica.watch(parents, { run }, () => {});
+      replica.watch(rows, { run }, () => {});
       replica.watch(feed, { run }, () => {});
     });
     await device.open();

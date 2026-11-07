@@ -186,7 +186,6 @@ impl PullLane {
                 local_document_id: None,
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
-                lazy: change.lazy,
             });
         }
         let pull_changes = projections.len();

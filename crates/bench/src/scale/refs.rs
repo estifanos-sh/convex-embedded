@@ -178,7 +178,6 @@ pub(super) fn pulled(at: usize) -> AuthoritativeRow {
         row: Some(Value::Object(row)),
         logical_clock: Some(1),
         received_time: 1,
-        lazy: Vec::new(),
     }
 }
 
@@ -344,7 +343,6 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
             row: Some(Value::Object(row)),
             logical_clock: Some(2),
             received_time: 2,
-            lazy: Vec::new(),
         }],
         revisions: std::sync::Arc::from(Vec::new()),
         committed_at: Some(2),

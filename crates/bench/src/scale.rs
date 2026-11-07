@@ -81,11 +81,11 @@ mod fresh;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
+mod lacked;
+#[cfg(not(target_arch = "wasm32"))]
 mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 mod lsm;
-#[cfg(not(target_arch = "wasm32"))]
-mod manifest;
 #[cfg(not(target_arch = "wasm32"))]
 mod order;
 #[cfg(not(target_arch = "wasm32"))]

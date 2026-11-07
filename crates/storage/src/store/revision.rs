@@ -492,7 +492,6 @@ impl Txn<'_> {
             };
             let row_value = self.origin_accepted_row(REVISIONS, &row.document_id)?;
             let mut record = AuthoritativeRow {
-                lazy: Vec::new(),
                 table: REVISIONS.to_owned(),
                 local_document_id: Some(row.document_id.clone()),
                 server_document_id: head.server_document_id.clone(),

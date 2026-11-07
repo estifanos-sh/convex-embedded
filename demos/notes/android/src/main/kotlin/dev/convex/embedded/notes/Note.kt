@@ -564,7 +564,7 @@ private fun MetaBar(note: NoteModel, modifier: Modifier) {
                 modifier = Modifier.semantics { contentDescription = "Review status ${review?.status}" },
             )
         }
-        meta?.tags.orEmpty().forEach { held ->
+        meta?.tags.orEmpty().sorted().forEach { held ->
             InputChip(
                 selected = false,
                 onClick = { scope.launch { note.tag(held, present = false) } },

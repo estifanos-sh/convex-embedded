@@ -65,7 +65,7 @@ export const notes = replicated.query({
         .query("children")
         .withIndex("by_parent", (q) => q.eq("parent", parent))
         .collect()
-    ).map((row) => ({ body: `${row.body}` })),
+    ).map((row) => ({ ...row, body: `${row.body}` })),
 });
 
 /** Row `n` of `run` as a detail view shows the row a list links to: a value built around it. */

@@ -1,6 +1,6 @@
 use super::documents::TableRuntime;
 use super::{Built, StorageError, Txn};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::data::Sink;
 use crate::keyspace::search::{
@@ -136,9 +136,8 @@ impl Txn<'_> {
     }
 
     /// The value of the top-level key `root` of each row `rows` names by id and creation time, in
-    /// that order. A row a page stripped of one of `fields`, or lacking a required one, is
-    /// `Pending`, and only the row `read` names refuses it (docs/spec/fields/disclosure.yaml,
-    /// Absent).
+    /// that order. A row lacking a required one of `fields` is `Pending`, and only the row `read`
+    /// names refuses it (docs/spec/fields/disclosure.yaml, Absent).
     pub(super) fn doc_built(
         &self,
         table: &str,
@@ -150,19 +149,6 @@ impl Txn<'_> {
         let runtime = self.store().runtime(table)?;
         let identity = self.identity_key.read();
         let data = &runtime.layout.data;
-        let mut stripped = BTreeSet::new();
-        for (id, _) in rows {
-            for field in fields {
-                if self.fields_stripped(table, id, field)? {
-                    self.fields_met();
-                    if read == Some(id.as_str()) {
-                        return Err(self.fields_wanted(table, id, field));
-                    }
-                    stripped.insert(id.as_str());
-                    break;
-                }
-            }
-        }
         let required = fields.iter().find(|field| {
             runtime
                 .def
@@ -175,10 +161,6 @@ impl Txn<'_> {
         self.documents_run(&runtime, &identity, &mut |documents| {
             documents.found(rows, &mut |found, at, bytes| {
                 let id = found.id(&found.hits[at]);
-                if stripped.contains(id) {
-                    out.push(Built::Pending);
-                    return Ok(true);
-                }
                 let (mut picked, _) = data.pick(bytes, &[root])?;
                 out.push(match (picked.remove(root), required) {
                     (Some(value), _) => Built::Held(value),

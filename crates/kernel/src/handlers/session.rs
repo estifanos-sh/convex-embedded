@@ -540,7 +540,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     Some(row) => {
                         let end = row.len();
                         handed.replace(row, vec![end]);
-                        self.hand(&def, &mut handed)?;
+                        Self::hand(&def, &mut handed)?;
                         (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
                     }
                     None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
@@ -550,7 +550,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 let row = self.found(&def, &local, unmapped)?.encode();
                 let end = row.len();
                 handed.replace(row, vec![end]);
-                self.hand(&def, &mut handed)?;
+                Self::hand(&def, &mut handed)?;
                 (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
             }
             Located::Answered(value) => (Cow::Owned(value.encode()), None),
@@ -619,13 +619,16 @@ impl<'a, 'e> Session<'a, 'e> {
             let Some(local) = self.mapped(&def.name, row)? else {
                 self.state.tracker.table(&def.name);
                 self.state.tracker.read_point(false, None);
-                self.state.tracker.unreturned |= self
+                if self
                     .env
                     .store
                     .remote()
                     .doc()
                     .named(&def.name, id)
-                    .map_err(typed)?;
+                    .map_err(typed)?
+                {
+                    self.withhold(&def.name, id)?;
+                }
                 return Ok(Located::Answered(Value::Null));
             };
             local
@@ -650,6 +653,49 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Located::Row(def, local, unmapped))
     }
 
+    fn unstored(&self, table: &str, id: &str) -> Result<bool, Fault> {
+        self.env
+            .store
+            .remote()
+            .doc()
+            .unstored(table, id)
+            .map_err(typed)
+    }
+
+    /// A read or write naming a row a held page withholds: a query's run answers nothing offline
+    /// (docs/spec/queries/watches.yaml, Named), and a mutation's commits nothing, whatever its
+    /// handler does with the refusal (docs/spec/fields/disclosure.yaml, Withheld).
+    #[cold]
+    #[inline(never)]
+    fn withhold(&mut self, table: &str, id: &str) -> Result<(), Fault> {
+        self.state.tracker.unreturned = true;
+        if !self.state.mutation {
+            return Ok(());
+        }
+        self.state.forwarded = true;
+        Err(typed(StorageError::FieldPending(format!(
+            "{table} row {id}"
+        ))))
+    }
+
+    /// `written`, a row of `failed` a held page withholds refused as one.
+    #[cold]
+    #[inline(never)]
+    fn unwritten(&mut self, write: &RunWrite, failed: StorageError) -> Fault {
+        let (RunWrite::Patch { table, id, .. }
+        | RunWrite::Replace { table, id, .. }
+        | RunWrite::Delete { table, id, .. }) = write
+        else {
+            return typed(failed);
+        };
+        match self.unstored(table, id) {
+            Ok(true) => self
+                .withhold(table, id)
+                .map_or_else(|fault| fault, |()| typed(failed)),
+            _ => typed(failed),
+        }
+    }
+
     /// The row `id` of `def` as this run reads it, charged: a mutation reads through what it
     /// staged, with every collaborative field built.
     fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Value, Fault> {
@@ -662,6 +708,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let stored = self.stored(def, id)?;
         self.state.tracker.read_point(stored.is_some(), Some(id));
         let Some(document) = stored else {
+            if self.unstored(&def.name, id)? {
+                self.withhold(&def.name, id)?;
+            }
             return Ok(Value::Null);
         };
         let size = self.measure(def, &document)?;
@@ -673,6 +722,9 @@ impl<'a, 'e> Session<'a, 'e> {
     /// collaborative field built, charged, in the value encoding.
     fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
         let Some(read) = self.env.store.run().read(&def.name, id).map_err(typed)? else {
+            if self.unstored(&def.name, id)? {
+                self.withhold(&def.name, id)?;
+            }
             return Ok(None);
         };
         self.state
@@ -818,11 +870,10 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// Hands `rows` of `def` to a handler (`Disclosure.watch`), each the value encoding of its
-    /// document: a key the row lacks of a required field, or of an optional one a page stripped,
-    /// stands in the row as `null`, where a row holding the field holds it, and `rows` flags which
+    /// document: a key the row lacks of a required field stands in the row as `null`, where a row holding the field holds it, and `rows` flags which
     /// keys stand so, row by row, each row's keys in name order (docs/spec/fields/disclosure.yaml,
     /// Absent). The store's own tables declare none to the handler (`tables`).
-    pub(crate) fn hand(&self, def: &TableDef, rows: &mut Buffer) -> Result<(), Fault> {
+    pub(crate) fn hand(def: &TableDef, rows: &mut Buffer) -> Result<(), Fault> {
         rows.width = 0;
         if def.merge_fields.is_empty() || def.name.starts_with('_') {
             return Ok(());
@@ -842,54 +893,14 @@ impl<'a, 'e> Session<'a, 'e> {
         let count = rows.len();
         let mut holds = vec![false; count * width];
         let mut unbuilt = vec![false; count * width];
-        let mut asked = Vec::new();
-        let mut ids = Vec::new();
         for (index, row) in rows.rows().enumerate() {
             if row.first() != Some(&Tag::OBJECT) {
                 continue;
             }
-            let id = Self::held_keys(row, &roots, &mut holds[index * width..])
+            Self::held_keys(row, &roots, &mut holds[index * width..])
                 .map_err(|refusal| page_fault(&refusal))?;
-            let mut lacking = false;
             for (place, (_, _, optional)) in roots.iter().enumerate() {
-                if holds[index * width + place] {
-                    continue;
-                }
-                if *optional {
-                    lacking = true;
-                } else {
-                    unbuilt[index * width + place] = true;
-                }
-            }
-            if let (true, Some(id)) = (lacking, id) {
-                asked.push(index);
-                ids.push(id);
-            }
-        }
-        if !asked.is_empty() {
-            let named: Vec<String> = def
-                .merge_fields
-                .iter()
-                .filter(|field| field.optional)
-                .map(|field| field.field.clone())
-                .collect();
-            let held = self
-                .env
-                .store
-                .doc()
-                .held(&def.name, &ids, &named)
-                .map_err(typed)?;
-            for (at, index) in asked.into_iter().enumerate() {
-                for (place, (_, names, optional)) in roots.iter().enumerate() {
-                    if !optional || holds[index * width + place] {
-                        continue;
-                    }
-                    unbuilt[index * width + place] =
-                        named.iter().enumerate().any(|(field, name)| {
-                            names.contains(&name.as_str())
-                                && held.get(at * named.len() + field) == Some(&true)
-                        });
-                }
+                unbuilt[index * width + place] = !*optional && !holds[index * width + place];
             }
         }
         if unbuilt.contains(&true) {
@@ -926,10 +937,9 @@ impl<'a, 'e> Session<'a, 'e> {
         row: &[u8],
         roots: &[(&str, Vec<&str>, bool)],
         holds: &mut [bool],
-    ) -> Result<Option<String>, value::Refusal> {
+    ) -> Result<(), value::Refusal> {
         let mut input = Reader::new(row);
         input.byte()?;
-        let mut id = None;
         let mut place = 0;
         for _ in 0..input.count()? {
             let name = input.text()?;
@@ -939,17 +949,9 @@ impl<'a, 'e> Session<'a, 'e> {
             if roots.get(place).is_some_and(|(root, _, _)| *root == name) {
                 holds[place] = true;
             }
-            if name == "_id" {
-                let at = input.at();
-                id = match Value::read(&mut input)? {
-                    Value::String(text) => Some(text),
-                    _ => return Err(input.refusal_at(at, "a document's id")),
-                };
-            } else {
-                Value::skip(&mut input)?;
-            }
+            Value::skip(&mut input)?;
         }
-        Ok(id)
+        Ok(())
     }
 
     /// Appends the document `row` encodes to `out` with each of `roots` that `flags` marks
@@ -1093,7 +1095,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 },
                 value,
             )
-            .map_err(typed)?;
+            .map_err(|failed| self.unwritten(write, failed))?;
         if reads {
             self.state
                 .meter
@@ -1176,6 +1178,21 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
+    /// Refuses a write naming a row no mapping knows that a held page withholds.
+    fn unnamed(&mut self, table: &str, id: &str) -> Result<(), Fault> {
+        if self
+            .env
+            .store
+            .remote()
+            .doc()
+            .named(table, id)
+            .map_err(typed)?
+        {
+            self.withhold(table, id)?;
+        }
+        Ok(())
+    }
+
     /// The table and id a write names: `table` when the call named it, else the id's own.
     fn named<'v>(&self, argument: &'v Value) -> Result<(String, &'v str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
@@ -1230,6 +1247,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.view(&def)?;
         let row = value::RowId::decode(named);
         let Some(id) = self.target(&def, named, row)? else {
+            self.unnamed(&def.name, named)?;
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Update on nonexistent document ID {named}"),
@@ -1278,6 +1296,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.view(&def)?;
         let row = value::RowId::decode(named);
         let Some(id) = self.target(&def, named, row)? else {
+            self.unnamed(&def.name, named)?;
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Replace on nonexistent document ID {named}"),
@@ -1312,6 +1331,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let def = self.def(&table)?;
         let row = value::RowId::decode(named);
         let Some(id) = self.target(&def, named, row)? else {
+            self.unnamed(&def.name, named)?;
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Delete on nonexistent document ID {named}"),

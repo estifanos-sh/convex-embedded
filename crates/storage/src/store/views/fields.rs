@@ -21,7 +21,7 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many reads met a field a page stripped.
+    /// How many reads met a field the row lacks.
     #[must_use]
     pub fn met(&self) -> u64 {
         self.store

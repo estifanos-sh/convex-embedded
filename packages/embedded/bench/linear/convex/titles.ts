@@ -118,6 +118,15 @@ export const open = replicated.query({
   },
 });
 
+/** `move`, its handler catching what the patch throws: the write stands only if the patch did. */
+export const caught = replicated.mutation({
+  args: { id: v.id("titles"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    await ctx.db.patch(id, { run }).catch(() => undefined);
+    return null;
+  },
+});
+
 /** `remove` scalars at `pos` of title `id` replaced by `text`. */
 export const edit = replicated.mutation({
   args: { id: v.id("titles"), pos: v.number(), remove: v.number(), text: v.string() },

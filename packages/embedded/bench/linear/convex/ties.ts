@@ -47,7 +47,7 @@ export const rows = replicated.query({
         .query("ties")
         .withIndex("by_run", (q) => q.eq("run", run))
         .collect()
-    ).map(({ n, _creationTime }) => ({ n, at: _creationTime })),
+    ).map((row) => ({ ...row, at: row._creationTime })),
 });
 
 /** The rows of `run` that `query` matches (with `tag`, when named), best first, by `n`. */

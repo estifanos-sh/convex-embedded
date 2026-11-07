@@ -207,7 +207,6 @@ fn authoritative_projections(
             row: fields.cloned(),
             logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
-            lazy: Vec::new(),
         });
     }
     let claimed = projections

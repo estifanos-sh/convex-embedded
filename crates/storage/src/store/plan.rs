@@ -18,16 +18,13 @@ use crate::objects::Objects;
 use crate::query::Filters;
 use crate::types::{Bound, Order, Plan, PlanAnswer};
 
-/// What a read reads of a stored row: the top-level fields its filters read, in ascending order;
-/// and the collaborative fields it refuses a row for lacking, those its filters read
-/// (docs/spec/fields/disclosure.yaml, Absent).
+/// What a read reads of a stored row: the top-level fields its filters read, in ascending order.
 struct Reads {
     read: Vec<String>,
-    guarded: Vec<String>,
 }
 
 impl Reads {
-    fn new(table: &crate::types::TableDef, plan: &Plan) -> Self {
+    fn new(plan: &Plan) -> Self {
         let mut paths = Vec::new();
         for filter in &plan.filters {
             filter.fields(&mut paths);
@@ -35,17 +32,7 @@ impl Reads {
         let mut read: Vec<String> = paths.iter().map(|path| path.root().to_owned()).collect();
         read.sort_unstable();
         read.dedup();
-        let guarded = table
-            .merge_fields
-            .iter()
-            .filter(|field| {
-                let root = field.field.split('.').next().unwrap_or(&field.field);
-                read.binary_search_by(|held| held.as_str().cmp(root))
-                    .is_ok()
-            })
-            .map(|field| field.field.clone())
-            .collect();
-        Self { read, guarded }
+        Self { read }
     }
 }
 
@@ -422,7 +409,7 @@ impl Txn<'_> {
         scan.budget = lsm::STEP;
         // docs/spec/queries/pagination.yaml, Reached
         scan.until.clone_from(&plan.end);
-        let reads = Reads::new(&runtime.def, plan);
+        let reads = Reads::new(plan);
         // The run is held for the whole read: nothing the walk reaches takes it again.
         let mut held = plan.run.as_ref().map(|_| self.store().run.lock());
         let run = match (&plan.run, held.as_deref_mut()) {
@@ -511,7 +498,6 @@ impl Txn<'_> {
         let filtered = !walk.plan.filters.is_empty();
         let read: Vec<&str> = reads.read.iter().map(String::as_str).collect();
         let mut done = false;
-        let mut unheld = Vec::new();
         let found = doc_scan_run(
             self,
             runtime,
@@ -522,9 +508,6 @@ impl Txn<'_> {
             &mut |found, index, stored| {
                 let id = found.id(&found.hits[index]);
                 let shadowed = reading.shadowed(id);
-                if !shadowed {
-                    Self::fields_unheld(runtime, id, stored, &reads.guarded, &mut unheld)?;
-                }
                 let picked = if filtered && !shadowed {
                     Some(data.pick(stored, &read)?)
                 } else {
@@ -538,7 +521,6 @@ impl Txn<'_> {
                 Ok(!done)
             },
         )?;
-        self.fields_refuse(runtime.def.name.as_str(), &unheld)?;
         Ok((found, done))
     }
 

@@ -1,5 +1,5 @@
-//! docs/spec/fields/log.yaml, Unlanded: a blind `patch` of a manifest, and a let-go under a grant
-//! older than the one a page handed since.
+//! docs/spec/fields/log.yaml, Unlanded: a blind `patch` of a field the row lacks, and a let-go
+//! under a grant older than the one a page handed since.
 
 #![expect(
     clippy::use_debug,
@@ -16,7 +16,7 @@ use storage::{
 };
 use value::Object;
 
-use super::fold::{stamped, unlanded_device, Device, BODY, NOTES};
+use super::fold::{stamped, unlanded_device, Device, BODY, DOC, NOTES, PAGES};
 
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
@@ -85,19 +85,15 @@ fn seed(text: &str) -> Result<Row, String> {
 }
 
 fn page(device: &Device, body: Option<&str>, grant: Option<(&str, i64)>) -> Result<(), String> {
-    let id = device.place().1;
+    let (table, id, field) = device.place();
     let mut row = Object::new();
     row.insert("_id", Value::String(id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
-    let lazy = match body {
-        Some(body) => {
-            row.insert(BODY, Value::String(body.to_owned()));
-            Vec::new()
-        }
-        None => vec![BODY.to_owned()],
-    };
+    if let Some(body) = body {
+        row.insert(field.as_str(), Value::String(body.to_owned()));
+    }
     let member = RemoteMember {
-        table: NOTES.to_owned(),
+        table: table.clone(),
         server_document_id: id.clone(),
     };
     device
@@ -109,20 +105,19 @@ fn page(device: &Device, body: Option<&str>, grant: Option<(&str, i64)>) -> Resu
             subscription: "s".to_owned(),
             members: Membership::Whole(vec![member.clone()]),
             projections: vec![AuthoritativeRow {
-                table: NOTES.to_owned(),
+                table,
                 local_document_id: None,
                 server_document_id: id,
                 plain_hash: "2".repeat(64),
                 row: Some(Value::Object(row)),
                 logical_clock: Some(3),
                 received_time: 3,
-                lazy,
             }],
             holdings: vec![Holding {
                 member,
                 files: Vec::new(),
                 grants: grant
-                    .map(|(cap, up_to)| (BODY.to_owned(), cap.to_owned(), up_to))
+                    .map(|(cap, up_to)| (field.clone(), cap.to_owned(), up_to))
                     .into_iter()
                     .collect(),
             }],
@@ -140,9 +135,14 @@ fn page(device: &Device, body: Option<&str>, grant: Option<(&str, i64)>) -> Resu
 
 fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
     let error = |error: storage::StorageError| error.to_string();
-    let mut device = Device::open(dir, "manifest-blind").map_err(error)?;
+    let mut device = Device::open_on(dir, "lacked-blind", PAGES, DOC).map_err(error)?;
     page(&device, None, Some(("cap", 5)))?;
-    device.write(Some("x")).map_err(error)?;
+    device
+        .put(Object::from([(
+            DOC.to_owned(),
+            Value::String("x".to_owned()),
+        )]))
+        .map_err(error)?;
     let queued = device
         .store
         .remote()
@@ -171,7 +171,7 @@ fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
 
 fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
     let error = |error: storage::StorageError| error.to_string();
-    let mut device = unlanded_device(dir, "manifest-newer", "base").map_err(error)?;
+    let mut device = unlanded_device(dir, "lacked-newer", "base").map_err(error)?;
     device.write(Some("basex")).map_err(error)?;
     page(&device, Some("basex"), Some(("newer", 9)))?;
     let other = seed("other")?;
@@ -198,33 +198,33 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let mut held = true;
     let (waited, rows, deployed, shown) = blind(dir)?;
     println!(
-        "H2 manifest patch: waited {waited}, {rows} rows carried, the deployment renders {deployed:?}, the row shows {shown:?}"
+        "H2 blind patch of a field the row lacks: waited {waited}, {rows} rows carried, the deployment renders {deployed:?}, the row shows {shown:?}"
     );
     let written = Value::String("x".to_owned());
     for (name, unit, value, expected, pass) in [
         (
-            "manifest patch: its record waits on no landing",
+            "blind patch: its record waits on no landing",
             "records waiting",
             usize::from(waited),
             "= 0",
             !waited,
         ),
         (
-            "manifest patch: goes carrying no row",
+            "blind patch: goes carrying no row",
             "rows carried",
             rows,
             "= 0",
             rows == 0,
         ),
         (
-            "manifest patch: the deployment renders what it wrote",
+            "blind patch: the deployment renders what it wrote",
             "values beside it",
             usize::from(deployed != written),
             "= 0",
             deployed == written,
         ),
         (
-            "manifest patch: the row shows it past the feed",
+            "blind patch: the row shows it past the feed",
             "values beside it",
             usize::from(shown.as_deref() != Some("x")),
             "= 0",

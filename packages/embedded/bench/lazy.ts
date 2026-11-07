@@ -14,6 +14,7 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Rendered } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const titled = makeFunctionReference<"query">("notes:titled");
@@ -44,11 +45,12 @@ interface Listed {
 }
 
 /**
- * The `lazy` check ({@link Lazy}): observers hold a list of notes that reads each
- * note's plain text and never its rich body, and a hosted writer types into one body: after its
- * first keystroke, which starts the body, a keystroke runs no observer's page again, counted as
- * `embedded:pull` runs up to each observer's next write answered, beside rounds of those writes
- * alone.
+ * The `lazy` check ({@link Lazy}): observers hold a list of notes that reads each note's plain text
+ * and never its rich body, and a hosted writer types into one body. The body renders in the row
+ * ({@link Rendered}), so each keystroke runs each observer's page once, as Convex runs a query that
+ * read the row; the page answers what it answered, so no observer is sent anything. Counted as
+ * `embedded:pull` runs and answers up to each observer's next write answered, beside rounds of
+ * those writes alone.
  */
 export class LazyCheck {
   constructor(private readonly setting: Setting) {}
@@ -118,11 +120,7 @@ export class LazyCheck {
         await bounded("every query the open asked to answer", frames.quiet());
         devices.push({ device, frames, answers });
       }
-      const round = async (
-        name: string,
-        act: () => Promise<unknown>,
-        answered = false,
-      ): Promise<Round> => {
+      const round = async (name: string, act: () => Promise<unknown>): Promise<Round> => {
         stage = `${name} ${count}`;
         for (const { answers, frames } of devices) {
           answers.count = 0;
@@ -132,14 +130,6 @@ export class LazyCheck {
         await act();
         await Promise.all(
           devices.map(async ({ device, frames }) => {
-            if (answered) {
-              await bounded("the page's answer to land", frames.settled());
-              await bounded(
-                "the device to read idle",
-                device.idle().then(() => true),
-              );
-              await bounded("every query to answer", frames.quiet());
-            }
             const sent = frames.mutations;
             await device.mutation(fence, {
               run: `${run}:fence`,
@@ -164,7 +154,7 @@ export class LazyCheck {
         body += "x";
         await hosted.mutation(type, { id: target, text: "x" });
       };
-      const start = await round("start", keystroke, true);
+      const start = await round("start", keystroke);
       const keystrokes: Round[] = [];
       for (let at = 0; at < KEYSTROKES; at += 1)
         keystrokes.push(await round(`keystroke ${at + 1}`, keystroke));
@@ -180,22 +170,22 @@ export class LazyCheck {
         after,
       });
       for (const each of keystrokes)
-        if (each.pulls > 0)
+        if (each.answers > 0 || each.pulls > count)
           failures.push(
-            `${each.round} beside ${count} observers ran embedded:pull ${each.pulls} times`,
+            `${each.round} beside ${count} observers ran embedded:pull ${each.pulls} times, ${each.answers} answers`,
           );
     }
     clearTimeout(guard);
     const most = (observers: number) =>
       Math.max(
         ...(lists.find((list) => list.observers === observers)?.keystrokes ?? []).map(
-          (each) => each.pulls,
+          (each) => each.answers,
         ),
       );
     const [few, many] = OBSERVERS;
     const gate = {
-      gate: "lazy: list reruns per keystroke in a field the list never reads",
-      unit: "embedded:pull runs a keystroke",
+      gate: "lazy: list answers per keystroke in a field the list never reads",
+      unit: "answers a keystroke sends",
       n: few,
       m: many,
       at: most(few),

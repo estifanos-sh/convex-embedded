@@ -166,6 +166,23 @@ export const snapshot = replicated.query({
   },
 });
 
+/** The run's sheet and its blocks whole, what a device stores and its mutations read. */
+export const held = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) return null;
+    const blocks = await ctx.db
+      .query("blocks")
+      .withIndex("by_sheet", (q) => q.eq("sheet", sheet._id))
+      .collect();
+    return { sheet, blocks };
+  },
+});
+
 /** The ids of the sheet's blocks in order, its row read by id, as the notes demo's `outline`. */
 export const outline = replicated.query({
   args: { run: v.string() },

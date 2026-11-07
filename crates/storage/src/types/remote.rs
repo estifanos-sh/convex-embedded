@@ -51,7 +51,6 @@ pub struct HeldRow<'a> {
     pub plain_hash: &'a str,
     /// The delivery carries the row rather than its deletion.
     pub live: bool,
-    pub lazy: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,8 +64,6 @@ pub struct AuthoritativeRow {
     pub row: Option<value::Value>,
     pub logical_clock: Option<i64>,
     pub received_time: i64,
-    /// docs/spec/fields/disclosure.yaml, Absent: the collaborative fields the page stripped.
-    pub lazy: Vec<String>,
 }
 
 /// Hosted identity of one row in an authorized query result.
@@ -195,11 +192,11 @@ impl ResultEntry {
     /// The part's record, `held` saying of each row it splices in, in order, whether its page
     /// holds it.
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
-        record = record
-            .flag(self.page.is_some())
-            .flag(self.withheld)
-            .value(&self.skeleton)
-            .count(self.rows.len());
+        record = record.flag(self.page.is_some()).flag(self.withheld);
+        if self.withheld {
+            record = record.text(self.page.as_deref().unwrap_or_default());
+        }
+        record = record.value(&self.skeleton).count(self.rows.len());
         let (mut path, mut table) = ("", "");
         for (at, row) in self.rows.iter().enumerate() {
             record = record
@@ -219,6 +216,16 @@ impl ResultEntry {
     /// Whether the part stored as `bytes` holds its page's members, read from its first byte.
     pub(crate) fn holds(bytes: &[u8]) -> Result<bool, StorageError> {
         Values::new(bytes).flag()
+    }
+
+    /// The subscription of the page whose members the part stored as `bytes` withholds.
+    pub(crate) fn withheld_page(bytes: &[u8]) -> Result<Option<String>, StorageError> {
+        let mut values = Values::new(bytes);
+        values.flag()?;
+        if !values.flag()? {
+            return Ok(None);
+        }
+        values.text().map(Some)
     }
 
     /// The rows the part splices in that its page does not hold (`held`, as [`Self::record`]
@@ -338,6 +345,9 @@ impl ResultEntry {
     ) -> Result<StoredPart, StorageError> {
         values.flag()?;
         let withheld = values.flag()?;
+        if withheld {
+            values.text()?;
+        }
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();
         let count = values.count()?;
@@ -411,8 +421,7 @@ pub enum Membership {
 }
 
 /// A row a page write carries, with the `fieldRef` of each field its page discloses of it
-/// (docs/spec/fields/feeds.yaml, Durable; docs/spec/fields/disclosure.yaml, Absent for `lazy`)
-/// and the hosted files it names. A row the write does not carry keeps what it held.
+/// (docs/spec/fields/feeds.yaml, Durable) and the hosted files it names. A row the write does not carry keeps what it held.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Holding {
     pub member: RemoteMember,
@@ -923,7 +932,6 @@ impl AuthoritativeRow {
             row,
             logical_clock: self.logical_clock,
             received_time: self.received_time,
-            lazy: self.lazy.clone(),
         }
     }
 

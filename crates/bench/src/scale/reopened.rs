@@ -8,7 +8,7 @@ use remote::{ChangedRow, Command, Effect, Input, Operations, RemoteDriver, Remot
 use remote::{RemoteSubscription, TickEvent};
 use sequence::fold::{Fold, Op, Row};
 use sequence::{Kind, Writer};
-use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value};
+use storage::{EmbeddedStore, Value};
 use value::Object;
 
 use super::driver::Served;
@@ -37,16 +37,11 @@ enum Answers {
 }
 
 #[derive(Clone, Copy)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "a harness: each names one way its mock answers"
-)]
 struct Setup {
     answers: Answers,
     sealing: bool,
     count: usize,
     optional: bool,
-    lazy: bool,
     pages: u64,
     again: bool,
 }
@@ -58,7 +53,6 @@ impl Default for Setup {
             sealing: false,
             count: 1,
             optional: false,
-            lazy: true,
             pages: 0,
             again: false,
         }
@@ -80,13 +74,11 @@ struct Played {
     answers: Answers,
     sealing: bool,
     count: usize,
-    lazy: bool,
     withheld: Vec<u64>,
     sealed: Vec<String>,
     rows: Vec<ChangedRow>,
     ended: Ended,
     served: Served,
-    rerun: Option<u64>,
     feeds: BTreeSet<u64>,
     seeds: usize,
     reads: usize,
@@ -95,15 +87,6 @@ struct Played {
     pushed: usize,
     log: Vec<String>,
     asked: BTreeMap<u64, usize>,
-    calls: Option<Calls>,
-}
-
-#[derive(Default)]
-struct Calls {
-    reclaims: Option<i64>,
-    spent: Option<(Writer, u64)>,
-    replicas: Vec<(String, usize)>,
-    stamp: u64,
 }
 
 impl Played {
@@ -114,22 +97,27 @@ impl Played {
             .map_or(0..self.count, |at| at..at + 1)
     }
 
+    /// What the log renders, which a row of a paged log carries as its value.
+    fn body(&self) -> String {
+        if self.log.is_empty() {
+            BODY.to_owned()
+        } else {
+            "x".repeat(self.log.len())
+        }
+    }
+
     fn changes(&self, function: &str) -> String {
-        let stripped = function == "notes:lazy" || (function == "notes:list" && self.lazy);
+        let body = self.body();
         self.carried(function)
             .map(|at| {
                 let id = format!("r{at}");
-                if stripped {
-                    format!(
-                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at}}},"lazy":["body"]}}"#
-                    )
-                } else if function == "notes:list" {
+                if function == "notes:list" {
                     format!(
                         r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at}}}}}"#
                     )
                 } else {
                     format!(
-                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":"{BODY}"}},"caps":[{{"field":"body","cap":"{CAP}","upTo":0}}]}}"#
+                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":"{body}"}},"caps":[{{"field":"body","cap":"{CAP}","upTo":0}}]}}"#
                     )
                 }
             })
@@ -294,9 +282,6 @@ impl Played {
                             answer?
                         ));
                     }
-                    if request["kind"] == "rerun" {
-                        self.rerun = Some(query);
-                    }
                     if request["kind"] != "open" {
                         continue;
                     }
@@ -340,7 +325,6 @@ impl Played {
                 }
                 let result = match request["kind"].as_str() {
                     Some("open") => self.seeded(request),
-                    Some("batch") if self.calls.is_some() => self.batch(request)?,
                     Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
                     _ => "{}".to_owned(),
                 };
@@ -351,67 +335,6 @@ impl Played {
             _ => {}
         }
         Ok(())
-    }
-
-    fn batch(&mut self, request: &serde_json::Value) -> Result<String, String> {
-        let mut calls = self.calls.take().unwrap_or_default();
-        let records = request["records"].as_array().cloned().unwrap_or_default();
-        let replica = request["replicaId"].as_str().unwrap_or("").to_owned();
-        let writer = Writer::replica(&replica);
-        calls.replicas.push((replica, records.len()));
-        let mut answers = Vec::with_capacity(records.len());
-        let mut through = None;
-        for record in &records {
-            let counter = record["counter"].as_i64().unwrap_or(-1);
-            if let Some(through) = through {
-                answers.push(format!(
-                    r#"{{"outcome":"out-of-order","readyThrough":{through},"rows":[]}}"#
-                ));
-            } else if calls.reclaims == Some(counter) {
-                calls.reclaims = None;
-                calls.spent = Some((writer, u64::try_from(counter + 1).unwrap_or(0)));
-                through = Some(counter);
-                answers.push(format!(
-                    r#"{{"outcome":"reclaimed","readyThrough":{counter},"rows":[]}}"#
-                ));
-            } else {
-                calls.stamp += 1;
-                for field in record["fields"].as_array().into_iter().flatten() {
-                    let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
-                    let mut row = Row::decode(&super::driver::unbase64(bytes))
-                        .map_err(|_| "a pushed row does not decode")?;
-                    row.stamp = 100 + calls.stamp;
-                    self.log.push(super::driver::base64(&row.encode()));
-                }
-                answers.push(format!(
-                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]}}"#,
-                    100 + calls.stamp
-                ));
-            }
-        }
-        self.calls = Some(calls);
-        Ok(format!(
-            r#"{{"answers":[{}],"room":8192}}"#,
-            answers.join(",")
-        ))
-    }
-
-    /// What the log renders, read in its order.
-    fn rendered(&self) -> Result<Value, String> {
-        let mut fold = Fold::new(Kind::Text, Fold::TOP);
-        let spent = self.calls.as_ref().and_then(|calls| calls.spent);
-        for row in &self.log {
-            let row = Row::decode(&super::driver::unbase64(row))
-                .map_err(|_| "a logged row does not decode")?;
-            if row.counter == 1 && row.writer != Writer::deployment() {
-                if let Some((writer, counter)) = spent.filter(|(writer, _)| *writer != row.writer) {
-                    fold.spend(&writer, counter)
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            fold.apply(&row).map_err(|error| error.to_string())?;
-        }
-        fold.value(None).map_err(|error| error.to_string())
     }
 
     /// docs/spec/fields/log.yaml, Seeded: a started field's `open` keeps naming its bound.
@@ -437,7 +360,6 @@ impl Played {
 
     fn release(&mut self) -> Result<(), String> {
         self.answers = Answers::Now;
-        self.sealing = false;
         let updates = std::mem::take(&mut self.withheld)
             .into_iter()
             .map(|query| self.tail(query))
@@ -445,25 +367,11 @@ impl Played {
         if !updates.is_empty() {
             self.transition(&updates);
         }
-        for frame in std::mem::take(&mut self.sealed) {
-            self.answer(&frame)?;
-        }
         self.drain()
     }
 
-    fn rewatch(&mut self) -> Result<(), String> {
-        let updates = self
-            .served
-            .moved()?
-            .into_iter()
-            .map(|(query, value)| {
-                format!(
-                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
-                )
-            })
-            .collect::<Vec<_>>();
-        self.transition(&updates);
-        self.drain()
+    fn followed(&self) -> usize {
+        self.feeds.len()
     }
 
     fn moves(&mut self) -> (usize, usize) {
@@ -476,10 +384,6 @@ impl Played {
         std::mem::take(&mut self.rows)
             .iter()
             .any(|row| row.table == "notes" && row.id == ROW)
-    }
-
-    fn followed(&self) -> usize {
-        self.feeds.len()
     }
 
     fn open(
@@ -534,13 +438,11 @@ impl Played {
             answers: setup.answers,
             sealing: setup.sealing,
             count: setup.count,
-            lazy: setup.lazy,
             withheld: Vec::new(),
             sealed: Vec::new(),
             rows: Vec::new(),
             ended: None,
             served: Served::default(),
-            rerun: None,
             feeds: BTreeSet::new(),
             seeds: 0,
             reads: 0,
@@ -549,7 +451,6 @@ impl Played {
             pushed: 0,
             log: rows(setup.pages)?,
             asked: BTreeMap::new(),
-            calls: None,
         };
         played.drain()?;
         Ok((played, reader))
@@ -620,14 +521,17 @@ fn read(store: &EmbeddedStore) -> Result<&'static str, String> {
     if image.is_none() {
         return Ok("absent");
     }
-    let stripped = store
-        .doc()
-        .held("notes", &[ROW.to_owned()], &["body".to_owned()])
-        .map_err(|error| error.to_string())?;
-    Ok(if stripped.first() == Some(&true) {
-        "pending"
-    } else {
+    Ok(if image.is_some_and(|row| row.get("body").is_some()) {
         "readable"
+    } else {
+        "pending"
+    })
+}
+
+fn leave(function: &str) -> Command {
+    Command::Scope(RemoteScope {
+        leave: vec![subscription(function)],
+        ..RemoteScope::default()
     })
 }
 
@@ -639,20 +543,6 @@ fn scope(hold: &[&str], release: &[&str]) -> Command {
             .map(|function| subscription(function))
             .collect(),
         leave: Vec::new(),
-    })
-}
-
-fn leave(function: &str) -> Command {
-    Command::Scope(RemoteScope {
-        leave: vec![subscription(function)],
-        ..RemoteScope::default()
-    })
-}
-
-fn hold(function: &str) -> Command {
-    Command::Scope(RemoteScope {
-        hold: vec![subscription(function)],
-        ..RemoteScope::default()
     })
 }
 
@@ -681,23 +571,15 @@ fn reopen(dir: &Path) -> Result<([&'static str; 4], [bool; 2], usize), String> {
     ))
 }
 
-fn started(dir: &Path, sealed: bool, manifest: bool) -> Result<(usize, usize, bool), String> {
-    let name = format!("started-{sealed}-{manifest}");
+fn started(dir: &Path) -> Result<(usize, usize), String> {
     let setup = Setup {
         optional: true,
-        lazy: manifest,
         ..Setup::default()
     };
-    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:list"])?;
+    let (mut played, _reader) = Played::open(dir, "started", setup, &["notes:list"])?;
     played.rows.clear();
-    let function = if sealed { "notes:get" } else { "notes:lazy" };
-    played.scoped(3, scope(&[function], &[]))?;
-    let (whole, by_field) = played.moves();
-    let held = reader
-        .doc()
-        .held("notes", &[ROW.to_owned()], &["body".to_owned()])
-        .map_err(|error| error.to_string())?;
-    Ok((whole, by_field, held.first() == Some(&true)))
+    played.scoped(3, scope(&["notes:get"], &[]))?;
+    Ok(played.moves())
 }
 
 fn landed(dir: &Path, count: usize, optional: bool) -> Result<[(u64, usize); 2], String> {
@@ -717,22 +599,6 @@ fn landed(dir: &Path, count: usize, optional: bool) -> Result<[(u64, usize); 2],
     Ok([first, (operations() - before, played.moves().0)])
 }
 
-/// docs/spec/fields/log.yaml, Seeded
-fn letgo(dir: &Path) -> Result<(Ended, bool, &'static str), String> {
-    let setup = Setup {
-        sealing: true,
-        ..Setup::default()
-    };
-    let (mut played, reader) = Played::open(dir, "letgo", setup, &["notes:list"])?;
-    met(&reader)?;
-    played.call(3, pull());
-    played.drain()?;
-    let asked = !played.sealed.is_empty();
-    played.scoped(4, leave("notes:list"))?;
-    played.release()?;
-    Ok((played.ended, asked, read(&reader)?))
-}
-
 /// docs/spec/sync/auth/switch.yaml, Ends
 fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
     let (mut played, reader) = Played::open(dir, "moved", Setup::default(), &["notes:list"])?;
@@ -750,61 +616,22 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
     Ok((played.ended, manifest))
 }
 
-/// docs/spec/sync/pages.yaml, Closing
-fn lingered(dir: &Path) -> Result<(usize, usize, usize), String> {
-    let setup = Setup {
-        answers: Answers::Withheld,
-        ..Setup::default()
-    };
-    let (mut played, reader) = Played::open(dir, "lingered", setup, &["notes:lazy"])?;
-    met(&reader)?;
-    played.scoped(3, pull())?;
-    let reading = played.followed();
-    played.scoped(5, leave("notes:lazy"))?;
-    let waiting = played.followed();
-    played.release()?;
-    let left = played.followed();
-    played.scoped(7, hold("notes:lazy"))?;
-    Ok((reading.min(waiting), left, played.followed()))
-}
-
-/// docs/spec/sync/pages.yaml, Closing
-fn relanded(dir: &Path) -> Result<(usize, usize, usize), String> {
-    let (mut played, reader) = Played::open(dir, "relanded", Setup::default(), &["notes:lazy"])?;
-    met(&reader)?;
-    played.scoped(3, pull())?;
-    played.rewatch()?;
-    let (query, _) = played
-        .served
-        .spans
-        .last()
-        .cloned()
-        .ok_or("no page is watched")?;
-    played.transition(&[format!(
-        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"split":true}},"logLines":[]}}"#
-    )]);
-    played.drain()?;
-    let on_wire = played.rerun.ok_or("no re-run is on the wire")?;
-    let reading = played.followed();
-    played.scoped(5, leave("notes:lazy"))?;
-    let page = played.page("notes:lazy");
-    let value = format!(r#"{{"pages":[{page}],"spans":[{{"at":0,"query":"notes:lazy"}}]}}"#);
-    played.transition(&[format!(
-        r#"{{"type":"QueryUpdated","queryId":{on_wire},"value":{value},"logLines":[]}}"#
-    )]);
-    played.drain()?;
-    let left = played.followed();
-    played.scoped(7, hold("notes:lazy"))?;
-    Ok((reading, left, played.followed()))
-}
-
-fn met(store: &EmbeddedStore) -> Result<(), String> {
-    store
-        .doc()
-        .refuse("notes", ROW, "body")
-        .err()
-        .map(|_| ())
-        .ok_or_else(|| "the stripped field was not refused".to_owned())
+/// A first write of the row's field, the one thing that follows it (docs/spec/fields/log.yaml,
+/// Followed), and the turn that reads its feed.
+fn written(
+    played: &mut Played,
+    store: &EmbeddedStore,
+    id: &str,
+    value: &str,
+) -> Result<(), String> {
+    super::lacked::put(store, id, ROW, value)?;
+    played.call(
+        9,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()
 }
 
 /// docs/spec/fields/log.yaml, Unrendered.
@@ -820,20 +647,17 @@ fn paged(
             Answers::Now
         },
         pages,
+        again: true,
         ..Setup::default()
     };
-    let (mut played, reader) = Played::open(
-        dir,
-        &format!("paged-{pages}-{left}"),
-        setup,
-        &["notes:lazy"],
-    )?;
+    let (mut played, reader) =
+        Played::open(dir, &format!("paged-{pages}-{left}"), setup, &["notes:get"])?;
     let operations = || reader.maintenance().counters().operations;
     let before = operations();
-    met(&reader)?;
-    played.scoped(3, pull())?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
     if left {
-        played.scoped(5, leave("notes:lazy"))?;
+        played.scoped(5, leave("notes:get"))?;
         played.release()?;
     }
     let image = reader
@@ -877,7 +701,6 @@ fn paged_gate(dir: &Path) -> Result<bool, String> {
             large.1,
             large.2,
         );
-        let followed = usize::from(!left);
         for (name, unit, shown, expected, pass) in [
             (
                 "feed reads sent, a read a page",
@@ -887,18 +710,18 @@ fn paged_gate(dir: &Path) -> Result<bool, String> {
                 small.0 as u64 == few && large.0 as u64 == many,
             ),
             (
-                "a run reads the field",
+                "a run reads the field its write landed on",
                 "characters rendered",
                 (small.2, large.2),
-                "= pages",
-                small.2 as u64 == few && large.2 as u64 == many && large.1 == "readable",
+                "= pages + 1",
+                small.2 as u64 == few + 1 && large.2 as u64 == many + 1 && large.1 == "readable",
             ),
             (
-                "reads on the wire once it answered no more",
+                "reads on the wire once it answered no more, its record unanswered",
                 "feed reads on the wire",
                 (small.3, large.3),
-                "= 1 watched, 0 left",
-                small.3 == followed && large.3 == followed,
+                "= 1",
+                small.3 == 1 && large.3 == 1,
             ),
         ] {
             println!(
@@ -922,47 +745,36 @@ fn paged_gate(dir: &Path) -> Result<bool, String> {
 /// docs/spec/fields/log.yaml, Seeded.
 fn opens(dir: &Path) -> Result<(usize, usize, u64, usize), String> {
     let setup = Setup {
-        answers: Answers::Withheld,
         again: true,
         ..Setup::default()
     };
-    let (mut played, reader) = Played::open(dir, "opens", setup, &["notes:list"])?;
-    met(&reader)?;
-    played.scoped(3, pull())?;
-    played.scoped(5, hold("notes:get"))?;
-    played.release()?;
+    let (mut played, reader) = Played::open(dir, "opens", setup, &["notes:get"])?;
+    written(&mut played, &reader, "m1", "written")?;
     let asked = played.seeds;
-    super::manifest::put(&reader, "m1", ROW, "written")?;
-    played.call(
-        7,
-        Command::Pull {
-            local_progress: true,
-        },
-    );
-    played.drain()?;
+    written(&mut played, &reader, "m2", "again")?;
     Ok((asked, played.seeds, reader.fields().let_go(), played.pushed))
 }
 
 fn opens_gate(dir: &Path) -> Result<bool, String> {
-    let (asked, written, went, pushed) = opens(dir)?;
+    let (asked, again, went, pushed) = opens(dir)?;
     println!(
-        "H1 opens: {asked} fields opened before the reads ended, {written} once a write stood on the value, {went} let go, {pushed} pushes"
+        "H1 opens: {asked} fields opened by a first write, {again} once a second stood on it, {went} let go, {pushed} pushes"
     );
     let mut held = true;
     for (name, unit, shown, expected, pass) in [
         (
-            "a started field with no row under the bound: opens, a page's bound one",
+            "a started field with no row under the bound: a first write opens it",
             "fields opened",
             asked,
-            "= 2",
-            asked == 2,
+            "= 1",
+            asked == 1,
         ),
         (
-            "a write of it opens once more and goes at head",
+            "no log reaches the value: let go at head, a second write opens nothing",
             "fields let go",
             usize::try_from(went).unwrap_or(0),
             "= 1",
-            went == 1 && written == asked + 1 && pushed == 1,
+            went == 1 && again == asked && pushed == 1,
         ),
     ] {
         println!(
@@ -977,17 +789,19 @@ fn opens_gate(dir: &Path) -> Result<bool, String> {
 /// docs/spec/sync/drift.yaml, Rotated
 fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     let (store, mut entropy) = fresh(dir, "rotated", Setup::default())?;
-    let (mut played, reader) =
-        Played::over(store, &mut entropy, Setup::default(), &["notes:list"])?;
-    met(&reader)?;
-    played.scoped(3, hold("notes:other"))?;
+    let setup = Setup {
+        answers: Answers::Withheld,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
+    written(&mut played, &reader, "m1", "written")?;
     let Played { driver, .. } = played;
     drop(driver.retire());
     let setup = Setup {
         answers: Answers::Refused,
         ..Setup::default()
     };
-    let (mut played, _) = Played::over(reader, &mut entropy, setup, &["notes:list"])?;
+    let (mut played, _) = Played::over(reader, &mut entropy, setup, &["notes:get"])?;
     played.call(3, pull());
     played.drain()?;
     played.call(4, Command::Identity);
@@ -1015,222 +829,8 @@ fn rotated_gate(dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
-fn typed(store: &EmbeddedStore, mutation: &str, body: &str) -> Result<(), storage::StorageError> {
-    store.run().start(RunStart {
-        device: false,
-        args: Some(Value::Object(Object::new())),
-        call: None,
-        push: Some(RunPush {
-            mutation_id: mutation.to_owned(),
-            function: "notes:put".to_owned(),
-            id_paths: Vec::new(),
-            schema_hash: "0".repeat(64),
-            module_graph_hash: "0".repeat(64),
-        }),
-    })?;
-    let mut patch = Object::new();
-    patch.insert("body", Value::String(body.to_owned()));
-    store.run().write(
-        &RunWrite::Patch {
-            table: "notes".to_owned(),
-            id: ROW.to_owned(),
-            unset: Vec::new(),
-            time: None,
-            root: true,
-        },
-        RunRoom {
-            read: usize::MAX,
-            written: usize::MAX,
-        },
-        &Value::Object(patch).encode(),
-    )?;
-    store.run().finish(RunFinish::Returned {
-        result: None,
-        commit_ts: false,
-        effects: RunEffects::default(),
-        changes: false,
-    })?;
-    Ok(())
-}
-
-struct Asleep {
-    left: usize,
-    calls: usize,
-    followed: usize,
-    fresh: bool,
-    moved: usize,
-    shown: Option<Value>,
-    log: Value,
-    ended: Ended,
-}
-
-/// docs/spec/sync/push.yaml, Serial and Settles; docs/spec/sync/reclaim.yaml, Rotate
-fn asleep(dir: &Path) -> Result<Asleep, String> {
-    let setup = Setup {
-        pages: 1,
-        ..Setup::default()
-    };
-    let (mut played, reader) = Played::open(dir, "asleep", setup, &["notes:lazy"])?;
-    met(&reader)?;
-    played.scoped(3, pull())?;
-    played.scoped(5, leave("notes:lazy"))?;
-    let left = played.followed();
-    played.calls = Some(Calls {
-        reclaims: Some(1),
-        ..Calls::default()
-    });
-    let wrote = |error: storage::StorageError| error.to_string();
-    typed(&reader, "m1", "xa").map_err(wrote)?;
-    played.scoped(7, pull())?;
-    typed(&reader, "m2", "xab").map_err(wrote)?;
-    typed(&reader, "m3", "cxab").map_err(wrote)?;
-    played.scoped(9, pull())?;
-    played.scoped(11, pull())?;
-    let calls = played.calls.take().unwrap_or_default();
-    let followed = played.followed();
-    let first = calls.replicas.first().map(|(replica, _)| replica.clone());
-    let last = calls.replicas.last().cloned();
-    played.calls = Some(calls);
-    played.scoped(13, hold("notes:lazy"))?;
-    let image = reader
-        .doc()
-        .image("notes", ROW)
-        .map_err(|error| error.to_string())?;
-    let shown = match image {
-        Some(Value::Object(row)) => row.get("body").cloned(),
-        _ => None,
-    };
-    let (fresh, moved) = last.map_or((false, 0), |(replica, moved)| {
-        (Some(&replica) != first.as_ref(), moved)
-    });
-    Ok(Asleep {
-        left,
-        calls: played
-            .calls
-            .as_ref()
-            .map_or(0, |calls| calls.replicas.len()),
-        followed,
-        fresh,
-        moved,
-        shown,
-        log: played.rendered()?,
-        ended: played.ended,
-    })
-}
-
-fn asleep_gate(dir: &Path) -> Result<bool, String> {
-    let played = asleep(dir)?;
-    let same = played.shown.as_ref() == Some(&played.log);
-    println!(
-        "H1 asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, the row against the log {same}, ended {}",
-        played.left,
-        played.calls,
-        played.followed,
-        played.fresh,
-        played.moved,
-        played.ended.is_some()
-    );
-    let mut held = true;
-    for (name, measured, expected) in [
-        ("asleep: left, feeds followed", played.left, 0),
-        (
-            "asleep: rotated under its entry, feeds followed",
-            played.followed,
-            0,
-        ),
-        ("asleep: calls past an outstanding entry", played.calls, 3),
-        ("asleep: records the fresh writer carried", played.moved, 1),
-        (
-            "asleep: calls under the retired writer",
-            usize::from(!played.fresh),
-            0,
-        ),
-        (
-            "asleep: held again, the row against the log",
-            usize::from(!same),
-            0,
-        ),
-    ] {
-        let pass = measured == expected;
-        println!(
-            "{}",
-            super::gate(
-                "H1",
-                name,
-                "counted",
-                (1, 1),
-                (measured, measured),
-                &format!("= {expected}"),
-                pass
-            )
-        );
-        held &= pass;
-    }
-    let ended = played.ended.is_none();
-    println!(
-        "{}",
-        super::gate(
-            "H1",
-            "asleep: the driver ended",
-            "ends",
-            (1, 1),
-            (u8::from(!ended), u8::from(!ended)),
-            "= 0",
-            ended
-        )
-    );
-    Ok(held & ended)
-}
-
-fn left_gate(dir: &Path) -> Result<bool, String> {
-    let (reading, left, woken) = lingered(dir)?;
-    let (rerunning, relanded, rewoken) = relanded(dir)?;
-    println!("H1 left under a feed read: {reading} on the wire, {left} after, {woken} held again");
-    println!(
-        "H1 left under a re-run: {rerunning} on the wire, {relanded} after, {rewoken} held again"
-    );
-    let mut held = true;
-    for (name, followed, expected) in [
-        (
-            "left under a feed read: followed while it waits",
-            reading,
-            1,
-        ),
-        ("left under a feed read: answered, feeds followed", left, 0),
-        (
-            "left under a feed read: held again, feeds followed",
-            woken,
-            1,
-        ),
-        ("left under a re-run: landed, feeds followed", relanded, 0),
-        (
-            "left under a re-run: held again, feeds followed",
-            rewoken,
-            1,
-        ),
-    ] {
-        let pass = followed == expected;
-        println!(
-            "{}",
-            super::gate(
-                "H1",
-                name,
-                "feed reads on the wire",
-                (1, 1),
-                (followed, followed),
-                &format!("= {expected}"),
-                pass
-            )
-        );
-        held &= pass;
-    }
-    Ok(held)
-}
-
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
-    let mut held = left_gate(dir)?;
-    held &= asleep_gate(dir)?;
-    held &= paged_gate(dir)?;
+    let mut held = paged_gate(dir)?;
     held &= opens_gate(dir)?;
     held &= rotated_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
@@ -1238,7 +838,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         "H1 reopened field: {manifest}, {opened}, {closed}, {reopened}; first landing named the row {landed}, the second {again}, {whole} rows moved whole"
     );
     for (name, answer, expected) in [
-        ("reopened field: stripped by the list", manifest, "pending"),
+        ("reopened field: lacked by the list", manifest, "pending"),
         ("reopened field: opened", opened, "readable"),
         ("reopened field: closed", closed, "readable"),
         ("reopened field: opened again", reopened, "readable"),
@@ -1286,47 +886,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= !again;
     held &= starts(dir, whole)?;
     held &= landings(dir)?;
-    held &= unreleased(dir)?;
     held &= relocated(dir)?;
-    Ok(held)
-}
-
-fn unreleased(dir: &Path) -> Result<bool, String> {
-    let mut held = true;
-    let (ended, asked, field) = letgo(dir)?;
-    let ran = ended.is_none();
-    for (name, unit, shown, expected, pass) in [
-        (
-            "let-go field: seed asked",
-            "seed opens sent",
-            u8::from(asked),
-            ">= 1",
-            asked,
-        ),
-        (
-            "let-go field: driver runs on",
-            "driver ends",
-            u8::from(!ran),
-            "= 0",
-            ran,
-        ),
-        (
-            "let-go field: held as a manifest",
-            "store read pending",
-            u8::from(field == "pending"),
-            "= 1",
-            field == "pending",
-        ),
-    ] {
-        if let (false, Some(Err(why))) = (pass, &ended) {
-            println!("{name}: the driver ended: {why}");
-        }
-        println!(
-            "{}",
-            super::gate("H2", name, unit, (1, 1), (shown, shown), expected, pass)
-        );
-        held &= pass;
-    }
     Ok(held)
 }
 
@@ -1376,50 +936,22 @@ fn starts(dir: &Path, reopened: usize) -> Result<bool, String> {
             held
         )
     );
-    for (name, sealed, manifest, whole, expected) in [
-        (
-            "started field: lazily, row moved whole",
-            false,
-            false,
-            1,
-            ">= 1",
-        ),
-        (
+    let (moved, by_field) = started(dir)?;
+    println!("H5 started field: sealed, {moved} whole, {by_field} by the field");
+    let pass = moved >= 1;
+    println!(
+        "{}",
+        super::gate(
+            "H5",
             "started field: sealed, row moved whole",
-            true,
-            false,
-            1,
+            "rows moved whole",
+            (1, 1),
+            (moved, moved),
             ">= 1",
-        ),
-        (
-            "manifest field: sealed, row moved whole once",
-            true,
-            true,
-            1,
-            "= 1",
-        ),
-    ] {
-        let (moved, by_field, present) = started(dir, sealed, manifest)?;
-        println!("H5 {name}: {moved} whole, {by_field} by the field, a manifest after: {present}");
-        let pass = if manifest {
-            moved == whole
-        } else {
-            moved >= whole
-        };
-        println!(
-            "{}",
-            super::gate(
-                "H5",
-                name,
-                "rows moved whole",
-                (1, 1),
-                (moved, moved),
-                expected,
-                pass
-            )
-        );
-        held &= pass;
-    }
+            pass
+        )
+    );
+    held &= pass;
     Ok(held)
 }
 

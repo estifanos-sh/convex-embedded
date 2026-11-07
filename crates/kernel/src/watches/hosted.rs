@@ -74,6 +74,8 @@ struct Kept {
     reading: Option<Reading>,
     /// The remote turn a page with no copy of its own took this one at.
     turn: Option<u64>,
+    /// docs/spec/queries/watches.yaml, Upgraded: `entry` holds a withheld member no page returns.
+    withheld: bool,
 }
 
 /// One watch's part of the hosted scope.
@@ -1150,6 +1152,10 @@ impl Watches {
         let Some(kept) = view.retained.as_mut().filter(|kept| kept.entry.withheld) else {
             return Ok(false);
         };
+        kept.withheld = store.result().withheld(&kept.entry.key)?;
+        if !kept.withheld {
+            return Ok(false);
+        }
         view.cover = Cover::Uncovered;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
@@ -1198,7 +1204,8 @@ impl Watches {
     /// part of; so does any watch whose run met a file whose bytes are pending, even one that
     /// caught the refusal (docs/spec/files/reads.yaml, Pending), and any whose own run, with no
     /// copy of the deployment's to show, caught the refusal of a field the device does not hold
-    /// (docs/spec/fields/disclosure.yaml, Manifest); offline it answers from the store.
+    /// (docs/spec/fields/disclosure.yaml, Manifest) or met a withheld row
+    /// (docs/spec/queries/watches.yaml, Named); offline it answers from the store.
     fn shown(&mut self, watch: Watch, bytes: Vec<u8>, reads: &Reads, served: Served) -> Shown {
         let online = self.online();
         // Whether the run was served under a subscription, read before a page end it pins lets
@@ -1222,7 +1229,7 @@ impl Watches {
         if online
             && (reads.waiting
                 || (!served.complete && held)
-                || (reads.unreached && served.cache.is_none()))
+                || ((reads.unreached || reads.unreturned) && served.cache.is_none()))
         {
             return Shown::Loading;
         }
@@ -1405,7 +1412,7 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
-        let withheld = kept.entry.withheld;
+        let withheld = kept.withheld;
         // docs/spec/queries/pagination.yaml, Short
         let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
@@ -2036,6 +2043,7 @@ fn retained(
         entry,
         reading: None,
         turn: None,
+        withheld: false,
     });
     Ok(true)
 }

@@ -7,7 +7,7 @@ export interface Declared {
   readonly optional?: boolean;
 }
 
-/** The store a run reads a stripped field from on first read, on the calling thread. */
+/** The store a run reads an unbuilt field from on first read, on the calling thread. */
 export interface Rows {
   /**
    * The value of the top-level key holding `fields` in each row `ids` name, each created at its
@@ -62,8 +62,8 @@ interface Waiting {
  * ({@link Accessors}, {@link Lazy}). Each row the handler receives holds its collaborative keys as
  * accessors: the first read of one records it as read, of the rows handed with it, and from then
  * on it is a plain data property holding what the row carried, so an edit of a field the handler
- * never reads never runs the query again. A key the row does not hold because a page stripped it
- * is asked of the store, which refuses the row the handler read.
+ * never reads never runs the query again. A required key the row lacks is asked of the store, which
+ * refuses the row the handler read.
  */
 export class Disclosure {
   readonly #rows: Rows;
@@ -84,8 +84,8 @@ export class Disclosure {
   /**
    * Hands `documents`, the rows of one read, to the handler: in each, every top-level key holding
    * one of `declared` becomes an accessor. The rows become the handler's: the caller hands over
-   * objects nothing else reads. `unbuilt` says which keys a page stripped, each standing in its row
-   * as `null`, row by row, each row's keys in name order; a key a row lacks it does not hold.
+   * objects nothing else reads. `unbuilt` says which required keys a row lacks, each standing in its
+   * row as `null`, row by row, each row's keys in name order; a key a row lacks it does not hold.
    */
   watch(
     table: string,
