@@ -398,7 +398,8 @@ Hosted:
     undercuts that seed, which no fold of it starts from (Listed); a seed that took a row at or
     below its snapshot is one its row is folded as naming. Its fence moves as any plain write's does. An insert starts no field and writes no component document, and a
     patch of a field not started stores the row alone: Seeded starts it from the row when a holder
-    first opens it. A row logged stores the view through it, as a rendering record's does, so the
+    first opens it. While a reset runs every field is such a field and no fence moves
+    (sync/reset.md, Hosted). A row logged stores the view through it, as a rendering record's does, so the
     items it placed stand stamped in the transaction that placed them: a later run reads their ids
     and re-places none, and the settle finds the row already there and leaves it.
   from: [Whole, Cursor, Fence]

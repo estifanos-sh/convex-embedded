@@ -65,7 +65,8 @@ deployment:
 When a deployment first serves a new wire contract, its component clears the replication state the
 older contract wrote, keeping every collaborative field's value; a device of the new release opens
 an emptied store and replays its unsent writes from the outbox (below). The first device of the
-release to connect starts the clearing (`docs/spec/sync/reset.md`).
+release to connect, or the first hosted mutation to write a replicated row, starts the clearing;
+hosted queries and mutations keep working throughout (`docs/spec/sync/reset.md`).
 
 ## Asking users to update
 

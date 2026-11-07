@@ -11,15 +11,15 @@ every unsent write.
 
 ## Detected
 
-Under a stamp naming another contract or none, every call reading or writing that state is refused
-(Refused), so no device reads the older state and no write lands on state the reset clears.
+Under a stamp naming another contract or none, every device's call reading or writing that state is
+refused (Refused), so no device reads the older state and no record lands on state the reset clears.
 
 ## Current
 
 A component holding none of that state is current under any stamp; its first mutation stamps it,
 and a stamp makes the deployment's secret where none is held (sync/pages.yaml, Sealed).
-A page read or hosted read before then finds it current by reading that it holds none, one read a
-cleared table, which no read but a write ends.
+A page read before then finds it current by reading that it holds none, one read a cleared table,
+which no read but a write ends.
 
 ## Identity
 
@@ -42,8 +42,26 @@ next connect, whichever comes first.
 
 ## Unreached
 
-Convex gives a component no deploy hook, so a deployment no device of the release reaches stays
-refused.
+Convex gives a component no deploy hook, so a deployment no device of the release reaches keeps its
+stamp, and nothing waits on it: a hosted read answers from the rows and a hosted write begins the
+reset itself (Hosted), so the state a device of the release first reaches may be reset already.
+
+## Hosted
+
+A hosted read of a replicated query answers from the rows, which stand (Kept): it reads no stamp and
+no state of the component, and spends what a plain Convex query of those rows spends, whatever the
+stamp says, as a plain client or a server function expects of Convex. A hosted write is the same
+write: an insert writes no state of the component (fields/log.yaml, Hosted), a delete starts a pass
+that waits for the reset's end and that the reset clears with the rest (Passes), and any other write
+reaches that state through the stamp alone. Finding the state of another contract it begins the
+reset in its own transaction, as a device's `reset` does, for a mutation may write; finding it empty
+it stamps it (Current). While a reset runs, its own or another's, it writes its rows and no state of
+the component: no log row and no fence, and no settle is woken. A field holds nothing once
+the reset ends and reads the value in its row (Kept), so that value is what the field starts from, as
+for a field no write started (fields/log.yaml, Hosted), and no push stands across the reset for a
+fence to meet (Pushed). It reads no slice (Job), so it conflicts with none, and meets only the
+reset's end, where Convex runs it again on the current state. It revives no stalled slice: only a
+device waits on a reset's end (Begin).
 
 ## Slices
 
@@ -88,16 +106,15 @@ whole). So a slice's cost is what it deletes, and a reset's is the state it clea
 
 A row beside the stamp names the scheduled slice (`job`) and its count, telling a stalled reset
 apart, so the stamp changes only as the reset begins, starts restoring and ends: a call reading only
-the stamp (Refused) runs again at those, never once a slice; an identity read, which reads the job,
+the stamp (Refused, Hosted) runs again at those, never once a slice; an identity read, which reads the job,
 reruns as that job's state moves (Identity).
 
 ## Refused
 
-Until the reset ends, every component call on that state (a hosted read or write, a page read, a
-push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract,
-writing nothing; a refused query reads the stamp, so its next run is the reset's end. A hosted read
-of a replicated query reads the stamp before its handler, though the rows it reads stand (Kept), so
-every caller of the function meets the reset alike.
+Until the reset ends, every device's call on that state (a page read, a push, a feed or snapshot, an
+upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing; a refused
+query reads the stamp, so its next run is the reset's end. A device needs the reset done: what it
+holds names state the reset clears. No hosted call is refused (Hosted).
 
 ## Loading
 
@@ -110,8 +127,7 @@ page, never one a round trip.
 ## Held
 
 A page, push or other round trip of the device's own so refused is held and resent under a new
-request number once an identity read answers that no reset runs; an application's hosted mutation
-is answered the refusal.
+request number once an identity read answers that no reset runs.
 
 ## Restamped
 
@@ -225,7 +241,8 @@ The background passes (batches, floors, sweeps, detached and page passes) wait f
 ## Ended
 
 At the end the stamp is current, every collaborative field reads the value rendered in its row, its
-log empty until its next write (Kept); every plain column is unchanged and every revision kept.
+log empty until its next write (Kept); every plain column is as the last write left it and every
+revision kept.
 
 ## Replayed
 

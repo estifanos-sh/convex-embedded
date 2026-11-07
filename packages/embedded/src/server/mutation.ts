@@ -206,7 +206,8 @@ export class Mutation {
               })),
               bump,
             });
-      const logs = new Map(appended.map(({ field, log }) => [field, log]));
+      const stands = appended !== null;
+      const logs = new Map((appended ?? []).map(({ field, log }) => [field, log]));
       const cuts = new Map(compiled.map((entry) => [entry.field, entry.cuts]));
       const stamped: { log: string; digest: string }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
@@ -220,7 +221,7 @@ export class Mutation {
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null))
           stamped.push({ log, digest });
-        await Settle.wake(ctx, ref);
+        if (stands) await Settle.wake(ctx, ref);
       }
       if (stamped.length > 0)
         await ctx.runMutation(component.fields.rendered, { writes: stamped, unmoved: [] });

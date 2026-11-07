@@ -29,6 +29,15 @@ export const seed = mutation({
   },
 });
 
+export const kinds = query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
 export const set = mutation({
   args: { id: v.id("controlRows"), body: v.string() },
   handler: async (ctx, { id, body }) => {

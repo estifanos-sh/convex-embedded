@@ -48,8 +48,7 @@ export const forget = mutation({
   args: { storageId: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await Stamp.admit(ctx);
-    await new Uploads(ctx).forget(args.storageId);
+    if (await Stamp.stands(ctx)) await new Uploads(ctx).forget(args.storageId);
     return null;
   },
 });
@@ -88,7 +87,8 @@ export const join = mutation({
   },
   returns: v.string(),
   handler: async (ctx, { counters, replay }) => {
-    await Stamp.admit(ctx);
+    if (replay === undefined) await Stamp.stands(ctx);
+    else await Stamp.admit(ctx);
     return await new Joins(ctx.db).open(counters, replay);
   },
 });

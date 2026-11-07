@@ -282,9 +282,9 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   attaches it with no reconnect and lands the write (`mismatch.ts`).
  * - `reset`: {@link Begin}, {@link Slices}, {@link Ended}: the component's stamp names another wire contract;
  *   a fresh device begins the reset once and holds its identity read until it ends, the reset runs
- *   in counted slices, a hosted watch answers no mix of old and reset state, every collaborative
- *   field reads empty and every plain column stands, the search finds no title, and a held reset
- *   refuses hosted calls `EMBEDDED_PROTOCOL_MISMATCH` until a device begins it again (`reset.ts`).
+ *   in counted slices, hosted reads answer the rows at a plain query's cost and hosted writes land
+ *   throughout, every collaborative field's value and every plain column stand, the search finds
+ *   the title, and a hosted write on a deployment no device reaches begins the reset (`reset.ts`).
  * - `restore`: {@link Slices}: a paper of N blocks and one of 10N reset in turn: no slice fails, and
  *   slices, documents and milliseconds per block and per slice stay linear (`restore.ts`).
  * - `epochs`: a store meeting an identity answer of another contract keeps every row and each watch

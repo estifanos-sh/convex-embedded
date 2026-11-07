@@ -23,9 +23,11 @@ import type {
   Cleared,
   Cost,
   Ended,
+  Hosted,
   Ids,
   Loading,
   Slices,
+  Unreached,
 } from "../../../docs/spec/sync/reset.md";
 import type { Owed, Watch } from "../../../docs/spec/sync/pages.yaml";
 
@@ -48,8 +50,13 @@ const touch = makeFunctionReference<"mutation">("resets:touch");
 const items = makeFunctionReference<"query">("resets:items");
 const sizes = makeFunctionReference<"query">("resets:sizes");
 const keptBy = makeFunctionReference<"query">("sequencer:kept");
+const plainRows = makeFunctionReference<"query">("controls:kinds");
+const nest = makeFunctionReference<"mutation">("resets:nest");
+const move = makeFunctionReference<"mutation">("resets:move");
+const link = makeFunctionReference<"mutation">("resets:link");
+const put = makeFunctionReference<"mutation">("resets:put");
+const remove = makeFunctionReference<"mutation">("resets:remove");
 
-const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
 /** The rows of every kind a device writes and the check compares. */
 const ROWS = 3;
 /** The list a device opened mid-reset pages through: three pages of `LISTED_PAGE` rows. */
@@ -122,6 +129,12 @@ interface Step {
   runs: number;
   work: number;
   heaviest: number;
+}
+
+interface Spent {
+  documentsRead: number;
+  bytesRead: number;
+  documentsWritten: number;
 }
 
 /** One slice of a reset, as the function log reports its execution. */
@@ -201,7 +214,7 @@ class Reads {
 
 /**
  * The `reset` product check: {@link Begin}, {@link Slices}, {@link Ids}, {@link Ended}, {@link Cleared},
- * Principles 3, 4, 5 and 8. A device writes rows of every kind (a text, a count, a set, a map, a list and a tree,
+ * {@link Hosted}, {@link Unreached}, Principles 1, 3, 4, 5 and 8. A device writes rows of every kind (a text, a count, a set, a map, a list and a tree,
  * and a searched title), the deployment writes bulk texts past what one slice of the reset reads,
  * and then the component's stamp names another wire contract (`convex import` of the `contracts`
  * table, as an operator would write it): what a release that rotates the contract leaves.
@@ -209,8 +222,8 @@ class Reads {
  * 1. `detect`: the deployment still serves the state it holds; a fresh device's identity read
  *    answers `resetting`, it begins the reset once and reads its identity once, holding that read
  *    until the reset ends; the reset runs in slices (counted from the function log) to the stamp;
- *    every answer a hosted watch received is the old state, the refusal, or the reset state, never
- *    a mix; the device answers only the values before the reset: the app's rows, their plain
+ *    hosted reads answer at a plain query's documents and hosted writes land throughout, a
+ *    refusal never; the device answers only the values before the reset: the app's rows, their plain
  *    columns and every collaborative field's value stand, and the search finds the title again; a
  *    write after it lands on that value, and another fresh device converges on it. Each refusal of the device's own
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
@@ -221,15 +234,17 @@ class Reads {
  *    re-run holding that one page ({@link Owed}). Another opens a searched page of 12 runs, one a call: its re-runs after the
  *    reset each leave a pending tail it watches ({@link Watch}), and it loads with no error and
  *    answers every row.
- * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query and a hosted
- *    mutation are refused `EMBEDDED_PROTOCOL_MISMATCH`, and the next device's reset schedules the
- *    slice again, which runs it to the end; a write that device makes before it ends lands after.
+ * 2. `held`: the stamp says a reset runs and no slice is scheduled: a hosted query answers, a
+ *    hosted mutation lands and revives nothing, and the next device's reset schedules the slice
+ *    again, which runs it to the end; a write that device makes before it ends lands after.
  * 3. `standing`: a device whose identity read answered `current` stays open while the operator's
  *    stamp says a reset runs again: the refusal of its next write is the only event it sees, and it
  *    reads its identity again once, revives the reset, and its write lands after.
  * 4. `deployed`: a device reads the deployment mismatched, built against a contract it does not
  *    speak, until a deploy of its own contract answers its identity read `resetting`: it begins
  *    the reset once, reading nothing more and writing nothing, and the reset runs to the stamp.
+ * 5. `unreached`: with no device, a hosted read answers at a plain query's documents and a hosted
+ *    write begins the reset, which runs to the stamp; a device arriving after it writes on it.
  *
  * Between them, `survivor`: a device offline across a reset writes on a list item read before it;
  * the write replays on the restored list, whose ids were minted again, and is kept as one rejected
@@ -260,10 +275,24 @@ export class ResetCheck {
     const device = (name: string, instruments: Instruments = {}) =>
       new Replica(join(stores, `reset-${name}-${run}.db`), url, instruments);
 
+    phase = "bare";
+    const bare = `${run}:bare`;
+    await hosted.mutation(seed, { run: bare, n: 0, text: WORD });
+    const bareStanding = await hosted.query(standing, {});
+    const bareRows = (await hosted.query(rows, { run: bare })) as Kinds[];
+    const barePage = (await hosted.query(texts, {
+      run: bare,
+      paginationOpts: { numItems: LISTED_PAGE, cursor: null },
+    })) as Listed;
+
+    phase = "seed";
     const writer = device("writer");
     await writer.open(true);
     for (let n = 0; n < ROWS; n += 1) await writer.mutation(seed, { run, n, text: `${WORD} ${n}` });
     await writer.until<Kinds[]>(rows, { run }, (answer) => answer.length === ROWS);
+    const written = `${run}:written`;
+    for (let n = 0; n < ROWS; n += 1)
+      await writer.mutation(seed, { run: written, n, text: `${WORD} ${n}` });
     await writer.mutation(markRich, { run, n: 0 });
     await writer.mutation(titleSeed, { run, n: 0, title: `${WORD} crossing` });
     await writer.until<Kinds[]>(rows, { run }, (answer) => answer.length === ROWS);
@@ -319,15 +348,15 @@ export class ResetCheck {
     const since = Date.now() / 1000;
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
     const standingStale = await hosted.query(standing, {});
-    const staleRead = await hosted.query(rows, { run }).then(
-      () => undefined,
-      (error: unknown) => ResetCheck.code(error),
+    const settled = async (read: Promise<unknown>): Promise<unknown> =>
+      await read.catch((error: unknown) => ResetCheck.code(error));
+    const staleRead = await settled(hosted.query(rows, { run }));
+    const stalePage = await settled(
+      hosted.query(texts, { run: listed, paginationOpts: { numItems: LISTED_PAGE, cursor: null } }),
     );
-    const staleWrite = await hosted.mutation(edit, { run, suffix: "?" }).then(
-      () => undefined,
-      (error: unknown) => ResetCheck.code(error),
-    );
-    const standingRefused = await hosted.query(standing, {});
+    const inserted = `${run}:inserted`;
+    const staleInsert = await settled(hosted.mutation(seed, { run: inserted, n: 0, text: WORD }));
+    const standingRead = await hosted.query(standing, {});
     const seen: unknown[] = [];
     const unwatch = live.onUpdate(
       rows,
@@ -345,6 +374,17 @@ export class ResetCheck {
     const stopFirst = reader.watch<Kinds[]>(rows, { run }, (answer) => firsts.push(answer));
     phase = "midway";
     await resetting;
+    const runningSince = Date.now() / 1000;
+    const runningReads = Promise.all([
+      settled(hosted.query(whole, { run })),
+      settled(hosted.query(plainRows, { run })),
+    ]);
+    const runningWrites = Promise.all([
+      settled(hosted.mutation(edit, { run: written, suffix: "!" })),
+      settled(hosted.mutation(nest, { run: `${run}:bare`, suffix: "!" })),
+      settled(hosted.mutation(put, { run: written, n: 1, set: [7] })),
+      settled(hosted.mutation(link, { run: inserted })),
+    ]);
     const midwaySent = new Sent();
     const midwayReads = new Reads();
     const opener = device("midway", {
@@ -378,6 +418,10 @@ export class ResetCheck {
       () => undefined,
       (error) => tailErrors.push(ResetCheck.code(error)),
     );
+    const [runningWhole, runningPlain] = await runningReads;
+    const runningWrote = await runningWrites;
+    const runningMoved = await settled(hosted.mutation(move, { run: bare, to: `${bare}:moved` }));
+    const runningRemoved = await settled(hosted.mutation(remove, { run: written, n: ROWS - 1 }));
     const midwayOpen = (await hosted.query(standing, {})) !== "current";
     await current;
     const midwayCurrent = performance.now();
@@ -463,6 +507,28 @@ export class ResetCheck {
     phase = "slices";
     diagnose = () => "";
     const detected = await ResetCheck.slices(marks, since, hosted);
+    const runningSpent = {
+      whole: ResetCheck.spent(marks, runningSince, "resets:whole"),
+      plain: ResetCheck.spent(marks, runningSince, "controls:kinds"),
+      edit: ResetCheck.spent(marks, runningSince, "resets:edit"),
+    };
+    phase = "written";
+    const writtenAfter = (await hosted.query(rows, { run: written })) as Kinds[];
+    const nestedAfter = (await hosted.query(rows, { run: `${bare}:moved` })) as Kinds[];
+    const linkedAfter = (await hosted.query(whole, { run: inserted })) as {
+      nested: { ids?: string[] };
+    }[];
+    const arrival = device("arrival");
+    await arrival.open(true);
+    const arrivalRead = await arrival.until<Kinds[]>(
+      rows,
+      { run: written },
+      (answer) => answer.length === ROWS - 1,
+    );
+    await arrival.mutation(edit, { run: written, suffix: "+" });
+    await arrival.idle();
+    await arrival.destroy();
+    const writtenOn = (await hosted.query(rows, { run: written })) as Kinds[];
 
     await reader.idle();
     await reader.destroy();
@@ -550,14 +616,9 @@ export class ResetCheck {
     const heldSince = Date.now() / 1000;
     await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
     const standingHeld = await hosted.query(standing, {});
-    const queryCode = await hosted.query(rows, { run: held }).then(
-      () => undefined,
-      (error: unknown) => ResetCheck.code(error),
-    );
-    const mutationCode = await hosted.mutation(edit, { run: held, suffix: "?" }).then(
-      () => undefined,
-      (error: unknown) => ResetCheck.code(error),
-    );
+    const heldRead = await settled(hosted.query(rows, { run: held }));
+    const heldWrite = await settled(hosted.mutation(edit, { run: held, suffix: "?" }));
+    const standingWritten = await hosted.query(standing, {});
     let standingRevived = false;
     const revived = ResetCheck.current(live).then(() => {
       standingRevived = true;
@@ -575,6 +636,9 @@ export class ResetCheck {
       rows,
       { run: held },
       (answer) => answer.length === ROWS,
+    );
+    const heldExpected = heldBefore.map((row, at) =>
+      at === 0 ? { ...row, text: `${row.text}?` } : row,
     );
     phase = "held push";
     await reviver.idle();
@@ -621,10 +685,54 @@ export class ResetCheck {
     diagnose = () => "";
     await deployed.destroy();
 
+    phase = "unreached";
+    const unreached = `${run}:unreached`;
+    const unreachedPage = { run: unreached, paginationOpts: { numItems: ROWS, cursor: null } };
+    const seeder = device("seeder");
+    await seeder.open(true);
+    for (let n = 0; n < ROWS; n += 1)
+      await seeder.mutation(seed, { run: unreached, n, text: `${WORD} ${n}` });
+    await seeder.until<Kinds[]>(rows, { run: unreached }, (answer) => answer.length === ROWS);
+    await seeder.idle();
+    await seeder.destroy();
+    const unreachedSince = Date.now() / 1000;
+    const unreachedEnded = ResetCheck.current(live);
+    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    const unreachedStale = await hosted.query(standing, {});
+    const unreachedRead = await settled(hosted.query(whole, { run: unreached }));
+    await hosted.query(plainRows, { run: unreached });
+    const unreachedListed = await settled(hosted.query(texts, unreachedPage));
+    const unreachedUnbegun = await hosted.query(standing, {});
+    const unreachedWrite = await settled(hosted.mutation(edit, { run: unreached, suffix: "!" }));
+    const unreachedBegun = await hosted.query(standing, {});
+    diagnose = () => ": no device reaches the deployment, whose reset did not end";
+    phase = "unreached reset";
+    if (unreachedWrite === null) await unreachedEnded;
+    diagnose = () => "";
+    const unreachedSlices = await ResetCheck.slices(marks, unreachedSince, hosted);
+    const unreachedSpent = {
+      whole: ResetCheck.spent(marks, unreachedSince, "resets:whole"),
+      plain: ResetCheck.spent(marks, unreachedSince, "controls:kinds"),
+      edit: ResetCheck.spent(marks, unreachedSince, "resets:edit"),
+    };
+    const unreachedAfter = (await hosted.query(rows, { run: unreached })) as Kinds[];
+    phase = "unreached arrival";
+    const comer = device("comer");
+    await comer.open(true);
+    const comerRead = await comer.until<Kinds[]>(
+      rows,
+      { run: unreached },
+      (answer) => answer.length === ROWS,
+    );
+    await comer.mutation(edit, { run: unreached, suffix: "+" });
+    await comer.idle();
+    await comer.destroy();
+    const unreachedOn = (await hosted.query(rows, { run: unreached })) as Kinds[];
+
     await live.close();
     clearTimeout(guard);
 
-    const mixed = seen.filter((answer) => answer !== MISMATCH && !same(answer, before));
+    const mixed = seen.filter((answer) => !same(answer, before));
     const check = (ok: boolean, failure: string) => {
       if (!ok) failures.push(failure);
     };
@@ -638,8 +746,43 @@ export class ResetCheck {
     check(searchedBefore === 1, `the search found ${searchedBefore} titles before the reset`);
     check(standingStale === "stale", `the tampered stamp reads ${standingStale}, not stale`);
     check(
-      staleRead === MISMATCH && staleWrite === MISMATCH && standingRefused === "stale",
-      `before a reset began a hosted read answered ${staleRead}, a hosted write ${staleWrite}, and the standing was ${standingRefused}: not refused, nothing begun`,
+      bareStanding === "unsealed" && bareRows.length === 1 && same(barePage.page, [WORD]),
+      `a deployment no mutation stamped read ${bareStanding} and answered ${JSON.stringify(bareRows)} and a page of ${JSON.stringify(barePage)}`,
+    );
+    check(
+      same(staleRead, before) &&
+        record(stalePage)?.isDone === false &&
+        staleInsert === null &&
+        standingRead === "stale",
+      `before a reset began a hosted read answered ${JSON.stringify(staleRead)}, a hosted page ${JSON.stringify(stalePage)}, a hosted insert ${JSON.stringify(staleInsert)}, and the standing was ${standingRead}: not the rows, nothing begun`,
+    );
+    check(
+      same(runningWhole, runningPlain),
+      `a hosted read during the reset answered ${JSON.stringify(runningWhole)}, a plain one ${JSON.stringify(runningPlain)}`,
+    );
+    check(
+      ResetCheck.even(runningSpent.whole, runningSpent.plain),
+      `a hosted read during the reset spent ${JSON.stringify(runningSpent)}, not what a plain read of its rows does`,
+    );
+    check(
+      runningWrote.every((answer, at) =>
+        at === 3 ? typeof answer === "string" : answer === null,
+      ) &&
+        runningMoved === null &&
+        runningRemoved === null,
+      `hosted writes during the reset answered ${JSON.stringify(runningWrote)} , ${JSON.stringify(runningMoved)} and ${JSON.stringify(runningRemoved)}, not their values`,
+    );
+    check(
+      writtenAfter.length === ROWS - 1 &&
+        writtenAfter[0]?.text === `${WORD} 0!` &&
+        same(writtenAfter[1]?.set, [7]) &&
+        nestedAfter[0]?.text === `${WORD}!` &&
+        linkedAfter[0]?.nested.ids?.length === 1,
+      `the hosted writes made during the reset left ${JSON.stringify(writtenAfter)}, ${JSON.stringify(nestedAfter)} and ${JSON.stringify(linkedAfter)}`,
+    );
+    check(
+      same(arrivalRead, writtenAfter) && writtenOn[0]?.text === `${WORD} 0!+`,
+      `a device after the reset read ${JSON.stringify(arrivalRead)} of the hosted writes and its own write left ${JSON.stringify(writtenOn)}`,
     );
     const failed = (slices: readonly Slice[]) => slices.filter((slice) => slice.failed).length;
     check(
@@ -708,16 +851,22 @@ export class ResetCheck {
       standingHeld === "stalled",
       `the held stamp with no slice reads ${standingHeld}, not stalled`,
     );
-    check(queryCode === MISMATCH, `a hosted query during the reset answered ${queryCode}`);
-    check(mutationCode === MISMATCH, `a hosted mutation during the reset answered ${mutationCode}`);
+    check(
+      same(heldRead, heldBefore),
+      `a hosted query during the reset answered ${JSON.stringify(heldRead)}`,
+    );
+    check(
+      heldWrite === null && standingWritten === "stalled",
+      `a hosted mutation during the reset answered ${JSON.stringify(heldWrite)} and left the standing ${standingWritten}`,
+    );
     check(
       heldSent.identities === (heldLate > 0 ? 2 : 1) && heldSent.resets === 1 + failed(heldSlices),
       `the reviving device read its identity ${heldSent.identities} times after ${heldLate} late refusals and sent ${heldSent.resets} resets for ${failed(heldSlices)} failed slices, not one for the stalled answer and one for each failed slice`,
     );
     check(heldSlices.length >= 1, "no slice ran after the held reset was begun again");
     check(
-      same(heldAfter, heldBefore),
-      `after the held reset the rows read ${JSON.stringify(heldAfter)}`,
+      same(heldAfter, heldExpected),
+      `after the held reset the rows read ${JSON.stringify(heldAfter)}, not ${JSON.stringify(heldExpected)}`,
     );
     check(
       standingSent.identities === 2,
@@ -742,6 +891,32 @@ export class ResetCheck {
     check(
       standingRows.length === 1 && standingRows[0]?.text === WORD,
       `the standing device's write made during the reset left ${JSON.stringify(standingRows)}`,
+    );
+    check(
+      unreachedStale === "stale" &&
+        unreachedUnbegun === "stale" &&
+        Array.isArray(unreachedRead) &&
+        unreachedRead.length === ROWS &&
+        same(
+          record(unreachedListed)?.page,
+          [0, 1, 2].map((n) => `${WORD} ${n}`),
+        ),
+      `on the unreached deployment, ${unreachedStale} then ${unreachedUnbegun}, a hosted read answered ${JSON.stringify(unreachedRead)} and a page ${JSON.stringify(unreachedListed)}`,
+    );
+    check(
+      unreachedSpent.whole.length === 1 &&
+        ResetCheck.even(unreachedSpent.whole, unreachedSpent.plain),
+      `a hosted read on the unreached deployment spent ${JSON.stringify(unreachedSpent)}, not what a plain read of its rows does`,
+    );
+    check(
+      unreachedWrite === null && unreachedBegun !== "stale" && unreachedSlices.length >= 1,
+      `a hosted write on the unreached deployment answered ${JSON.stringify(unreachedWrite)}, left it ${unreachedBegun} and ran ${unreachedSlices.length} slices`,
+    );
+    check(
+      unreachedAfter[0]?.text === `${WORD} 0!` &&
+        same(comerRead, unreachedAfter) &&
+        unreachedOn[0]?.text === `${WORD} 0!+`,
+      `after the reset a hosted write began, the deployment read ${JSON.stringify(unreachedAfter)}, a device ${JSON.stringify(comerRead)}, and its write left ${JSON.stringify(unreachedOn)}`,
     );
     const total = (slices: readonly Slice[]) =>
       slices.reduce(
@@ -787,7 +962,6 @@ export class ResetCheck {
       detect: {
         sent: detectSent,
         late: detectLate,
-        refusalsSeen: seen.filter((answer) => answer === MISMATCH).length,
         answersSeen: seen.length,
         slices: detected,
         total: total(detected),
@@ -817,6 +991,15 @@ export class ResetCheck {
       standing: { sent: { identities: standingSent.identities, resets: standingSent.resets } },
       midway: midwayed,
       deployed: { sent: { identities: deployedSent.identities, resets: deployedSent.resets } },
+      hosted: {
+        running: runningSpent,
+        unreached: {
+          ...unreachedSpent,
+          begun: unreachedBegun,
+          slices: unreachedSlices.length,
+          total: total(unreachedSlices),
+        },
+      },
       check: { pass: failures.length === 0, failures },
     };
     console.log(`check reset: ${JSON.stringify({ ...report, rows: undefined })}`);
@@ -923,6 +1106,31 @@ export class ResetCheck {
           steps: ResetCheck.steps(event.logLines),
         };
       });
+  }
+
+  static spent(this: void, marks: Marks, since: number, identifier: string): Spent[] {
+    return marks
+      .lines(since)
+      .filter((event) => event.identifier === identifier && event.cachedResult !== true)
+      .map((event) => {
+        const usage = record(event.usageStats) ?? {};
+        return {
+          documentsRead: Number(usage.databaseReadDocuments ?? 0),
+          bytesRead: Number(usage.databaseReadBytes ?? 0),
+          documentsWritten: Number(usage.databaseWriteDocuments ?? 0),
+        };
+      });
+  }
+
+  static even(this: void, runs: readonly Spent[], plain: readonly Spent[]): boolean {
+    return (
+      runs.length > 0 &&
+      runs.length === plain.length &&
+      runs.every(
+        (run, at) =>
+          run.documentsRead === plain[at]?.documentsRead && run.bytesRead === plain[at]?.bytesRead,
+      )
+    );
   }
 
   static ran(this: void, marks: Marks, since: number, identifier: string): number {

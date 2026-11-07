@@ -299,7 +299,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written?: { digest: string; row?: ArrayBuffer };
           }>;
         },
-        Array<{ field: string; log: string }>,
+        null | Array<{ field: string; log: string }>,
         Name
       >;
       lineages: FunctionReference<

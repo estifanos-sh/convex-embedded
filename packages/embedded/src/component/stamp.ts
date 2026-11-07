@@ -11,6 +11,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Adopted,
   Epoch,
+  Hosted,
   Job,
   Pushed,
   Stamp as StampLaw,
@@ -52,8 +53,8 @@ export type Standing = "current" | "resetting" | "stale";
 
 /**
  * The wire contract the component's state was written under (`contracts`, one row): a release
- * that rotates the contract finds the row naming another, and every call that reads or writes the
- * component's state is refused until a device's `reset` has cleared what the older contract
+ * that rotates the contract finds the row naming another, and every device's call that reads or
+ * writes the component's state is refused until a `reset` has cleared what the older contract
  * wrote (`Reset`). The row is read by every such call, so the reset's last slice, which makes it
  * current, is the event that runs every call refused meanwhile again.
  */
@@ -79,6 +80,15 @@ export class Stamp {
     if (row?.resetting !== true && row?.wire === CURRENT_WIRE_CONTRACT_ID) return;
     if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
+  }
+
+  /** {@link Hosted}: whether the state stands to write, a reset begun or a stamp made first. */
+  static async stands(this: void, ctx: MutationCtx): Promise<boolean> {
+    const row = await ctx.db.query("contracts").first();
+    if (row?.resetting === true) return false;
+    if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return true;
+    await Stamp.begin(ctx);
+    return (await new Stamp(ctx.db).read()) === "current";
   }
 
   /**

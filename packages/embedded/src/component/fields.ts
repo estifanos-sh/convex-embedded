@@ -381,6 +381,7 @@ export const compile = query({
     }),
   ),
   handler: async (ctx, { writes }) => {
+    if ((await new Stamp(ctx.db).read()) !== "current") return [];
     const snapshot = ctx.meta.getSnapshotTs();
     const out = [];
     for (const write of writes) {
@@ -403,9 +404,9 @@ export const hosted = mutation({
     ),
     bump: v.array(rowValidator),
   },
-  returns: v.array(v.object({ field: v.string(), log: v.string() })),
+  returns: v.union(v.null(), v.array(v.object({ field: v.string(), log: v.string() }))),
   handler: async (ctx, { writes, bump }) => {
-    await Stamp.admit(ctx);
+    if (!(await Stamp.stands(ctx))) return null;
     await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();
     const writing = new Writing(ctx.db, snapshot);
@@ -792,9 +793,12 @@ export const pairs = query({
   args: { field: v.string(), kind: v.any(), entered: v.boolean() },
   returns: v.object({ named: v.array(namedValidator), read: v.optional(readValidator) }),
   handler: async (ctx, { field, kind, entered }) => {
-    const held = await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs());
+    const stands = (await new Stamp(ctx.db).read()) === "current";
+    const held = stands ? await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs()) : null;
     const named =
-      held.root === null ? [] : await new Lineage(ctx.db).pairs([await Render.value(held)]);
+      held === null || held.root === null
+        ? []
+        : await new Lineage(ctx.db).pairs([await Render.value(held)]);
     return entered ? { named } : { named, read: await Meter.read(ctx.meta) };
   },
 });

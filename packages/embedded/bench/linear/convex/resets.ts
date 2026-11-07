@@ -1,4 +1,4 @@
-import { paginationOptsValidator } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/resets";
@@ -72,6 +72,49 @@ export const edit = replicated.mutation({
     if (row === null) throw new Error(`no kinds row for ${run}`);
     await ctx.db.patch(row._id, { text: `${row.text}${suffix}` });
     return null;
+  },
+});
+
+/** {@link edit}, called from another replicated mutation, so the run joins it. */
+export const nest = replicated.mutation({
+  args: { run: v.string(), suffix: v.string() },
+  handler: async (ctx, args) => {
+    await ctx.runMutation(makeFunctionReference<"mutation">("resets:edit"), args);
+    return null;
+  },
+});
+
+/** Moves `run`'s first row to `to`, a write of its plain column alone. */
+export const move = replicated.mutation({
+  args: { run: v.string(), to: v.string() },
+  handler: async (ctx, { run, to }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no kinds row for ${run}`);
+    await ctx.db.patch(row._id, { run: to });
+    return null;
+  },
+});
+
+/** Names in `nested.ids` of `run`'s first row a note it inserts, an id no call has read. */
+export const link = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no kinds row for ${run}`);
+    const note = await ctx.db.insert("notes", {
+      body: { text: "", marks: [] },
+      plain: "",
+      doc: {},
+      run,
+    });
+    await ctx.db.patch(row._id, { nested: { ...row.nested, ids: [note] } });
+    return note;
   },
 });
 
