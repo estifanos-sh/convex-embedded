@@ -316,6 +316,7 @@ impl Feeds {
     pub(crate) fn follow(&mut self, session: &mut Session) -> RemoteResult<()> {
         let mut gone = Vec::new();
         let mut opens = Vec::new();
+        let mut ended = Vec::new();
         for name in std::mem::take(&mut self.moved) {
             let Some(held) = self.held.get_mut(&name) else {
                 continue;
@@ -335,10 +336,16 @@ impl Feeds {
                 }
                 continue;
             }
-            if let Some((subscriber, _)) = held.read.take() {
-                gone.push(subscriber);
-            }
+            let stopped = held.read.take().map(|(subscriber, _)| subscriber);
+            gone.extend(stopped);
             let Some(asked) = want else {
+                if stopped.is_some() {
+                    ended.push((
+                        held.follow.table.clone(),
+                        held.follow.row.clone(),
+                        held.follow.field.clone(),
+                    ));
+                }
                 continue;
             };
             let subscriber = session.base.subscribe(
@@ -351,6 +358,11 @@ impl Feeds {
         for subscriber in gone {
             self.queries.remove(&subscriber.query());
             session.base.unsubscribe(subscriber);
+        }
+        for place in ended {
+            session
+                .store
+                .write(move |store| Ok(store.fields().unfollowed(&place)?))?;
         }
         if !opens.is_empty() {
             self.open(session, &opens)?;

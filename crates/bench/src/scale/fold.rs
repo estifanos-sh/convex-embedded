@@ -211,21 +211,40 @@ impl Device {
         let store = Self::store(&path)?;
         store.migration().prepare(&schema())?;
         let id = convex_id(1);
+        Self::held(&store, table, &id, "s")?;
+        Ok(Self {
+            store,
+            path,
+            table,
+            field,
+            id,
+            cursor: 0,
+            made: 0,
+            previous: None,
+        })
+    }
+
+    fn held(
+        store: &EmbeddedStore,
+        table: &str,
+        id: &str,
+        subscription: &str,
+    ) -> Result<(), Failed> {
         let mut row = Object::new();
-        row.insert("_id", Value::String(id.clone()));
+        row.insert("_id", Value::String(id.to_owned()));
         row.insert("_creationTime", Value::Float64(1.0));
         row.insert(TITLE, Value::Float64(0.0));
         store.remote().page().write(RemotePageWrite {
             withheld: Vec::new(),
-            subscription: "s".to_owned(),
+            subscription: subscription.to_owned(),
             members: Membership::Whole(vec![RemoteMember {
                 table: table.to_owned(),
-                server_document_id: id.clone(),
+                server_document_id: id.to_owned(),
             }]),
             projections: vec![AuthoritativeRow {
                 table: table.to_owned(),
                 local_document_id: None,
-                server_document_id: id.clone(),
+                server_document_id: id.to_owned(),
                 plain_hash: "0".repeat(64),
                 row: Some(Value::Object(row)),
                 logical_clock: Some(1),
@@ -240,16 +259,14 @@ impl Device {
             observed: None,
             read_at: None,
         })?;
-        Ok(Self {
-            store,
-            path,
-            table,
-            field,
-            id,
-            cursor: 0,
-            made: 0,
-            previous: None,
-        })
+        Ok(())
+    }
+
+    pub(super) fn beside(&mut self, nth: usize) -> Result<(), Failed> {
+        let id = convex_id(nth + 1);
+        Self::held(&self.store, self.table, &id, &format!("s{nth}"))?;
+        self.id = id;
+        Ok(())
     }
 
     fn store(path: &str) -> Result<EmbeddedStore, Failed> {
@@ -281,6 +298,14 @@ impl Device {
             made,
             previous,
         })
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn select(&mut self, id: &str) {
+        id.clone_into(&mut self.id);
     }
 
     pub(super) fn place(&self) -> (String, String, String) {
@@ -686,8 +711,8 @@ impl Device {}
 
 /// docs/spec/fields/merge.yaml, Replaced, Ready: a reopened fold holds the rows the device held,
 /// as it held them, though a head row names a row filed after it.
-fn replayed(dir: &Path, dependent: bool) -> Result<bool, Failed> {
-    let mut device = Device::open(dir, &format!("fold-replayed-{dependent}"))?;
+fn seated(dir: &Path, dependent: bool, seat: Seat) -> Result<(String, String), Failed> {
+    let mut device = Device::open(dir, &format!("fold-replayed-{dependent}-{seat:?}"))?;
     let first = device.write(Some("a"))?;
     let Some(own) = first.row.clone() else {
         return Err(invariant("the write carried no row".to_owned()));
@@ -718,20 +743,44 @@ fn replayed(dir: &Path, dependent: bool) -> Result<bool, Failed> {
     };
     device.named(&first, Some(&head))?;
     let live = device.body()?.unwrap_or_default();
-    device = device.reopen()?;
+    match seat {
+        Seat::Resident => {}
+        Seat::Forgotten => device.store.fields().forget(),
+        Seat::Reopened => device = device.reopen()?,
+    }
     let later = committed(&mut model, (&third, 1), 1, "ZQ", 3)?;
-    let after = match device.feed(vec![(&later, false)]) {
-        Ok(_) => device.body()?.unwrap_or_default(),
+    device.feed(vec![(&later, false)])?;
+    Ok((live, device.body()?.unwrap_or_default()))
+}
+
+fn rebuilt(dir: &Path, dependent: bool) -> Result<bool, Failed> {
+    let (_, resident) = seated(dir, dependent, Seat::Resident)?;
+    let (_, forgotten) = seated(dir, dependent, Seat::Forgotten)?;
+    let pass = resident == forgotten;
+    println!("rebuilt dependent={dependent}: resident {resident:?}, rebuilt {forgotten:?}: {pass}");
+    Ok(pass)
+}
+
+fn replayed(dir: &Path, dependent: bool) -> bool {
+    let (live, after) = match seated(dir, dependent, Seat::Reopened) {
+        Ok(seen) => seen,
         Err(error) => {
-            println!("replayed dependent={dependent}: showed {live:?}, then reopened: {error}");
-            return Ok(false);
+            println!("replayed dependent={dependent}: reopened: {error}");
+            return false;
         }
     };
     let pass = after.len() == live.len() + 1 && after.replacen('Z', "", 1) == live;
     println!(
         "replayed dependent={dependent}: showed {live:?}, reopened with another row {after:?}: {pass}"
     );
-    Ok(pass)
+    pass
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Seat {
+    Resident,
+    Forgotten,
+    Reopened,
 }
 
 /// How the deployment's row for a record that carried none reaches the device.
@@ -2488,7 +2537,8 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     held &= returned(dir)?;
     held &= unspent(dir)?;
     for dependent in [true, false] {
-        held &= replayed(dir, dependent)?;
+        held &= replayed(dir, dependent);
+        held &= rebuilt(dir, dependent)?;
     }
     let (let_go, wrong, kept) = unreachable_base(dir, 16)?;
     println!("unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions");

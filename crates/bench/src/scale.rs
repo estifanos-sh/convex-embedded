@@ -117,6 +117,8 @@ mod stand;
 #[cfg(not(target_arch = "wasm32"))]
 mod standing;
 #[cfg(not(target_arch = "wasm32"))]
+mod stays;
+#[cfg(not(target_arch = "wasm32"))]
 mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod tick;
@@ -270,6 +272,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("store") => stores(args, &|dir| store::run(dir, reverse(args))),
         #[cfg(not(target_arch = "wasm32"))]
+        Some("stays") => stores(args, &|dir| {
+            verdict(stays::run(dir), "a replay gate is not held")
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("fielded") => stores(args, &|dir| {
             verdict(fielded::run(dir), "a field gate is not held")
         }),
@@ -365,7 +371,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
             );
             ExitCode::FAILURE
         }

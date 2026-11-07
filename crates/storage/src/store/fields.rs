@@ -28,21 +28,19 @@ const VALUE_BYTES: usize = value::Limits::DOCUMENT_BYTES;
 /// the fields whose feed moved since the driver last read them.
 #[derive(Default)]
 pub(crate) struct Residents {
-    folds: FxHashMap<Vec<u8>, Fold>,
+    folds: FxHashMap<Vec<u8>, Resident>,
     touched: FxHashSet<Vec<u8>>,
     written: FxHashSet<Vec<u8>>,
-    fed: FxHashSet<Vec<u8>>,
+    answering: FxHashSet<Vec<u8>>,
     wanted: FxHashSet<FieldPlace>,
     changed: FxHashSet<FieldPlace>,
     answered: FxHashSet<String>,
     left: FxHashSet<FieldPlace>,
 }
 
-/// docs/spec/storage/fields/cost.md, Resident
-#[derive(Clone, Copy)]
-enum Stay {
-    Written,
-    Fed,
+struct Resident {
+    fold: Fold,
+    place: FieldPlace,
 }
 
 impl Residents {
@@ -50,30 +48,42 @@ impl Residents {
         self.folds.clear();
         self.touched.clear();
         self.written.clear();
-        self.fed.clear();
+        self.answering.clear();
     }
 
     pub(crate) fn resident(&self) -> usize {
         self.folds.len()
     }
 
-    fn put(&mut self, key: Vec<u8>, fold: Fold) {
+    fn put(&mut self, key: Vec<u8>, resident: Resident) {
         self.touched.insert(key.clone());
-        self.folds.insert(key, fold);
+        self.folds.insert(key, resident);
     }
 
-    fn stay(&mut self, stay: Stay) {
-        let touched = std::mem::take(&mut self.touched);
-        let (mine, other) = match stay {
-            Stay::Written => (&mut self.written, &self.fed),
-            Stay::Fed => (&mut self.fed, &self.written),
+    fn leave(&mut self, key: &[u8]) {
+        self.folds.remove(key);
+        self.touched.remove(key);
+        self.written.remove(key);
+        self.answering.remove(key);
+    }
+
+    fn moved(&mut self, old: &[u8], new: Vec<u8>, place: FieldPlace) {
+        let Some(resident) = self.folds.remove(old) else {
+            return;
         };
-        for key in mine.iter() {
-            if !touched.contains(key) && !other.contains(key) {
-                self.folds.remove(key);
-            }
+        if self.written.remove(old) {
+            self.written.insert(new.clone());
         }
-        *mine = touched;
+        if self.answering.remove(old) {
+            self.answering.insert(new.clone());
+        }
+        self.touched.remove(old);
+        let fold = resident.fold;
+        self.put(new, Resident { fold, place });
+    }
+
+    fn working(&self, key: &[u8]) -> bool {
+        self.written.contains(key) || self.answering.contains(key)
     }
 }
 
@@ -277,19 +287,23 @@ impl Txn<'_> {
                 .into_bytes())
         })?;
         let held = self.store().fields.lock().folds.remove(&key);
-        let mut fold = if let Some(fold) = held {
-            fold
+        let mut resident = if let Some(resident) = held {
+            resident
         } else {
             let (_, reader) = self.fields_writer()?;
             let mut fold = Fold::new(kind.clone(), Fold::TOP);
             let (mut waiting, mut held) = (Parked::default(), Parked::default());
+            let replays = &self.store().replayed;
             self.driver.keys(&mut |keys| {
-                keys.field_rows(at, &mut |logged| match logged {
-                    Logged::Held(_) => {
-                        held.push(logged);
-                        Ok(())
+                keys.field_rows(at, &mut |logged| {
+                    replays.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    match logged {
+                        Logged::Held(_) => {
+                            held.push(logged);
+                            Ok(())
+                        }
+                        logged => replay(&mut fold, logged, &reader, &mut waiting),
                     }
-                    logged => replay(&mut fold, logged, &reader, &mut waiting),
                 })
             })?;
             // A row an answer replaced keeps its ordinal though its frontier may name rows
@@ -310,11 +324,114 @@ impl Txn<'_> {
                 }
             }
             fold.refold().map_err(engine)?;
-            fold
+            Resident {
+                fold,
+                place: place.clone(),
+            }
         };
-        let answer = work(&mut fold)?;
-        self.store().fields.lock().put(key, fold);
+        let answer = work(&mut resident.fold)?;
+        self.store().fields.lock().put(key, resident);
         Ok(answer)
+    }
+
+    fn fields_key(&self, place: &FieldPlace) -> Result<Vec<u8>, StorageError> {
+        let identity = self.fields_identity();
+        self.driver.keys(&mut |keys| {
+            Ok(keys
+                .place(
+                    crate::keyspace::table::Table::FieldMeta,
+                    at_place(&identity, place),
+                )?
+                .into_bytes())
+        })
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident
+    fn fields_wrote(&self) -> Result<(), StorageError> {
+        let leaving: Vec<Vec<u8>> = {
+            let mut residents = self.store().fields.lock();
+            let touched = std::mem::take(&mut residents.touched);
+            if touched.is_empty() {
+                return Ok(());
+            }
+            let written = std::mem::replace(&mut residents.written, touched);
+            written
+                .into_iter()
+                .filter(|key| !residents.working(key))
+                .collect()
+        };
+        self.fields_leaving(&leaving)
+    }
+
+    fn fields_settled(&self) -> Result<(), StorageError> {
+        let leaving: Vec<Vec<u8>> = {
+            let mut residents = self.store().fields.lock();
+            let touched = std::mem::take(&mut residents.touched);
+            touched
+                .into_iter()
+                .filter(|key| !residents.working(key))
+                .collect()
+        };
+        self.fields_leaving(&leaving)
+    }
+
+    fn fields_answering(&self, dot: u64, places: &[FieldPlace]) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let Some(writer) = self.fields_replica()?.writer else {
+            return Ok(());
+        };
+        for place in places {
+            let key = self.fields_key(place)?;
+            if !self.store().fields.lock().folds.contains_key(&key) {
+                continue;
+            }
+            let pending = self.driver.keys(&mut |keys| {
+                keys.field_own_after(at_place(&identity, place), &writer, dot, 1)
+            })?;
+            let mut residents = self.store().fields.lock();
+            if pending.is_empty() {
+                residents.answering.remove(&key);
+                residents.touched.insert(key);
+            } else {
+                residents.touched.remove(&key);
+                residents.answering.insert(key);
+            }
+        }
+        Ok(())
+    }
+
+    fn fields_leaving(&self, leaving: &[Vec<u8>]) -> Result<(), StorageError> {
+        if leaving.is_empty() {
+            return Ok(());
+        }
+        let identity = self.fields_identity();
+        for key in leaving {
+            let place = {
+                let residents = self.store().fields.lock();
+                residents.folds.get(key).map(|held| held.place.clone())
+            };
+            let Some(place) = place else {
+                continue;
+            };
+            let followed = self.driver.keys(&mut |keys| {
+                Ok(keys
+                    .field_grant_read(at_place(&identity, &place))?
+                    .is_some_and(|grant| !grant.cap.is_empty()))
+            })?;
+            if !followed {
+                self.store().fields.lock().leave(key);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fields_unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        let key = self.fields_key(place)?;
+        let mut residents = self.store().fields.lock();
+        if !residents.working(&key) {
+            residents.leave(&key);
+        }
+        Ok(())
     }
 
     /// The record of a pushed mutation: every field it wrote is one row under its dot, authored
@@ -415,7 +532,7 @@ impl Txn<'_> {
         replica.next = dot;
         replica.clock = clock;
         self.fields_replica_write(&replica)?;
-        self.store().fields.lock().stay(Stay::Written);
+        self.fields_wrote()?;
         Ok(Authored {
             counter: wire(counter),
             clock: wire(first),
@@ -809,7 +926,7 @@ impl Txn<'_> {
             keys.field_forget(there)?;
             Ok(key)
         })?;
-        self.store().fields.lock().folds.remove(&key);
+        self.store().fields.lock().leave(&key);
         Ok(())
     }
 
@@ -826,7 +943,7 @@ impl Txn<'_> {
             keys.field_forget(at)?;
             Ok(key)
         })?;
-        self.store().fields.lock().folds.remove(&key);
+        self.store().fields.lock().leave(&key);
         self.fields_forget_local(&local_place(place))?;
         self.store()
             .let_go
@@ -1275,7 +1392,8 @@ impl Txn<'_> {
     pub(crate) fn fields_ungrant(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         self.driver
-            .keys(&mut |keys| keys.field_grant_delete(at_place(&identity, place)))
+            .keys(&mut |keys| keys.field_grant_delete(at_place(&identity, place)))?;
+        self.fields_unfollowed(place)
     }
 
     /// The capability and bound the device holds of a field, which a record's row carries.
@@ -1410,7 +1528,7 @@ impl Txn<'_> {
             let Some(writer) = &writer else {
                 return Ok(false);
             };
-            for (counter, _) in keys.field_own_after(at, writer, 0)? {
+            for (counter, _) in keys.field_own_after(at, writer, 0, usize::MAX)? {
                 if keys.field_deferred_read(at, writer, counter)?.is_none() {
                     return Ok(true);
                 }
@@ -1451,7 +1569,7 @@ impl Txn<'_> {
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let answer = self.fields_tail(place, tail, up_to, flipped)?;
-        self.store().fields.lock().stay(Stay::Fed);
+        self.fields_settled()?;
         Ok(answer)
     }
 
@@ -1686,7 +1804,7 @@ impl Txn<'_> {
         let at = at_place(&identity, place);
         let later = self
             .driver
-            .keys(&mut |keys| keys.field_own_after(at, &writer, counter))?;
+            .keys(&mut |keys| keys.field_own_after(at, &writer, counter, usize::MAX))?;
         let mut rows = Vec::with_capacity(later.len());
         for (_, ordinal) in &later {
             let held = self
@@ -1860,6 +1978,13 @@ impl Txn<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// docs/spec/storage/fields/cost.md, Reopen
+    pub(crate) fn fields_replayed_count(&self) -> u64 {
+        self.store()
+            .replayed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// How many merged writes the feed later refused (docs/spec/fields/log.yaml, Flipped).
     pub(crate) fn fields_flipped_count(&self) -> u64 {
         self.store()
@@ -1957,7 +2082,7 @@ impl Txn<'_> {
         let writer = self.fields_replica()?.writer;
         let (held, stored) = self.driver.keys(&mut |keys| {
             let held = match &writer {
-                Some(writer) => keys.field_own_after(at, writer, 0)?,
+                Some(writer) => keys.field_own_after(at, writer, 0, usize::MAX)?,
                 None => Vec::new(),
             };
             Ok((held, keys.field_meta_read(at)?))
@@ -2227,8 +2352,10 @@ impl Txn<'_> {
         resolved: &SettledRows,
         flips: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let moved = self.fields_answer(push, resolved, flips)?;
-        self.store().fields.lock().stay(Stay::Fed);
+        let mut places = Vec::with_capacity(push.fields.len());
+        let moved = self.fields_answer(push, resolved, flips, &mut places)?;
+        self.fields_answering(count(push.counter) + 1, &places)?;
+        self.fields_settled()?;
         Ok(moved)
     }
 
@@ -2241,6 +2368,7 @@ impl Txn<'_> {
         push: &crate::push::Push,
         resolved: &SettledRows,
         flips: &mut Vec<RetainedRevision>,
+        places: &mut Vec<FieldPlace>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
         let Some(writer) = self.fields_replica()?.writer else {
@@ -2254,6 +2382,7 @@ impl Txn<'_> {
             let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
             carried.insert(super::reference(&wrote.table, &row, &wrote.field));
             let place = (wrote.table.clone(), row, wrote.field.clone());
+            places.push(place.clone());
             let at = at_place(&identity, &place);
             let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
                 continue;
@@ -2573,9 +2702,11 @@ impl Txn<'_> {
             };
             let (old, new) = (keyed(from)?, keyed(to)?);
             let mut residents = self.store().fields.lock();
-            if let Some(fold) = residents.folds.remove(&old) {
-                residents.put(new, fold);
-            }
+            residents.moved(
+                &old,
+                new,
+                (table.to_owned(), to.to_owned(), def.field.clone()),
+            );
         }
         Ok(())
     }
@@ -2615,7 +2746,7 @@ impl Txn<'_> {
                     .into_bytes())
             })?;
             let mut residents = self.store().fields.lock();
-            residents.folds.remove(&key);
+            residents.leave(&key);
             residents
                 .left
                 .insert((table.to_owned(), row.to_owned(), def.field.clone()));

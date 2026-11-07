@@ -31,4 +31,5 @@ pub struct Work {
     pub excluded: u64,
     pub reheld: u64,
     pub reseated: u64,
+    pub waited: u64,
 }

@@ -379,7 +379,7 @@ impl Fold {
             );
         }
         if at.is_some() {
-            self.waiters((slot, row.counter), false, &mut jobs);
+            self.waiters((slot, row.counter), &mut jobs);
         }
         self.rejoin(&mut jobs)
     }
@@ -458,7 +458,7 @@ impl Fold {
         self.enroll(dot, &held.ops);
         for (writer, counter) in held.frontier.entries() {
             let slot = self.rows.slot(writer);
-            if slot != dot.0 {
+            if slot != dot.0 && !held.authored {
                 self.knowers.insert((slot, *counter, dot.0, dot.1));
             }
         }
@@ -473,9 +473,11 @@ impl Fold {
     fn leave(&mut self, dot: Dot) -> Option<Held> {
         let held = self.held.remove(&dot)?;
         self.disenroll(dot, &held.ops);
-        for (writer, counter) in held.frontier.entries() {
-            if let Some(slot) = self.rows.known(writer) {
-                self.knowers.remove(&(slot, *counter, dot.0, dot.1));
+        if !held.authored {
+            for (writer, counter) in held.frontier.entries() {
+                if let Some(slot) = self.rows.known(writer) {
+                    self.knowers.remove(&(slot, *counter, dot.0, dot.1));
+                }
             }
         }
         self.out.remove(&dot);
@@ -504,36 +506,67 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
-    fn waiters(&self, (slot, counter): Dot, folded: bool, into: &mut BTreeSet<Standing>) {
+    fn waiters(&mut self, dot: Dot, into: &mut BTreeSet<Standing>) {
+        let answered = self.rows.answered(self.rows.named(dot.0));
+        self.work.waited += self.waiting(dot, answered, into);
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld: a knower naming a row still out stays held out.
+    fn waiting(&self, (slot, counter): Dot, answered: u64, into: &mut BTreeSet<Standing>) -> u64 {
+        let mut steps = 0;
         let mut add = |by: Dot| {
+            steps += 1;
             if let Some(held) = self.held.get(&by) {
-                if held.at.is_some() == folded && !held.authored {
+                if held.at.is_none() && !held.authored {
                     into.insert((held.order, by.0, by.1));
                 }
             }
         };
-        if folded {
-            for by in self.liable.range((slot, counter + 1)..=(slot, u64::MAX)) {
-                add(*by);
+        let past = counter.max(self.rows.answered(self.rows.named(slot)));
+        let next = self.out.range((slot, past + 1)..=(slot, u64::MAX)).next();
+        if let Some(by) = next {
+            add(*by);
+        }
+        let first = self
+            .out
+            .range((slot, answered + 1)..=(slot, u64::MAX))
+            .next();
+        if first.is_none_or(|first| first.1 >= counter) {
+            let end = next.map_or(u64::MAX, |by| by.1);
+            for (.., by, on) in self.knowers.range((slot, counter, 0, 0)..(slot, end, 0, 0)) {
+                add((*by, *on));
             }
-        } else {
-            let past = counter.max(self.rows.answered(self.rows.named(slot)));
-            if let Some(by) = self.out.range((slot, past + 1)..=(slot, u64::MAX)).next() {
-                add(*by);
+        }
+        steps
+    }
+
+    /// docs/spec/fields/merge.yaml, Withheld
+    fn held_out_by(&mut self, (slot, counter): Dot, below: u64, into: &mut BTreeSet<Standing>) {
+        let mut steps = 0;
+        let mut add = |by: Dot| {
+            steps += 1;
+            if let Some(held) = self.held.get(&by) {
+                if held.at.is_some() && !held.authored {
+                    into.insert((held.order, by.0, by.1));
+                }
             }
+        };
+        for by in self.liable.range((slot, counter + 1)..=(slot, below)) {
+            add(*by);
         }
         for (.., by, on) in self
             .knowers
-            .range((slot, counter, 0, 0)..=(slot, u64::MAX, u32::MAX, u64::MAX))
+            .range((slot, counter, 0, 0)..(slot, below, 0, 0))
         {
             add((*by, *on));
         }
+        self.work.waited += steps;
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
     fn wake(&mut self, dot: Dot) -> Result<(), Error> {
         let mut jobs = BTreeSet::new();
-        self.waiters(dot, false, &mut jobs);
+        self.waiters(dot, &mut jobs);
         self.rejoin(&mut jobs)
     }
 
@@ -545,9 +578,11 @@ impl Fold {
             };
             let answered = self.rows.answered(writer);
             if answered < *through {
+                let mut steps = 0;
                 for out in self.out.range((slot, answered + 1)..=(slot, *through)) {
-                    self.waiters(*out, false, jobs);
+                    steps += self.waiting(*out, *through, jobs);
                 }
+                self.work.waited += steps;
             }
         }
         self.rows.answer(frontier);
@@ -581,7 +616,7 @@ impl Fold {
                     .is_some_and(|held| !self.blocked(dot, &held.frontier));
             if gone {
                 self.rows.spend(&writer, dot.1);
-                self.waiters(dot, false, jobs);
+                self.waiters(dot, jobs);
             } else if let Err(error) = self.hold_out(dot) {
                 failed.get_or_insert(error);
             }
@@ -594,9 +629,16 @@ impl Fold {
         let mut taken = BTreeSet::new();
         let mut queue = Vec::new();
         let mut walked = Some(dot);
+        let mut reached = FxHashMap::default();
         while let Some(dot) = walked {
             let mut next = BTreeSet::new();
-            self.waiters(dot, true, &mut next);
+            let below = reached.get(&dot.0).copied().unwrap_or(u64::MAX);
+            if dot.1 < below {
+                self.held_out_by(dot, below, &mut next);
+                if !next.is_empty() {
+                    reached.insert(dot.0, dot.1);
+                }
+            }
             self.dependents(dot, &mut |key| {
                 if self.folded(key) {
                     next.insert(key);
@@ -1006,7 +1048,7 @@ impl Fold {
                     at: None,
                 },
             ),
-            None => self.waiters(replaced, false, &mut jobs),
+            None => self.waiters(replaced, &mut jobs),
         }
         if let Err(error) = self.rejoin_refusing(&mut jobs, refusing) {
             failed.get_or_insert(error);
@@ -1558,7 +1600,7 @@ impl Fold {
                 self.liable.insert(dot);
             }
         }
-        self.waiters(dot, false, jobs);
+        self.waiters(dot, jobs);
         let mut found = Vec::new();
         self.dependents(dot, &mut |key| found.push(key));
         let mut failed = None;

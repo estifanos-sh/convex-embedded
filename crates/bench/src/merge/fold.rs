@@ -680,6 +680,7 @@ fn work(counts: [u64; 14]) -> Work {
         excluded,
         reheld,
         reseated,
+        waited: 0,
     }
 }
 

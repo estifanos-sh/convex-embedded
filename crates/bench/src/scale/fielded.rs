@@ -17,11 +17,12 @@ use storage::{
 use value::Object;
 
 use super::fold::{stamped, Device, Sent, BODY, KINDS, NOTES};
+use super::stays;
 use crate::HEAP;
 
 type Failed = storage::StorageError;
 
-fn failed(said: impl std::fmt::Display) -> Failed {
+pub(super) fn failed(said: impl std::fmt::Display) -> Failed {
     Failed::Unsatisfiable(said.to_string())
 }
 
@@ -81,8 +82,7 @@ pub(super) fn kinds() -> Vec<MergeFieldDef> {
     ]
 }
 
-struct Landed {
-    device: Device,
+pub(super) struct Log {
     model: Fold,
     other: Writer,
     counter: u64,
@@ -90,53 +90,26 @@ struct Landed {
     cursor: i64,
 }
 
-impl Landed {
-    fn open(
-        dir: &Path,
-        label: &str,
-        (table, field, kind): (&'static str, &'static str, Kind),
-        value: Value,
-    ) -> Result<Self, Failed> {
-        let mut device = Device::open_on(dir, label, table, field)?;
-        let mut patch = Object::new();
-        patch.insert(field, value);
-        let sent = device.put(patch)?;
-        device.merged(&sent)?;
-        let row = sent.row.as_ref().map(|row| stamped(row, 1));
-        let row = row.ok_or_else(|| failed("the first write carried no row"))?;
-        let mut landed = Self {
-            device,
+impl Log {
+    pub(super) fn new(kind: Kind) -> Self {
+        Self {
             model: Fold::new(kind, Fold::TOP),
             other: Writer([7; sequence::WRITER]),
             counter: 0,
-            stamp: 1,
+            stamp: 0,
             cursor: 0,
-        };
-        landed.model.apply(&row).map_err(failed)?;
-        let tail = landed.tail(&[&row]);
-        landed.fed(&tail)?;
-        Ok(landed)
+        }
     }
 
-    fn reopened(self) -> Result<Self, Failed> {
-        Ok(Self {
-            device: self.device.reopen()?,
-            ..self
-        })
-    }
-
-    fn land(&mut self, field: &'static str, value: Value) -> Result<(), Failed> {
-        let sent = self.write(field, value)?;
-        self.device.merged(&sent)?;
+    pub(super) fn own(&mut self, sent: &Sent) -> Result<Row, Failed> {
         self.stamp += 1;
         let row = sent.row.as_ref().map(|row| stamped(row, self.stamp));
         let row = row.ok_or_else(|| failed("a write carried no row"))?;
         self.model.apply(&row).map_err(failed)?;
-        let tail = self.tail(&[&row]);
-        self.fed(&tail)
+        Ok(row)
     }
 
-    fn tail(&mut self, rows: &[&Row]) -> Tail {
+    pub(super) fn tail(&mut self, rows: &[&Row]) -> Tail {
         self.cursor += 1;
         Tail {
             rows: rows
@@ -154,15 +127,7 @@ impl Landed {
         }
     }
 
-    fn fed(&self, tail: &Tail) -> Result<(), Failed> {
-        self.device
-            .store
-            .fields()
-            .feed(&self.device.place(), tail, None)
-            .map(drop)
-    }
-
-    fn theirs(&mut self, value: &Value) -> Result<Row, Failed> {
+    pub(super) fn theirs(&mut self, value: &Value) -> Result<Row, Failed> {
         self.counter += 1;
         self.stamp += 1;
         let frontier = self.model.frontier();
@@ -185,19 +150,90 @@ impl Landed {
         self.model.apply(&row).map_err(failed)?;
         Ok(row)
     }
+}
 
-    fn read(&self) -> Result<Option<Value>, Failed> {
+pub(super) struct Landed {
+    pub(super) device: Device,
+    log: Log,
+}
+
+impl Landed {
+    pub(super) fn open(
+        dir: &Path,
+        label: &str,
+        (table, field, kind): (&'static str, &'static str, Kind),
+        value: Value,
+    ) -> Result<Self, Failed> {
+        let mut device = Device::open_on(dir, label, table, field)?;
+        let mut patch = Object::new();
+        patch.insert(field, value);
+        let sent = device.put(patch)?;
+        device.merged(&sent)?;
+        let mut log = Log::new(kind);
+        let row = log.own(&sent)?;
+        let tail = log.tail(&[&row]);
+        let landed = Self { device, log };
+        landed.follow()?;
+        landed.fed(&tail)?;
+        Ok(landed)
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident
+    pub(super) fn follow(&self) -> Result<(), Failed> {
+        let (table, row, field) = self.device.place();
+        self.device
+            .store
+            .fields()
+            .grant_all(&[(table, row, field, "cap".to_owned(), 0)])
+    }
+
+    fn reopened(self) -> Result<Self, Failed> {
+        Ok(Self {
+            device: self.device.reopen()?,
+            ..self
+        })
+    }
+
+    fn land(&mut self, field: &'static str, value: Value) -> Result<(), Failed> {
+        let sent = self.write(field, value)?;
+        self.landed(&sent)
+    }
+
+    pub(super) fn landed(&mut self, sent: &Sent) -> Result<(), Failed> {
+        self.device.merged(sent)?;
+        let row = self.log.own(sent)?;
+        let tail = self.tail(&[&row]);
+        self.fed(&tail)
+    }
+
+    fn tail(&mut self, rows: &[&Row]) -> Tail {
+        self.log.tail(rows)
+    }
+
+    fn fed(&self, tail: &Tail) -> Result<(), Failed> {
+        self.device
+            .store
+            .fields()
+            .feed(&self.device.place(), tail, None)
+            .map(drop)
+    }
+
+    fn theirs(&mut self, value: &Value) -> Result<Row, Failed> {
+        self.log.theirs(value)
+    }
+
+    pub(super) fn read(&self) -> Result<Option<Value>, Failed> {
         self.device.value()
     }
 
-    fn write(&mut self, field: &str, value: Value) -> Result<Sent, Failed> {
+    pub(super) fn write(&mut self, field: &str, value: Value) -> Result<Sent, Failed> {
         let mut patch = Object::new();
         patch.insert(field, value);
         self.device.put(patch)
     }
 }
 
-fn typed(text: &str, at: usize) -> String {
+pub(super) fn typed(text: &str, at: usize) -> String {
     let mut text = text.to_owned();
     text.insert(at.min(text.len()), 'k');
     text
@@ -322,16 +358,16 @@ pub(super) fn feeds(dir: &Path, rich: bool) -> Result<bool, Failed> {
     Ok(held)
 }
 
-struct Edited {
+pub(super) struct Edited {
     name: &'static str,
     table: &'static str,
     field: &'static str,
     kind: Kind,
-    start: fn(usize) -> Value,
-    next: fn(&mut Value, usize),
+    pub(super) start: fn(usize) -> Value,
+    pub(super) next: fn(&mut Value, usize),
 }
 
-fn text() -> Edited {
+pub(super) fn text() -> Edited {
     Edited {
         name: "",
         table: NOTES,
@@ -400,7 +436,7 @@ fn edited() -> [Edited; 4] {
     ]
 }
 
-fn offline(
+pub(super) fn offline(
     dir: &Path,
     label: &str,
     edit: &Edited,
@@ -576,9 +612,39 @@ fn drained(dir: &Path, n: usize) -> Result<u64, Failed> {
     Ok(usage.blocks)
 }
 
+fn tally() -> Edited {
+    Edited {
+        name: "tally ",
+        table: KINDS,
+        field: COUNT,
+        kind: Kind::Count,
+        start: |_| Value::Float64(0.0),
+        next: |value, _| counted(value, 0),
+    }
+}
+
+fn keyed() -> Edited {
+    Edited {
+        name: "keyed ",
+        table: KINDS,
+        field: MAP,
+        kind: Kind::Map(Vec::new()),
+        start: |_| Value::Object(Object::new()),
+        next: |value, at| {
+            if let Value::Object(object) = value {
+                object.insert(format!("k{at}"), plain(at));
+            }
+        },
+    }
+}
+
 fn refused(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
-    let label = format!("fielded-refusal-{chars}-{n}");
-    let (landed, sent) = offline(dir, &label, &text(), chars, n)?;
+    refused_on(dir, &text(), chars, n)
+}
+
+fn refused_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<u64, Failed> {
+    let label = format!("fielded-refusal-{}{chars}-{n}", edit.name.trim_end());
+    let (landed, sent) = offline(dir, &label, edit, chars, n)?;
     let first = sent.first().ok_or_else(|| failed("no write is held"))?;
     let (usage, settled) = HEAP.measure(|| landed.device.rejected(first));
     settled?;
@@ -1153,8 +1219,12 @@ fn edits(dir: &Path) -> Result<bool, Failed> {
 }
 
 fn refused_all(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
-    let label = format!("fielded-refused-all-{chars}-{n}");
-    let (landed, sent) = offline(dir, &label, &text(), chars, n)?;
+    refused_all_on(dir, &text(), chars, n)
+}
+
+fn refused_all_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<u64, Failed> {
+    let label = format!("fielded-refused-all-{}{chars}-{n}", edit.name.trim_end());
+    let (landed, sent) = offline(dir, &label, edit, chars, n)?;
     let (usage, settled) = HEAP.measure(|| -> Result<(), Failed> {
         for one in &sent {
             landed.device.rejected(one)?;
@@ -1165,8 +1235,48 @@ fn refused_all(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
     Ok(usage.blocks)
 }
 
+fn independent(dir: &Path) -> Result<bool, Failed> {
+    let mut held = true;
+    held &= super::flat(
+        3,
+        "refusal of a row nothing stands on",
+        "allocations",
+        500,
+        refused_on(dir, &tally(), 0, 500)?,
+        refused_on(dir, &tally(), 0, 5_000)?,
+    );
+    held &= super::linear(
+        3,
+        "refusal of every pending count",
+        "allocations",
+        500,
+        refused_all_on(dir, &tally(), 0, 500)?,
+        refused_all_on(dir, &tally(), 0, 5_000)?,
+    );
+    let (small, large) = (
+        refused_all_on(dir, &keyed(), 0, 100)?,
+        refused_all_on(dir, &keyed(), 0, 1_000)?,
+    );
+    let pass = large <= 200 * small.max(1);
+    println!(
+        "{}",
+        super::gate(
+            3,
+            "refusal of every pending key, a render of the value each",
+            "allocations",
+            (100, 1_000),
+            (small, large),
+            "<= 200x",
+            pass
+        )
+    );
+    held &= pass;
+    Ok(held)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
-    let mut held = texts(dir)?;
+    let mut held = stays::run(dir)?;
+    held &= texts(dir)?;
     held &= super::flat(
         1,
         "drain",
@@ -1191,6 +1301,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         refused_all(dir, 1_000, 500)?,
         refused_all(dir, 1_000, 5_000)?,
     );
+    held &= independent(dir)?;
     held &= super::linear(
         3,
         "refusal text",

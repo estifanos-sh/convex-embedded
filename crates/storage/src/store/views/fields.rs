@@ -37,6 +37,14 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
+    /// How many log rows a fold's rebuild replayed.
+    #[must_use]
+    pub fn replayed(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_replayed_count()))
+            .unwrap_or(0)
+    }
+
     /// How many merged writes a feed later refused.
     #[must_use]
     pub fn flipped(&self) -> u64 {
@@ -81,6 +89,11 @@ impl Fields<'_> {
     )]
     pub fn ended(&self) -> Result<(Vec<String>, Vec<String>), StorageError> {
         self.store.read(|txn| txn.fields_ended())
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident
+    pub fn unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.fields_unfollowed(place))
     }
 
     /// docs/spec/fields/log.yaml, Feed: one field's feed answer, at the bound it was asked under.
@@ -208,6 +221,14 @@ impl Fields<'_> {
     pub fn reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_reclock(counter, clock)))
+    }
+
+    /// Drops every fold the device holds in memory, as a rolled-back transaction does.
+    pub fn forget(&self) {
+        drop(self.store.read(|txn| {
+            txn.fields_forget();
+            Ok::<_, StorageError>(())
+        }));
     }
 
     /// How many folds the device holds in memory.

@@ -197,28 +197,31 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The rows of `writer` above `counter` the device holds, ascending: `(counter, ordinal)`.
+    /// The first `limit` rows of `writer` above `counter` the device holds, ascending:
+    /// `(counter, ordinal)`.
     pub(crate) fn field_own_after(
         &self,
         place: Place<'_>,
         writer: &Writer,
         counter: u64,
+        limit: usize,
     ) -> Result<Vec<(u64, u64)>, StorageError> {
         let prefix = self.place(Table::FieldPending, place)?.fixed(&writer.0);
+        let from = self
+            .place(Table::FieldPending, place)?
+            .fixed(&writer.0)
+            .fixed(&counter.to_be_bytes());
         let mut after = Vec::new();
         self.range(
             prefix,
-            None,
+            Some(from.as_bytes()),
             lsm::Order::Asc,
-            usize::MAX,
+            limit,
             &mut |mut key, value| {
                 let held = <[u8; 8]>::try_from(key.fixed(8)?).ok();
                 let ordinal = <[u8; 8]>::try_from(value).ok();
                 if let (Some(held), Some(ordinal)) = (held, ordinal) {
-                    let held = u64::from_be_bytes(held);
-                    if held > counter {
-                        after.push((held, u64::from_be_bytes(ordinal)));
-                    }
+                    after.push((u64::from_be_bytes(held), u64::from_be_bytes(ordinal)));
                 }
                 Ok(true)
             },
