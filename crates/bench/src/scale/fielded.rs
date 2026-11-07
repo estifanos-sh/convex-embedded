@@ -639,16 +639,16 @@ fn keyed() -> Edited {
 }
 
 fn refused(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
-    refused_on(dir, &text(), chars, n)
+    Ok(refused_on(dir, &text(), chars, n)?.0)
 }
 
-fn refused_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<u64, Failed> {
+fn refused_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<(u64, u64), Failed> {
     let label = format!("fielded-refusal-{}{chars}-{n}", edit.name.trim_end());
     let (landed, sent) = offline(dir, &label, edit, chars, n)?;
     let first = sent.first().ok_or_else(|| failed("no write is held"))?;
     let (usage, settled) = HEAP.measure(|| landed.device.rejected(first));
     settled?;
-    Ok(usage.blocks)
+    Ok((usage.blocks, usage.allocated))
 }
 
 fn written(dir: &Path, n: usize) -> Result<u64, Failed> {
@@ -1278,8 +1278,8 @@ fn independent(dir: &Path) -> Result<bool, Failed> {
         "refusal of a row nothing stands on",
         "allocations",
         500,
-        refused_on(dir, &tally(), 0, 500)?,
-        refused_on(dir, &tally(), 0, 5_000)?,
+        refused_on(dir, &tally(), 0, 500)?.0,
+        refused_on(dir, &tally(), 0, 5_000)?.0,
     );
     held &= super::linear(
         3,
@@ -1321,13 +1321,18 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         drained(dir, 1_000)?,
         drained(dir, 10_000)?,
     );
+    let (small, large) = (
+        refused_on(dir, &text(), 1_000, 500)?,
+        refused_on(dir, &text(), 1_000, 5_000)?,
+    );
+    held &= super::linear(3, "refusal pending", "allocations", 500, small.0, large.0);
     held &= super::linear(
         3,
-        "refusal pending",
-        "allocations",
+        "refusal pending, bytes allocated",
+        "bytes",
         500,
-        refused(dir, 1_000, 500)?,
-        refused(dir, 1_000, 5_000)?,
+        small.1,
+        large.1,
     );
     held &= super::linear(
         3,

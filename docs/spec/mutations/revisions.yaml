@@ -24,11 +24,13 @@ Shown:
   rule: >-
     A collaborative after-image is what the write's own view rendered: its row at the frontier it
     was authored on, each row that frontier names as the device held it when the write ran. Before
-    an answer, a refusal or a row filed below its writer's later rows changes a row such a view
-    names, each held record of the device standing on that row keeps the value its view renders
-    until its row leaves the device, a rotation moving it with its row (sync/reclaim.yaml, Rotate),
-    and its archive takes that value; a record no such change reached is rendered at its view when
-    archived.
+    an answer, a refusal or a row filed below its writer's later rows changes a row a held record's
+    view names, the device keeps that row's version once for the records it authored so far, until
+    no held record it serves remains; a record's archive renders its view with the first version
+    kept for it of each row it names, and every other row as the device holds it. A rotation first
+    keeps the value each record such a version reaches renders, moved with its row
+    (sync/reclaim.yaml, Rotate). The cost is the changed row's, never the later records' or the
+    field's.
   from: [AfterImage, Named, fields/merge.Replaced, sync/reclaim.Rotate, principles.Cost]
 
 When:

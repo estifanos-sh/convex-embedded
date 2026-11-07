@@ -41,7 +41,7 @@ pub(crate) struct Meta {
     /// docs/spec/fields/log.yaml, Deep
     pub(crate) refused: Vec<Refused>,
     /// docs/spec/sync/reclaim.yaml, Reclaimed
-    pub(crate) stood: Option<u64>,
+    pub(crate) stood: Vec<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Filed
     pub(crate) passed: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Spent: each spend's writer, counter and ordinal.
@@ -107,6 +107,13 @@ impl Typed {
 
 impl Meta {
     /// docs/spec/sync/reclaim.yaml, Filed
+    pub(crate) fn stood(&self, writer: &Writer) -> Option<u64> {
+        self.stood
+            .iter()
+            .find(|(by, _)| by == writer)
+            .map(|(_, counter)| *counter)
+    }
+
     pub(crate) fn filed(&self, writer: &Writer) -> u64 {
         self.passed
             .filter(|(passed, _)| passed == writer)
@@ -150,7 +157,11 @@ impl Meta {
             out.str(&refused.mutation_id);
             out.bool(refused.sole);
         }
-        out.option(self.stood.as_ref(), &mut |out, stood| out.u64(*stood));
+        out.count(self.stood.len());
+        for (writer, counter) in &self.stood {
+            out.raw(&writer.0);
+            out.u64(*counter);
+        }
         out.option(self.passed.as_ref(), &mut |out, (writer, counter)| {
             out.raw(&writer.0);
             out.u64(*counter);
@@ -198,7 +209,11 @@ impl Meta {
                 sole: reader.bool()?,
             });
         }
-        let stood = reader.option(&mut |reader| reader.u64())?;
+        let count = reader.count()?;
+        let mut stood = Vec::with_capacity(count.min(16));
+        for _ in 0..count {
+            stood.push((Writer(reader.array::<WRITER>()?), reader.u64()?));
+        }
         let passed =
             reader.option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), reader.u64()?)))?;
         let count = reader.count()?;

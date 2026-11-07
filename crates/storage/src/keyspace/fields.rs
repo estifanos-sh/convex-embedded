@@ -29,6 +29,14 @@ pub(crate) struct Place<'a> {
 /// A field's table, row and field, owned.
 pub(crate) type FieldPlace = (String, String, String);
 
+/// docs/spec/mutations/revisions.yaml, Shown
+pub(crate) struct Was {
+    pub(crate) through: u64,
+    pub(crate) writer: Writer,
+    pub(crate) counter: u64,
+    pub(crate) version: Option<Logged>,
+}
+
 #[cold]
 #[inline(never)]
 fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
@@ -229,6 +237,54 @@ impl Keys<'_> {
         Ok(after)
     }
 
+    pub(crate) fn field_held_all(
+        &self,
+        place: Place<'_>,
+    ) -> Result<Vec<(Writer, u64, u64)>, StorageError> {
+        let prefix = self.place(Table::FieldPending, place)?;
+        let mut held = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut key, value| {
+                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?).ok();
+                let counter = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                let ordinal = <[u8; 8]>::try_from(value).ok();
+                if let (Some(writer), Some(counter), Some(ordinal)) = (writer, counter, ordinal) {
+                    held.push((
+                        Writer(writer),
+                        u64::from_be_bytes(counter),
+                        u64::from_be_bytes(ordinal),
+                    ));
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(held)
+    }
+
+    pub(crate) fn field_held_other(
+        &self,
+        place: Place<'_>,
+        own: &Writer,
+    ) -> Result<bool, StorageError> {
+        let prefix = self.place(Table::FieldPending, place)?;
+        let past = self
+            .place(Table::FieldPending, place)?
+            .fixed(&own.0)
+            .fixed(&[0xFF; 8]);
+        let mut other = false;
+        for after in [None, Some(past.as_bytes())] {
+            self.range(&prefix, after, lsm::Order::Asc, 1, &mut |mut key, _| {
+                other |= key.fixed(sequence::WRITER)? != own.0.as_slice();
+                Ok(false)
+            })?;
+        }
+        Ok(other)
+    }
+
     pub(crate) fn field_deferred_write(
         &mut self,
         place: Place<'_>,
@@ -345,16 +401,6 @@ impl Keys<'_> {
             .transpose()
     }
 
-    pub(crate) fn field_shown_held(
-        &self,
-        place: Place<'_>,
-        writer: &Writer,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
-        let key = self.shown(place, writer, counter)?;
-        self.read_with(key, &mut |_| {})
-    }
-
     pub(crate) fn field_shown_delete(
         &mut self,
         place: Place<'_>,
@@ -363,6 +409,94 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.shown(place, writer, counter)?.into_bytes();
         self.delete_held(key)
+    }
+
+    pub(crate) fn field_was_write(
+        &mut self,
+        place: Place<'_>,
+        through: u64,
+        (writer, counter): (&Writer, u64),
+        was: Option<&Logged>,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .was(place)?
+            .fixed(&through.to_be_bytes())
+            .fixed(&writer.0)
+            .fixed(&counter.to_be_bytes());
+        if self.read_with(&key, &mut |_| {})? {
+            return Ok(());
+        }
+        let value = match was {
+            Some(was) => {
+                let mut value = vec![1];
+                value.extend_from_slice(&was.encode());
+                value
+            }
+            None => vec![0],
+        };
+        self.write(key, value);
+        Ok(())
+    }
+
+    pub(crate) fn field_was_after(
+        &self,
+        place: Place<'_>,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<Was>, StorageError> {
+        let prefix = self.was(place)?;
+        let floor = self.was(place)?.fixed(&from.to_be_bytes());
+        let mut out = Vec::new();
+        self.range_from(
+            &prefix,
+            floor.as_bytes(),
+            None,
+            lsm::Order::Asc,
+            limit,
+            lsm::Admit::Cache,
+            &mut |mut key, value| {
+                let through = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?).ok();
+                let counter = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                let (Some(through), Some(writer), Some(counter)) = (through, writer, counter)
+                else {
+                    return Ok(true);
+                };
+                let version = match value.split_first() {
+                    Some((1, logged)) => Some(
+                        Logged::decode(logged)
+                            .map_err(|refusal| corrupt("a row's kept version", &refusal))?,
+                    ),
+                    _ => None,
+                };
+                out.push(Was {
+                    through: u64::from_be_bytes(through),
+                    writer: Writer(writer),
+                    counter: u64::from_be_bytes(counter),
+                    version,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    pub(crate) fn field_was_drop(
+        &mut self,
+        place: Place<'_>,
+        below: Option<u64>,
+    ) -> Result<(), StorageError> {
+        let prefix = self.was(place)?;
+        let upper = match below {
+            Some(below) => self.was(place)?.fixed(&below.to_be_bytes()).into_bytes(),
+            None => prefix.end(),
+        };
+        self.delete_range(prefix.into_bytes(), upper);
+        Ok(())
+    }
+
+    fn was(&self, place: Place<'_>) -> Result<Key, StorageError> {
+        Ok(self.place(Table::FieldDeferred, place)?.fixed(b"was"))
     }
 
     fn shown(&self, place: Place<'_>, writer: &Writer, counter: u64) -> Result<Key, StorageError> {
