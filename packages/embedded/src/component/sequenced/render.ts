@@ -1,17 +1,18 @@
 import type { Value } from "convex/values";
 
 import type { Path, Step } from "../../sequence/op";
-import type { Kind } from "../../sequence/schema";
+import { type Kind, Schema } from "../../sequence/schema";
 import type { Field } from "./field";
 import { Lists } from "./lists";
 import { Placing, type Unit } from "./placing";
 import type { Logged } from "./log";
 import { Registers, type Write } from "./keyed";
 import { Routes } from "./route";
+import { Same } from "./same";
 import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
-import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
-/** {@link Adopted}, {@link Unwritten} */
+/** {@link Adopted}, {@link Unwritten}, {@link Omitted} */
 export class Render {
   private constructor(
     private readonly field: Field,
@@ -75,7 +76,10 @@ export class Render {
         for (const [key, nested] of kind.fields) {
           const step: Step = { key };
           const value = await this.#walk(nested, [...path, step]);
-          if (value !== undefined) out[key] = value;
+          if (value === undefined) continue;
+          const unset = winners.has(key) && winners.get(key)?.value === undefined;
+          if (unset && Same.value(nested, value, Schema.empty(nested))) delete out[key];
+          else out[key] = value;
         }
         if (
           path.length > 0 &&

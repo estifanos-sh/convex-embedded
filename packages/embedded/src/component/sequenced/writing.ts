@@ -52,6 +52,13 @@ export interface Named {
   readonly owner: Owner;
 }
 
+/** {@link Adopted} */
+export interface Compiling {
+  readonly head?: Value | undefined;
+  readonly digest?: string | undefined;
+  readonly written?: Value | undefined;
+}
+
 export interface Hosting {
   readonly field: string;
   readonly kind: Kind;
@@ -229,8 +236,7 @@ export class Writing {
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
   async head(
     named: Named,
-    head: Value | undefined,
-    written: Value | undefined,
+    { head, digest: seen = NOTHING, written }: Compiling,
     dot: readonly [Writer, number],
     seq: number,
     tail: Tail,
@@ -243,18 +249,24 @@ export class Writing {
     if (await this.#started(named)) this.born.add(named.field);
     const [writer, counter] = dot;
     const { hex: deployment } = Writer.deployment();
-    for (const { row, seq, refused } of await Log.dots(this.db, named.field, [
+    const at = typeof opened.rendered?.at === "bigint" ? opened.rendered.at : undefined;
+    for (const logged of await Log.dots(this.db, named.field, [
       [writer.hex, tail.shown.get(writer.hex), counter - 1],
       [deployment, tail.shown.get(deployment), Number.MAX_SAFE_INTEGER],
-    ]))
-      tail.logged(row, seq, refused, true);
+    ])) {
+      const { row, seq, refused, rendered } = logged;
+      tail.logged(row, seq, refused, rendered === true || row.writer.hex === deployment);
+      const shows = Log.named(logged, at);
+      if (shows !== undefined) tail.rendered(shows);
+    }
+    const moved = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
+    if (moved.root !== null && seen !== (moved.digest ?? NOTHING))
+      await this.adopt(named, head, seen, tail);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    const stated = pushed === undefined ? undefined : View.of(pushed.frontier);
-    stated?.raise(writer.hex, counter - 1);
+    const stated = pushed === undefined ? field.shown : View.of(pushed.frontier);
+    stated.raise(writer.hex, counter - 1);
     const stood =
-      pushed === undefined || stated === undefined || field.below(stated, Log.ranged(pushed))
-        ? undefined
-        : stated;
+      pushed !== undefined && field.below(stated, Log.ranged(pushed)) ? undefined : stated;
     const placed = stood === undefined ? undefined : await field.through(stood);
     const read = placed === undefined ? undefined : stood;
     const based = placed === undefined ? head : Cuts.apply(head, placed);
@@ -286,10 +298,11 @@ export class Writing {
     const opened = await Field.open(db, ref, kind, snapshot, tail, false);
     if (opened.root === null) return undefined;
     const now = stamp(snapshot);
+    const seen = headDigest ?? NOTHING;
     const adopted =
-      head !== undefined && headDigest !== undefined && headDigest !== (opened.digest ?? NOTHING)
-        ? await Writing.#adopted(opened, head, headDigest, now)
-        : undefined;
+      seen === (opened.digest ?? NOTHING)
+        ? undefined
+        : await Writing.#adopted(opened, head, seen, now);
     const field =
       adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, false);
     const stepped = adopted === undefined ? {} : { adopted };
@@ -314,7 +327,7 @@ export class Writing {
   static async #adopted(
     this: void,
     field: Field,
-    value: Value,
+    value: Value | undefined,
     digest: string,
     now: number,
   ): Promise<Step> {

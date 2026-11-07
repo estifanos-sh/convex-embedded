@@ -143,6 +143,7 @@ export class Author {
   readonly writer = Writer.replica(this.replicaId);
   readonly fold: Fold;
   readonly flipped = new Set<string>();
+  readonly dots: string[] = [];
   counter = 0;
   clock = 1;
   run = "";
@@ -216,6 +217,7 @@ export class Author {
         else if (this.fold.holds(row.writer, row.counter))
           throw new Error("the log refused a row the device holds settled");
       }
+      for (const { row } of decoded) this.dots.push(`${row.writer.hex}:${row.counter}`);
       for (const { row, refused } of decoded)
         if (refused) this.fold.spend(row.writer, row.counter);
         else if (this.fold.pending(row.writer, row.counter))

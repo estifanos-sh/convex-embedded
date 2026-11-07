@@ -100,6 +100,7 @@ export const embeddedManifest = {
     outside: { kind: "mutation", placement: "remote", visibility: "public" },
     outsideDelete: { kind: "mutation", placement: "remote", visibility: "public" },
     outsideKind: { kind: "mutation", placement: "remote", visibility: "public" },
+    outsideUnset: { kind: "mutation", placement: "remote", visibility: "public" },
     owner: { kind: "mutation", placement: "remote", visibility: "public" },
     probe: { kind: "mutation", placement: "remote", visibility: "public" },
     probed: { kind: "query", placement: "remote", visibility: "public" },
@@ -130,6 +131,7 @@ export const embeddedManifest = {
     save: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   kinds: {
+    append: { kind: "mutation", placement: "replicated", visibility: "internal" },
     archive: { kind: "query", placement: "replicated", visibility: "public" },
     bound: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -137,6 +139,7 @@ export const embeddedManifest = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
     held: { kind: "mutation", placement: "replicated", visibility: "public" },
+    nestedAppend: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
     presence: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -390,7 +393,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "8edb84fa86c53bf95f79963663f183a02eafa67c094922ae9c81534994dcea8e";
+export const moduleGraphHash = "04abcbe4489a9c05e829133e1af716b739eb3c5d50d515f88854a749ec7cb9b9";
 
 export const schemaHash = "8fc4b8963872172d11c6b68dded8e04dff2de5e3dbc62a80c84a07ce13a15df9";
 

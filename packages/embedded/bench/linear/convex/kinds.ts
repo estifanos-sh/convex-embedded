@@ -47,6 +47,28 @@ export const write = replicated.internalMutation({
   },
 });
 
+const appended = makeFunctionReference<"mutation", { id: GenericId<"kinds">; suffix: string }>(
+  "kinds:append",
+);
+
+/** Appends `suffix` to the row's text as its handler read it: `nestedAppend`'s nested call. */
+export const append = replicated.internalMutation({
+  args: { id: v.id("kinds"), suffix: v.string() },
+  handler: async (ctx, { id, suffix }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error(`no kinds row ${id}`);
+    await ctx.db.patch(id, { text: row.text + suffix });
+  },
+});
+
+/** A record whose only read and write of the text is its nested call's (`heads nested`). */
+export const nestedAppend = replicated.mutation({
+  args: { id: v.id("kinds"), suffix: v.string() },
+  handler: async (ctx, { id, suffix }) => {
+    await ctx.runMutation(appended, { id, suffix });
+  },
+});
+
 export const put = replicated.mutation({
   args: { id: v.id("kinds"), field: v.string(), value: v.any() },
   handler: async (ctx, { id, field, value }) => {

@@ -22,10 +22,12 @@ import type {
   Seeded,
   Settled,
   Shown,
+  Snapshot,
   Tail,
   Unplaced,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Omitted } from "../../../../docs/spec/fields/kinds.yaml";
 
 const kindRow = makeFunctionReference<"query">("fieldlog:kind");
 const row = makeFunctionReference<"query">("fieldlog:row");
@@ -81,6 +83,9 @@ export class FieldHeads {
       ["heads spelled: an open naming a value by either spelling", () => heads.spelled()],
       ["heads waiting: a shown row a settle has not passed", () => heads.waiting()],
       ["heads adopting: a hosted run over a row a plain write moved", () => heads.adopting()],
+      ["heads deferred: a Head over its writer's own deferred rows", () => heads.deferred()],
+      ["heads emptied: a nested key a write omits", () => heads.emptied()],
+      ["heads nested: a nested call's adopt, handed up", () => heads.nested()],
     ];
   }
 
@@ -545,5 +550,132 @@ export class FieldHeads {
       unminted(d.fold.value(undefined)) === after,
       `${name}: after a push d holds ${unminted(d.fold.value(undefined))}`,
     );
+  }
+
+  /** {@link Unplaced}, {@link Shown} */
+  async deferred(): Promise<void> {
+    const cases: readonly (readonly [string, string, string, string | undefined, string])[] = [
+      ["an insert", "ab", "abX", "abXY", "abXZ"],
+      ["a delete", "abc", "aXbc", "aXbcY", "aXc"],
+      ["an insert, no row", "ab", "abX", undefined, "abZ"],
+      ["a delete, no row", "abc", "abcX", undefined, "ac"],
+    ];
+    for (const [label, shown, deferred, authored, written] of cases)
+      await this.#deferred(label, shown, deferred, authored, written);
+  }
+
+  async #deferred(
+    label: string,
+    shown: string,
+    deferred: string,
+    authored: string | undefined,
+    written: string,
+  ): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole(shown, a.run)]);
+    await gate.idle();
+    await a.catchUp();
+    const args = () => ({ id: a.id, plain: written, run: a.run });
+    const first = a.whole(deferred);
+    const head =
+      authored === undefined
+        ? { ...a.record("notes:setRun", args, () => []), fields: [] }
+        : a.record(
+            "notes:setRun",
+            args,
+            (frontier, counter, clock) =>
+              a.fold.write(frontier, [a.writer, counter], [a.writer, clock], authored),
+            "a run the replay does not repeat",
+          );
+    let answers: Answered[];
+    try {
+      answers = await a.send([first, head]);
+    } catch (error) {
+      return gate.fail(`deferred ${label}: ${String(error).slice(0, 300)}`);
+    }
+    await gate.idle();
+    await a.catchUp();
+    const fresh = new Author(gate, a.id, undefined, a.table, a.field, a.kind);
+    await fresh.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    print(
+      `  ${label}: ${answers.map(({ outcome }) => outcome).join(", ")}; ${shown}, deferred ${deferred}, the Head wrote ${written}: the row ${held?.plain}, a fresh feed ${fresh.text}, a ${a.text}`,
+    );
+    gate.check(held?.plain === fresh.text, `deferred ${label}: the row and a fresh feed differ`);
+    gate.check(held?.plain === a.text, `deferred ${label}: the row and its writer differ`);
+    gate.check(held?.plain === written, `deferred ${label}: the row holds ${held?.plain}`);
+  }
+
+  /** {@link Omitted} */
+  async emptied(): Promise<void> {
+    const { gate } = this;
+    for (const by of ["pushed", "hosted"] as const) {
+      const { id, make } = await this.#kinds(`emptied ${by}`, "nested");
+      const a = await make();
+      await a.send([a.put({ list: [{ n: 0, v: 0 }] })]);
+      await gate.idle();
+      await a.catchUp();
+      if (by === "pushed") await a.send([a.put({})]);
+      else await gate.hosted.mutation(putKind, { id, field: "nested", value: {} });
+      await gate.idle();
+      await a.catchUp();
+      const fresh = await make();
+      const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+      const [row, folded, own] = [
+        held?.nested,
+        fresh.fold.value(undefined),
+        a.fold.value(undefined),
+      ];
+      print(
+        `  ${by}: {list:[x]} written {}: the row ${unminted(row)}, a fresh feed ${unminted(folded)}, a ${unminted(own)}`,
+      );
+      gate.check(unminted(row) === "{}", `emptied ${by}: the row holds ${unminted(row)}`);
+      gate.check(unminted(folded) === "{}", `emptied ${by}: a fresh feed ${unminted(folded)}`);
+      gate.check(unminted(own) === "{}", `emptied ${by}: a holds ${unminted(own)}`);
+    }
+  }
+
+  /** {@link Snapshot} */
+  async nested(): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds("nested adopt", "text");
+    const a = await make();
+    await a.send([a.put("hello")]);
+    await gate.idle();
+    await a.catchUp();
+    await gate.hosted.mutation(outsideKind, { id, fields: { text: "hello world" } });
+    const record = a.record(
+      "kinds:nestedAppend",
+      () => ({ id, suffix: "!" }),
+      (frontier, counter, clock) =>
+        a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "hello!"),
+      "hello world!",
+    );
+    let answers: Answered[];
+    try {
+      answers = await a.send([record]);
+    } catch (error) {
+      return gate.fail(`nested: ${String(error).slice(0, 300)}`);
+    }
+    await gate.idle();
+    await a.catchUp();
+    const fresh = await make();
+    const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+    print(
+      `  ${answers.map(({ outcome }) => outcome).join(", ")}: the row ${canonicalJson(held?.text ?? null)}, a fresh feed ${canonicalJson(fresh.fold.value(undefined) ?? null)}, a ${canonicalJson(a.fold.value(undefined) ?? null)}`,
+    );
+    gate.check(
+      typeof held?.text === "string" && held.text.includes("world") && held.text.includes("!"),
+      `nested: the row holds ${canonicalJson(held?.text ?? null)}`,
+    );
+    gate.check(
+      fresh.fold.value(undefined) === held?.text,
+      "nested: the row and a fresh feed differ",
+    );
+    gate.check(a.fold.value(undefined) === held?.text, "nested: the row and a differ");
+    const dots = fresh.dots.filter((dot, at) => fresh.dots.indexOf(dot) !== at);
+    print(`  a fresh feed read ${fresh.dots.length} rows, ${dots.length} under a dot already read`);
+    gate.check(dots.length === 0, `nested: two rows under one dot: ${dots.join(", ")}`);
   }
 }

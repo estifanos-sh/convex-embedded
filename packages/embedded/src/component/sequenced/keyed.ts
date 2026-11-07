@@ -9,6 +9,7 @@ import { Cuts } from "./cut";
 import type { Known } from "./fragment";
 import { Routes, type Route } from "./route";
 import type { Adopted, Keyed, Removed } from "../../../../../docs/spec/fields/log.yaml";
+import type { Omitted } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export interface Write {
   readonly slot: string;
@@ -114,6 +115,21 @@ export class Registers {
   }
 
   static readonly #presence = { slot: Routes.presence, key: CELL };
+
+  /** {@link Omitted} */
+  static async set(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    route: Route,
+    key: string,
+    writes: readonly Write[],
+    known: Known,
+  ): Promise<boolean | undefined> {
+    const slot = Routes.slot(route.path);
+    const winner = await Registers.#winner(db, field, { slot, key, route }, writes, known);
+    return winner === undefined ? undefined : winner.value !== undefined;
+  }
 
   /** {@link Adopted} */
   static async all(

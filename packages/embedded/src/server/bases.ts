@@ -22,7 +22,7 @@ import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
-import type { Viewed } from "./batch";
+import type { Joined, Viewed } from "./batch";
 import { Settle } from "./settle";
 import type {
   Adopted,
@@ -152,6 +152,16 @@ export class Bases {
   /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
   get fresh(): ReadonlyMap<string, Handed> {
     return this.#fresh;
+  }
+
+  /** {@link Snapshot} */
+  joined({ tails, viewed, adopted }: Pick<Joined, "tails" | "viewed" | "adopted">): void {
+    for (const { field, tail } of tails) this.#take(field, tail);
+    for (const held of viewed)
+      if (!this.#viewed.has(held.field)) this.#viewed.set(held.field, held);
+    this.#adopted.push(
+      ...adopted.filter(({ ref }) => !this.#adopted.some((held) => held.ref === ref)),
+    );
   }
 
   #take(ref: string, delta: Tailed): Tailed {
@@ -305,12 +315,12 @@ export class Bases {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
     const viewed = this.#take(ref, view.tail);
     const digest = hashValue(Domain.PLAIN, value ?? null);
-    if (digest !== (view.digest ?? NOTHING) && value !== undefined) {
+    if (digest !== (view.digest ?? NOTHING)) {
       const adopted = await this.ctx.runMutation(component.fields.adopt, {
         field: ref,
         owner: { table, rowId, name: field },
         kind,
-        value: await this.lineage(table, field, value, ref),
+        ...(value === undefined ? {} : { value: await this.lineage(table, field, value, ref) }),
         digest,
         tail: viewed,
       });

@@ -169,6 +169,11 @@ export type Join = Infer<typeof joinValidator>;
  */
 export const joinedValidator = v.object({
   embeddedJoined: countersValidator,
+  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
+  viewed: v.array(viewedValidator),
+  adopted: v.array(
+    v.object({ table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() }),
+  ),
   unmetered: readValidator,
   value: v.any(),
   refused: v.optional(v.string()),

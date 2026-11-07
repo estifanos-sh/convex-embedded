@@ -28,6 +28,7 @@ export interface Logged {
   readonly seq: number;
   readonly refused: boolean;
   readonly digest?: string | undefined;
+  readonly rendered?: boolean | undefined;
 }
 
 export interface Mark {
@@ -56,6 +57,7 @@ export class Log {
       seq: doc.seq,
       refused: doc.refused === true,
       ...(doc.digest === undefined ? {} : { digest: doc.digest }),
+      ...(doc.rendered === true ? { rendered: true } : {}),
     };
   }
 

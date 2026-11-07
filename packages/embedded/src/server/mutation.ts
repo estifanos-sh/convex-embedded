@@ -245,6 +245,9 @@ export class Mutation {
     const embeddedJoined = await run.answer();
     return {
       embeddedJoined,
+      tails: [...(run.source?.fresh ?? [])].map(([field, tail]) => ({ field, tail: tail.wire })),
+      viewed: run.source?.viewed ?? [],
+      adopted: [...(run.source?.adopted ?? [])],
       value,
       unmetered: run.unmetered,
       ...(refused === undefined ? {} : { refused }),
@@ -347,7 +350,7 @@ export class Mutation {
             Mutation.#field(
               verdict,
               started.has(verdict.ref),
-              verdict.verdict === "head" ? (await author.head(verdict))?.value : undefined,
+              verdict.verdict === "head" ? await author.head(verdict) : undefined,
               rendering && verdict.verdict === "merge" && verdict.at !== undefined
                 ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
                 : undefined,
@@ -456,7 +459,7 @@ export class Mutation {
     this: void,
     verdict: Verdict,
     started: boolean,
-    head: Value | undefined,
+    head: { value: Value; digest: string } | undefined,
     rendered: Cut[] | undefined,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
@@ -482,7 +485,7 @@ export class Mutation {
           ...base,
           ...(verdict.at === undefined ? {} : { at: verdict.at }),
           compile: {
-            ...(head === undefined ? {} : { head }),
+            ...(head === undefined ? {} : { head: head.value, digest: head.digest }),
             ...(verdict.written === undefined ? {} : { written: verdict.written }),
           },
         };

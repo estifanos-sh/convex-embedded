@@ -403,9 +403,8 @@ export class Run {
     this.#join ??= await this.#open();
     await this.#flush();
     try {
-      const { embeddedJoined, value, refused, unmetered }: Joined = await this.ctx.runMutation(
-        Transport.reference<"mutation">(getFunctionName(reference)),
-        {
+      const { embeddedJoined, value, refused, unmetered, ...up }: Joined =
+        await this.ctx.runMutation(Transport.reference<"mutation">(getFunctionName(reference)), {
           ...args,
           [Transport.FIELD]: {
             join: {
@@ -415,10 +414,10 @@ export class Run {
               viewed: this.source?.viewed ?? [],
             },
           },
-        },
-      );
+        });
       this.#joins = Meter.more(this.#joins, unmetered);
       this.#hold(embeddedJoined);
+      this.source?.joined(up);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
       return value;
     } finally {

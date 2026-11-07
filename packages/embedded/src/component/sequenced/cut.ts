@@ -104,7 +104,10 @@ export class Cuts {
       out = Cuts.#at(out, path, (held) => Cuts.#text(held, group));
     }
     for (const cut of cuts)
-      if (cut.kind === "presence") out = Cuts.present(cut.field as Kind, out, cut.present);
+      if (cut.kind !== "presence") continue;
+      else if (cut.path.length === 0) out = Cuts.present(cut.field as Kind, out, cut.present);
+      else if (out !== undefined)
+        out = Cuts.#at(out, cut.path, (held) => Cuts.present(cut.field as Kind, held, cut.present));
     return out;
   }
 

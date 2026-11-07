@@ -38,7 +38,7 @@ import type {
   Tail as TailLaw,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor as FloorLaw } from "../../../../../docs/spec/fields/merge.yaml";
 
 const ORIGIN: Past = { ts: 0n, seq: 0 };
@@ -393,6 +393,7 @@ export class Field {
     );
     return [
       ...(await this.#unreached(out, regions, rows, after)),
+      ...(await this.#omitted(differing, writes, after)),
       ...(await this.#presence(differing, writes, after)),
     ];
   }
@@ -411,6 +412,31 @@ export class Field {
       return [];
     const present = await Registers.present(this.db, this.ref, writes, after.knows);
     return [{ kind: "presence", path: [], present: present !== false, field: this.kind }];
+  }
+
+  /** {@link Omitted} */
+  async #omitted(
+    differing: readonly Write[],
+    writes: readonly Write[],
+    after: View,
+  ): Promise<Cut[]> {
+    const out: Cut[] = [];
+    const seen = new Set<string>();
+    for (const { route, key, slot } of differing) {
+      const kind = route.kind === "map" ? Routes.declared(this.kind, route.path, key) : undefined;
+      const at = `${slot}\u0000${key}`;
+      if (kind === undefined || seen.has(at)) continue;
+      seen.add(at);
+      const present = await Registers.set(this.db, this.ref, route, key, writes, after.knows);
+      if (present !== undefined)
+        out.push({
+          kind: "presence",
+          path: [...Cuts.steps(route.path), key],
+          present,
+          field: kind,
+        });
+    }
+    return out;
   }
 
   /** {@link Removed}: `value`, as what is shown past the tail `rows` renders it. */
@@ -743,6 +769,7 @@ export class Field {
         writes,
         after.knows,
       )),
+      ...(await this.#omitted(differing, writes, after)),
       ...(await this.#presence(differing, writes, after)),
     );
     await Registers.store(

@@ -72,7 +72,13 @@ const writeValidator = v.object({
   kind: v.any(),
   started: v.boolean(),
   at: v.optional(v.number()),
-  compile: v.optional(v.object({ head: v.optional(v.any()), written: v.optional(v.any()) })),
+  compile: v.optional(
+    v.object({
+      head: v.optional(v.any()),
+      digest: v.optional(v.string()),
+      written: v.optional(v.any()),
+    }),
+  ),
   refused: v.optional(v.literal(true)),
   cap: v.optional(v.string()),
   upTo: v.optional(v.int64()),
@@ -258,8 +264,7 @@ export const push = mutation({
       if (compile !== undefined) {
         const { row, cuts, log } = await writing.head(
           named,
-          compile.head,
-          compile.written,
+          compile,
           [writer, dot],
           args.seq,
           tailed(named.field),

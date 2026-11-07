@@ -6,6 +6,7 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 import * as $app from "../../kinds.js";
 
 const $transports = Transport.of($app, "kinds", [
+  "append",
   "archive",
   "bound",
   "edit",
@@ -13,6 +14,7 @@ const $transports = Transport.of($app, "kinds", [
   "get",
   "grow",
   "held",
+  "nestedAppend",
   "notes",
   "presence",
   "put",
@@ -23,6 +25,7 @@ const $transports = Transport.of($app, "kinds", [
 ]);
 
 export const {
+  append,
   archive,
   bound,
   edit,
@@ -30,6 +33,7 @@ export const {
   get,
   grow,
   held,
+  nestedAppend,
   notes,
   presence,
   put,

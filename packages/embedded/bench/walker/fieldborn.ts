@@ -14,7 +14,7 @@ import { Id } from "../../src/sequence/id";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
-import type { Born, Inserted, Once, Removed } from "../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Born, Inserted, Once, Removed } from "../../../../docs/spec/fields/log.yaml";
 
 const row = makeFunctionReference<"query">("borns:row");
 const rows = makeFunctionReference<"query">("borns:rows");
@@ -28,6 +28,8 @@ const insertUnset = makeFunctionReference<"mutation">("borns:insertUnset");
 const unsetRequired = makeFunctionReference<"mutation">("borns:unsetRequired");
 const seedNotes = makeFunctionReference<"mutation">("notes:seed");
 const pad = makeFunctionReference<"mutation">("borns:pad");
+const bornsPut = makeFunctionReference<"mutation">("borns:put");
+const outsideUnset = makeFunctionReference<"mutation">("fieldlog:outsideUnset");
 const push = makeFunctionReference<"mutation">("embedded:push");
 
 const VALUES = {
@@ -92,6 +94,7 @@ export class FieldBorn {
       ["parity: a removed field, hosted", () => born.removed()],
       ["parity: a removed field, replayed", () => born.gone()],
       ["parity: a removal beside an edit", () => born.beside()],
+      ["parity: a plain removal, then a write", () => born.plain()],
       ["parity: a removal past a seed", () => born.seeded()],
       ["parity: a required field stays", () => born.required()],
       ["parity: a born fold's reads, by boundary", () => born.boundaries()],
@@ -437,6 +440,39 @@ export class FieldBorn {
         await b.send([this.#remove(b, id, field, how)]);
         await this.#agree(id, field, undefined, [a, b], `${label}, removed at the empty value`);
       }
+  }
+
+  /** {@link Removed}, {@link Adopted} */
+  async plain(): Promise<void> {
+    const { gate } = this;
+    for (const field of ["text", "count"] as const)
+      for (const by of ["hosted", "pushed"] as const)
+        for (const order of ["written first", "settled first"] as const) {
+          const label = `a plain removal of ${field}, then a ${by} write, ${order}`;
+          const held = await this.#held(field, label);
+          if (held === undefined) continue;
+          const [id, a, b] = held;
+          const { next } = VALUES[field];
+          await gate.hosted.mutation(outsideUnset, { id, field });
+          if (order === "settled first") await this.#settled(id, field);
+          try {
+            if (by === "hosted")
+              await gate.hosted.mutation(bornsPut, { id, field, value: next as Value });
+            else await b.send([this.#put(b, id, field, next as Value)]);
+          } catch (error) {
+            gate.fail(`${label}: threw ${String(error).slice(0, 240)}`);
+            continue;
+          }
+          await gate.idle();
+          const row = await this.#row(id);
+          const fresh = this.#author(id, field);
+          await fresh.catchUp();
+          print(
+            `  ${label}: the row ${canonicalJson(row?.[field] ?? null)}, a fresh feed ${canonicalJson(fresh.fold.value(undefined) ?? null)}`,
+          );
+          const want = by === "hosted" ? next : BESIDE[field];
+          await this.#agree(id, field, want as Value, [a, b], label);
+        }
   }
 
   /** {@link Removed} */

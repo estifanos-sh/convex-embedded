@@ -160,6 +160,14 @@ export const outsideKind = mutation({
   },
 });
 
+export const outsideUnset = mutation({
+  args: { id: v.id("borns"), field: v.union(v.literal("text"), v.literal("count")) },
+  handler: async (ctx, { id, field }) => {
+    await ctx.db.patch(id, { [field]: undefined });
+    return null;
+  },
+});
+
 export const outsideDelete = mutation({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => {

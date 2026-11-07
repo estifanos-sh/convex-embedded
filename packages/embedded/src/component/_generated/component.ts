@@ -363,7 +363,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           fields: Array<{
             at?: number;
             cap?: string;
-            compile?: { head?: any; written?: any };
+            compile?: { digest?: string; head?: any; written?: any };
             digest?: string;
             field: string;
             kind: any;

@@ -108,7 +108,8 @@ Tail:
     the rows the push logged, are the push's tail: `fields.view` returns what it read and
     `fields.push` what it logged, the push hands each record the tails of the fields it names and of
     every field a record before it wrote without naming it, and a joined run takes the rows its
-    caller logged. A view reads from the log only the dots the tail lacks: off the
+    caller logged and answers it what it added, its views and adopts among them (Delta), so a
+    caller never adopts again under a dot its nested call spent. A view reads from the log only the dots the tail lacks: off the
     transaction, those past what it covers; in it, those past what it holds as the transaction reads
     them, which is every row read in it, every row it logged, and a row read off it that its
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
@@ -316,7 +317,9 @@ Adopted:
     between a push and its fold among them, for that push's flagged row names the value it rendered:
     the next read at a push, a settle or a hosted run compiles a row
     under the deployment's writer taking what the fold renders to what the row holds, so the fold
-    follows the row as it does a hosted write, and a device's next feed carries it. A plain mutation
+    follows the row as it does a hosted write, and a device's next feed carries it. A plain removal is
+    such a write, adopted as Removed authors it. A Head handed no tail of the field takes the
+    digest from the rows it reads in its transaction. A plain mutation
     can bypass the fence, never the fold; the event is the next push, settle or hosted run on that field, for
     Convex gives no trigger on a plain write. A hosted run adopts first, on its snapshot and in its transaction (Hosted), naming the value its row held before the handler wrote, so its own row compiles from what the field renders and every device converges on the value the handler wrote, the plain write's included. An adopt that authors no ops shows the digest at its snapshot, so a row its own commit logs still names the digest it rendered. A settle that compiles such a row hands a successor,
     for the row's commit timestamp places it in no read of its own transaction.
@@ -327,8 +330,9 @@ Unplaced:
     A row naming an id neither its frontier's rows nor the row itself minted is never placed: at
     the push its handler reads the row moved to the rows its frontier names, its own earlier rows'
     Heads among them, not the row as last rendered, for plain Convex's next mutation reads what the
-    last one wrote, and its write is a Head compiled at that same view, diffed and placed there, so
-    a shown row the frontier does not name stands beside it untouched, a refused run costs the rows
+    last one wrote, and its write is a Head compiled at that same view, diffed and placed there from
+    what is shown without its writer's rows not yet shown, which the row does not hold and the
+    Head's dot shows by prefix (Rendered), and a Head carrying no row at what is shown with those rows, so a shown row the frontier does not name stands beside it untouched, a refused run costs the rows
     built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
     turn; at a fold, through Settled, and at a call's own fold, by failing the call (Born). A
     frontier below the floor, or one naming a row its own view cannot place, reads and compiles at
