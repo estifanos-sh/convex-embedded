@@ -263,7 +263,8 @@ Seed:
     A fold loads from a snapshot at a seed floor: a frontier it takes every row above it as naming,
     its own writer's entry excepted, so what it covers is a strict prefix in stamp order and one
     sentinel row (the floor's), stamped the prefix's highest, stands for all of it. A stamp at or
-    below that is refused, and no row logged reaches one (fields/log.yaml, Stamped); a frontier that
+    below that is refused, and a fold starts from no seed a row it folds is stamped at or below
+    (fields/log.yaml, Listed); a frontier that
     does not name the floor is refused, and a fold from a snapshot closes a row's frontier over the
     floor first, which only a range could tell from what its author saw (fields/log.yaml, Listed);
     a row at or below the floor is held. A settle seeds the longest prefix of its stored rows whose

@@ -13,7 +13,6 @@ import type {
   Settled,
   Shown,
   Slice,
-  Stamped,
   Stated,
   Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
@@ -64,7 +63,6 @@ export class Log {
     return { row, ts: OWN, seq, refused: false };
   }
 
-  /** {@link Stamped} */
   static async append(
     this: void,
     db: MutationCtx["db"],
@@ -73,12 +71,6 @@ export class Log {
     seq: number,
     { refused, rendered, digest, ts }: Mark = {},
   ): Promise<Id<"fieldLog">> {
-    await db
-      .query("fieldRoots")
-      .withIndex("by_bound", (q) =>
-        q.eq("field", field).gte("bound", Log.ranged(row) ? 0 : row.stamp),
-      )
-      .first();
     const bytes = row.encode();
     return await db.insert("fieldLog", {
       field,

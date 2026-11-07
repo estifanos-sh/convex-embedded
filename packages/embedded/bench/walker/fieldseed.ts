@@ -6,7 +6,7 @@ import { Kinds } from "../../src/server/kinds";
 import type { Kind } from "../../src/sequence/schema";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
-import type { Listed, Stamped } from "../../../../docs/spec/fields/log.yaml";
+import type { Listed } from "../../../../docs/spec/fields/log.yaml";
 
 const kindRow = makeFunctionReference<"query">("fieldlog:kind");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
@@ -166,7 +166,7 @@ export class FieldSeed {
     };
   }
 
-  /** {@link Stamped} */
+  /** {@link Listed} */
   async sink(): Promise<void> {
     const { gate } = this;
     const { id, run, make } = await this.#list("sink");

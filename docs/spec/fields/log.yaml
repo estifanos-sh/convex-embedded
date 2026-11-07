@@ -191,18 +191,17 @@ Exact:
 Root:
   rule: >-
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
-    each replica writer, read by every push on its snapshot, so a fold conflicts with no push but
-    one a stamp bound passes (Stamped).
+    each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
     What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
     reads it on its snapshot and writes no component document, and a fold writes `fieldRendered` only
     when it shows a row not yet shown or passes a flagged row, so a fold of rows already shown, the
-    root, pages and seeds it moves, changes no value a push renders and meets none. A rendering record reads the root in its transaction only for a
-    writer not yet shown: a floor meets every shown writer's latest row and the log closes a
+    root, pages and seeds it moves, changes no value a push renders and meets none. A rendering record reads in its transaction, only for a writer not
+    yet shown, a floor stamped past its snapshot, the `floored` only a bury that raises the floor writes, so no other write of the root meets it: a floor meets every shown writer's latest row and the log closes a
     writer's next row over its last (fields/merge.yaml, Frontier), so no floor a fold raises after
     the snapshot passes a shown writer's row, while a writer's first row may stand under one and
-    is then a Head; a list's seed is no floor (Listed), and sinks no row (Stamped). Both are the
+    is then a Head; a list's seed is no floor and sinks no row (Listed). Both are the
     field's size in writers ever: a document holds about 45,000.
-  from: [Cursor, Rendered, Shown, Dead, Listed, Stamped, fields/merge.Frontier]
+  from: [Cursor, Rendered, Shown, Dead, Listed, fields/merge.Frontier]
 
 Highest:
   rule: >-
@@ -385,15 +384,12 @@ Hosted:
     only by the row (Control). What an adopt needs is compiled there first, at the count before it,
     and the run's transaction logs both rows, or with no ops shows the digest alone (Adopted). Its
     transaction reads only what its row depends on: its dot, so two compiled at one count conflict;
-    the log past its snapshot, so it commits over no row it did not compile from; the bound at or
-    past its stamp, as every row logged does (Stamped); and the root only for a ranged row, for only
-    a range can tell what its author saw (Listed, Dead). Its stamp is its snapshot's, so a row
-    stamped past it was pushed past that snapshot, and a seed takes that row only in a settle past
-    its commit, whose bound stands over the stamp: the row commits before this one and meets the
-    log read, or the settle does and meets the bound read, or this row is logged first and the
-    prefix stops at it. So no seed stands at or past its stamp, which a fold refuses
-    (fields/merge.yaml, Seed), and a seed that took a row at or below that snapshot is one its row
-    is folded as naming (Listed). Its fence moves as any plain write's does. An insert starts no field and writes no component document, and a
+    and the log past its snapshot, so it commits over no row it did not compile from. Its stamp is
+    its snapshot's, so a row stamped past it was pushed past that snapshot: the row commits before
+    this one and meets the log read, or this one logs first. A settle past the first of those
+    commits may already have moved a seed past this stamp over the other's row, and then this row
+    undercuts that seed, which no fold of it starts from (Listed); a seed that took a row at or
+    below its snapshot is one its row is folded as naming. Its fence moves as any plain write's does. An insert starts no field and writes no component document, and a
     patch of a field not started stores the row alone: Seeded starts it from the row when a holder
     first opens it. A row logged stores the view through it, as a rendering record's does, so the
     items it placed stand stamped in the transaction that placed them: a later run reads their ids
@@ -409,24 +405,10 @@ Dot:
 Stamped:
   rule: >-
     A row is stamped `floor(snapshot / 1000)` of its push's snapshot, so a stamp is past every stamp on
-    its snapshot and ties fall to `(writer, counter, index)`; no device's clock orders a write. A
-    fold that stores a list's rows raises the root's `bound` to its slice's highest stamp, and
-    every row logged reads, in its transaction, the index `["field", "bound"]` at or past its own
-    stamp: a bound raised over it while its push runs conflicts, and the push runs again at a
-    later stamp. So once a bound commits every row at or below it is logged, and a seed, which
-    takes a row only from a settle past the commit that stored it (Listed), stands below every row
-    it did not read. That read holds nothing else: the root's other writes leave its key below the
-    interval, and a field no list settled holds no bound. A row holding a range in a list's item reads every
-    bound, which is the root, in its transaction, for a seed that moved past its frontier while its push
-    ran would fold it over rows its author never saw (Listed): a fold conflicts it, and it runs
-    again on what the fold left.
+    its snapshot and ties fall to `(writer, counter, index)`; no device's clock orders a write. So a
+    row can commit behind rows stamped past it, a seed among them, and a push reads nothing a fold
+    writes to rule that out: which seed a fold starts from is the fold's to decide (Listed).
   from: [fields/conflicts.Keyed, mutations/commit/timestamps.Snapshot]
-  source:
-    - name: convex-backend writes_overlap_by_index
-      what: >-
-        a commit conflicts only on a later write whose index key falls in an interval the
-        transaction read
-      url: https://github.com/get-convex/convex-backend/blob/f302bd47/crates/database/src/reads.rs
 
 Bounded:
   rule: >-
@@ -657,25 +639,34 @@ Listed:
     and one silent for any span costs the others nothing. A fold from a seed takes a row that does
     not name it as naming it (fields/merge.yaml, Seed), which only a range could tell from what its
     author saw, so a range after the prefix holds the seed behind it, a row holding a range the seed
-    passed is read at what is shown, a Head (Dead), and a Head compiled at a frontier the seed passed
-    whose diff authors a range is folded at that frontier and compiled again, at what is shown, to
-    what that fold renders, so no range spans a scalar its author did not see and every fold reads
-    it alike. The rest stays in its log position past the seed until a later settle's prefix takes
-    it, and a stored row keeps its log position. No committed row is held out of a seed: the log
-    takes a row only once every row its closed frontier names is logged, so a settle folds each in
-    log order, and a row the seed cannot fold refuses the seed, which stays where it was, never
-    spent in its place.
+    passed on its snapshot is read at what is shown, a Head (Dead), and a Head compiled at a frontier
+    the seed passed whose diff authors a range is folded at that frontier and compiled again, at what
+    is shown, to what that fold renders, so no range spans a scalar its author did not see and every
+    fold reads it alike. The rest stays in its log position past the seed until a later settle's
+    prefix takes it, and a stored row keeps its log position. No committed row is held out of a
+    seed: the log takes a row only once every row its closed frontier names is logged, so a settle
+    folds each in log order, and a row the seed cannot fold refuses the seed, which stays where it
+    was, never spent in its place.
+
+    A seed is a fold's cache of a prefix, and a settle's snapshot does not see a push still running,
+    so a row can commit stamped at or below a seed that moved meanwhile, or holding a range that does
+    not name it. Neither write is one the other needs: every seed's rows stay logged, so a fold
+    starts from the newest seed stamped below every row it folds past that seed, whose frontier
+    every range among them names, and the settle that folds such a row deletes the seeds newer than
+    the one it started from, so a seed always stands under the stored rows past it, and moving one
+    conflicts no push.
 
     A view a seed passed, a device behind the rows it has not fed or back from any silence, is read
-    at what it names, from the newest seed that view covers, or from the slot's first stored row
-    where none does, so it costs that seed and the rows past it. A moved seed therefore leaves the
-    last in place, each under a mark naming its last row, the rows the slot's seeds have taken and
-    its frontier, and a read finds its seed by the marks, newest first, which a view at the newest
-    takes in one. A mark and its seed go in the settle that finds the seeds either side of them
-    closer to each other than the later of those stands to the newest: seeds kept two apart stand
-    at least twice as far from the newest, so a slot keeps about twice the logarithm of its rows, a
-    view `k` rows behind folds at most about `2k` more than it reads, and each seed is written once
-    and deleted once. Every stored and logged row stays until its row is deleted (Collected), for a
+    at what it names, from the newest such seed that view covers, or from the slot's first stored
+    row where none does, so it costs that seed and the rows past it. A moved seed therefore leaves the
+    last in place, each under a mark naming its last row, the rows the slot's seeds have taken, its
+    frontier and its stamp, and a read finds its seed by the marks, newest first, which a view at the newest
+    takes in one. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
+    stand closer to each other than the later of them stands to the newest, one for the one it
+    wrote, for deleting a seed reads it and a settle's cost does not follow the history behind it:
+    seeds kept two apart stand at least twice as far from the newest, so a slot keeps about twice
+    the logarithm of its rows, a view `k` rows behind folds at most about `2k` more than it reads,
+    and each seed is written once and deleted once. Every stored and logged row stays until its row is deleted (Collected), for a
     device may return from any frontier; what it reads past what one call reads or hands refuses
     its record `limitExceeded` (runtime/limits/transactions.yaml, Convex), kept on its device as a
     `rejected` revision, so a lag costs only the device that lagged.

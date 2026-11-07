@@ -160,8 +160,8 @@ export class Writing {
     else if (tail.shown.get(row.writer.hex) === 0)
       await this.db
         .query("fieldRoots")
-        .withIndex("by_field", (q) => q.eq("field", named.field))
-        .unique();
+        .withIndex("by_floored", (q) => q.eq("field", named.field).gt("floored", this.snapshot))
+        .first();
     await tail.enter(async (missing) => await Log.dots(this.db, named.field, missing));
     const log = await Log.append(this.db, named.field, row, seq, {
       rendered: true,
@@ -335,11 +335,6 @@ export class Writing {
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", ref).gt("ts", this.snapshot))
       .first();
-    if (Log.ranged(row))
-      await this.db
-        .query("fieldRoots")
-        .withIndex("by_field", (q) => q.eq("field", ref))
-        .unique();
     return await Log.append(this.db, ref, row, HOSTED_SEQ + row.counter, {
       rendered: true,
       digest,

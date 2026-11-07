@@ -54,15 +54,15 @@ export default defineSchema({
     clocks: v.bytes(),
     counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
     floor: v.optional(v.bytes()),
+    floored: v.optional(v.commitTs()),
     seeded: v.optional(v.bytes()),
-    bound: v.optional(v.number()),
     remainder: v.optional(v.number()),
     purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
     containers: v.array(containerValidator),
     removed: v.optional(v.literal(true)),
   })
     .index("by_field", ["field"])
-    .index("by_bound", ["field", "bound"]),
+    .index("by_floored", ["field", "floored"]),
   fieldRendered: defineTable({
     field: v.string(),
     shown: v.bytes(),
@@ -129,6 +129,7 @@ export default defineSchema({
     seq: v.number(),
     rows: v.number(),
     frontier: v.bytes(),
+    stamp: v.number(),
     parts: v.array(v.id("fieldSeeds")),
   }).index("by_slot", ["field", "slot", "ts", "seq"]),
 

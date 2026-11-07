@@ -272,6 +272,7 @@ export class Field {
       ...rest,
       containers: held,
       floor: floor.bytes,
+      ...(floor.same(this.floor) ? {} : { floored: db.vars.commitTs }),
       ...(next === undefined ? {} : { purging: next }),
       remainder:
         next === undefined
@@ -688,7 +689,6 @@ export class Field {
     const differing: Write[] = [];
     const garbage: string[] = [];
     let seeded = this.seeded;
-    let bound = root.bound;
     for (const { route, units } of this.#routes(rows, []).values()) {
       const slot = Routes.slot(route.path);
       const path = Cuts.steps(route.path);
@@ -722,7 +722,6 @@ export class Field {
             slice,
             whole,
           );
-          for (const { row } of slice) bound = Math.max(bound ?? 0, row.stamp);
           cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
           if (settled.floor !== undefined) seeded = seeded.union(settled.floor);
           break;
@@ -763,7 +762,6 @@ export class Field {
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
       containers: this.#folded,
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
-      ...(bound === root.bound ? {} : { bound }),
       ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
     });
     const at = typeof rendered.at === "bigint" ? rendered.at : undefined;
