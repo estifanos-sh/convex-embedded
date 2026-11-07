@@ -17,11 +17,11 @@ const edit = makeFunctionReference<"mutation">("kinds:edit");
 const get = makeFunctionReference<"query">("kinds:get");
 
 const KINDS = ["text", "rich", "list", "map", "set", "count", "cell", "doc"];
-const SIZES = [1, 12];
+const SIZES = [1, 10];
 
 /**
  * The `batched` product check ({@link Join}): a push call of one offline edit and
- * of twelve, whose documents read per document written the runner holds not to grow (`Verdicts`).
+ * of ten, whose documents read per document written the runner holds not to grow (`Verdicts`).
  */
 export class BatchedCheck {
   constructor(private readonly setting: Setting) {}

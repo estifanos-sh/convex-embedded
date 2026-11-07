@@ -7,73 +7,13 @@ import {
   type Value,
 } from "convex/values";
 
-import { revisionValidator } from "../contract/revision";
 import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { Meter } from "./meter";
-import { tailValidator } from "./sequenced/tail";
-import { carriedValidator } from "./uploads";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Whole } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-
-/** One revision checkpoint a device's run made, in run order ({@link Join}). */
-export const checkpointValidator = v.union(
-  v.object({
-    ordinal: v.number(),
-    operation: v.union(v.literal("create"), v.literal("retain")),
-    table: v.string(),
-    rowId: v.string(),
-  }),
-  // A restore of a refused write carries the revision its device restored: the deployment
-  // never holds a write it denied.
-  v.object({
-    ordinal: v.number(),
-    operation: v.literal("restore"),
-    table: v.string(),
-    rowId: v.string(),
-    revision: revisionValidator,
-  }),
-);
-export type Checkpoint = Infer<typeof checkpointValidator>;
-
-/**
- * How far a joined run has gone: the order its rows and values were first written in, and how many
- * rows it inserted, functions it scheduled, upload URLs it made, files it stored, revisions it
- * named, checkpoints it took and times it handed its join values.
- */
-export const countersValidator = v.object({
-  order: v.number(),
-  inserts: v.number(),
-  schedules: v.number(),
-  uploads: v.number(),
-  files: v.number(),
-  named: v.number(),
-  checkpoint: v.number(),
-  flushes: v.number(),
-});
-export type Counters = Infer<typeof countersValidator>;
-
-/** {@link Join} */
-export const joinFieldValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  ref: v.string(),
-  after: v.bytes(),
-  row: v.optional(v.bytes()),
-  tail: v.optional(tailValidator),
-  ranged: v.boolean(),
-});
-
-export const joinReplayValidator = v.object({
-  counter: v.number(),
-  fields: v.array(joinFieldValidator),
-  mutationTime: v.number(),
-  randomSeed: v.string(),
-  files: v.array(v.union(carriedValidator, v.null())),
-});
 
 /** A row the run wrote: whether it inserted it (and its insert's ordinal), and wrote it plainly. */
 export const joinRowValidator = v.object({
@@ -123,7 +63,6 @@ export const joinFlushValidator = v.object({
   values: v.array(joinValueValidator),
   stamp: v.number(),
   effects: v.array(joinEffectValidator),
-  counters: countersValidator,
 });
 
 /** A join's ledger as its run takes it back: its values by their heads. */
@@ -146,26 +85,6 @@ type Writer = MutationCtx["db"];
 /** {@link Join} */
 export class Joins {
   constructor(private readonly db: Writer) {}
-
-  /** The join `id`, while the calling transaction holds it. */
-  static async held(this: void, db: Reader, id: string) {
-    const join = db.normalizeId("joins", id);
-    return join === null ? null : await db.get(join);
-  }
-
-  static async checkpoint(
-    this: void,
-    db: Reader,
-    join: Id<"joins">,
-    ordinal: number,
-  ): Promise<Checkpoint | null> {
-    await Joins.#live(db, join);
-    const row = await db
-      .query("joinCheckpoints")
-      .withIndex("by_join_and_ordinal", (q) => q.eq("join", join).eq("ordinal", ordinal))
-      .unique();
-    return row?.checkpoint ?? null;
-  }
 
   /** Where the join holds the values written to `rows`' collaborative fields. */
   static async heads(
@@ -264,16 +183,9 @@ export class Joins {
     return { id: _id, table, rowId, field, order, stamp };
   }
 
-  async open(
-    counters: Counters,
-    replay?: Infer<typeof joinReplayValidator> & { checkpoints: readonly Checkpoint[] },
-  ): Promise<Id<"joins">> {
-    if (replay === undefined) return await this.db.insert("joins", { counters });
-    const { checkpoints, ...held } = replay;
-    const join = await this.db.insert("joins", { counters, replay: held });
-    for (const checkpoint of checkpoints)
-      await this.db.insert("joinCheckpoints", { join, ordinal: checkpoint.ordinal, checkpoint });
-    return join;
+  /** {@link Join}: a join made by its run's first flush. */
+  async open(): Promise<Id<"joins">> {
+    return await this.db.insert("joins", {});
   }
 
   /**
@@ -328,7 +240,6 @@ export class Joins {
       await this.#write(join, id, value);
     }
     for (const effect of flush.effects) await db.insert("joinEffects", { join, ...effect });
-    await db.patch(join, { counters: flush.counters });
   }
 
   async #write(join: Id<"joins">, value: Id<"joinValues">, held: Value): Promise<void> {
@@ -361,7 +272,6 @@ export class Joins {
       () => db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
       () => db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
-      () => db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
     ];
     for (const query of tables)
       for (;;) {

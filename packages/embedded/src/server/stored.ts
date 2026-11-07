@@ -17,7 +17,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
  * deployment keeps one copy, the device's. A carried file no upload of the replica holds refuses
  * the record, as any record naming a file no upload maps; a store whose bytes differ, or past
  * what the replay carried, is Convex's own: the run wins. Ordinals count across the run and its
- * nested calls, which a join's counters carry.
+ * nested calls, whose arguments carry the counters.
  */
 export class Stored {
   #next = 0;

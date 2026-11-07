@@ -1,6 +1,6 @@
 import { type Infer, v } from "convex/values";
 
-import { checkpointValidator, countersValidator } from "../component/joins";
+import { revisionValidator } from "../contract/revision";
 import { answerValidator, epochValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { cutValidator } from "../component/sequenced/cut";
@@ -8,6 +8,7 @@ import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
 import { tailValidator } from "../component/sequenced/tail";
+import { carriedValidator } from "../component/uploads";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
@@ -25,6 +26,26 @@ export const runtimeRequestValidator = v.object({
   moduleGraphHash: v.string(),
   contractId: v.string(),
 });
+
+/** One revision checkpoint a device's run made, in run order ({@link JoinLaw}). */
+export const checkpointValidator = v.union(
+  v.object({
+    ordinal: v.number(),
+    operation: v.union(v.literal("create"), v.literal("retain")),
+    table: v.string(),
+    rowId: v.string(),
+  }),
+  // A restore of a refused write carries the revision its device restored: the deployment
+  // never holds a write it denied.
+  v.object({
+    ordinal: v.number(),
+    operation: v.literal("restore"),
+    table: v.string(),
+    rowId: v.string(),
+    revision: revisionValidator,
+  }),
+);
+export type Checkpoint = Infer<typeof checkpointValidator>;
 
 /** {@link Written} */
 export const pushedFieldValidator = v.object({
@@ -151,12 +172,55 @@ export const viewedValidator = v.object({
 export type Viewed = Infer<typeof viewedValidator>;
 
 /**
- * What a replicated mutation's nested call of another carries to the callee's transport: the
- * join its caller's transaction holds (`component/joins.ts`), and the state the nested call's
- * generator starts from, the caller's next draw.
+ * How far a joined run has gone: the order its rows and values were first written in, and how many
+ * rows it inserted, functions it scheduled, upload URLs it made, files it stored, revisions it
+ * named, checkpoints it took and times it handed its join values.
+ */
+export const countersValidator = v.object({
+  order: v.number(),
+  inserts: v.number(),
+  schedules: v.number(),
+  uploads: v.number(),
+  files: v.number(),
+  named: v.number(),
+  checkpoint: v.number(),
+  flushes: v.number(),
+});
+export type Counters = Infer<typeof countersValidator>;
+
+/** {@link JoinLaw} */
+export const joinFieldValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  ref: v.string(),
+  after: v.bytes(),
+  row: v.optional(v.bytes()),
+  tail: v.optional(tailValidator),
+  ranged: v.boolean(),
+});
+
+/** What a nested call of a device's record reads of its replay ({@link JoinLaw}). */
+export const joinReplayValidator = v.object({
+  counter: v.number(),
+  fields: v.array(joinFieldValidator),
+  mutationTime: v.number(),
+  randomSeed: v.string(),
+  files: v.array(v.union(carriedValidator, v.null())),
+  checkpoints: v.array(checkpointValidator),
+});
+export type JoinReplay = Infer<typeof joinReplayValidator>;
+
+/**
+ * What a replicated mutation's nested call of another carries to the callee's transport: its
+ * caller's join once a flush made one (`component/joins.ts`), how far its caller has gone, a
+ * device's record's replay, and the state the nested call's generator starts from, the caller's
+ * next draw.
  */
 export const joinValidator = v.object({
-  id: v.string(),
+  id: v.optional(v.string()),
+  counters: countersValidator,
+  replay: v.optional(joinReplayValidator),
   entropy: v.optional(v.number()),
   unmetered: readValidator,
   viewed: v.array(viewedValidator),
@@ -164,10 +228,12 @@ export const joinValidator = v.object({
 export type Join = Infer<typeof joinValidator>;
 
 /**
- * A nested call's answer to the run it joined: how far the join counted once it returned, its
- * handler's value, and the refusal of that value by the call's return validator.
+ * A nested call's answer to the run it joined: the join once a flush made one, how far the run
+ * counted once it returned, its handler's value, and the refusal of that value by the call's
+ * return validator.
  */
 export const joinedValidator = v.object({
+  id: v.optional(v.string()),
   embeddedJoined: countersValidator,
   tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
   viewed: v.array(viewedValidator),

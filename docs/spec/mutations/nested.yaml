@@ -11,14 +11,19 @@ Staged:
 Join:
   rule: >-
     On the deployment a nested call joins the replay's run through the component's join, rows only
-    the run's transaction holds, ended before it commits so no outside call joins it: the run flushes
-    what it wrote before each nested call, the call reads only what it reads and flushes its writes as
-    it returns, so a nested call costs what it reads and writes, and the run settles every write as
-    the caller's. A nested call carries what its caller's views of the record's fields answered,
-    what a view moves a row's value by and whether its field started, so a record's field is viewed
-    once however many nested calls read it, and it applies those to the row it reads; a field its
-    caller has not viewed it views itself, on its snapshot (fields/log.yaml, Snapshot). The pages a
-    compile reads never cross it.
+    the run's transaction holds, ended before it commits so no outside call joins it: the join
+    exists once a flush made it, which a nested call that throws rolls back with it, and its id
+    goes back to the caller with the call's answer. The run flushes what it wrote before each nested
+    call, the call reads only what it reads and flushes its writes as it returns, so a nested call
+    costs what it reads and writes, and the run settles every write as the caller's. A nested call
+    carries in its arguments how far its caller has counted, and for a device's record what its
+    nested calls read of the replay: its counter, clock, seed and files, its fields with their tails
+    as the run's first nested call found them, and the revision checkpoints not yet taken; so the
+    join holds only what the run wrote. It carries what its caller's views of the record's fields
+    answered, what a view moves a row's value by and whether its field started, so a record's field
+    is viewed once however many nested calls read it, and it applies those to the row it reads; a
+    field its caller has not viewed it views itself, on its snapshot (fields/log.yaml, Snapshot).
+    The pages a compile reads never cross it.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
 

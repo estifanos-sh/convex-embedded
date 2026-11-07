@@ -1,15 +1,6 @@
 import { v } from "convex/values";
 
-import {
-  Joins,
-  checkpointValidator,
-  countersValidator,
-  joinDrainValidator,
-  joinFlushValidator,
-  joinFieldValidator,
-  joinReplayValidator,
-  joinHeadValidator,
-} from "./joins";
+import { Joins, joinDrainValidator, joinFlushValidator, joinHeadValidator } from "./joins";
 import { Pass } from "./pass";
 import { epochValidator } from "./sequenced/answers";
 import {
@@ -20,6 +11,7 @@ import {
 } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
+import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
@@ -71,78 +63,23 @@ export const carried = query({
 });
 
 /**
- * Opens a replicated mutation run's join, answering the id its nested calls carry
- * (`server/run.ts`, `joins.ts`): a row only the run's own transaction holds, with, for a device's
- * record, what its nested calls read of the replay.
+ * Takes up what a joined run wrote since it last wrote to its join, answering the join: the one
+ * `id` names, or one this flush makes, admitted to the state a device's record writes or standing
+ * as a hosted run's write does ({@link Join}).
  */
-export const join = mutation({
-  args: {
-    counters: countersValidator,
-    replay: v.optional(
-      v.object({
-        ...joinReplayValidator.fields,
-        checkpoints: v.array(checkpointValidator),
-      }),
-    ),
-  },
-  returns: v.string(),
-  handler: async (ctx, { counters, replay }) => {
-    if (replay === undefined) await Stamp.stands(ctx);
-    else await Stamp.admit(ctx);
-    return await new Joins(ctx.db).open(counters, replay);
-  },
-});
-
-/**
- * The join `id` as a nested call joining it starts from: how far its run has gone, and the
- * record's counter and clock for a device's; `null` when the calling transaction does not hold it,
- * which no other transaction ever does.
- */
-export const joined = query({
-  args: { id: v.string() },
-  returns: v.union(
-    v.null(),
-    v.object({
-      counters: countersValidator,
-      replay: v.optional(
-        v.object({
-          counter: v.number(),
-          mutationTime: v.number(),
-          randomSeed: v.string(),
-          files: v.array(v.union(carriedValidator, v.null())),
-          fields: v.array(joinFieldValidator),
-        }),
-      ),
-    }),
-  ),
-  handler: async (ctx, { id }) => {
-    const held = await Joins.held(ctx.db, id);
-    if (held === null) return null;
-    const { counters, replay } = held;
-    return {
-      counters,
-      ...(replay === undefined
-        ? {}
-        : {
-            replay: {
-              counter: replay.counter,
-              mutationTime: replay.mutationTime,
-              randomSeed: replay.randomSeed,
-              files: replay.files,
-              fields: replay.fields,
-            },
-          }),
-    };
-  },
-});
-
-/** Takes up what a joined run wrote since it last wrote to its join. */
 export const flush = mutation({
-  args: { id: v.id("joins"), flush: joinFlushValidator },
-  returns: v.null(),
-  handler: async (ctx, { id, flush }) => {
-    await new Joins(ctx.db).flush(id, flush);
-    return null;
+  args: { id: v.optional(v.id("joins")), replayed: v.boolean(), flush: joinFlushValidator },
+  returns: v.string(),
+  handler: async (ctx, { id, replayed, flush }) => {
+    const joins = new Joins(ctx.db);
+    let join = id;
+    if (join === undefined) {
+      if (replayed) await Stamp.admit(ctx);
+      else await Stamp.stands(ctx);
+      join = await joins.open();
+    }
+    await joins.flush(join, flush);
+    return join;
   },
 });
 
@@ -158,13 +95,6 @@ export const values = query({
   args: { id: v.id("joins"), ids: v.array(v.id("joinValues")) },
   returns: v.array(v.any()),
   handler: (ctx, { id, ids }) => Joins.values(ctx.db, id, ids),
-});
-
-/** The replay's revision checkpoint `ordinal`, or `null` past its last. */
-export const checkpoint = query({
-  args: { id: v.id("joins"), ordinal: v.number() },
-  returns: v.union(v.null(), checkpointValidator),
-  handler: (ctx, { id, ordinal }) => Joins.checkpoint(ctx.db, id, ordinal),
 });
 
 /** A join's ledger, which its run takes back as its handler returns. */

@@ -282,10 +282,13 @@ search's documents read at `--scales` edits of a row and at `--scales` rows, the
 four writes of the title sent at once (two filter moves, two edits) forcing G1's interleaving, and
 the backend's log read for every search mark it committed, none with another in its gap
 (`search marks`), `bench/searchhosted.ts`), `batched` (one device's offline edits of a `kinds` row, each reading the row in a
-nested call, go in a push call of one record and of twelve; the push's documents read per document
+nested call, go in a push call of one record and of ten; the push's documents read per document
 written, from the function log over each call's window, must not grow from the smaller call to the
-larger, and no `protocol/heads` call in either answers empty, for every edit writes the one row, so
-an empty answer read a join no flush had handed a value, each printed as a `gate` line,
+larger, no `protocol/heads` call in either answers empty, for every edit writes the one row, so
+an empty answer read a join no flush had handed a value, and the `protocol/*` calls a record makes
+must not grow from one record to ten, none of them `protocol/join`, `joined` or `checkpoint` (a
+nested call carries its caller's counters and replay, and a flush makes the join), with no push's
+log cut at Convex's 256 lines, each printed as a `gate` line,
 docs/spec/mutations/nested.yaml, Join and Unheld, `bench/batched.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once; then the five queries a note's screen subscribes together, the page reads until each

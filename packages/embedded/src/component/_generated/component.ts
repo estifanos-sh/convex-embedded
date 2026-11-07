@@ -760,42 +760,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{ sha256: string; size: number; storageId: string } | null>,
         Name
       >;
-      checkpoint: FunctionReference<
-        "query",
-        "internal",
-        { id: string; ordinal: number },
-        | null
-        | {
-            operation: "create" | "retain";
-            ordinal: number;
-            rowId: string;
-            table: string;
-          }
-        | {
-            operation: "restore";
-            ordinal: number;
-            revision: {
-              code?:
-                | "EMBEDDED_REJECTED"
-                | "EMBEDDED_INADMISSIBLE"
-                | "EMBEDDED_REPLAY_RECLAIMED";
-              createdAt: number;
-              data?: any;
-              deleted: boolean;
-              mutationId: string;
-              origin: "savepoint" | "rejected" | "displaced" | "delete";
-              parentRevId?: string;
-              revId: string;
-              rowId: string;
-              status: "active" | "retained";
-              table: string;
-              value?: any;
-            };
-            rowId: string;
-            table: string;
-          },
-        Name
-      >;
       drain: FunctionReference<
         "query",
         "internal",
@@ -831,16 +795,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           flush: {
-            counters: {
-              checkpoint: number;
-              files: number;
-              flushes: number;
-              inserts: number;
-              named: number;
-              order: number;
-              schedules: number;
-              uploads: number;
-            };
             effects: Array<{
               checkpoint?: number;
               id: string;
@@ -864,9 +818,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               value: any;
             }>;
           };
-          id: string;
+          id?: string;
+          replayed: boolean;
         },
-        null,
+        string,
         Name
       >;
       forget: FunctionReference<
@@ -888,147 +843,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           stamp: number;
           table: string;
         }>,
-        Name
-      >;
-      join: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          counters: {
-            checkpoint: number;
-            files: number;
-            flushes: number;
-            inserts: number;
-            named: number;
-            order: number;
-            schedules: number;
-            uploads: number;
-          };
-          replay?: {
-            checkpoints: Array<
-              | {
-                  operation: "create" | "retain";
-                  ordinal: number;
-                  rowId: string;
-                  table: string;
-                }
-              | {
-                  operation: "restore";
-                  ordinal: number;
-                  revision: {
-                    code?:
-                      | "EMBEDDED_REJECTED"
-                      | "EMBEDDED_INADMISSIBLE"
-                      | "EMBEDDED_REPLAY_RECLAIMED";
-                    createdAt: number;
-                    data?: any;
-                    deleted: boolean;
-                    mutationId: string;
-                    origin: "savepoint" | "rejected" | "displaced" | "delete";
-                    parentRevId?: string;
-                    revId: string;
-                    rowId: string;
-                    status: "active" | "retained";
-                    table: string;
-                    value?: any;
-                  };
-                  rowId: string;
-                  table: string;
-                }
-            >;
-            counter: number;
-            fields: Array<{
-              after: ArrayBuffer;
-              field: string;
-              ranged: boolean;
-              ref: string;
-              row?: ArrayBuffer;
-              rowId: string;
-              table: string;
-              tail?: {
-                covered: ArrayBuffer;
-                digest?: string;
-                fixed: ArrayBuffer;
-                ids?: Array<{ id: string; key?: string }>;
-                lists?: Array<{
-                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-                  slot: string;
-                }>;
-                opened?: true;
-                rows: Array<{
-                  refused?: true;
-                  row: ArrayBuffer;
-                  seq: number;
-                  ts: bigint;
-                }>;
-                shown: ArrayBuffer;
-              };
-            }>;
-            files: Array<{
-              sha256: string;
-              size: number;
-              storageId: string;
-            } | null>;
-            mutationTime: number;
-            randomSeed: string;
-          };
-        },
-        string,
-        Name
-      >;
-      joined: FunctionReference<
-        "query",
-        "internal",
-        { id: string },
-        null | {
-          counters: {
-            checkpoint: number;
-            files: number;
-            flushes: number;
-            inserts: number;
-            named: number;
-            order: number;
-            schedules: number;
-            uploads: number;
-          };
-          replay?: {
-            counter: number;
-            fields: Array<{
-              after: ArrayBuffer;
-              field: string;
-              ranged: boolean;
-              ref: string;
-              row?: ArrayBuffer;
-              rowId: string;
-              table: string;
-              tail?: {
-                covered: ArrayBuffer;
-                digest?: string;
-                fixed: ArrayBuffer;
-                ids?: Array<{ id: string; key?: string }>;
-                lists?: Array<{
-                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-                  slot: string;
-                }>;
-                opened?: true;
-                rows: Array<{
-                  refused?: true;
-                  row: ArrayBuffer;
-                  seq: number;
-                  ts: bigint;
-                }>;
-                shown: ArrayBuffer;
-              };
-            }>;
-            files: Array<{
-              sha256: string;
-              size: number;
-              storageId: string;
-            } | null>;
-            mutationTime: number;
-            randomSeed: string;
-          };
-        },
         Name
       >;
       leave: FunctionReference<

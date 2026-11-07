@@ -4,7 +4,7 @@ import { type Json, load, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
-import type { Unheld } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Join as JoinLaw, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** A workload's timed part, in epoch seconds. */
 export interface Window {
@@ -396,6 +396,9 @@ export class Verdicts {
     "hosted-list",
   ]);
 
+  /** The log lines Convex keeps of one run. */
+  static readonly #LINES = 256;
+
   passed(name: string, report: Json): boolean {
     return (
       record(report.check) &&
@@ -501,6 +504,11 @@ export class Verdicts {
     const [small, large] = calls;
     if (small === undefined || large === undefined) return [];
     const [empty, emptyM] = committed.map((pushes) => pushes.reduce(Verdicts.#unheld, 0));
+    const edits = records(stats.phases).map((phase) => Number(phase.edits));
+    const [protocol, protocolM] = committed.map((pushes) =>
+      pushes.reduce(Verdicts.#protocol, { calls: 0, joins: 0, cut: 0 }),
+    );
+    const [records1 = 0, recordsM = 0] = edits;
     const per = ({ read, written }: { read: number; written: number }) =>
       written === 0 ? 0 : Math.round((100 * read) / written) / 100;
     return [
@@ -526,7 +534,48 @@ export class Verdicts {
         bound: "0",
         pass: empty === 0 && emptyM === 0,
       },
+      {
+        item: "batched",
+        gate: `protocol calls a record makes (protocol/join, joined or checkpoint: ${(protocol?.joins ?? 0) + (protocolM?.joins ?? 0)}; pushes cut at 256 log lines: ${(protocol?.cut ?? 0) + (protocolM?.cut ?? 0)})`,
+        unit: "protocol calls per record",
+        n: records1,
+        m: recordsM,
+        at: records1 === 0 ? 0 : (protocol?.calls ?? 0) / records1,
+        atM: recordsM === 0 ? 0 : (protocolM?.calls ?? 0) / recordsM,
+        bound: "at M <= at N, none of join, joined or checkpoint, no log cut",
+        pass:
+          protocol !== undefined &&
+          protocolM !== undefined &&
+          records1 > 0 &&
+          recordsM > 0 &&
+          protocol.calls > 0 &&
+          protocolM.calls / recordsM <= protocol.calls / records1 &&
+          protocol.joins + protocolM.joins === 0 &&
+          protocol.cut + protocolM.cut === 0,
+      },
     ];
+  }
+
+  /** {@link JoinLaw}: the push `event`'s calls of the component's protocol, and whether its log was cut. */
+  static #protocol(
+    this: void,
+    count: { calls: number; joins: number; cut: number },
+    event: Json,
+  ): { calls: number; joins: number; cut: number } {
+    const lines = records(event.logLines);
+    let { calls, joins } = count;
+    for (const line of lines) {
+      const messages = (Array.isArray(line.messages) ? line.messages : []).map((message) =>
+        text(message).replaceAll("'", ""),
+      );
+      const at = messages.indexOf("embedded-bench-call");
+      if (at < 0) continue;
+      const target = messages[at + 2] ?? "";
+      if (!target.includes("/protocol/")) continue;
+      calls += 1;
+      if (/\/protocol\/(join|joined|checkpoint)$/.test(target)) joins += 1;
+    }
+    return { calls, joins, cut: count.cut + (lines.length >= Verdicts.#LINES ? 1 : 0) };
   }
 
   /** {@link Unheld}: the join's `heads` answers of the push `event` that held nothing. */

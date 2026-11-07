@@ -232,20 +232,15 @@ export class Mutation {
   }
 
   async joined(ctx: Ctx, authored: Record<string, unknown>, join: Join): Promise<Joined> {
-    const run = new Run(
-      ctx,
-      this.installation,
-      undefined,
-      await Run.admit(ctx, this.installation, join),
-    );
+    const run = new Run(ctx, this.installation, undefined, join);
     const handled = await run.handle(this.handler, authored);
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
     // validator refuses keeps the call's writes: the join keeps them, and the refusal goes back.
     const refused = this.#refusal(value, run.capture);
-    const embeddedJoined = await run.answer();
+    const answered = await run.answer();
     return {
-      embeddedJoined,
+      ...answered,
       tails: [...(run.source?.fresh ?? [])].map(([field, tail]) => ({ field, tail: tail.wire })),
       viewed: run.source?.viewed ?? [],
       adopted: [...(run.source?.adopted ?? [])],
