@@ -2,6 +2,7 @@ import type { Value } from "convex/values";
 
 import { EmbeddedError, hostedError, hostedFailure } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { Writer } from "../../sequence/id";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Fold } from "../../sequence/fold/field";
@@ -289,9 +290,11 @@ export class Lists {
     floor: View,
   ): number {
     let bound = 0;
+    const deployment = Writer.deployment().hex;
     while (bound < stored.length) {
       const row = stored[bound];
-      if (row === undefined || !floor.knows(row.writer.hex, row.counter)) break;
+      if (row === undefined) break;
+      if (row.writer.hex !== deployment && !floor.knows(row.writer.hex, row.counter)) break;
       bound += 1;
     }
     const writers = new Set(seeded.held.map(([writer]) => writer));

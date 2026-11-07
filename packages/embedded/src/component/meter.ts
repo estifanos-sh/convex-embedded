@@ -68,6 +68,16 @@ export class Meter {
   };
 
   /**
+   * What a settle holds back of a fold or a flip: {@link SETTLE}, and the bytes a failed call reads
+   * past its ceiling, for Convex checks them between a read's batches of documents as large as a
+   * document may be.
+   */
+  static readonly FOLD: Partial<Usage> = {
+    ...Meter.SETTLE,
+    bytesRead: 4 * LIMITS.documentBytes,
+  };
+
+  /**
    * Of each limit, what lies past the line at which Convex warns of a transaction near it: what a
    * transaction holds back once one step of work it may split ran, so no later step takes it past
    * the line by chance and only a step that alone needs more, as its own Convex run would, does.

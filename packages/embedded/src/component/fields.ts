@@ -357,15 +357,19 @@ export const hosted = mutation({
     ),
     bump: v.array(rowValidator),
   },
-  returns: v.null(),
+  returns: v.array(v.object({ field: v.string(), cuts: v.array(cutValidator), log: v.string() })),
   handler: async (ctx, { writes, bump }) => {
     await Stamp.admit(ctx);
     await Secret.open(ctx.db);
     const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
     for (const row of bump) await writing.bump(row);
-    for (const { field, owner, kind, head, written, digest } of writes)
-      await writing.hosted({ field, owner, kind, started: false }, head, written, digest);
-    return null;
+    const rendered: { field: string; cuts: Cut[]; log: string }[] = [];
+    for (const { field, owner, kind, head, written, digest } of writes) {
+      const named = { field, owner, kind, started: false };
+      const moved = await writing.hosted(named, head, written, digest);
+      if (moved !== undefined) rendered.push({ field, ...moved });
+    }
+    return rendered;
   },
 });
 
@@ -612,9 +616,10 @@ export const hand = mutation({
 
 /** {@link Unshown}, {@link Answered} */
 export const flip = mutation({
-  args: { field: v.string(), kind: v.any() },
+  args: { field: v.string(), kind: v.any(), term: v.number() },
   returns: v.boolean(),
-  handler: async (ctx, { field, kind }) => {
+  handler: async (ctx, { field, kind, term }) => {
+    if ((await controlled(ctx, field))?.term !== term) return false;
     const opened = await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs());
     const doc = await Log.next(ctx.db, field, opened.past);
     if (doc === null || doc.refused === true) return false;

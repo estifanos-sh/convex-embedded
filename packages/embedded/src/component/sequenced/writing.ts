@@ -271,15 +271,24 @@ export class Writing {
     head: Value | undefined,
     written: Value | undefined,
     digest: string,
-  ): Promise<void> {
+  ): Promise<{ cuts: Cut[]; log: Id<"fieldLog"> } | undefined> {
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot);
-    if (field.root === null) return;
+    if (field.root === null) return undefined;
     const writer = Writer.deployment();
     const counter = await this.#counter(field);
     const row = await Compile.row(field, head, written, [writer, counter], this.now);
-    if (row.ops.length > 0)
-      await Log.append(this.db, named.field, row, HOSTED_SEQ + counter, { rendered: true, digest });
-    else if ((field.digest ?? NOTHING) !== digest) await this.shown(named.field, digest);
+    if (row.ops.length === 0) {
+      if ((field.digest ?? NOTHING) !== digest) await this.shown(named.field, digest);
+      return undefined;
+    }
+    const after = field.shown;
+    after.raise(writer.hex, counter);
+    const cuts = await field.view(after, row);
+    const seq = HOSTED_SEQ + counter;
+    return {
+      cuts,
+      log: await Log.append(this.db, named.field, row, seq, { rendered: true, digest }),
+    };
   }
 
   /** {@link Fence} */

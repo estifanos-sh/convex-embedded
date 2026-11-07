@@ -219,7 +219,9 @@ export class Fold {
   /** {@link Seed} */
   encode(): Uint8Array {
     if (this.#held.size > 0) mismatch("a snapshot of a pending row");
-    const kept = this.#sorted();
+    const kept = this.#sorted().filter(
+      ({ path }) => !this.#under(path, (list, item) => list.retired(item)),
+    );
     return Bytes.encode((out) => {
       const ids = new Writers();
       this.#rows.encode(out, ids);
@@ -382,6 +384,7 @@ export class Fold {
     meta.pending = pending;
     const seen = this.#rows.knows(frontier, at);
     for (const [index, op] of ops.entries()) {
+      if (this.#under(op.path, (list, item) => list.stripped(item))) continue;
       try {
         this.#check(op);
       } catch (error) {
@@ -1424,6 +1427,14 @@ export class Fold {
   #list(path: Path): List | undefined {
     const held = this.#containers.get(slot(path))?.container;
     return held?.kind === "list" ? held.list : undefined;
+  }
+
+  #under(path: Path, test: (list: List, item: Id) => boolean): boolean {
+    return path.some((step, at) => {
+      if (!("item" in step)) return false;
+      const list = this.#list(path.slice(0, at));
+      return list !== undefined && test(list, step.item);
+    });
   }
 
   #text(path: Path): Text | undefined {

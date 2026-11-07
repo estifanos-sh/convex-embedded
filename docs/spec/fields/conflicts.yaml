@@ -140,7 +140,8 @@ Marks:
 
 Retired:
   rule: >-
-    An edit of a retracted item's fields applies to its kept container and renders nothing; a plain
-    list item keeps its value for life and a move carries it, so an item retracted in a list opened
-    from pages takes its value from the move that places it again.
+    An edit of a retracted item's fields applies to its kept container and renders nothing, in a
+    fold loaded from a seed to nothing at all (fields/merge.yaml, Seed); a plain list item keeps its
+    value for life and a move carries it, so an item retracted in a list opened from pages takes its
+    value from the move that places it again.
   from: [Retracted]

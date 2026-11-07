@@ -284,8 +284,12 @@ Seed:
     removed key's name only where its map declares the key (that removal decides whether the field
     renders absent), a set's live members and whether a set or map held others, a count's total, a
     cell's winner, a list's length, and of its items every one that stands in a position with its
-    fields, retracted or hidden under a retracted node among them: a row above the floor can still
-    edit or move one, its edits resolved at its author's closed frontier (fields/conflicts.Retired).
+    fields, hidden under a retracted node among them: a row above the floor can still edit or move
+    one, its edits resolved at its author's closed frontier. A retracted item stands by its id
+    alone, its value and fields gone, so what a seed holds follows what it shows and its positions:
+    a row above the floor names such an item only from behind it, and what it does there renders
+    nothing (fields/conflicts.Retired), so a loaded fold takes the row, an op under that item
+    folding to nothing, and no Head or refusal is needed.
     They hold no deleted text, removed member or removed undeclared key: every row above the floor
     names it, so such a removal can only lose to a later write. Two folds at one history encode one
     set of bytes, and one loaded from them authors and reads as one that replayed its rows.

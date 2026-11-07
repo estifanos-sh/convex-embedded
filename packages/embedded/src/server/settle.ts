@@ -44,6 +44,7 @@ const settleArgs = {
   ref: v.string(),
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
+  failure: v.optional(v.string()),
 };
 const foldArgs = {
   table: v.string(),
@@ -68,6 +69,7 @@ const ROW = makeFunctionReference<"query", { table: string; id: string }, Generi
 
 /** {@link Settled} */
 const NARROWED = 1024;
+const FLIP = 0;
 
 type Named = {
   table: string;
@@ -103,7 +105,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /** {@link Exit}, {@link Wedged} */
   readonly run: RegisteredMutation<
     "internal",
-    { ref: string; term?: number; limit?: number },
+    { ref: string; term?: number; limit?: number; failure?: string },
     Promise<null>
   >;
 
@@ -182,12 +184,21 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.run = internalMutationGeneric({
       args: settleArgs,
       returns: v.null(),
-      handler: async (ctx: Ctx, { ref, term, limit }) => {
-        const again = async (next: number | undefined, at: number): Promise<void> => {
+      handler: async (ctx: Ctx, { ref, term, limit, failure }) => {
+        const again = async (
+          next: number | undefined,
+          at: number,
+          failed?: string,
+        ): Promise<void> => {
           const job = await ctx.scheduler.runAfter(
             0,
             makeFunctionReference<"mutation">(`${MODULE}:run`),
-            { ref, term: at, ...(next === undefined ? {} : { limit: next }) },
+            {
+              ref,
+              term: at,
+              ...(next === undefined ? {} : { limit: next }),
+              ...(failed === undefined ? {} : { failure: failed }),
+            },
           );
           await ctx.runMutation(component.fields.hand, { field: ref, term: at, job });
         };
@@ -202,11 +213,30 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         const mine = term !== undefined && term === view.term;
         if (!mine && view.live) return null;
         const { table, rowId, name: field } = owner;
-        const held: Named = { table, rowId, field, ref, ...(limit === undefined ? {} : { limit }) };
+        const flipping = limit === FLIP && mine;
+        const held: Named = {
+          table,
+          rowId,
+          field,
+          ref,
+          ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
+        };
         let folded: { more: boolean; term: number };
         try {
-          const limits = await new Meter(ctx).within(Meter.SETTLE, Meter.SETTLE);
+          const limits = await new Meter(ctx).within(Meter.FOLD, Meter.FOLD);
           if (typeof limits === "string") throw hostedError("EMBEDDED_INVARIANT", limits);
+          if (flipping) {
+            const kind = installation.kinds.get(table)?.get(field);
+            const flipped = await ctx.runMutation(
+              component.fields.flip,
+              { field: ref, kind, term: view.term },
+              { transactionLimits: limits },
+            );
+            if (!flipped)
+              throw hostedError("EMBEDDED_INVARIANT", failure ?? "a row no fold passes");
+            await again(1, view.term);
+            return null;
+          }
           folded = await ctx.runMutation(
             makeFunctionReference<"mutation", Named, { more: boolean; term: number }>(
               `${MODULE}:fold`,
@@ -215,16 +245,14 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
             { transactionLimits: limits },
           );
         } catch (error) {
-          const kind = installation.kinds.get(table)?.get(field);
-          const faulted = await Settle.#faulted(ctx, error);
+          const faulted = !flipping && (await Settle.#faulted(ctx, error));
           const control = await ctx.runQuery(component.fields.control, { field: ref });
-          const at = control?.term ?? 0;
-          if (faulted && limit !== 1) {
-            await again(limit === undefined ? NARROWED : Math.floor(limit / 2), at);
-            return null;
-          }
-          if (faulted && (await ctx.runMutation(component.fields.flip, { field: ref, kind }))) {
-            await again(1, at);
+          if (faulted) {
+            await again(
+              limit === undefined ? NARROWED : Math.floor(limit / 2),
+              control?.term ?? 0,
+              errorMessage(error),
+            );
             return null;
           }
           await ctx.runMutation(component.fields.wedge, {

@@ -1,0 +1,294 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+
+import { record } from "../src/lib/record";
+import { Lineage } from "../src/component/sequenced/lineage";
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Replica } from "./linear/replica";
+import { Marks } from "./marks";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+import type { Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
+
+const seed = makeFunctionReference<"mutation">("kinds:seed");
+const grow = makeFunctionReference<"mutation">("kinds:grow");
+const get = makeFunctionReference<"query">("kinds:get");
+const control = makeFunctionReference<"query">("sequencer:control");
+const partsSeed = makeFunctionReference<"mutation">("parts:seed");
+const rewrite = makeFunctionReference<"mutation">("parts:rewrite");
+const partsGet = makeFunctionReference<"query">("parts:get");
+
+const HOSTED = 200;
+const LAST = 16;
+const REWRITES = 4;
+const PINNED = 24;
+const ITEMS = { count: 12, width: 8000 };
+const LINEAR = 1.5;
+const SETTLE = "_embedded/transport/_settle:run";
+
+interface Spent {
+  readonly calls: number;
+  readonly documents: number;
+  readonly bytes: number;
+  readonly ms: number;
+}
+
+/** `bench/SPEC.md`, `seeds`: {@link Listed}, {@link Wedged}. */
+export class SeedsCheck {
+  readonly #failures: string[] = [];
+  readonly #client: ConvexClient;
+  readonly #hosted: ConvexHttpClient;
+  readonly #marks: Marks;
+  #stage = "open";
+
+  constructor(private readonly setting: Setting) {
+    this.#client = new ConvexClient(setting.url);
+    this.#hosted = new ConvexHttpClient(setting.url);
+    if (setting.out === undefined)
+      throw new TypeError("the seeds check reads the function log beside its report");
+    this.#marks = new Marks(`${setting.out}.backend.functions.jsonl`);
+  }
+
+  async #settled(field: string): Promise<string | undefined> {
+    return await new Promise((settled) => {
+      const stop = this.#client.onUpdate(control, { field }, (held) => {
+        if (record(held) === undefined || held.job !== undefined) return;
+        stop();
+        settled(typeof held.failure === "string" ? held.failure : undefined);
+      });
+    });
+  }
+
+  async #shows(run: string, rewrite: number): Promise<void> {
+    await new Promise<void>((shown) => {
+      const stop = this.#client.onUpdate(partsGet, { run }, (held) => {
+        const items = record(record(held)?.doc)?.items;
+        const first = Array.isArray(items) ? record(items[0])?.n : undefined;
+        if (!Array.isArray(first) || first[0] !== rewrite) return;
+        stop();
+        shown();
+      });
+    });
+  }
+
+  async #spent(name: string, since: number, until = Infinity): Promise<Spent> {
+    await this.#marks.fence(this.#hosted);
+    const out = { calls: 0, documents: 0, bytes: 0, ms: 0 };
+    for (const event of this.#marks.lines()) {
+      const at = Number(event.timestamp);
+      if (at < since || at >= until || event.identifier !== name) continue;
+      const usage = record(event.usageStats) ?? {};
+      out.calls += 1;
+      out.documents += Number(usage.databaseReadDocuments ?? 0);
+      out.bytes += Number(usage.databaseReadBytes ?? 0);
+      out.ms += Number(event.executionTime ?? 0) * 1000;
+    }
+    return out;
+  }
+
+  async #settles(since: number): Promise<{ runs: number; most: number; died: string[] }> {
+    await this.#marks.fence(this.#hosted);
+    let [runs, most] = [0, 0];
+    const died: string[] = [];
+    for (const event of this.#marks.lines(since)) {
+      if (event.identifier !== SETTLE) continue;
+      runs += 1;
+      most = Math.max(most, Number(record(event.usageStats)?.databaseReadBytes ?? 0));
+      if (typeof event.error === "string") died.push(event.error.slice(0, 160));
+    }
+    return { runs, most, died };
+  }
+
+  async #mixed(tag: string, path: string): Promise<Spent & { hosted: Spent }> {
+    this.#stage = `${tag}: a device beside hosted writes`;
+    const device = new Replica(path, this.setting.url);
+    await device.open(true);
+    await device.hold(get, { run: tag }, Boolean);
+    const since = Date.now() / 1000;
+    for (let at = 0; at < LAST; at += 1)
+      await Promise.all([
+        device.mutation(grow, { run: tag, count: 1 }),
+        this.#hosted.mutation(grow, { run: tag, count: 1 }),
+      ]);
+    await device.idle();
+    const until = Date.now() / 1000 + 1;
+    for (const settled of device.settled)
+      if (!String(settled.outcome).startsWith("applied"))
+        this.#failures.push(`${tag}: a device's append settled ${String(settled.outcome)}`);
+    await device.destroy();
+    const spent = await this.#spent("embedded:push", since, until);
+    return { ...spent, hosted: await this.#spent("kinds:grow", since, until) };
+  }
+
+  async #hostedList(writes: number, run: string): Promise<Spent & { mixed: Spent }> {
+    const tag = `${run}:hosted:${writes}`;
+    this.#stage = `${tag}: one device row`;
+    const id = String(await this.#hosted.mutation(seed, { run: tag }));
+    const device = new Replica(
+      join(this.setting.stores, `seeds-${run}`, `${writes}.db`),
+      this.setting.url,
+    );
+    await device.open(true);
+    await device.hold(get, { run: tag }, Boolean);
+    await device.mutation(grow, { run: tag, count: 1 });
+    await device.idle();
+    await this.#settled(Lineage.ref("kinds", id, "nested"));
+    await device.destroy();
+    this.#stage = `${tag}: ${writes} hosted writes`;
+    for (let at = 0; at < writes - LAST; at += 1)
+      await this.#hosted.mutation(grow, { run: tag, count: 1 });
+    const since = Date.now() / 1000;
+    for (let at = 0; at < LAST; at += 1) await this.#hosted.mutation(grow, { run: tag, count: 1 });
+    const until = Date.now() / 1000 + 1;
+    await this.#settled(Lineage.ref("kinds", id, "nested"));
+    const spent = await this.#spent("kinds:grow", since, until);
+    const mixed = await this.#mixed(
+      tag,
+      join(this.setting.stores, `seeds-${run}`, `${writes}-mixed.db`),
+    );
+    await this.#settled(Lineage.ref("kinds", id, "nested"));
+    return { ...spent, mixed };
+  }
+
+  async #pinned(run: string): Promise<Record<string, unknown>> {
+    const tag = `${run}:pinned`;
+    this.#stage = `${tag}: hold`;
+    await this.#hosted.mutation(partsSeed, { run: tag });
+    const row = record(await this.#hosted.query(partsGet, { run: tag }));
+    const field = Lineage.ref("parts", String(row?._id), "doc");
+    const silent = new Replica(
+      join(this.setting.stores, `seeds-${run}`, "silent.db"),
+      this.setting.url,
+    );
+    const writer = new Replica(
+      join(this.setting.stores, `seeds-${run}`, "pinned.db"),
+      this.setting.url,
+    );
+    await silent.open(true);
+    await writer.open(true);
+    await silent.hold(partsGet, { run: tag }, Boolean);
+    await writer.hold(partsGet, { run: tag }, Boolean);
+    await silent.mutation(rewrite, { run: tag, count: 1, width: 1, fill: 1 });
+    await silent.idle();
+    await this.#settled(field);
+    await silent.destroy();
+    const since = Date.now() / 1000;
+    this.#stage = `${tag}: ${PINNED} rewrites`;
+    for (let at = 0; at < PINNED; at += 1) {
+      await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
+      await writer.idle();
+    }
+    const failure = await this.#settled(field);
+    const outcomes: Record<string, number> = {};
+    for (const settled of writer.settled) {
+      const key = `${String(settled.outcome)} ${String(settled.code ?? "")}`;
+      outcomes[key] = (outcomes[key] ?? 0) + 1;
+    }
+    await writer.destroy();
+    const settles = await this.#settles(since);
+    for (const died of settles.died) this.#failures.push(`${tag}: a settle died: ${died}`);
+    return { ...settles, outcomes, failure };
+  }
+
+  async #rewritten(writes: number, run: string): Promise<Record<string, unknown>> {
+    const tag = `${run}:rewrite:${writes}`;
+    this.#stage = `${tag}: hold`;
+    await this.#hosted.mutation(partsSeed, { run: tag });
+    const row = record(await this.#hosted.query(partsGet, { run: tag }));
+    const field = Lineage.ref("parts", String(row?._id), "doc");
+    const writer = new Replica(
+      join(this.setting.stores, `seeds-${run}`, `rewrite-${writes}.db`),
+      this.setting.url,
+    );
+    await writer.open(true);
+    await writer.hold(partsGet, { run: tag }, Boolean);
+    const since = Date.now() / 1000;
+    this.#stage = `${tag}: ${writes} rewrites`;
+    for (let at = 0; at < writes; at += 1) {
+      await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
+      await writer.idle();
+    }
+    this.#stage = `${tag}: the row shows the last rewrite`;
+    await this.#shows(tag, writes - 1);
+    const wedged = await this.#settled(field);
+    if (wedged !== undefined) this.#failures.push(`${tag}: wedged ${wedged}`);
+    const outcomes: Record<string, number> = {};
+    for (const settled of writer.settled) {
+      const key = `${String(settled.outcome)} ${String(settled.code ?? "")}`;
+      outcomes[key] = (outcomes[key] ?? 0) + 1;
+    }
+    for (const [outcome, count] of Object.entries(outcomes))
+      if (!outcome.startsWith("applied")) this.#failures.push(`${tag}: ${count} ${outcome}`);
+    await writer.destroy();
+    const settles = await this.#settles(since);
+    for (const died of settles.died) this.#failures.push(`${tag}: a settle died: ${died}`);
+    return { writes, ...settles, outcomes };
+  }
+
+  async run(): Promise<void> {
+    const { scale, out, guardMs } = this.setting;
+    const verdict = new Verdict(out, scale, "seeds");
+    verdict.watch();
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${this.#stage}`),
+      guardMs,
+    );
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = [
+      await this.#hostedList(HOSTED, run),
+      await this.#hostedList(10 * HOSTED, run),
+    ] as const;
+    const rewritten = [
+      await this.#rewritten(REWRITES, run),
+      await this.#rewritten(10 * REWRITES, run),
+    ];
+    const pinned = await this.#pinned(run);
+    clearTimeout(guard);
+    await this.#client.close();
+    const each = hosted.map(({ documents, calls }) => documents / Math.max(1, calls));
+    const ratio = (each[1] ?? Infinity) / (each[0] ?? 1);
+    console.log(`check seeds: hosted ${JSON.stringify(hosted)} ratio ${ratio.toFixed(2)}`);
+    console.log(`check seeds: rewritten ${JSON.stringify(rewritten)}`);
+    console.log(`check seeds: pinned ${JSON.stringify(pinned)}`);
+    if (!(ratio <= LINEAR))
+      this.#failures.push(`a hosted write reads ${ratio.toFixed(2)}x the documents at 10N`);
+    const most = rewritten.map((held) => Number(held.most));
+    if (!((most[1] ?? Infinity) <= LINEAR * (most[0] ?? 0)))
+      this.#failures.push(`a settle reads ${JSON.stringify(most)} bytes at N and 10N rewrites`);
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "seeds",
+      phase: "once",
+      ops: hosted.length + rewritten.length,
+      ms: 0,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    for (const failure of this.#failures) console.error(`check seeds: ${failure}`);
+    const written = `${out}.backend.${scale}.seeds.json`;
+    mkdirSync(dirname(written), { recursive: true });
+    writeFileSync(
+      written,
+      JSON.stringify(
+        {
+          browser: "node",
+          rows: [row],
+          hosted,
+          rewritten,
+          pinned,
+          ratio,
+          check: { pass: this.#failures.length === 0, failures: this.#failures },
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(this.#failures.length === 0 ? 0 : 1);
+  }
+}

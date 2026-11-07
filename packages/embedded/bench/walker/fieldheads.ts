@@ -336,11 +336,11 @@ export class FieldHeads {
     const run: unknown = Reflect.get(Object(Reflect.get(Object(settle), "run")), "_handler");
     if (typeof run !== "function") throw new Error("no handler");
     let limit: number | undefined;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (let attempt = 0; attempt < 13; attempt += 1) {
       const at = limits.length;
       await Reflect.apply(run, undefined, [
         ctx,
-        { ref: "ref", ...(limit === undefined ? {} : { limit }) },
+        { ref: "ref", term: 0, ...(limit === undefined ? {} : { limit }) },
       ]);
       limit = limits[at];
       if (limit === undefined) break;
@@ -349,7 +349,7 @@ export class FieldHeads {
       `  ${JSON.stringify(text)}: narrowed ${canonicalJson(limits)}, ${flips} flip, ${wedged} wedge`,
     );
     gate.check(
-      canonicalJson(limits) === "[1024,512,256,128,64,32,16,8,4,2,1]",
+      canonicalJson(limits) === "[1024,512,256,128,64,32,16,8,4,2,1,0]",
       `timed: a timed-out fold handed successors ${canonicalJson(limits)}`,
     );
     gate.check(flips === 1, `timed: ${flips} flips at the one row`);

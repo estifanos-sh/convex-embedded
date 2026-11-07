@@ -160,7 +160,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       flip: FunctionReference<
         "mutation",
         "internal",
-        { field: string; kind: any },
+        { field: string; kind: any; term: number },
         boolean,
         Name
       >;
@@ -244,7 +244,35 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             written?: any;
           }>;
         },
-        null,
+        Array<{
+          cuts: Array<
+            | {
+                after: string;
+                before: string;
+                kind: "text";
+                marks?: Array<{
+                  from: number;
+                  key: string;
+                  to: number;
+                  value: any;
+                }>;
+                offset: number;
+                path: Array<string>;
+                removed: number;
+                rich: boolean;
+              }
+            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                kind: "member";
+                member: any;
+                path: Array<string>;
+                present: boolean;
+              }
+            | { kind: "value"; path: Array<string>; value?: any }
+          >;
+          field: string;
+          log: string;
+        }>,
         Name
       >;
       lineages: FunctionReference<

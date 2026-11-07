@@ -368,7 +368,9 @@ Hosted:
     deployment's writer at head compiled from what the row rendered, counter one past what is
     shown, its dot read in the transaction so two compiled at one count conflict; its fence moves as any plain write's does. An insert starts no field and writes no component
     document, and a patch of a field not started stores the row alone: Seeded starts it from the row
-    when a holder first opens it.
+    when a holder first opens it. A row logged stores the view through it, as a rendering record's
+    does, so the items it placed stand stamped in the transaction that placed them: a later run reads
+    their ids and re-places none, and the settle finds the row already there and leaves it.
   from: [Whole, Cursor, Fence]
 
 Dot:
@@ -528,9 +530,12 @@ Settled:
   rule: >-
     A settle folds what a push admitted, writing state and rendering the row in one transaction. A
     row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit, Convex's
-    user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from 1,024 rows to one, each attempt its
-    own settle; a fold of one row that still fails flips that row to an empty refused row and the
-    next settle goes on from there, doubling back. The flip is sound because a flipped row is not
+    user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from
+    1,024 rows to one, each attempt its own settle; a fold of one row that still fails hands a settle
+    of its own that flips that row to an empty refused row, for a failed call's reads stay counted
+    and a flip reads the row and its writer's rows above it, and the next settle goes on from there,
+    doubling back. Every limit a settle meets is met inside a call it set limits on, so it ends in a
+    successor or in Wedged. The flip is sound because a flipped row is not
     yet shown, so no feed's cursor has passed it: the feed answers the flag, and a device, holding
     every row, its own and any an answer carried, until the log answers it (fields/merge.yaml, Pending),
     drops the row and keeps its own write as a `rejected` revision; one that holds no such row spends
@@ -558,10 +563,10 @@ Unshown:
   rule: >-
     A row flips only while it is not shown and a feed delivers only rows it shows, so no device ever
     holds settled a row the log later refuses. What is shown only grows: a push's flagged row and a
-    fold raise it and nothing lowers it. A flip runs in the transaction of the settle whose fold
-    failed, at that fold's snapshot, so it names the row that fold could not hold, and a concurrent
-    fold, a takeover or a retried settle that moves the cursor or raises what is shown conflicts with
-    it and runs again from there. It reads the writer's rows above its row in the transaction, for a
+    fold raise it and nothing lowers it. A flip runs in the settle its failed fold handed, at the
+    term that fold failed at, which it reads in its transaction, so it names the row that fold could
+    not hold, and a concurrent fold, a takeover or a retried settle that moves the cursor or raises
+    what is shown conflicts with it and runs again from there. It reads the writer's rows above its row in the transaction, for a
     rendering push of a later row shows the earlier by prefix and now writes nothing else a flip
     reads. The flip names the field on the record's receipt, so a resend answers the
     refusal (Answered). A failing row already shown does not flip: its field is Wedged.
@@ -610,7 +615,12 @@ Listed:
     floor: the record of a writer not yet logged is read at the frontier it names, a view its seed
     passed folding the slot from its first stored row, which costs the slot's rows for each push
     of the records the writer made before it landed the seed (Tail), and from its first row the
-    meet holds it. Rows past what one call reads or hands refuse the record `limitExceeded`
+    meet holds it. The deployment's rows ask no meet: it writes at head with nothing unfolded behind
+    it, and a device silent since its one row would otherwise hold a list of hosted writes for good,
+    so a seed takes them once every later row names them. A device that races them is read as that
+    writer is, at what its push's frontier names, and pays the slot's rows for each such push; a
+    blind deferred row whose push spans a hosted row and the settle after it stands beneath the seed
+    and is refused. Rows past what one call reads or hands refuse the record `limitExceeded`
     (runtime/limits/transactions.yaml, Convex). A fold
     from a seed takes such a row as naming the seed (fields/merge.yaml, Seed), which only a range
     could tell from what its author saw, so a row holding a range the seed passed is read at what
@@ -647,10 +657,11 @@ Wedged:
     under limits that hold back the failure's own reads, since a failed call's reads stay counted,
     and catches, recording `EMBEDDED_INVARIANT` on the control document so the wedge is visible,
     with no retry and no spin. What ends the wait is the field's next write, a device's push or a
-    hosted write, whose wake tries again, and a deploy of the fix followed by that wake. The wedge
-    costs readers no value it shows: a row a fold cannot pass and did not flip is shown, every shown
-    row is in the application's row already (Rendered) and a feed delivers it, for neither reads the
-    fold's cursor; only a row past it no push rendered stays out of the row and the feed until then.
+    hosted write, whose wake tries again, and a deploy of the fix followed by that wake. A flip past
+    its call's limits is such a failure. The wedge costs readers no value it shows: a row a fold
+    cannot pass and did not flip is shown, every shown row is in the application's row already
+    (Rendered) and a feed delivers it, for neither reads the fold's cursor; only a row past it no
+    push rendered stays out of the row and the feed until then.
   from: [Control, Settled, principles.Typed]
   source:
     - name: Convex limits

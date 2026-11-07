@@ -158,18 +158,43 @@ impl List {
         (self.current.get(&item) == Some(&(parent, *key))).then_some(item)
     }
 
-    fn written(&self, item: &Id, key: &Id, out: &mut Bytes, ids: &mut Writers) -> bool {
+    fn written(
+        &self,
+        item: &Id,
+        key: &Id,
+        shown: bool,
+        out: &mut Bytes,
+        ids: &mut Writers,
+    ) -> bool {
         out.bool(item == key);
         if item != key {
             ids.id(out, item);
         }
-        let value = self.items.get(item).and_then(|held| held.value.as_ref());
+        let value = self
+            .items
+            .get(item)
+            .filter(|_| shown)
+            .and_then(|held| held.value.as_ref());
         out.option(value, &mut |out, value| value.write(out));
         let parents = self.tree && self.sequences.contains_key(&Some(*item));
         if self.tree {
             out.bool(parents);
         }
         parents
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed: `item` was retracted when this list was encoded.
+    pub(super) fn stripped(&self, item: &Id) -> bool {
+        self.items
+            .get(item)
+            .is_some_and(|held| held.retracts.contains(&FLOOR))
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed: a seed keeps `item` by its id alone.
+    pub(super) fn retired(&self, item: &Id) -> bool {
+        self.items
+            .get(item)
+            .is_some_and(|held| !held.retracts.is_empty())
     }
 
     /// docs/spec/fields/merge.yaml, Seed
@@ -187,7 +212,7 @@ impl List {
                 let key = sequence.nodes[node as usize].id;
                 if shown {
                     let item = self.keys.get(&key).copied().unwrap_or(key);
-                    if self.written(&item, &key, out, ids) {
+                    if self.written(&item, &key, true, out, ids) {
                         queue.push_back(Some(item));
                     }
                 } else {
@@ -202,7 +227,7 @@ impl List {
             for (at, item, key) in retired {
                 out.u32(at - last);
                 last = at;
-                if self.written(&item, &key, out, ids) {
+                if self.written(&item, &key, false, out, ids) {
                     queue.push_back(Some(item));
                 }
             }

@@ -154,11 +154,11 @@ export class List {
     return same(this.#current.get(item.key), { parent, key }) ? item : undefined;
   }
 
-  #written(item: Id, key: Id, out: Bytes, ids: Writers): boolean {
+  #written(item: Id, key: Id, out: Bytes, ids: Writers, shown: boolean): boolean {
     const own = item.equals(key);
     out.bool(own);
     if (!own) ids.id(out, item);
-    const value = this.items.get(item.key)?.[1].value;
+    const value = shown ? this.items.get(item.key)?.[1].value : undefined;
     out.bool(value !== undefined);
     if (value !== undefined) out.value(value);
     const parents = this.tree && this.#sequences.has(slot(item));
@@ -182,7 +182,7 @@ export class List {
           const key = positions.node(node).id;
           if (run.shown) {
             const item = this.#keys.get(key.key) ?? key;
-            if (this.#written(item, key, out, ids)) queue.push(item);
+            if (this.#written(item, key, out, ids, true)) queue.push(item);
           } else {
             const item = this.#standing(parent, key);
             if (item !== undefined) retired.push([hidden, item, key]);
@@ -194,7 +194,7 @@ export class List {
       for (const [rank, item, key] of retired) {
         out.u32(rank - last);
         last = rank;
-        if (this.#written(item, key, out, ids)) queue.push(item);
+        if (this.#written(item, key, out, ids, false)) queue.push(item);
       }
     }
   }
@@ -252,6 +252,16 @@ export class List {
       for (const key of hidden) if (!out.#keys.has(key.key)) out.#dropped.add(key.key);
     }
     return out;
+  }
+
+  /** {@link Seed}: whether `item` was retracted when this list was encoded, its fields gone. */
+  stripped(item: Id): boolean {
+    return this.items.get(item.key)?.[1].retracts.includes(FLOOR) === true;
+  }
+
+  /** {@link Seed}: whether a seed keeps `item` by its id alone. */
+  retired(item: Id): boolean {
+    return (this.items.get(item.key)?.[1].retracts.length ?? 0) > 0;
   }
 
   holdsKey(parent: Id | undefined, key: Id): boolean {

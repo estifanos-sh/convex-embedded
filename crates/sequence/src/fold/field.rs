@@ -181,8 +181,13 @@ impl Fold {
         let mut out = Bytes::new();
         let mut ids = Writers::default();
         self.rows.encode(&mut out, &mut ids);
-        out.count(self.containers.len());
-        for (path, container) in &self.containers {
+        let kept: Vec<_> = self
+            .containers
+            .iter()
+            .filter(|(path, _)| !self.under(path, List::retired))
+            .collect();
+        out.count(kept.len());
+        for (path, container) in kept {
             Step::write(path, &mut out, &mut ids);
             match container {
                 Container::Text(text) => text.encode(&mut out, &mut ids),
@@ -390,6 +395,9 @@ impl Fold {
         self.rows.metas[at as usize].pending = pending;
         let seen = self.rows.knows(frontier, at);
         for (op_at, op) in ops.iter().enumerate() {
+            if self.under(&op.path, List::stripped) {
+                continue;
+            }
             if let Err(error) = self.check(op) {
                 for (undo, op) in ops[..op_at].iter().enumerate().rev() {
                     self.unput(op, at, ordinal(undo));
@@ -1864,6 +1872,13 @@ impl Fold {
             "a collaborative value nested past {} levels of its document",
             Limits::DOCUMENT_NESTING
         ))
+    }
+
+    fn under(&self, path: &[Step], test: fn(&List, &Id) -> bool) -> bool {
+        path.iter().enumerate().any(|(at, step)| {
+            matches!(step, Step::Item(item)
+                if self.list(&path[..at]).is_some_and(|list| test(list, item)))
+        })
     }
 
     fn list(&self, path: &[Step]) -> Option<&List> {

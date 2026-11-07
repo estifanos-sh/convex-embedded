@@ -10,6 +10,7 @@ import type {
 import { internalMutationGeneric } from "convex/server";
 import type {
   FunctionVisibility,
+  GenericDocument,
   GenericDataModel,
   GenericMutationCtx,
   MutationBuilder,
@@ -173,27 +174,41 @@ export class Mutation {
       await run.close();
       const bump = run.capture.fenced();
       const logged = writes.filter(({ inserted }) => !inserted);
-      if (logged.length > 0 || bump.length > 0)
-        await ctx.runMutation(component.fields.hosted, {
-          writes: await Promise.all(
-            logged.map(async (write) => {
-              const head = await author.head(write);
-              return {
-                field: write.ref,
-                owner: { table: write.table, rowId: write.rowId, name: write.field },
-                kind: write.kind,
-                ...(head === undefined ? {} : { head }),
-                written: write.written,
-                digest: hashValue(Domain.PLAIN, write.value ?? null),
-              };
-            }),
-          ),
-          bump,
-        });
+      const rendered =
+        logged.length === 0 && bump.length === 0
+          ? []
+          : await ctx.runMutation(component.fields.hosted, {
+              writes: await Promise.all(
+                logged.map(async (write) => {
+                  const head = await author.head(write);
+                  return {
+                    field: write.ref,
+                    owner: { table: write.table, rowId: write.rowId, name: write.field },
+                    kind: write.kind,
+                    ...(head === undefined ? {} : { head }),
+                    written: write.written,
+                    digest: hashValue(Domain.PLAIN, write.value ?? null),
+                  };
+                }),
+              ),
+              bump,
+            });
+      const held = new Map(rendered.map((entry) => [entry.field, entry]));
+      const stamped: { log: string; digest: string }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
-        await run.capture.store(table, rowId, field, value);
+        const entry = held.get(ref);
+        const row = await run.capture.base(table, rowId);
+        const stored =
+          entry === undefined || row === null
+            ? value
+            : await this.#rendered(run.capture, row, table, field, entry.cuts);
+        await run.capture.store(table, rowId, field, stored);
+        const digest = hashValue(Domain.PLAIN, stored ?? null);
+        if (entry !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null))
+          stamped.push({ log: entry.log, digest });
         await Settle.wake(ctx, ref);
       }
+      if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
@@ -470,14 +485,23 @@ export class Mutation {
       const row = await capture.base(table, rowId);
       if (row === null) continue;
       const entry = held.get(ref);
-      const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, entry?.cuts ?? []);
-      const value =
-        moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
+      const value = await this.#rendered(capture, row, table, field, entry?.cuts ?? []);
       await capture.store(table, rowId, field, value);
       const digest = hashValue(Domain.PLAIN, value ?? null);
       digests.set(ref, digest);
       if (entry !== undefined) writes.push({ log: entry.log, digest });
     }
     return writes;
+  }
+
+  async #rendered(
+    capture: Capture,
+    row: GenericDocument,
+    table: string,
+    field: string,
+    cuts: readonly Cut[],
+  ): Promise<Value | undefined> {
+    const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts);
+    return moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
   }
 }

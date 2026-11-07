@@ -113,6 +113,7 @@ const CHECKS = [
   "inserts",
   "behind",
   "behind-limit",
+  "seeds",
   "actions",
   "parts",
   "nested",
