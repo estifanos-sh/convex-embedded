@@ -17,6 +17,7 @@ const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
 const query: QueryBuilder<Model, "public"> = queryGeneric;
 
 const SETTLE = "_embedded/transport/_settle:run";
+const FOLD = "_embedded/transport/_settle:fold";
 const HOUR_MS = 3_600_000;
 
 export const owner = mutation({ args: {}, handler: () => null });
@@ -85,6 +86,23 @@ export const kick = mutation({
   handler: async (ctx, { ref }) => {
     await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(SETTLE), { ref });
     return null;
+  },
+});
+
+/** A fold whose transaction began `spins` iterations before it runs, on the snapshot of its begin. */
+export const slow = mutation({
+  args: {
+    table: v.string(),
+    rowId: v.string(),
+    field: v.string(),
+    ref: v.string(),
+    spins: v.number(),
+  },
+  handler: async (ctx, { spins, ...named }) => {
+    let spun = 0;
+    for (let n = 0; n < spins; n += 1) spun = (spun + n) % 7;
+    await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), named);
+    return spun;
   },
 });
 

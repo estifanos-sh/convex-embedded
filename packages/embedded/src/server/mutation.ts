@@ -222,7 +222,8 @@ export class Mutation {
           stamped.push({ log, digest });
         await Settle.wake(ctx, ref);
       }
-      if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
+      if (stamped.length > 0)
+        await ctx.runMutation(component.fields.rendered, { writes: stamped, unmoved: [] });
       return { result, capture: run.capture };
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
@@ -366,7 +367,11 @@ export class Mutation {
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, rendered, digests);
-      if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
+      if (writes.length > 0)
+        await ctx.runMutation(component.fields.rendered, {
+          writes: writes.map(({ log, digest }) => ({ log, digest })),
+          unmoved: writes.flatMap(({ field, digest, moved }) => (moved ? [] : [{ field, digest }])),
+        });
     }
     const woken = new Set([...replay.woken, ...unlogged]);
     const fresh = [
@@ -498,9 +503,9 @@ export class Mutation {
     verdicts: readonly Verdict[],
     rendered: readonly { field: string; cuts: Cut[]; log: string }[],
     digests: Map<string, string>,
-  ): Promise<{ log: string; digest: string }[]> {
+  ): Promise<{ log: string; digest: string; field: string; moved: boolean }[]> {
     const held = new Map(rendered.map((entry) => [entry.field, entry]));
-    const writes: { log: string; digest: string }[] = [];
+    const writes: { log: string; digest: string; field: string; moved: boolean }[] = [];
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
@@ -511,7 +516,8 @@ export class Mutation {
       await capture.store(table, rowId, field, value);
       const digest = hashValue(Domain.PLAIN, value ?? null);
       digests.set(ref, digest);
-      if (entry !== undefined) writes.push({ log: entry.log, digest });
+      const moved = digest !== hashValue(Domain.PLAIN, fieldValue(row, field) ?? null);
+      if (entry !== undefined) writes.push({ log: entry.log, digest, field: ref, moved });
     }
     return writes;
   }

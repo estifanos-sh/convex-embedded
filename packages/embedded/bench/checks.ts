@@ -577,6 +577,8 @@ const kindsBound = makeFunctionReference<"mutation">("kinds:bound");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 const kindsNotes = makeFunctionReference<"query">("kinds:notes");
+const plainSeed = makeFunctionReference<"mutation">("controls:seed");
+const plainSet = makeFunctionReference<"mutation">("controls:set");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;
@@ -1199,6 +1201,8 @@ async function device(index: number): Promise<void> {
             },
             (error: unknown) => {
               if (error instanceof Stranded) stranded.push(record);
+              else if (String(error).includes("EMBEDDED_INVARIANT"))
+                send({ done: "failed", error: String(error).slice(0, 200) });
               else errors.push(String(error).slice(0, 200));
             },
           ),
@@ -1693,6 +1697,14 @@ async function parent(): Promise<void> {
   for (const stop of watching) stop();
   const ended = now();
   const final = await deployed();
+  if (spec!.drain && spec!.plain === true) {
+    const [control] = (await hosted.mutation(plainSeed, { run, count: 1 })) as string[];
+    const body = final[0] ?? "";
+    const began = now();
+    for (let at = 0; at < operations; at += 1)
+      await hosted.mutation(plainSet, { id: control!, body: `${at}${body}` });
+    extra.plainDrainMs = now() - began;
+  }
 
   stage.at = "close";
   const closed = all("shown");

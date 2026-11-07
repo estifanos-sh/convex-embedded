@@ -56,7 +56,10 @@ Shown:
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
     on and writes the digest through `fields.shown`, the one push path to `fieldRendered`, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
-    field's first digest or a new spelling of its value compiles none. The newest digest is the last flagged row's past the cursor
+    field's first digest or a new spelling of its value compiles none. A rendering record that
+    leaves its row's value as it found it stamps `fieldRendered` the same way: Convex takes a patch
+    that changes nothing for no write, so only this conflicts with a fold on a snapshot under the
+    record, which would render the writer's deferred rows the record's own view already passed. The newest digest is the last flagged row's past the cursor
     that names one, else `fieldRendered.digest`. A fold's digest goes through `fields.shown`
     and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows raises
@@ -194,7 +197,7 @@ Root:
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
     each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
     What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
-    reads it on its snapshot and writes no component document, and a fold writes `fieldRendered` only
+    reads it on its snapshot and, moving its row, writes no component document (Shown), and a fold writes `fieldRendered` only
     when it shows a row not yet shown or passes a flagged row, so a fold of rows already shown, the
     root, pages and seeds it moves, changes no value a push renders and meets none. A rendering record reads in its transaction, only for a writer not
     yet shown, a floor stamped past its snapshot, the `floored` only a bury that raises the floor writes, so no other write of the root meets it: a floor meets every shown writer's latest row and the log closes a

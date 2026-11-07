@@ -36,12 +36,16 @@ const outside = makeFunctionReference<"mutation">("fieldlog:outside");
 const outsideKind = makeFunctionReference<"mutation">("fieldlog:outsideKind");
 const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
+const slow = makeFunctionReference<"mutation">("fieldlog:slow");
 const digest = makeFunctionReference<"query">("fieldlog:digest");
 const probe = makeFunctionReference<"mutation">("fieldlog:probe");
 const grant = makeFunctionReference<"mutation">("fieldlog:grant");
 const push = makeFunctionReference<"mutation">("embedded:push");
 const putKind = makeFunctionReference<"mutation">("kinds:put");
 
+/** Past the round trip of a push, and short of Convex's second of user time. */
+const SPINS = 150_000_000;
+const BEGUN_MS = 100;
 const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 
 const print = (line: string): void => {
@@ -86,6 +90,7 @@ export class FieldHeads {
       ["heads deferred: a Head over its writer's own deferred rows", () => heads.deferred()],
       ["heads emptied: a nested key a write omits", () => heads.emptied()],
       ["heads nested: a nested call's adopt, handed up", () => heads.nested()],
+      ["heads unmoved: a rendering record its row stands past a fold", () => heads.unmoved()],
     ];
   }
 
@@ -117,6 +122,29 @@ export class FieldHeads {
         author.fold.write(frontier, [author.writer, counter], [author.writer, clock], written),
       "a run the replay does not repeat",
     );
+  }
+
+  /** {@link Shown}: a fold on a snapshot under a record that left the row as it found it. */
+  async unmoved(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("ab")]);
+    await gate.idle();
+    await a.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    await a.send([a.whole("abc")]);
+    const named = { table: "notes", rowId: a.id, field: "plain", ref: a.ref };
+    const fold = gate.hosted.mutation(slow, { ...named, spins: SPINS }, { skipQueue: true });
+    await new Promise((resolve) => setTimeout(resolve, BEGUN_MS));
+    const [answer] = await a.send([a.whole("ab", a.run)]);
+    await fold;
+    await gate.hosted.mutation(release, { job, ...named });
+    await gate.idle();
+    await a.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    gate.check(answer?.outcome === "merge", `unmoved: the record answered ${answer?.outcome}`);
+    gate.check(held?.plain === "ab", `unmoved: the row holds ${held?.plain}, not "ab"`);
+    gate.check(a.text === "ab", `unmoved: the log renders ${a.text}, not "ab"`);
   }
 
   /** {@link Unplaced}, {@link Dead} */

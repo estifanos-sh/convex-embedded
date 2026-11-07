@@ -540,13 +540,19 @@ export const digest = query({
 
 /** {@link Adopted}, {@link Shown} */
 export const rendered = mutation({
-  args: { writes: v.array(v.object({ log: v.string(), digest: v.string() })) },
+  args: {
+    writes: v.array(v.object({ log: v.string(), digest: v.string() })),
+    unmoved: v.array(v.object({ field: v.string(), digest: v.string() })),
+  },
   returns: v.null(),
-  handler: async (ctx, { writes }) => {
+  handler: async (ctx, { writes, unmoved }) => {
     for (const { log, digest } of writes) {
       const id = ctx.db.normalizeId("fieldLog", log);
       if (id !== null) await ctx.db.patch("fieldLog", id, { digest });
     }
+    const snapshot = ctx.meta.getSnapshotTs();
+    const writing = new Writing(ctx.db, snapshot);
+    for (const { field, digest } of unmoved) await writing.shown(field, digest, snapshot);
     return null;
   },
 });

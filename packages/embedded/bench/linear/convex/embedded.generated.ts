@@ -107,6 +107,7 @@ export const embeddedManifest = {
     ran: { kind: "mutation", placement: "remote", visibility: "public" },
     release: { kind: "mutation", placement: "remote", visibility: "public" },
     row: { kind: "query", placement: "remote", visibility: "public" },
+    slow: { kind: "mutation", placement: "remote", visibility: "public" },
     stamp: { kind: "mutation", placement: "remote", visibility: "public" },
   },
   folders: {
@@ -393,7 +394,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "04abcbe4489a9c05e829133e1af716b739eb3c5d50d515f88854a749ec7cb9b9";
+export const moduleGraphHash = "631d11a8ce425cc8ef522e896f5697a6c0cbaa614afa04736f4f102051dbf9f6";
 
 export const schemaHash = "8fc4b8963872172d11c6b68dded8e04dff2de5e3dbc62a80c84a07ce13a15df9";
 
