@@ -66,10 +66,11 @@ export class LandedCheck {
     const left = await this.left("moved", failures);
     const gone = await this.left("deleted", failures);
     const overlaid = await this.overlaid(failures);
+    const owned = await this.owned(failures);
     const ended = performance.now();
     clearTimeout(guard);
     console.log(
-      `landed: cancelled ${cancelled} quiet of ${ROUNDS}, keyed ${keyed} quiet of ${ROUNDS}, flipped ${flipped} rejected, ${together} together, sole ${sole}, forwarded ${forwarded} of ${ROUNDS}, unwatched ${unwatched} of ${ROUNDS}, left ${left}, gone ${gone}, overlaid ${overlaid} of 3, ${(ended - started).toFixed(0)} ms`,
+      `landed: cancelled ${cancelled} quiet of ${ROUNDS}, keyed ${keyed} quiet of ${ROUNDS}, flipped ${flipped} rejected, ${together} together, sole ${sole}, forwarded ${forwarded} of ${ROUNDS}, unwatched ${unwatched} of ${ROUNDS}, left ${left}, gone ${gone}, overlaid ${overlaid} of 3, owned ${owned}, ${(ended - started).toFixed(0)} ms`,
     );
     const row: Row = {
       browser: "node",
@@ -97,6 +98,7 @@ export class LandedCheck {
         left,
         gone,
         overlaid,
+        owned,
         rounds: ROUNDS,
       },
       check: {
@@ -186,6 +188,17 @@ export class LandedCheck {
     return { paths, devices, id };
   }
 
+  /** A field's fold can be held only once a write started its log. */
+  async #started(devices: readonly Replica[], id: string, run: string): Promise<void> {
+    const [first] = devices;
+    if (first === undefined) return;
+    await first.mutation(put, { id, field: "text", value: "s" });
+    for (const replica of devices) {
+      await this.#bounded(replica.until<Kept[]>(listed, { run }, (rows) => rows[0]?.text === "s"));
+      await this.#bounded(replica.idle());
+    }
+  }
+
   async rounds(kind: "cancelled" | "keyed", failures: string[]): Promise<number> {
     const { url } = this.setting;
     const run = crypto.randomUUID().slice(0, 8);
@@ -266,6 +279,7 @@ export class LandedCheck {
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const { paths, devices, id } = await this.#opened(run, "sole", hosted);
+    await this.#started(devices, id, run);
     const [textPath, richPath] = paths;
     if (textPath === undefined || richPath === undefined) return 0;
     for (const replica of devices) await replica.close();
@@ -307,7 +321,8 @@ export class LandedCheck {
     }
     const flips = flipping.unclaimed + growing.unclaimed;
     if (rejected !== 1) failures.push(`sole: ${rejected} rejected revisions where 1 is kept`);
-    if (flips !== 1) failures.push(`sole: ${flips} revisions the log flipped where 1 is`);
+    if (flips !== 1 || flipping.unclaimed !== 1)
+      failures.push(`sole: the log flipped ${flipping.unclaimed} of the text, ${flips} in all`);
     for (const replica of returned) await replica.destroy();
     return flips;
   }
@@ -352,6 +367,7 @@ export class LandedCheck {
     await device.open(true);
     await this.#bounded(device.hold(listed, { run }, shown));
     const ref = Lineage.ref("kinds", id, "text");
+    await this.#started([device], id, run);
     const job: unknown = await hosted.mutation(hold, { field: ref });
     await device.mutation(put, { id, field: "text", value: "left" });
     await this.#bounded(device.reach(({ session }) => session.inflightMutations === 0));
@@ -361,8 +377,16 @@ export class LandedCheck {
         .then(() => true),
     );
     if (owed === undefined) failures.push(`left ${how}: the write was never owed`);
-    if (how === "moved") await hosted.mutation(put, { id, field: "run", value: `${run}-out` });
-    else await hosted.mutation(drop, { id });
+    if (how === "moved") {
+      await hosted.mutation(put, { id, field: "run", value: `${run}-out` });
+      const out = await this.#bounded(
+        device.hold(listed, { run }, (rows: unknown[]) => rows.length === 0),
+      );
+      if (out === undefined)
+        failures.push(
+          `left ${how}: the device lists ${JSON.stringify(await device.query(listed, { run }))?.slice(0, 200)} where the deployment lists none`,
+        );
+    } else await hosted.mutation(drop, { id });
     const idle = await this.#bounded(device.idle().then(() => true));
     if (idle === undefined)
       failures.push(`left ${how}: the device never went idle: ${await device.stall()}`);
@@ -419,6 +443,42 @@ export class LandedCheck {
     else failures.push(`overlaid: the list's place reads ${shown(inner)}`);
     await offline.destroy();
     return right;
+  }
+
+  async owned(failures: string[]): Promise<number> {
+    const { url, stores } = this.setting;
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const early = String(await hosted.mutation(seed, { run: `${run}-early` }));
+    const [first, second] = [
+      String(await hosted.mutation(seed, { run })),
+      String(await hosted.mutation(seed, { run })),
+    ];
+    await hosted.mutation(seed, { run });
+    await hosted.mutation(seed, { run });
+    const path = join(stores, `landed-owned-${run}`, "store.db");
+    const device = new Replica(path, url);
+    type Paged = { page: { _id: string }[]; isDone: boolean };
+    const args = { run, note: early, paginationOpts: { numItems: 3, cursor: null } };
+    await device.open(true);
+    await this.#bounded(device.hold<Paged>(paged, args, (at) => at.page.length === 3));
+    await device.close();
+    const offline = new Replica(path, url);
+    await offline.open(true);
+    offline.network.cut();
+    await offline.online(false);
+    await this.#bounded(offline.replication((state) => state.status !== "online"));
+    await offline.mutation(drop, { id: first });
+    await offline.mutation(drop, { id: second });
+    await offline.mutation(put, { id: early, field: "run", value: run });
+    const listing = await offline.until<Paged>(paged, args, () => true);
+    const shown = listing.page[0]?._id === early ? 1 : 0;
+    if (shown === 0)
+      failures.push(
+        `owned: the page lists ${JSON.stringify(listing.page.map(({ _id }) => _id))}, done ${listing.isDone}, not ${early} first`,
+      );
+    await offline.destroy();
+    return shown;
   }
 
   async forwarded(failures: string[]): Promise<number> {

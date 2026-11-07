@@ -23,11 +23,12 @@ struct Local {
     deleted: bool,
 }
 
-/// Whether the result answers over the run's value, and whether every id it names is one of its
-/// rows (`covered`).
+/// Whether the result answers over the run's value, whether every id it names is one of its
+/// rows (`covered`), and whether the run returned a row of this device's own write (`own`).
 pub(super) struct Standing {
     pub(super) retained: bool,
     pub(super) covered: bool,
+    pub(super) own: bool,
 }
 
 /// What reading one retained result back keeps while the store holds it at one digest: whether
@@ -230,6 +231,7 @@ impl Reading {
         Ok(Standing {
             retained: foreign || !agrees,
             covered: !self.hosted.is_empty() && self.covered,
+            own: returned,
         })
     }
 

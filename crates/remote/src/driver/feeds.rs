@@ -164,9 +164,9 @@ impl Feeds {
             self.ended(name);
         }
         named.extend(answered);
-        self.land(session, named, awake)?;
+        let exits = self.land(session, named, awake)?;
         let ended = std::mem::take(&mut self.lingered);
-        if (pages.is_empty() && ended.is_empty()) || self.held.is_empty() {
+        if (pages.is_empty() && ended.is_empty() && exits.is_empty()) || self.held.is_empty() {
             return Ok(());
         }
         let found = session.store.read(|store| {
@@ -187,12 +187,16 @@ impl Feeds {
                 Ok(())
             };
             for page in pages {
-                fields
-                    .disclosed(page)?
-                    .into_iter()
-                    .try_for_each(&mut look)?;
+                for name in fields.disclosed(page)? {
+                    look(name)?;
+                }
             }
-            ended.into_iter().try_for_each(&mut look)?;
+            for name in ended {
+                look(name)?;
+            }
+            for name in exits {
+                look(name)?;
+            }
             Ok(found)
         })?;
         for (name, (stays, owed)) in found {
@@ -212,29 +216,36 @@ impl Feeds {
         Ok(())
     }
 
+    /// Returns the fields of `names` whose row a held page lists and no page in use does
+    /// (docs/spec/sync/pages.yaml, Closing).
     fn land(
         &mut self,
         session: &Session,
         names: Vec<String>,
         awake: &dyn Fn(&str) -> bool,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Vec<String>> {
         if names.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let mut left = Vec::new();
         let found = session.store.read(|store| {
             let fields = store.fields();
             let mut found = Vec::with_capacity(names.len());
             for name in names {
                 let (owed, loose) = match self.held.get(&name) {
-                    Some(held) => {
+                    Some(held) if !self.asleep.contains(&name) => {
                         let follow = &held.follow;
                         let owes = fields.owed(&place(follow))?.is_some();
-                        let awake = !self.asleep.contains(&name)
-                            && fields
-                                .disclosers(&follow.table, &follow.row)?
-                                .iter()
-                                .any(|page| awake(page));
+                        let pages = fields.disclosers(&follow.table, &follow.row)?;
+                        let awake = pages.iter().any(|page| awake(page));
+                        if !awake && !pages.is_empty() {
+                            left.push(name.clone());
+                        }
                         (awake && owes, !awake && owes)
+                    }
+                    Some(held) => {
+                        let owes = fields.owed(&place(&held.follow))?.is_some();
+                        (false, owes)
                     }
                     None => (false, false),
                 };
@@ -252,7 +263,7 @@ impl Feeds {
                 self.moved.insert(name);
             }
         }
-        Ok(())
+        Ok(left)
     }
 
     /// docs/spec/mutations/online.yaml, Barrier
@@ -447,8 +458,12 @@ impl Feeds {
             })
             .collect::<Vec<_>>();
         format!(
-            "held={} moved={} waiting={} opens={} seen={} [{}]",
+            "held={} reads={} moved={} waiting={} opens={} seen={} [{}]",
             self.held.len(),
+            self.held
+                .values()
+                .filter(|held| held.read.is_some())
+                .count(),
             self.moved.len(),
             self.waiting.len(),
             self.opens.len(),

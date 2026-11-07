@@ -21,9 +21,11 @@ Rewritten:
   rule: >-
     A page write that changes a row of a retained result answers every watch holding that result
     again, though the result's own part stands: a run that read nothing of the row, deferring to
-    the deployment's copy, has no other event for it.
-  from: [Online, principles.Deterministic]
-  checked: [withheld]
+    the deployment's copy, has no other event for it. Each such run is read against the copy anew,
+    never answered by its earlier agreement with it, its own write's overlay included (Overlay):
+    the write may move a row out of the copy while the store keeps it for another page.
+  from: [Online, Overlay, principles.Deterministic]
+  checked: [withheld, landed]
 
 Connected:
   rule: >-

@@ -437,21 +437,16 @@ impl Watches {
                     .collect()
             };
             let holders = self.hosts.scope.holders(key).chain(spanning);
+            // docs/spec/queries/watches.yaml, Rewritten
             for watch in holders {
-                // A watch answering its own run's value would answer it again: nothing it read
-                // moved.
-                let local = self
-                    .watched
-                    .get(&watch)
-                    .is_some_and(|entry| entry.view.cover == Cover::Answering);
-                if !local || refused.contains(key) {
-                    if self.hosts.refusals.contains_key(key) {
-                        if let Some(entry) = self.watched.get_mut(&watch) {
-                            entry.view.last = Last::None;
-                        }
+                let refusal = self.hosts.refusals.contains_key(key);
+                if let Some(entry) = self.watched.get_mut(&watch) {
+                    entry.view.cover = Cover::Uncovered;
+                    if refusal {
+                        entry.view.last = Last::None;
                     }
-                    again.insert(watch);
                 }
+                again.insert(watch);
             }
         }
         for watch in again {
@@ -1414,7 +1409,8 @@ impl Watches {
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
         let withheld = kept.withheld;
         // docs/spec/queries/pagination.yaml, Short
-        let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
+        let short = !standing.own
+            && reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
             && (standing.covered
                 || value
