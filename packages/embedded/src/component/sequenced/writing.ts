@@ -23,6 +23,7 @@ import type {
   Dead,
   Fence,
   Hosted,
+  Listed,
   Refused,
   Root,
   Seeded,
@@ -100,6 +101,16 @@ export class Writing {
     if (!started) await Field.start(this.db, field, owner);
   }
 
+  /** {@link Listed} */
+  async join(ref: string): Promise<void> {
+    const control = await this.db
+      .query("fieldControl")
+      .withIndex("by_field", (q) => q.eq("field", ref))
+      .unique();
+    if (control !== null)
+      await this.db.patch("fieldControl", control._id, { joined: (control.joined ?? 0) + 1 });
+  }
+
   /** {@link Fence} */
   async defer(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
     await this.#started(named);
@@ -171,7 +182,6 @@ export class Writing {
       await Log.append(this.db, named.field, row, seq, {
         rendered: true,
         digest,
-        adopted: hashValue(Domain.PLAIN, value ?? null),
         ...(ts === undefined ? {} : { ts }),
       });
       tail.logged(row, seq, false, true);
@@ -210,7 +220,7 @@ export class Writing {
       tail.logged(row, seq, refused, true);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const stood =
-      stated !== undefined && field.floor.past(stated).length === 0 ? stated : undefined;
+      stated !== undefined && field.ground.past(stated).length === 0 ? stated : undefined;
     const placed = stood === undefined ? undefined : await field.through(stood);
     const read = placed === undefined ? undefined : stood;
     const based = placed === undefined ? head : Cuts.apply(head, placed);

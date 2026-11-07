@@ -43,7 +43,6 @@ export default defineSchema({
     refused: v.optional(v.literal(true)),
     rendered: v.optional(v.literal(true)),
     digest: v.optional(v.string()),
-    adopted: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_dot", ["field", "writer", "counter"])
@@ -55,6 +54,7 @@ export default defineSchema({
     clocks: v.bytes(),
     counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
     floor: v.optional(v.bytes()),
+    seeded: v.optional(v.bytes()),
     remainder: v.optional(v.number()),
     purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
     containers: v.array(containerValidator),
@@ -71,6 +71,7 @@ export default defineSchema({
     rowId: v.string(),
     name: v.string(),
     term: v.number(),
+    joined: v.optional(v.number()),
     job: v.optional(v.string()),
     failure: v.optional(v.object({ code: v.string(), message: v.string() })),
   }).index("by_field", ["field"]),

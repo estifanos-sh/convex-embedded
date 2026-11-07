@@ -595,8 +595,9 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the frontier whose value is the one the writes were
-    /// made on: the log as far as the grant reaches, or the seed that started the log, which a
-    /// bound later than its own page's reads past. `None` when neither holds it.
+    /// made on: the log as far as the grant reaches, the seed that started the log, which a bound
+    /// later than its own page's reads past, or the empty log for a row that held no value.
+    /// `None` when none of them holds it.
     fn fields_stand(
         &self,
         place: &FieldPlace,
@@ -606,12 +607,7 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let Some(base) = base else {
-            let nothing = Frontier::new(Vec::new());
-            self.fields_rendering();
-            let reached = self.fields_fold(place, kind, &mut |fold| {
-                Ok(fold.value(Some(&nothing)).is_ok())
-            })?;
-            return Ok(reached.then_some(nothing));
+            return Ok(Some(Frontier::new(Vec::new())));
         };
         self.fields_rendering();
         let reached = self.fields_fold(place, kind, &mut |fold| {

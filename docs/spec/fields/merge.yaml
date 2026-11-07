@@ -271,7 +271,8 @@ Seed:
     is met, not only each writer's lowest, for a Head names the head's view, more than its writer's
     later rows can; so the reads are the stored rows and the rows after them, the meets what their
     frontiers hold. A push reads the floor in its own transaction, ordered against the settle that
-    raises it, and writes at head a row that does not name it (fields/log.yaml, Dead). It advances only
+    raises it, and a fold from a snapshot takes a row of a writer that joined behind the floor as
+    naming it (fields/log.yaml, Listed). It advances only
     when such a cut exists: under a rolling lag, every row missing another writer's last, none does,
     and it stays where it is until every writer has been idle for one round trip at once. A row at
     the floor can name a refused counter above it, and only as a run directly above the floor, for

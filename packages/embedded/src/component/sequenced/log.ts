@@ -6,6 +6,7 @@ import { Bytes } from "./bytes";
 import { View } from "./view";
 import type {
   Cursor,
+  Dead,
   Feed,
   Idle,
   Listed,
@@ -34,7 +35,6 @@ export interface Mark {
   readonly rendered?: boolean;
   readonly digest?: string;
   readonly ts?: bigint;
-  readonly adopted?: string;
 }
 
 /** {@link Cursor} */
@@ -69,7 +69,7 @@ export class Log {
     field: string,
     row: Row,
     seq: number,
-    { refused, rendered, digest, ts, adopted }: Mark = {},
+    { refused, rendered, digest, ts }: Mark = {},
   ): Promise<Id<"fieldLog">> {
     const bytes = row.encode();
     return await db.insert("fieldLog", {
@@ -82,7 +82,6 @@ export class Log {
       ...(refused === true ? { refused } : {}),
       ...(rendered === true ? { rendered } : {}),
       ...(digest === undefined ? {} : { digest }),
-      ...(adopted === undefined ? {} : { adopted }),
     });
   }
 
@@ -290,7 +289,7 @@ export class Log {
       .withIndex("by_cursor", (q) => q.eq("field", field))
       .first();
     return first !== null &&
-      first.adopted === digest &&
+      first.digest === digest &&
       first.writer === Writer.deployment().hex &&
       typeof first.ts === "bigint"
       ? first.ts
@@ -341,6 +340,15 @@ export class Log {
       .order("desc")
       .first();
     return doc === null ? batched : Row.decode(Bytes.of(doc.row));
+  }
+
+  /** {@link Dead}: an op whose two ends enclose what its author saw between them. */
+  static ranged(this: void, row: Row): boolean {
+    return row.ops.some(({ form }) =>
+      form.kind === "delete" || form.kind === "mark"
+        ? form.first.writer.hex !== form.last.writer.hex || form.first.clock !== form.last.clock
+        : false,
+    );
   }
 
   /** {@link Frontier} */

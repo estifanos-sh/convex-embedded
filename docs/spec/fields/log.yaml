@@ -46,8 +46,8 @@ Fence:
 
 Shown:
   rule: >-
-    A push writes no component document a fold reads, so what a field shows at a snapshot has one
-    definition: `fieldRendered.shown`, which only a fold raises, and every row past the root's
+    A push writes no component document a fold reads, a writer's first row's control write aside
+    (Listed), so what a field shows at a snapshot has one definition: `fieldRendered.shown`, which only a fold raises, and every row past the root's
     cursor at or below the snapshot flagged `rendered`, read by the index
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
@@ -174,15 +174,16 @@ Exact:
 Root:
   rule: >-
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
-    each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
+    each replica writer, read by every push on its snapshot, so a fold conflicts with no push but
+    a writer's first row (Listed).
     What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
     reads it on its snapshot and writes no component document, and a fold writes `fieldRendered` only
     when it shows a row not yet shown or passes a flagged row, so a fold of rows already shown, the
     root, pages and seeds it moves, changes no value a push renders and meets none. A rendering record reads the root in its transaction only for a
     writer not yet shown: a floor meets every shown writer's latest row and the log closes a
     writer's next row over its last (fields/merge.yaml, Frontier), so no floor a fold raises after
-    the snapshot passes a shown writer's row, while a writer's first rows may fall under one and are
-    then a Head. A list's seed sinks no shown writer's next row: it holds only rows that writer's
+    the snapshot passes a shown writer's row, while a writer's first row may stand under one and
+    is then a Head; a list's seed is no floor (Listed). A list's seed sinks no shown writer's next row: it holds only rows that writer's
     device saw answered, each stamped at its own push's snapshot (Stamped), a round trip before the
     next row's snapshot and far past the stamp's microsecond. Both are the field's size in writers
     ever: a document holds about 45,000.
@@ -344,8 +345,9 @@ Seeded:
     still renders, a field no write started is seeded from the row by a row under the deployment's
     writer, taking the empty value to what the row holds, stamped with the open's snapshot, and the
     answer is bound to that snapshot, so the bound covers it. A started field keeps the bound named,
-    save that a log whose first row is that seed, rendering the digest named, answers a bound
-    covering it, whatever rows others logged after it: the device proved it holds what the seed
+    save that a log whose first row is the deployment's, naming the digest named, answers a bound
+    covering it, whatever rows others logged after it: such a row takes the empty value to the
+    digest it names, seed, adoption or hosted write alike, the device proved it holds what that row
     renders, so the bound discloses nothing, and a row past the seed need never reach the row, so
     no page rerun would. An open whose capability is absent or does
     not verify is refused `capabilityMissing` or `capabilityForeign`, before the row is read, and
@@ -361,7 +363,7 @@ Seeded:
 Control:
   rule: >-
     Folds of a row are serialized by OCC on the field's control document, which every fold reads and
-    writes. A fold reads the log only at or below its snapshot, and a row a later push logs carries
+    writes, and a push only for a writer's first row (Listed). A fold reads the log only at or below its snapshot, and a row a later push logs carries
     its commit timestamp, past every snapshot a running transaction holds, so no push's insert enters
     a fold's read set. The root and the rendered document are read in the transaction and a push
     writes neither. The application's row is read on the snapshot, and in the transaction only by a
@@ -504,8 +506,9 @@ Dead:
     cursor on the root, which hands a successor (Control), started when the scalars deleted but not dead are twice what the last pass
     left plus a page, counted as the fold that deleted them leaves them, so a floor a silent writer
     pins costs a linear total. A row whose frontier does not cover the floor is not read at its
-    frontier: its write is a Head. The floor stands on the root, meeting the frontier of each device
-    writer's latest logged row with the state; the deployment's writer reads head and pins nothing.
+    frontier: its write is a Head. The floor stands on the root, raised only by a bury, meeting the
+    frontier of each device writer's latest logged row with the state; the deployment's writer reads
+    head and pins nothing.
     A writer that never returns pins the floor, and what it pins counts toward Bounded: nothing ends
     its pin but a reset, for no event says a device is gone and elapsed time decides nothing.
   from: [fields/merge.Floor, Bounded, Control, principles.Cost]
@@ -516,16 +519,24 @@ Listed:
     chunked, and folds only the rows past it, so what a list read or write reads follows the list
     and the rows not every writer has seen, never its history. A settle that folds a list moves
     the seed to the longest prefix of the rows past it that the floor's meet covers and whose last
-    counters every later row names, its own writer's entry excepted, and raises the root's floor
-    to them, so a row that does not name them is a Head (Dead). A writer the meet reads by its
-    lowest row while none is folded. The seed moves only in a settle whose slice ends what its
+    counters every later row names, its own writer's entry excepted, and raises the root's `seeded`
+    to them. A meet knows only the writers that logged, and a device that held the row while one
+    writer wrote it stands behind that writer by the round trip its answer took, so a seed is no
+    floor: the record of a writer not yet logged is read at the frontier it names, a view its seed
+    passed folding the slot from its first stored row, which costs the slot's rows for each record
+    the writer makes before it lands the seed, and from its first row the meet holds it. A fold
+    from a seed takes such a row as naming the seed (fields/merge.yaml, Seed), which only a range
+    could tell from what its author saw, so a row holding a range the seed passed is read at what
+    is shown, a Head (Dead). A writer the meet reads by its lowest row while none is folded. The seed moves only in a settle whose slice ends what its
     snapshot holds of the log, so every row logged at or below that snapshot past the seed is a later
     row it names. A row logged past the snapshot is one that settle never read, as one logged after
     it commits: a writer the meet holds names the seed's rows in every later row, for its next row's
     frontier covers its last (fields/merge.yaml, Frontier), and its stamp is past them too, for a
     writer names a row only once it read that row committed, so its later push's snapshot, and the
-    stamp it draws there, follow the row; a writer's first rows below the raised floor settle
-    refused (Settled). A stored row keeps its log position. The seed's
+    stamp it draws there, follow the row; a writer's first row writes the control document in its
+    transaction, so a settle on a snapshot before it conflicts and meets the row past the seed, and
+    its own stamp, drawn on a snapshot past every settle before it, is past the seed's. A stored
+    row keeps its log position. The seed's
     stamp is below every later row's. No committed row is held out of it: the log takes a row only
     once every row its closed frontier names is logged, so a settle folds each in log order, and a
     row the seed cannot fold refuses the seed, which stays where it was, never spent in its place.

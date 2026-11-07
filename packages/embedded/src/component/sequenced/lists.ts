@@ -57,13 +57,20 @@ export class Lists {
     kind: Kind,
     rows: readonly Logged[],
     read?: Read,
+    after?: View,
   ): Promise<Fold> {
-    const { fold, tail } = await Lists.#load(db, field, path, kind, read);
+    const seeded = await Lists.#load(db, field, path, kind, read);
+    const { fold, tail } =
+      after === undefined || View.of(seeded.fold.frontier()).past(after).length === 0
+        ? seeded
+        : await Lists.#load(db, field, path, kind, read, true);
+    const closing = View.of(fold.frontier());
     Lists.#stood(
       fold,
       tail.map((doc) => Row.decode(Bytes.of(doc.row))),
+      closing,
     );
-    Lists.#later(fold, path, rows);
+    Lists.#later(fold, path, rows, closing);
     return fold;
   }
 
@@ -85,8 +92,8 @@ export class Lists {
     const { fold, bytes, parts, tail } = await Lists.#load(db, field, path, kind);
     const seeded = View.of(fold.frontier());
     const stored = tail.map((doc) => Row.decode(Bytes.of(doc.row)));
-    Lists.#stood(fold, stored);
-    const later = Lists.#later(fold, path, rows);
+    Lists.#stood(fold, stored, seeded);
+    const later = Lists.#later(fold, path, rows, seeded);
     for (const logged of slice) await Lists.store(db, field, path, logged);
     if (floor === undefined) return { fold, floor: undefined };
     const covered = Lists.#covered(seeded, stored, later, floor);
@@ -116,10 +123,14 @@ export class Lists {
     path: Path,
     kind: Kind,
     read?: Read,
+    whole = false,
   ): Promise<Loaded> {
     const slot = Routes.slot(path);
-    const held = read?.held.get(slot) ?? Lists.#stored(db, field, slot, read?.carried);
-    read?.held.set(slot, held);
+    const key = whole ? `${slot}\u0000` : slot;
+    const held =
+      read?.held.get(key) ??
+      (whole ? Lists.#whole(db, field, slot) : Lists.#stored(db, field, slot, read?.carried));
+    read?.held.set(key, held);
     const { bytes, parts, tail } = await held;
     try {
       return {
@@ -138,9 +149,9 @@ export class Lists {
   }
 
   /** {@link Wedged} */
-  static #stood(this: void, fold: Fold, rows: readonly Row[]): void {
+  static #stood(this: void, fold: Fold, rows: readonly Row[], seeded: View): void {
     try {
-      for (const row of rows) Lists.#put(fold, row);
+      for (const row of rows) Lists.#put(fold, row, seeded);
     } catch (error) {
       if (error instanceof EmbeddedError) throw hostedFailure(error);
       throw error;
@@ -174,6 +185,21 @@ export class Lists {
     return { bytes, parts, tail };
   }
 
+  /** {@link Listed}: every row of the slot, for a view its seed has passed. */
+  static async #whole(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    slot: string,
+  ): Promise<Stored> {
+    const tail: Carried[] = [];
+    for await (const { row, ts, seq } of db
+      .query("fieldLists")
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot)))
+      tail.push({ row, ts, seq });
+    return { bytes: undefined, parts: [], tail };
+  }
+
   /** {@link Listed}: a row the seed cannot fold refuses it, and nothing is spent in its place. */
   static #seed(
     this: void,
@@ -183,8 +209,9 @@ export class Lists {
     rows: readonly Row[],
   ): Fold | undefined {
     const seed = bytes === undefined ? new Fold(kind, level) : Fold.decode(kind, level, bytes);
+    const seeded = View.of(seed.frontier());
     try {
-      for (const row of rows) Lists.#put(seed, row);
+      for (const row of rows) Lists.#put(seed, row, seeded);
       seed.encode();
     } catch (error) {
       if (error instanceof EmbeddedError) return undefined;
@@ -208,20 +235,27 @@ export class Lists {
     return out;
   }
 
-  static #put(this: void, fold: Fold, row: Row): void {
+  /** {@link Listed}: a seed folds a row of a writer that joined behind it as naming the seed. */
+  static #put(this: void, fold: Fold, row: Row, seeded: View): void {
     for (const [writer, counter] of row.frontier.entries)
       if (writer.hex !== row.writer.hex) fold.spend(writer, counter);
-    fold.apply(row);
+    const stated = View.of(row.frontier);
+    const closed = stated.union(seeded);
+    fold.apply(
+      closed.same(stated)
+        ? row
+        : new Row(row.writer, row.counter, row.stamp, closed.frontier, row.ops),
+    );
   }
 
-  static #later(this: void, fold: Fold, path: Path, rows: readonly Logged[]): Row[] {
+  static #later(this: void, fold: Fold, path: Path, rows: readonly Logged[], seeded: View): Row[] {
     const out: Row[] = [];
     for (const { row } of rows) {
       const ops = row.ops.flatMap((op) => (Lists.#under(op, path) ? [below(op, path.length)] : []));
       if (ops.length === 0) continue;
       const held = new Row(row.writer, row.counter, row.stamp, row.frontier, ops);
       try {
-        Lists.#put(fold, held);
+        Lists.#put(fold, held, seeded);
       } catch (error) {
         if (!(error instanceof EmbeddedError)) throw error;
         throw UNHELD.has(error.message)

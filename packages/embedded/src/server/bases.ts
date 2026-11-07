@@ -16,6 +16,7 @@ import { type Cut, Cuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
 import { Lineage } from "../component/sequenced/lineage";
+import { Log } from "../component/sequenced/log";
 import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
@@ -125,11 +126,7 @@ export class Bases {
         ref,
         after: View.of(decoded.frontier).bytes,
         row,
-        ranged: decoded.ops.some(({ form }) =>
-          form.kind === "delete" || form.kind === "mark"
-            ? form.first.writer.hex !== form.last.writer.hex || form.first.clock !== form.last.clock
-            : false,
-        ),
+        ranged: Log.ranged(decoded),
       };
     });
   }

@@ -25,6 +25,7 @@ import type {
   Dead,
   Exact,
   Forced,
+  Listed,
   Rendered as RenderedLaw,
   Bounded,
   Root as RootLaw,
@@ -177,6 +178,16 @@ export class Field {
   /** {@link Dead} */
   get floor(): View {
     return this.root?.floor === undefined ? new View() : View.decode(this.root.floor);
+  }
+
+  /** {@link Listed} */
+  get seeded(): View {
+    return this.root?.seeded === undefined ? new View() : View.decode(this.root.seeded);
+  }
+
+  /** {@link Dead}, {@link Listed}: what a write may read at. */
+  get ground(): View {
+    return this.floor.union(this.seeded);
   }
 
   /** {@link Dead} */
@@ -339,6 +350,7 @@ export class Field {
             route.at,
             rows,
             this.lists,
+            after,
           ).catch(Field.#unheld);
           out.push({
             kind: "value",
@@ -615,7 +627,7 @@ export class Field {
     const differing: Write[] = [];
     const garbage: string[] = [];
     let meet: View | undefined;
-    let floor = this.floor;
+    let seeded = this.seeded;
     for (const { route, units } of this.#routes(rows, []).values()) {
       const slot = Routes.slot(route.path);
       const path = Cuts.steps(route.path);
@@ -643,7 +655,7 @@ export class Field {
           meet ??= whole ? await this.#meet() : undefined;
           const settled = await Lists.settle(db, this.ref, route.path, route.at, rows, slice, meet);
           cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
-          if (settled.floor !== undefined) floor = floor.union(settled.floor);
+          if (settled.floor !== undefined) seeded = seeded.union(settled.floor);
           break;
         }
         default:
@@ -680,7 +692,7 @@ export class Field {
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
       containers: this.#folded,
-      ...(floor.same(this.floor) ? {} : { floor: floor.bytes }),
+      ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
     });
     const at = typeof rendered.at === "bigint" ? rendered.at : undefined;
     const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;

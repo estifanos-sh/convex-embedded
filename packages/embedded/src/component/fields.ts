@@ -143,7 +143,11 @@ export const view = query({
     }
     if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
       return await answer([], { unstated: true });
-    if (held.floor.past(stated).length > 0) return await answer([], { below: true });
+    if (
+      held.floor.past(stated).length > 0 ||
+      (decoded !== undefined && Log.ranged(decoded) && held.seeded.past(stated).length > 0)
+    )
+      return await answer([], { below: true });
     const cuts = await held.through(stated);
     if (cuts === undefined) return await answer([], { below: true });
     if (pushed === undefined) return await answer(cuts);
@@ -217,9 +221,15 @@ export const push = mutation({
         });
       return Writing.admit(bytes, writer, dot, args.clock, args.minted, now);
     };
+    const joined = new Set<string>();
     const closed = async (at: number, field: string): Promise<Row> => {
       const row = admitted(at);
-      return Log.closed(row, await Log.prior(ctx.db, field, row, tailed(field).rows));
+      const prior = await Log.prior(ctx.db, field, row, tailed(field).rows);
+      if (prior === undefined && !joined.has(field)) {
+        joined.add(field);
+        await writing.join(field);
+      }
+      return Log.closed(row, prior);
     };
     const stated = async (at: number, field: string): Promise<View> => {
       const view = View.of((await closed(at, field)).frontier);
