@@ -111,6 +111,8 @@ pub(super) struct View {
     /// The pages whose pinned end a paginated read of the last run started at.
     anchors: Vec<String>,
     closing: Option<String>,
+    /// docs/spec/queries/pagination.yaml, Halves: the pin of its start and its explicit end.
+    half: Option<(String, String)>,
     follows: Vec<String>,
     /// The rows, by table and local id, whose remote change may move its subscription.
     filed: BTreeSet<(String, String)>,
@@ -134,9 +136,19 @@ impl View {
         let mut cursors = Vec::new();
         let mut ends = Vec::new();
         paginated(args, &mut String::new(), &mut cursors, &mut ends);
-        let cursor = match (cursors.len(), ends.len()) {
-            (0 | 1, 0 | 1) => Ok(cursors.pop().map(Box::new)),
-            _ => Err(()),
+        let (cursor, half) = match (cursors.len(), ends.len()) {
+            (0 | 1, 0 | 1) => {
+                let cursor = cursors.pop();
+                let start = cursor.as_ref().map_or("", |(_, text)| *text);
+                let half = ends.last().map(|((_, end), text)| {
+                    (
+                        cursor::pin(&format!("{}\0{start}", end.scope)),
+                        text.clone(),
+                    )
+                });
+                (Ok(cursor.map(|(cursor, _)| Box::new(cursor))), half)
+            }
+            _ => (Err(()), None),
         };
         let end = ends.pop();
         let closing = end
@@ -158,6 +170,7 @@ impl View {
             ends: BTreeMap::new(),
             anchors: Vec::new(),
             closing,
+            half,
             follows: Vec::new(),
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
@@ -213,6 +226,10 @@ pub(super) struct Hosts {
     anchored: BTreeMap<String, BTreeSet<Watch>>,
     /// The watches whose pinned end each page starts at, by that page's pin.
     behind: BTreeMap<String, BTreeSet<Watch>>,
+    /// The watches whose pinned end each entry of `starts` is, by its pin.
+    holders: BTreeMap<String, BTreeSet<Watch>>,
+    /// docs/spec/queries/pagination.yaml, Halves: each half's explicit end, by its start's pin.
+    halves: BTreeMap<String, BTreeMap<Watch, String>>,
     /// Each refused retained result's refusal, which every watch answering into it reports.
     refusals: BTreeMap<String, QueryRefusal>,
     /// The identity partition the subscriptions were formed in.
@@ -247,8 +264,16 @@ impl Hosts {
 
     pub(super) fn nexts(&self, view: &View) -> BTreeMap<String, String> {
         followed(view)
-            .filter_map(|page| Some((page.clone(), self.starts.get(page)?.clone())))
+            .filter_map(|page| Some((page.clone(), self.bound(page)?.clone())))
             .collect()
+    }
+
+    /// docs/spec/sync/pages.yaml, Stand
+    fn bound(&self, page: &str) -> Option<&String> {
+        self.halves
+            .get(page)
+            .and_then(|halves| halves.values().next_back())
+            .or_else(|| self.starts.get(page))
     }
 }
 
@@ -1715,7 +1740,7 @@ impl Watches {
             if end == before.get(read) {
                 continue;
             }
-            moved.push((cursor::pin(read), end.cloned()));
+            moved.push((read.clone(), cursor::pin(read), end.cloned()));
         }
         let now: Vec<String> = entry
             .view
@@ -1740,47 +1765,83 @@ impl Watches {
         for page in gone {
             self.unfollow(watch, &page);
         }
-        for (page, end) in moved {
-            match end {
+        for (read, page, end) in moved {
+            let holders = self.hosts.holders.entry(page.clone()).or_default();
+            if end.is_some() {
+                holders.insert(watch);
+            } else {
+                holders.remove(&watch);
+            }
+            match end.or_else(|| self.holding(&page, &read)) {
                 None => self.hosts.starts.remove(&page),
                 Some(end) => self.hosts.starts.insert(page.clone(), end),
             };
-            let chained: Vec<Watch> = self
-                .hosts
-                .anchored
-                .get(&page)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            for chained in chained {
-                self.keep(chained, None);
-                self.again(chained);
-            }
-            // docs/spec/sync/pages.yaml, Stand
-            let behind: Vec<Watch> = self
-                .hosts
-                .behind
-                .get(&page)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            for behind in behind {
-                self.again(behind);
-            }
+            self.restarted(&page);
+        }
+    }
+
+    /// Where another watch holding `page`'s start pinned the end of `read`.
+    fn holding(&mut self, page: &str, read: &str) -> Option<String> {
+        let holders = self.hosts.holders.get(page)?;
+        let end = holders
+            .iter()
+            .find_map(|held| self.watched.get(held)?.view.ends.get(read).cloned());
+        if holders.is_empty() {
+            self.hosts.holders.remove(page);
+        }
+        end
+    }
+
+    fn restarted(&mut self, page: &str) {
+        let chained: Vec<Watch> = self
+            .hosts
+            .anchored
+            .get(page)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for chained in chained {
+            self.keep(chained, None);
+            self.again(chained);
+        }
+        self.bounded(page);
+    }
+
+    /// docs/spec/sync/pages.yaml, Stand
+    fn bounded(&mut self, page: &str) {
+        let behind: Vec<Watch> = self
+            .hosts
+            .behind
+            .get(page)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for behind in behind {
+            self.again(behind);
         }
     }
 
     pub(super) fn trail(&mut self, watch: Watch) {
-        let Some(page) = self
-            .watched
-            .get(&watch)
-            .and_then(|entry| entry.view.closing.clone())
-        else {
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        self.hosts.behind.entry(page).or_default().insert(watch);
+        let (closing, half) = (view.closing.clone(), view.half.clone());
+        if let Some(page) = closing {
+            self.hosts.behind.entry(page).or_default().insert(watch);
+        }
+        if let Some((page, end)) = half {
+            let before = self.hosts.bound(&page).cloned();
+            self.hosts
+                .halves
+                .entry(page.clone())
+                .or_default()
+                .insert(watch, end);
+            if self.hosts.bound(&page) != before.as_ref() {
+                self.bounded(&page);
+            }
+        }
     }
 
     fn unfollow(&mut self, watch: Watch, page: &str) {
@@ -1821,12 +1882,13 @@ impl Watches {
         let Some(entry) = self.watched.get(&watch) else {
             return;
         };
-        let pins: Vec<String> = entry
+        let pins: Vec<(String, String)> = entry
             .view
             .ends
             .keys()
-            .map(|read| cursor::pin(read))
+            .map(|read| (read.clone(), cursor::pin(read)))
             .collect();
+        let half = entry.view.half.as_ref().map(|(page, _)| page.clone());
         let key = entry
             .view
             .described
@@ -1835,9 +1897,34 @@ impl Watches {
             .map(|held| held.key().to_owned());
         let filed: Vec<(String, String)> = entry.view.filed.iter().cloned().collect();
         let followed: Vec<String> = followed(&entry.view).cloned().collect();
-        for page in pins {
-            if !self.hosts.anchored.contains_key(&page) {
-                self.hosts.starts.remove(&page);
+        for (read, page) in pins {
+            if let Some(holders) = self.hosts.holders.get_mut(&page) {
+                holders.remove(&watch);
+            }
+            match self.holding(&page, &read) {
+                Some(end) => {
+                    if self.hosts.starts.get(&page) != Some(&end) {
+                        self.hosts.starts.insert(page.clone(), end);
+                        self.restarted(&page);
+                    }
+                }
+                None => {
+                    if !self.hosts.anchored.contains_key(&page) {
+                        self.hosts.starts.remove(&page);
+                    }
+                }
+            }
+        }
+        if let Some(page) = half {
+            let before = self.hosts.bound(&page).cloned();
+            if let Some(halves) = self.hosts.halves.get_mut(&page) {
+                halves.remove(&watch);
+                if halves.is_empty() {
+                    self.hosts.halves.remove(&page);
+                }
+            }
+            if self.hosts.bound(&page) != before.as_ref() {
+                self.bounded(&page);
             }
         }
         for page in followed {
@@ -2098,10 +2185,10 @@ fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
 
 /// Every pagination cursor `value` carries, by its pointer, and every `endCursor`: an object with
 /// a `cursor` or `endCursor` that is one of ours beside a `numItems`.
-fn paginated(
-    value: &Value,
+fn paginated<'a>(
+    value: &'a Value,
     pointer: &mut String,
-    out: &mut Vec<(String, Cursor)>,
+    out: &mut Vec<((String, Cursor), &'a str)>,
     ends: &mut Vec<((String, Cursor), String)>,
 ) {
     match value {
@@ -2118,7 +2205,7 @@ fn paginated(
             if let Some(Value::Float64(_)) = fields.get("numItems") {
                 if let Some(Value::String(text)) = fields.get("cursor") {
                     if let Some(cursor) = Cursor::decode(text) {
-                        out.push((format!("{pointer}/cursor"), cursor));
+                        out.push(((format!("{pointer}/cursor"), cursor), text.as_str()));
                     }
                 }
                 if let Some(Value::String(text)) = fields.get("endCursor") {

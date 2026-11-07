@@ -50,6 +50,7 @@ struct Deployment {
     windows: Vec<(u64, serde_json::Value)>,
     opens: Vec<(u64, serde_json::Value)>,
     moved: BTreeMap<u32, f64>,
+    split: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,7 +198,12 @@ impl Deployment {
 
     fn page(&mut self, open: &serde_json::Value, again: bool) -> String {
         let ended = self.ended(open);
-        let ends = if ended.done { 0 } else { self.ends };
+        let ends = if ended.done || self.split == Some(ended.cursor) {
+            0
+        } else {
+            self.ends
+        };
+        let (status, split) = self.halved(&ended);
         let mut withheld: Vec<u32> = if again {
             ended
                 .returned
@@ -273,12 +279,14 @@ impl Deployment {
             }
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],{}"resultHash":"{}:{}:{}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":{},"splitCursor":{}}},"resultRows":[{}],{}"resultHash":"{}:{}:{}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
             ended.done,
             Self::cursor(ended.cursor, named),
+            status,
+            split,
             spliced.join(","),
             if withheld.is_empty() {
                 ""
@@ -289,6 +297,19 @@ impl Deployment {
             ended.cursor,
             self.moved.len(),
         )
+    }
+
+    fn halved(&self, ended: &Ended) -> (&'static str, String) {
+        match self
+            .split
+            .filter(|at| ended.read.contains(at) && *at != ended.cursor && !ended.done)
+        {
+            None => ("null", "null".to_owned()),
+            Some(at) => (
+                r#""SplitRecommended""#,
+                format!(r#""{}""#, Self::cursor(at, Some(at))),
+            ),
+        }
     }
 
     fn item(
@@ -462,6 +483,24 @@ impl Deployment {
         }
     }
 
+    /// The first row of the page after the first that returns any, where that page is split.
+    fn halving(&self) -> Option<u32> {
+        let mut cursor = serde_json::Value::Null;
+        let mut returning = false;
+        loop {
+            let ended = self
+                .ended(&serde_json::json!({ "args": { "paginationOpts": { "cursor": cursor } } }));
+            if returning {
+                return (ended.returned.len() >= 2).then(|| ended.returned[0]);
+            }
+            if ended.done {
+                return None;
+            }
+            returning = !ended.returned.is_empty();
+            cursor = serde_json::Value::String(format!("s{}", ended.cursor));
+        }
+    }
+
     fn shift(&mut self, driven: &mut Driven, at: u32, to: f64) -> Result<(), String> {
         let read = |this: &Self| -> Vec<u64> {
             this.opens
@@ -601,8 +640,12 @@ fn answering(driven: &Driven, pages: u32) -> Result<(Vec<f64>, u64), String> {
 }
 
 fn ordered(driven: &Driven, pages: u32, reversed: bool) -> Result<(Vec<f64>, u64), String> {
+    sequenced(driven, &(1..=pages).collect::<Vec<_>>(), reversed)
+}
+
+fn sequenced(driven: &Driven, pages: &[u32], reversed: bool) -> Result<(Vec<f64>, u64), String> {
     let (mut listed, mut refused) = (Vec::new(), 0);
-    for page in 1..=pages {
+    for &page in pages {
         match answered(driven, page) {
             Some(answer) => {
                 let mut rows = rows(&answer).map_err(|error| format!("page {page}: {error}"))?;
@@ -741,6 +784,7 @@ fn identified(
         windows: Vec::new(),
         opens: Vec::new(),
         moved: BTreeMap::new(),
+        split: None,
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -1066,6 +1110,7 @@ struct Ends {
     withheld: usize,
     held: usize,
     own: bool,
+    split: bool,
 }
 
 impl Ends {
@@ -1075,6 +1120,7 @@ impl Ends {
             withheld: 1,
             held: 1,
             own: false,
+            split: false,
         }
     }
 }
@@ -1084,6 +1130,9 @@ fn held(pack: &str, dir: &Path, count: u32, ends: Ends) -> Result<Kept, String> 
     let (mut driven, mut deployment, _) = identified(pack, dir, count, ends.own)?;
     deployment.ends = ends.withheld;
     deployment.items = ends.items;
+    if ends.split {
+        deployment.split = deployment.halving();
+    }
     if ends.own {
         let inserted = deployment.ends();
         deployment.inserts = inserted.iter().copied().collect();
@@ -1248,6 +1297,125 @@ fn shifted(pack: &str, dir: &Path, count: u32) -> Result<Refused, String> {
         loading,
         foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
     })
+}
+
+/// docs/spec/sync/pages.yaml, Stand: a page split, or held twice and one closed, past a moved stand.
+fn seam(pack: &str, dir: &Path, count: u32, split: bool) -> Result<Refused, String> {
+    let Kept {
+        mut driven,
+        mut deployment,
+        pages,
+        held,
+        ..
+    } = held(
+        pack,
+        dir,
+        count,
+        Ends {
+            split,
+            ..Ends::one(Items::Plain)
+        },
+    )?;
+    let (Some(row), Some(end)) = (held.first().copied(), held.get(1).copied()) else {
+        return Err("too few pages ended on a withheld row".to_owned());
+    };
+    let before = (1..=pages)
+        .find(|page| {
+            answered(&driven, *page)
+                .and_then(|answer| rows(&answer).ok())
+                .is_some_and(|rows| rows.last() == Some(&f64::from(row)))
+        })
+        .ok_or("no page ends on the first withheld row")?;
+    let page = before + 1;
+    let continues = |driven: &Driven, page: u32| {
+        answered(driven, page)
+            .as_ref()
+            .map(continued)
+            .transpose()?
+            .flatten()
+            .ok_or_else(|| format!("page {page} has no end"))
+    };
+    let (start, stop) = (continues(&driven, before)?, continues(&driven, page)?);
+    let extra = pages + u32::try_from(held.len()).unwrap_or(u32::MAX) + 1;
+    let mut order: Vec<u32> = (1..=pages).collect();
+    let to = if split {
+        let half = answered(&driven, page)
+            .and_then(|answer| answer.get("splitCursor").cloned())
+            .filter(|half| matches!(half, Value::String(_)))
+            .ok_or("the page was not split")?;
+        let at = deployment.split.ok_or("the deployment split no page")?;
+        asked(
+            &mut driven,
+            &mut deployment,
+            extra,
+            vec![("cursor", start), ("endCursor", half.clone())],
+        )?;
+        asked(
+            &mut driven,
+            &mut deployment,
+            extra + 1,
+            vec![("cursor", half), ("endCursor", stop)],
+        )?;
+        let at_page = usize::try_from(page - 1).unwrap_or(usize::MAX);
+        order.splice(at_page..=at_page, [extra, extra + 1]);
+        driven.drive(vec![CoreInput::Unwatch { watch: page }])?;
+        f64::from(at) + 0.25
+    } else {
+        asked(
+            &mut driven,
+            &mut deployment,
+            extra,
+            vec![("cursor", start), ("id", Value::Float64(2.0))],
+        )?;
+        driven.drive(vec![CoreInput::Unwatch { watch: extra }])?;
+        f64::from(end) + 0.25
+    };
+    deployment.answer(&mut driven)?;
+    deployment.shift(&mut driven, row, to)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let mut shown = shown(count);
+    shown.retain(|n| n.to_bits() != f64::from(row).to_bits());
+    shown.push(to);
+    let at = order
+        .iter()
+        .position(|watch| *watch == before)
+        .ok_or("the page before left the list")?;
+    for watch in order.iter().skip(at).take(3) {
+        shown.extend(inside(&mut driven, *watch)?);
+    }
+    shown.sort_by(f64::total_cmp);
+    let (listed, loading) = sequenced(&driven, &order, false)?;
+    let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
+    Ok(Refused {
+        listed: checked(&listed, &shown),
+        loading,
+        foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
+    })
+}
+
+/// Inserts a row inside the page `watch` lists, offline, which runs it.
+fn inside(driven: &mut Driven, watch: u32) -> Result<Option<f64>, String> {
+    let listed = answered(driven, watch)
+        .map(|answer| rows(&answer))
+        .transpose()?
+        .unwrap_or_default();
+    let inserted = match listed.as_slice() {
+        [first, second, ..] => (first + second) / 2.0,
+        [first] => first - 0.5,
+        [] => return Ok(None),
+    };
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(8.0)),
+            ("from", Value::Float64(inserted)),
+        ]),
+    )?;
+    Ok(Some(inserted))
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -1516,6 +1684,28 @@ fn mixes(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         &few,
         &many,
     );
+    for (name, split, venue_name) in [
+        (
+            "split",
+            true,
+            "offline, the page after a withheld end row held whole split, the row moved by another device into its second half",
+        ),
+        (
+            "twice",
+            false,
+            "offline, the page after a withheld end row held whole subscribed twice and one closed, the row moved by another device past it",
+        ),
+    ] {
+        let few = seam(pack, &dir.join(format!("{name}-n")), n, split)?;
+        let many = seam(pack, &dir.join(format!("{name}-10n")), 10 * n, split)?;
+        pass &= refusal(
+            ("Stand", "rows listed where they no longer stand"),
+            venue_name,
+            n,
+            &few,
+            &many,
+        );
+    }
     Ok(pass)
 }
 
