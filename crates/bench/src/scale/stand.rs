@@ -4,7 +4,7 @@
 //! Reloaded, Complete, Taken, Refused): no row listed twice, missed or out of order, and no early
 //! `done`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -51,6 +51,8 @@ struct Deployment {
     opens: Vec<(u64, serde_json::Value)>,
     moved: BTreeMap<u32, f64>,
     split: Option<u32>,
+    asked: Vec<(u64, serde_json::Value)>,
+    deleted: BTreeSet<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,7 +139,8 @@ impl Deployment {
                 to > f64::from(at) - 1.0 && to < f64::from(at)
             });
             let here = (!self.moved.contains_key(&at)).then_some(at);
-            for row in arrived.map(|(row, _)| *row).chain(here) {
+            let rows = arrived.map(|(row, _)| *row).chain(here);
+            for row in rows.filter(|row| !self.deleted.contains(row)) {
                 read.push(row);
                 if !hidden(row) {
                     returned.push(row);
@@ -412,6 +415,7 @@ impl Deployment {
                                     "cursor": format!("s{}", self.ended(request).cursor)
                                 });
                             }
+                            self.asked.push((query, pinned.clone()));
                             self.opens.push((query, pinned));
                             let value = format!(
                                 r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
@@ -536,6 +540,10 @@ impl Deployment {
                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
             ));
         }
+        self.transition(driven, &updates)
+    }
+
+    fn transition(&mut self, driven: &mut Driven, updates: &[String]) -> Result<(), String> {
         let text = format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
             super::driver::timestamp(self.seen),
@@ -550,6 +558,48 @@ impl Deployment {
             text: text.into(),
         }])?;
         self.answer(driven)
+    }
+
+    /// Deletes `rows`, answering again every open and `rows` read whose page read one.
+    fn delete(&mut self, rows: &[u32]) -> Result<Vec<String>, String> {
+        let reached: Vec<(u64, serde_json::Value)> = self
+            .asked
+            .iter()
+            .filter(|(_, request)| {
+                let read = self.ended(request).read;
+                rows.iter().any(|row| read.contains(row))
+            })
+            .cloned()
+            .collect();
+        self.deleted.extend(rows);
+        let mut updates = Vec::new();
+        let update = |query: u64, value: &str| {
+            format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#)
+        };
+        for (query, request) in reached {
+            let cursor = &request["args"]["paginationOpts"]["cursor"];
+            let value = format!(
+                r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{cursor}}}]}}"#,
+                self.page(&request, true),
+            );
+            self.served.keep(&value);
+            if self.opens.iter().any(|(open, _)| *open == query) {
+                updates.push(update(query, &value));
+            }
+            let named = serde_json::json!({ "at": 0, "cursor": cursor });
+            for (span, answer) in self.served.spanned(&named)? {
+                updates.push(update(span, &answer));
+            }
+        }
+        Ok(updates)
+    }
+
+    fn second(&self) -> Vec<u32> {
+        let first =
+            self.ended(&serde_json::json!({ "args": { "paginationOpts": { "cursor": null } } }));
+        let cursor = format!("s{}", first.cursor);
+        self.ended(&serde_json::json!({ "args": { "paginationOpts": { "cursor": cursor } } }))
+            .read
     }
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -785,6 +835,8 @@ fn identified(
         opens: Vec::new(),
         moved: BTreeMap::new(),
         split: None,
+        asked: Vec::new(),
+        deleted: BTreeSet::new(),
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -1029,6 +1081,92 @@ fn through(driven: &mut Driven, deployment: &mut Deployment, count: u32) -> Resu
             return Err("the list never ended".to_owned());
         }
     }
+}
+
+struct Loads {
+    most: u64,
+    runs: u64,
+    pages: u64,
+    bounded: u64,
+}
+
+/// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on no withheld row
+/// takes, and those a next page's end owed the page before it.
+fn loads(pack: &str, dir: &Path, count: u32) -> Result<Loads, String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    let first = watched(&mut driven, &mut deployment, 1, Value::Null)?;
+    let mut cursor = continued(&first)?.ok_or("the list ended on its first page")?;
+    let (mut most, mut runs, mut pages) = (0, 0, 1);
+    loop {
+        pages += 1;
+        let before = driven.core.watch_runs();
+        let answer = watched(&mut driven, &mut deployment, pages, cursor)?;
+        let ran = driven.core.watch_runs() - before;
+        most = most.max(ran);
+        runs += ran;
+        let Some(next) = continued(&answer)? else {
+            return Ok(Loads {
+                most,
+                runs,
+                pages: u64::from(pages - 1),
+                bounded: driven.core.watch_bounded(),
+            });
+        };
+        cursor = next;
+        if pages > count {
+            return Err("the list never ended".to_owned());
+        }
+    }
+}
+
+/// docs/spec/queries/pagination.yaml, Position: the deployment deletes every row of the second
+/// page while the pages past it are held, online, or while the device is closed, which reopens
+/// offline over its copies and then connects.
+fn emptied(pack: &str, dir: &Path, count: u32, reload: bool) -> Result<Refused, String> {
+    let (mut driven, mut deployment, root) = opened(pack, dir, count)?;
+    let pages = through(&mut driven, &mut deployment, count)?;
+    let gone: Vec<f64> = deployment.second().into_iter().map(f64::from).collect();
+    let mut shown = shown(count);
+    shown.retain(|n| !gone.contains(n));
+    let rows: Vec<u32> = deployment.second();
+    if !reload {
+        let updates = deployment.delete(&rows)?;
+        deployment.transition(&mut driven, &updates)?;
+        return deleted(&driven, pages, &shown);
+    }
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    drop(driven);
+    deployment.delete(&rows)?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    started(&mut driven, &root, false)?;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let mut cursor = Value::Null;
+    for page in 1..=pages {
+        let answer = watched(&mut driven, &mut deployment, page, cursor)?;
+        match continued(&answer)? {
+            Some(next) => cursor = next,
+            None => break,
+        }
+    }
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    deployment.answer(&mut driven)?;
+    deleted(&driven, pages, &shown)
+}
+
+fn deleted(driven: &Driven, pages: u32, shown: &[f64]) -> Result<Refused, String> {
+    let (listed, loading) = answering(driven, pages)?;
+    let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
+    Ok(Refused {
+        listed: checked(&listed, shown),
+        loading,
+        foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
+    })
 }
 
 fn shown(count: u32) -> Vec<f64> {
@@ -1709,6 +1847,56 @@ fn mixes(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/queries/pagination.yaml, Position and Reloaded; docs/spec/sync/pages.yaml, Stand
+fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    const VENUES: [(bool, &str); 2] = [
+        (false, "the second page's rows deleted by the deployment, online"),
+        (
+            true,
+            "the second page's rows deleted by the deployment while closed, reopened offline, then online",
+        ),
+    ];
+    let mut pass = true;
+    for (reload, venue) in VENUES {
+        let name = if reload { "reload" } else { "online" };
+        pass &= refusal(
+            ("Position", "deleted rows listed"),
+            venue,
+            n,
+            &emptied(pack, &dir.join(format!("emptied-{name}-n")), n, reload)?,
+            &emptied(
+                pack,
+                &dir.join(format!("emptied-{name}-10n")),
+                10 * n,
+                reload,
+            )?,
+        );
+    }
+    let (few, many) = (
+        loads(pack, &dir.join("loads-n"), n)?,
+        loads(pack, &dir.join("loads-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows: {} and {} loadMores took {} and {} watch runs, at most {} and {} each",
+        10 * n,
+        few.pages,
+        many.pages,
+        few.runs,
+        many.runs,
+        few.most,
+        many.most
+    );
+    pass &= super::none(
+        "Stand",
+        "runs of the page before a loadMore's page, a list ending on no withheld row",
+        "runs",
+        u64::from(n),
+        few.bounded,
+        many.bounded,
+    );
+    Ok(pass)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
     let small = paged(pack, &dir.join("n"), n)?;
@@ -1793,6 +1981,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
             format!("{held} pages held{ends}, then offline ending on a refused insert, online");
         pass &= refusal(("Refused", "refused rows listed"), &venue, n, &few, &many);
     }
+    pass &= positions(pack, dir, n)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",

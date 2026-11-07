@@ -12,6 +12,14 @@ Journal:
   rule: Watches answer no `journal` and restore none; the pin carries what a journal would.
   from: [Pin]
 
+Pending:
+  rule: >-
+    A page refused `EMBEDDED_FIELD_PENDING` offline (queries/watches.yaml, Unreturned) makes
+    `usePaginatedQuery` throw for the whole list, as Convex's hook throws any page's error: one
+    page holding a withheld member the store lacks takes the list down offline until the
+    deployment's copy lands.
+  from: [Paginated, queries/watches.Unreturned, principles.Convex]
+
 Experimental:
   rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
   from: [principles.Typed]
@@ -36,7 +44,14 @@ Complete:
     A store answer given before the deployment's copy arrived is not complete and pins nothing, but
     for one not done over a copy of its page the store retains, as a reopened store holds: its rows
     and its end are that copy's, even where the store's own run returns the same rows, so the page
-    pins at the copy's cursor and the page chained from it starts where the copy's did. Offline, a page with no copy of its own reads, of the copies the store retains
+    pins at the copy's cursor and the page chained from it starts where the copy's did; online,
+    before that copy lands this session, the page loads (queries/watches.yaml, Online) and pins
+    where its run of the store ends, the copy's end while the store holds the copy's rows, which
+    its subscription carries (Sent), so its watch names the span the store holds and a page that
+    did not change while the store was closed costs no body (sync/pages.yaml, Unchanged); the
+    deployment's copy runs to that end, so a reloaded list shows the rows Convex's reloaded client
+    shows, in order and gapless, its pages ending where the store's did rather than at
+    `numItems`, as Convex's would only by a journal. Offline, a page with no copy of its own reads, of the copies the store retains
     of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id` its
     `paginationOpts` held them under (a half the hook split, a page from before a reload), the one
     whose least valid part is known valid latest. A start is the hosted row the page's cursor
@@ -152,12 +167,15 @@ Unnamed:
 Reloaded:
   rule: >-
     A watch whose journal pins nothing yet, as after the store reopens, asks a first page as Convex's
-    reloaded client does: a held page a previous run left not done opens again unpinned, so it ends
-    in the deployment's new page, never at an end whose rows the deployment deleted; a done one stays.
-    A copy holding no row while not done, of a page pinned, unpins it, so the page it answers opens
-    again this way; of a page not pinned it pins as any first complete answer (Pin), so the cursor
-    the next page started from stays its end.
-  from: [Journal, principles.Convex]
+    reloaded client does: a held page a previous run left not done opens again unpinned unless the
+    store retains a copy of it, over which it pins as Complete says, so it ends in the deployment's
+    new page, never at an end whose rows the deployment deleted; a done one stays. A copy holding
+    no row while not done, of a page pinned that a page another watch holds starts at the end of,
+    keeps its pin, as Convex's journal keeps an emptied page's end (Position), so that page never
+    takes the next page's rows; of a page pinned that no other page starts at, as the last page
+    loaded, it unpins it, so the page opens again this way; of a page not pinned it pins as any
+    first complete answer (Pin), so the cursor the next page started from stays its end.
+  from: [Journal, Complete, Position, principles.Convex]
 
 Short:
   rule: >-

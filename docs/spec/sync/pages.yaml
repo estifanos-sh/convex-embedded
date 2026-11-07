@@ -117,8 +117,9 @@ Stand:
     prefix and bounds, its key the one the deployment last sent it at, and before the stand of the
     pinned end of the page the cursor starts (for a page's start, its own end; for its end, the
     next page's: a split half's explicit end while a half starts there, else the end pinned while
-    any watch of that page holds it, which the page runs again when it moves or the half opens
-    or closes). A row this device's write moved, or
+    any watch of that page holds it, which the page, its end naming withheld rows, runs again
+    when it moves or the half opens or closes; a page whose end names none reads no next end and
+    runs again on neither). A row this device's write moved, or
     another device moved past that end, stands elsewhere, so the cursor keeps its stand, and the
     row is listed where it now stands, as a Convex cursor is a position a moved row does not move.
   from:

@@ -840,6 +840,26 @@ impl Served {
             })
             .collect()
     }
+    /// Each `rows` subscription of the span `named` and its answer as the span's page now reads.
+    #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+    pub(super) fn spanned(
+        &mut self,
+        named: &serde_json::Value,
+    ) -> Result<Vec<(u64, String)>, String> {
+        let key = Self::key(named);
+        let Some(page) = self.pages.get(&key) else {
+            return Ok(Vec::new());
+        };
+        let mut answers = Vec::new();
+        for (query, _) in self.spans.iter().filter(|(_, span)| *span == key) {
+            let read = self.reads.get(query).ok_or("the query reads no rows")?;
+            let answer = fetched(page, read)?;
+            self.fetches += usize::from(carries(&answer));
+            answers.push((*query, answer));
+        }
+        Ok(answers)
+    }
+
     #[cfg(feature = "device")]
     /// The `rows` read `query`'s answer once `changed`, what changed in its page, is taken in.
     pub(super) fn change(&mut self, query: u64, changed: &str) -> Result<String, String> {

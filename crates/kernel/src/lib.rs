@@ -702,6 +702,13 @@ impl Core {
         self.watches.written()
     }
 
+    /// The runs a page's next page moving its end owed the page.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_bounded(&self) -> u64 {
+        self.watches.owed_bounds()
+    }
+
     /// The watch runs the core took so far, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]

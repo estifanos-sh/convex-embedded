@@ -250,6 +250,8 @@ pub(super) struct Hosts {
     uploads: usize,
     #[cfg(feature = "bench")]
     written: (u64, u64),
+    #[cfg(feature = "bench")]
+    bounded: u64,
 }
 
 impl Hosts {
@@ -279,6 +281,11 @@ impl Hosts {
 
 fn followed(view: &View) -> impl Iterator<Item = &String> {
     view.follows.iter().chain(&view.closing)
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn withheld(end: &str) -> bool {
+    Cursor::decode(end).is_some_and(|end| !end.past.is_empty())
 }
 
 /// The pins of the pages that start at `end`, by its text or chained from the provisional end.
@@ -560,6 +567,11 @@ impl Watches {
     #[cfg(feature = "bench")]
     pub(crate) const fn written(&self) -> (u64, u64) {
         self.hosts.written
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn owed_bounds(&self) -> u64 {
+        self.hosts.bounded
     }
 
     /// Whether the client owes a scope write the watches moved.
@@ -1680,6 +1692,30 @@ impl Watches {
     /// device only says what the device holds so far, so it pins nothing. A moved pin forms the
     /// watch's hosted subscription again, so the deployment's page ends where the device's does.
     fn pin(&mut self, watch: Watch, reads: &Reads, served: &Served) {
+        // docs/spec/queries/pagination.yaml, Reloaded
+        let emptied = served.cache.as_ref().is_some_and(|value| {
+            value.get("isDone") == Some(&Value::Boolean(false))
+                && value
+                    .get("page")
+                    .and_then(Value::as_array)
+                    .is_some_and(<[Value]>::is_empty)
+        });
+        let unpinned: BTreeSet<&String> = match self.watched.get(&watch) {
+            Some(entry) if emptied => reads
+                .pages
+                .iter()
+                .filter(|read| read.pinned)
+                .filter(|read| {
+                    entry
+                        .view
+                        .ends
+                        .get(&read.key)
+                        .is_some_and(|end| !self.followed_at(watch, end))
+                })
+                .map(|read| &read.key)
+                .collect(),
+            _ => BTreeSet::new(),
+        };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
@@ -1690,17 +1726,9 @@ impl Watches {
                 continued.to_owned(),
             ))
         });
-        // docs/spec/queries/pagination.yaml, Reloaded
-        let emptied = served.cache.as_ref().is_some_and(|value| {
-            value.get("isDone") == Some(&Value::Boolean(false))
-                && value
-                    .get("page")
-                    .and_then(Value::as_array)
-                    .is_some_and(<[Value]>::is_empty)
-        });
         let mut ends = BTreeMap::new();
         for read in &reads.pages {
-            if emptied && read.pinned {
+            if unpinned.contains(&read.key) {
                 continue;
             }
             if let Some(pinned) = entry.view.ends.get(&read.key) {
@@ -1727,6 +1755,16 @@ impl Watches {
         self.ended(watch, &before);
     }
 
+    /// Whether a page other than `watch`'s starts at the end `end`.
+    fn followed_at(&self, watch: Watch, end: &str) -> bool {
+        let Some(end) = Cursor::decode(end) else {
+            return false;
+        };
+        self.watched.iter().any(|(other, entry)| {
+            *other != watch && matches!(&entry.view.cursor, Ok(Some(cursor)) if cursor.1 == end)
+        })
+    }
+
     /// Moves the starts of the pages `watch` pinned since `before`, and runs again each page
     /// chained from one that moved: it reads from the new end and forms its subscription there.
     fn ended(&mut self, watch: Watch, before: &BTreeMap<String, String>) {
@@ -1746,6 +1784,7 @@ impl Watches {
             .view
             .ends
             .iter()
+            .filter(|(_, end)| withheld(end))
             .flat_map(|(read, end)| following(read, end))
             .collect();
         for page in &now {
@@ -1819,6 +1858,10 @@ impl Watches {
             .copied()
             .collect();
         for behind in behind {
+            #[cfg(feature = "bench")]
+            {
+                self.hosts.bounded += 1;
+            }
             self.again(behind);
         }
     }
@@ -1827,7 +1870,11 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        let (closing, half) = (view.closing.clone(), view.half.clone());
+        let closing = view
+            .closing
+            .clone()
+            .filter(|_| view.end.as_ref().is_some_and(|end| !end.1.past.is_empty()));
+        let half = view.half.clone();
         if let Some(page) = closing {
             self.hosts.behind.entry(page).or_default().insert(watch);
         }
