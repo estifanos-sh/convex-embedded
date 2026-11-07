@@ -237,6 +237,39 @@ impl Keys<'_> {
         Ok(after)
     }
 
+    /// The first row the device holds of each writer: `(writer, counter)`.
+    pub(crate) fn field_own_firsts(
+        &self,
+        place: Place<'_>,
+    ) -> Result<Vec<(Writer, u64)>, StorageError> {
+        let prefix = self.place(Table::FieldPending, place)?;
+        let mut firsts = Vec::new();
+        let mut past = None;
+        loop {
+            let mut first = None;
+            self.range(
+                &prefix,
+                past.as_ref().map(Key::as_bytes),
+                lsm::Order::Asc,
+                1,
+                &mut |mut key, _| {
+                    let writer =
+                        <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?).ok();
+                    let counter = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                    if let (Some(writer), Some(counter)) = (writer, counter) {
+                        first = Some((Writer(writer), u64::from_be_bytes(counter)));
+                    }
+                    Ok(false)
+                },
+            )?;
+            let Some((writer, counter)) = first else {
+                return Ok(firsts);
+            };
+            past = Some(prefix.clone().fixed(&writer.0).fixed(&[0xFF; 8]));
+            firsts.push((writer, counter));
+        }
+    }
+
     pub(crate) fn field_held_all(
         &self,
         place: Place<'_>,

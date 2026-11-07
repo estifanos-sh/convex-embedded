@@ -1604,6 +1604,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
+    /// docs/spec/fields/log.yaml, Reread
     pub(crate) fn fields_owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
         let Some(writer) = self.fields_replica()?.writer else {
             return Ok(None);
@@ -1611,13 +1612,17 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let owed = self.driver.keys(&mut |keys| {
-            let first = keys.field_own_after(at, &writer, 0, 1)?;
-            let Some((counter, _)) = first.first() else {
-                return Ok(None);
-            };
-            Ok(keys
-                .field_deferred_read(at, &writer, *counter)?
-                .map(|_| *counter))
+            let mut owed = None;
+            for (by, counter) in keys.field_own_firsts(at)? {
+                if keys.field_deferred_read(at, &by, counter)?.is_none() {
+                    continue;
+                }
+                if by == writer {
+                    return Ok(Some(counter));
+                }
+                owed = Some(0);
+            }
+            Ok(owed)
         })?;
         self.fields_standing(place, owed)
     }

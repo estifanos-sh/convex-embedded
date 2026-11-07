@@ -19,7 +19,8 @@ Barrier:
     the deployment's run reads every earlier write of the device as Convex runs a client's mutations
     in order, later pushes sent once it is answered, while later mutations still run and resolve on
     the device. It does not wait for a row the device no longer holds, for no fold of a deleted row
-    is shown (fields/log.yaml, Collected). The one write it cannot wait for is a field whose
+    is shown (fields/log.yaml, Collected), and it waits for a row of a writer the store has since
+    retired as for any (sync/reclaim.yaml, Rotate). The one write it cannot wait for is a field whose
     capability the deployment no longer takes (fields/feeds.yaml, Unrevoked): no page lists it and
     no feed reads it, so the run goes without it, as a hosted run reads a settle still scheduled.
   from: [Deployment, principles.NoLoss, principles.Convex, sync/push.Settles, fields/sequencer.Lag]

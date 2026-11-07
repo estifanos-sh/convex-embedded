@@ -668,9 +668,8 @@ impl Feeds {
         held.follow.up_to = None;
         held.opened = true;
         held.reading = false;
-        if self.landing.contains(name) {
-            self.passed.insert(name.to_owned());
-        }
+        self.landing.remove(name);
+        self.passed.remove(name);
         self.forwarding.remove(name);
         self.ended(name);
         session

@@ -471,7 +471,10 @@ Reread:
     come only to a caller a held query still returns the row to (fields/disclosure.yaml,
     Capability), and a row no longer returned leaves the page. The read names the transition it
     stands past, `since`, for Convex keeps a read by its arguments and read set, and a second read
-    of an unmoved row would answer the snapshot of the first.
+    of an unmoved row would answer the snapshot of the first. `shown` names no writer the store
+    has retired (sync/reclaim.yaml, Rotate), whose answered rows are logged before any of its
+    fresh writer's, so a field owed only a retired writer's rows reads the page again at the first
+    answer.
   from: [Feed, Unmoved, fields/disclosure.Capability, principles.Events, principles.NoLoss]
   checked: [landed]
   source:

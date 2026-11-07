@@ -18,6 +18,7 @@ const ROW: &str = "r0";
 const CAP: &str = "00112233445566778899aabbccddeeff";
 const BODY: &str = "hello";
 const OPENS: usize = 64;
+const REREADS: usize = 16;
 
 fn subscription(function: &str) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
@@ -34,6 +35,7 @@ enum Answers {
     Now,
     Withheld,
     Refused,
+    Revoked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +127,8 @@ struct Calls {
     answer: Option<String>,
     unstated: usize,
     moved: Option<u64>,
+    replicas: Vec<(Writer, usize)>,
+    late: Option<(&'static str, Option<&'static str>)>,
 }
 
 impl Played {
@@ -363,6 +367,9 @@ impl Played {
                         updates.push(Self::rotated(query));
                     }
                     if request["kind"] == "rows" && request.get("since").is_some() {
+                        if self.answers == Answers::Revoked && self.rereads >= REREADS {
+                            continue;
+                        }
                         self.rereads += 1;
                         self.bound += 1;
                         self.reach = None;
@@ -382,7 +389,7 @@ impl Played {
                         }
                         let cursor = &request["fields"][0]["cursor"]["ts"];
                         self.asked.insert(query, Self::integer(cursor));
-                        if self.answers == Answers::Refused {
+                        if matches!(self.answers, Answers::Refused | Answers::Revoked) {
                             updates.push(format!(
                                 r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
                             ));
@@ -433,6 +440,7 @@ impl Played {
         let records = request["records"].as_array().cloned().unwrap_or_default();
         let writer = Writer::replica(request["replicaId"].as_str().unwrap_or(""));
         calls.writer.get_or_insert(writer);
+        calls.replicas.push((writer, records.len()));
         let last = calls
             .reclaims
             .keys()
@@ -444,7 +452,24 @@ impl Played {
         for record in &records {
             let counter = record["counter"].as_i64().unwrap_or(-1);
             let dot = u64::try_from(counter + 1).unwrap_or(0);
-            if calls.refused.remove(&counter) {
+            let late = calls
+                .late
+                .filter(|(id, _)| record["randomSeed"].as_str() == Some(*id))
+                .map(|(_, copy)| copy);
+            if let Some(copy) = late {
+                calls.late = None;
+                let outcome = if let Some(text) = copy.filter(|text| !text.is_empty()) {
+                    self.copied(writer, dot, text, &calls.spent)?;
+                    "reclaimed"
+                } else {
+                    self.logs(record, 150 + dot)?;
+                    "acked"
+                };
+                through = Some(counter);
+                answers.push(format!(
+                    r#"{{"outcome":"{outcome}","readyThrough":{counter},"rows":[]}}"#
+                ));
+            } else if calls.refused.remove(&counter) {
                 calls.spent.push((writer, dot));
                 answers.push(format!(
                     r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
@@ -1080,6 +1105,22 @@ fn revoked(dir: &Path) -> Result<[usize; 3], String> {
     Ok([owed, played.rereads, played.settlements])
 }
 
+/// docs/spec/mutations/online.yaml, Barrier
+fn refused_again(dir: &Path) -> Result<[usize; 2], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        reach: Some(1),
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "refused-again", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.answers = Answers::Revoked;
+    played.revoked()?;
+    Ok([played.rereads, played.settlements])
+}
+
 fn attached(dir: &Path) -> Result<[usize; 3], String> {
     let setup = Setup {
         pushes: Pushes::Merged,
@@ -1376,16 +1417,18 @@ struct Copied {
     copy: &'static [(i64, Option<&'static str>)],
     refused: &'static [i64],
     stamped: &'static [i64],
+    late: Option<(&'static str, Option<&'static str>)>,
     settled: &'static str,
 }
 
-const COPIES: [Copied; 7] = [
+const COPIES: [Copied; 9] = [
     Copied {
         name: "at its counter",
         records: &[Record::Field("xab"), Record::Field("cxab")],
         copy: &[(1, Some("xaT"))],
         refused: &[],
         stamped: &[],
+        late: None,
         settled: "cxaT",
     },
     Copied {
@@ -1394,6 +1437,7 @@ const COPIES: [Copied; 7] = [
         copy: &[(1, Some("xaS")), (2, Some("xaST"))],
         refused: &[],
         stamped: &[],
+        late: None,
         settled: "cxaST",
     },
     Copied {
@@ -1402,6 +1446,7 @@ const COPIES: [Copied; 7] = [
         copy: &[(1, None)],
         refused: &[],
         stamped: &[],
+        late: None,
         settled: "cxa",
     },
     Copied {
@@ -1410,6 +1455,7 @@ const COPIES: [Copied; 7] = [
         copy: &[(1, Some("xaS")), (2, Some("xaST"))],
         refused: &[],
         stamped: &[],
+        late: None,
         settled: "xaSTb",
     },
     Copied {
@@ -1418,6 +1464,7 @@ const COPIES: [Copied; 7] = [
         copy: &[(1, Some("xaS")), (2, None)],
         refused: &[],
         stamped: &[],
+        late: None,
         settled: "xaS",
     },
     Copied {
@@ -1426,6 +1473,7 @@ const COPIES: [Copied; 7] = [
         copy: &[(1, Some("xaT"))],
         refused: &[2],
         stamped: &[],
+        late: None,
         settled: "xaT",
     },
     Copied {
@@ -1438,7 +1486,34 @@ const COPIES: [Copied; 7] = [
         copy: &[(1, Some(""))],
         refused: &[],
         stamped: &[2],
+        late: None,
         settled: "xabcd",
+    },
+    Copied {
+        name: "under a receipt, a later record acked",
+        records: &[
+            Record::Field("xab"),
+            Record::Field("xabc"),
+            Record::Field("xabcd"),
+        ],
+        copy: &[(1, Some(""))],
+        refused: &[],
+        stamped: &[2],
+        late: Some(("cxabcd", Some(""))),
+        settled: "cxabcd",
+    },
+    Copied {
+        name: "under a receipt, a later record reclaimed",
+        records: &[
+            Record::Field("xab"),
+            Record::Field("xabc"),
+            Record::Field("xabcd"),
+        ],
+        copy: &[(1, Some(""))],
+        refused: &[],
+        stamped: &[2],
+        late: Some(("cxabcd", Some("xabcdL"))),
+        settled: "xabcdL",
     },
 ];
 
@@ -1486,6 +1561,16 @@ fn copied(
     }
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
+    if let Some((value, copy)) = case.late {
+        if let Some(calls) = played.calls.as_mut() {
+            calls.late = Some(("m9", copy));
+        }
+        super::lacked::put(&reader, "m9", ROW, value)?;
+        played.scoped(17, pull())?;
+        played.scoped(19, pull())?;
+        played.answered()?;
+        played.scoped(21, pull())?;
+    }
     if !early && !awake {
         played.scoped(15, scope(&["notes:get"], &[]))?;
     }
@@ -1575,6 +1660,167 @@ fn stands(dir: &Path) -> Result<(usize, usize), String> {
     Ok((reading, reader.fields().reads()))
 }
 
+/// docs/spec/mutations/online.yaml, Barrier; docs/spec/sync/reclaim.yaml, Rotate
+fn retired(dir: &Path) -> Result<[usize; 4], String> {
+    let setup = Setup {
+        pages: 1,
+        reach: Some(1),
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "retired", setup, &["notes:get"])?;
+    played.calls = Some(Calls {
+        reclaims: BTreeMap::from([(2, None)]),
+        ..Calls::default()
+    });
+    written(&mut played, &reader, "m0", "xa")?;
+    let before = played.settlements;
+    super::lacked::put(&reader, "m1", ROW, "xab")?;
+    super::lacked::plain(&reader, "m2", ROW)?;
+    played.scoped(7, pull())?;
+    played.scoped(9, pull())?;
+    super::lacked::plain(&reader, "m3", ROW)?;
+    played.scoped(11, pull())?;
+    played.scoped(13, pull())?;
+    played.tails()?;
+    let writers = played.calls.as_ref().map_or(0, |calls| {
+        calls
+            .replicas
+            .iter()
+            .map(|(writer, _)| writer)
+            .collect::<BTreeSet<_>>()
+            .len()
+    });
+    let read = played.rereads;
+    played.bounded()?;
+    played.tails()?;
+    Ok([before, writers, read, played.settlements])
+}
+
+struct Asleep {
+    left: usize,
+    calls: usize,
+    followed: usize,
+    fresh: bool,
+    moved: usize,
+    shown: Option<Value>,
+    log: Result<Value, String>,
+    ended: Ended,
+}
+
+/// docs/spec/sync/push.yaml, Serial and Settles; docs/spec/sync/reclaim.yaml, Rotate
+fn asleep(dir: &Path) -> Result<Asleep, String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "asleep", setup, &["notes:get"])?;
+    played.scoped(3, leave("notes:get"))?;
+    let left = played.followed();
+    played.calls = Some(Calls {
+        reclaims: BTreeMap::from([(1, None)]),
+        ..Calls::default()
+    });
+    super::lacked::put(&reader, "m1", ROW, "xa")?;
+    played.scoped(5, pull())?;
+    super::lacked::put(&reader, "m2", ROW, "xab")?;
+    super::lacked::put(&reader, "m3", ROW, "cxab")?;
+    played.scoped(7, pull())?;
+    played.scoped(9, pull())?;
+    let followed = played.followed();
+    let replicas = played
+        .calls
+        .as_ref()
+        .map_or_else(Vec::new, |calls| calls.replicas.clone());
+    played.scoped(11, scope(&["notes:get"], &[]))?;
+    played.tails()?;
+    let image = reader
+        .doc()
+        .image("notes", ROW)
+        .map_err(|error| error.to_string())?;
+    let shown = match image {
+        Some(Value::Object(row)) => row.get("body").cloned(),
+        _ => None,
+    };
+    let first = replicas.first().map(|(writer, _)| *writer);
+    let (fresh, moved) = replicas.last().map_or((false, 0), |(writer, moved)| {
+        (Some(*writer) != first, *moved)
+    });
+    Ok(Asleep {
+        left,
+        calls: replicas.len(),
+        followed,
+        fresh,
+        moved,
+        shown,
+        log: played.rendered(),
+        ended: played.ended,
+    })
+}
+
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn rotations_gate(dir: &Path) -> Result<bool, String> {
+    let [before, writers, read, landed] = retired(dir)?;
+    let played = asleep(dir)?;
+    let same = played.shown.as_ref() == played.log.as_ref().ok();
+    println!(
+        "H1 retired: {before} owed before, {writers} writers, {read} page read once rotated, {landed} once the feed brought its rows; asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, shown {:?}, the log renders {:?}, ended {:?}",
+        played.left,
+        played.calls,
+        played.followed,
+        played.fresh,
+        played.moved,
+        played.shown,
+        played.log,
+        played.ended
+    );
+    let mut held = true;
+    for (name, measured, expected) in [
+        ("retired: answered, its rows unbrought: owed", before, 1),
+        ("retired: the store rotated", writers, 2),
+        ("retired: its rows unbrought: the page read again", read, 1),
+        ("retired: its rows brought: idle", landed, 0),
+        ("asleep: left, feeds followed", played.left, 0),
+        (
+            "asleep: rotated under its entry, feeds followed",
+            played.followed,
+            0,
+        ),
+        ("asleep: calls past an outstanding entry", played.calls, 3),
+        ("asleep: records the fresh writer carried", played.moved, 1),
+        (
+            "asleep: calls under the retired writer",
+            usize::from(!played.fresh),
+            0,
+        ),
+        (
+            "asleep: held again, the row against the log",
+            usize::from(!same),
+            0,
+        ),
+        (
+            "asleep: the driver ended",
+            usize::from(played.ended.is_some()),
+            0,
+        ),
+    ] {
+        let pass = measured == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "counted",
+                (1, 1),
+                (measured, measured),
+                &format!("= {expected}"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
 #[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
 fn copied_gate(dir: &Path) -> Result<bool, String> {
     let (reading, left) = stands(dir)?;
@@ -1635,6 +1881,7 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let mut held = copied_gate(dir)?;
+    held &= rotations_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;
     held &= rotated_gate(dir)?;
@@ -1770,9 +2017,10 @@ fn lagged_gate(dir: &Path) -> Result<bool, String> {
     let [moved_read, moved] = changed(dir)?;
     let [flip_read, flip_owed, flips] = flipped(dir)?;
     let [revoked_owed, revoked_read, revoked] = revoked(dir)?;
+    let [again_read, again] = refused_again(dir)?;
     let [left, back, attached] = attached(dir)?;
     println!(
-        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; unmoved: {one} pushed, {owed} owed, {naming} feed naming its writer, {read} page read again naming {known} bytes of fingerprints, {stuck} owed once its row came; undone: {two} pushed, {undone_read} read, {undone} owed; moved: {moved_read} read, {moved} owed; flipped: {flip_read} read, {flip_owed} owed, {flips} kept; revoked: {revoked_read} read, {revoked} owed; attached: {left} owed left, {back} back, {attached} landed"
+        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; unmoved: {one} pushed, {owed} owed, {naming} feed naming its writer, {read} page read again naming {known} bytes of fingerprints, {stuck} owed once its row came; undone: {two} pushed, {undone_read} read, {undone} owed; moved: {moved_read} read, {moved} owed; flipped: {flip_read} read, {flip_owed} owed, {flips} kept; revoked: {revoked_read} read, {revoked} owed; refused again: {again_read} read, {again} owed; attached: {left} owed left, {back} back, {attached} landed"
     );
     for (name, shown, expected) in [
         ("lagged: the record goes", pushed, 1),
@@ -1795,8 +2043,10 @@ fn lagged_gate(dir: &Path) -> Result<bool, String> {
         ("flipped: its row refused: idle", flip_owed, 0),
         ("flipped: a revision kept", flips, 1),
         ("revoked: owed", revoked_owed, 1),
-        ("revoked: the page hands another", revoked_read, 1),
-        ("revoked: its row brought: idle", revoked, 0),
+        ("revoked: no page read for it", revoked_read, 0),
+        ("revoked: the call goes without it", revoked, 0),
+        ("refused again: no page read for it", again_read, 0),
+        ("refused again: the call goes without it", again, 0),
         ("attached: no page lists it: owed nothing", left, 0),
         ("attached: a page lists it again: owed", back, 1),
         ("attached: its row brought: idle", attached, 0),
