@@ -21,6 +21,7 @@ export interface Sent {
   readonly records: number;
   readonly bytes: number;
   readonly at: number;
+  readonly wall: number;
   answered: number | undefined;
   failed: string | undefined;
   ms: number | undefined;
@@ -42,6 +43,7 @@ export class PushWire {
       records: Array.isArray(request.records) ? request.records.length : 0,
       bytes: text.length,
       at: performance.now(),
+      wall: Date.now() / 1000,
       answered: undefined,
       failed: undefined,
       ms: undefined,
@@ -99,6 +101,7 @@ interface Run {
 }
 
 interface Completion {
+  readonly ended: number;
   readonly ms: number;
   readonly userMs: number;
   readonly retried: boolean;
@@ -155,6 +158,7 @@ export class PushCalls {
       }
       const usage = (event.usageStats ?? {}) as Record<string, number>;
       out.push({
+        ended: Number(event.timestamp ?? 0),
         ms: Number(event.executionTime ?? 0) * 1000,
         userMs: Number(event.userExecutionTime ?? 0) * 1000,
         retried: event.occInfo !== null && event.occInfo !== undefined,
@@ -175,8 +179,10 @@ export class PushCalls {
   static report(wire: PushWire, events: readonly Record<string, unknown>[]) {
     const done = PushCalls.completions(events).filter((held) => !held.retried);
     const calls = wire.calls.filter((call) => call.records > 0);
-    const rows = calls.map((call, at) => {
-      const ran = done[at];
+    const rows = calls.map((call) => {
+      const ran = done.find(
+        (held) => held.ended >= call.wall && held.ended <= call.wall + (call.ms ?? 0) / 1000,
+      );
       return {
         records: call.records,
         argBytes: call.bytes,

@@ -124,7 +124,8 @@ async function device(index: number): Promise<void> {
   process.on("disconnect", () => process.exit(1));
   const run = env.EMBEDDED_CHECKS_RUN!;
   const replica = new Replica(join(stores, `revisions-${run}-d${index}`, "store.db"), url!);
-  const send = (report: Report) => process.send!(report);
+  const send = (report: Report, sent?: () => void) =>
+    process.send!(report, undefined, undefined, sent);
   const me = new Device(replica, settleMs);
   me.watch();
   await replica.open(true);
@@ -245,8 +246,7 @@ async function device(index: number): Promise<void> {
         send({ done: "read", note, revisions: listed, errors });
       } else if (order.go === "close") {
         await replica.destroy();
-        send({ done: "closed" });
-        process.exit(0);
+        send({ done: "closed" }, () => process.exit(0));
       }
     })();
   });

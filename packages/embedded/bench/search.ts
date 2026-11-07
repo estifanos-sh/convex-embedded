@@ -134,7 +134,8 @@ export class SearchCheck {
     process.on("disconnect", () => process.exit(1));
     const { url, stores, operations, settleMs } = this.setting;
     const replica = new Replica(join(stores, `search-${run}-d${index}`, "store.db"), url);
-    const send = (report: Report) => process.send!(report);
+    const send = (report: Report, sent?: () => void) =>
+      process.send!(report, undefined, undefined, sent);
     const me = new Device(replica, settleMs);
     me.watch();
     await replica.open(true);
@@ -225,8 +226,7 @@ export class SearchCheck {
           send({ done: "searched", answers, errors });
         } else {
           await replica.destroy();
-          send({ done: "closed" });
-          process.exit(0);
+          send({ done: "closed" }, () => process.exit(0));
         }
       })();
     });
@@ -243,7 +243,8 @@ export class SearchCheck {
   async writer(run: string): Promise<void> {
     process.on("disconnect", () => process.exit(1));
     const hosted = new ConvexHttpClient(this.setting.url);
-    const send = (report: Report) => process.send!(report);
+    const send = (report: Report, sent?: () => void) =>
+      process.send!(report, undefined, undefined, sent);
     const titles = async (of: string) =>
       ((await hosted.query(ids, { run: of })) as { id: GenericId<"titles"> }[]).map(({ id }) => id);
     const typed = await titles(run);

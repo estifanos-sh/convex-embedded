@@ -106,7 +106,8 @@ export class FilesCheck {
   async device(index: number, run: string): Promise<void> {
     process.on("disconnect", () => process.exit(1));
     const { url, stores, settleMs } = this.setting;
-    const send = (report: Report) => process.send!(report);
+    const send = (report: Report, sent?: () => void) =>
+      process.send!(report, undefined, undefined, sent);
     /** The online file's size, whose POST's answer cuts the network once. */
     let trip: number | undefined;
     let tripped = 0;
@@ -248,8 +249,7 @@ export class FilesCheck {
         } else {
           for (const stop of stops) stop();
           await replica.destroy();
-          send({ done: "closed" });
-          process.exit(0);
+          send({ done: "closed" }, () => process.exit(0));
         }
       })();
     });
