@@ -1138,9 +1138,37 @@ struct Loads {
     edit: u64,
 }
 
+/// The visible row a device edits once the list is loaded.
+#[derive(Clone, Copy)]
+enum Edit {
+    First,
+    Middle,
+    Last,
+}
+
+impl Edit {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Middle => "middle",
+            Self::Last => "last",
+        }
+    }
+
+    fn row(self, count: u32) -> u32 {
+        let visible = |at: &u32| !hidden(*at);
+        match self {
+            Self::First => (0..count).find(visible),
+            Self::Middle => (count / 2..count).find(visible),
+            Self::Last => (0..count).rev().find(visible),
+        }
+        .unwrap_or(0)
+    }
+}
+
 /// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on no withheld row
 /// takes, and those a next page's end owed the page before it.
-fn loads(pack: &str, dir: &Path, count: u32) -> Result<Loads, String> {
+fn loads(pack: &str, dir: &Path, count: u32, edit: Edit) -> Result<Loads, String> {
     let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
     let first = watched(&mut driven, &mut deployment, 1, Value::Null)?;
     let mut cursor = continued(&first)?.ok_or("the list ended on its first page")?;
@@ -1163,14 +1191,13 @@ fn loads(pack: &str, dir: &Path, count: u32) -> Result<Loads, String> {
             causes[at] += 1;
         }
         let Some(next) = continued(&answer)? else {
-            let last = (0..count).rev().find(|at| !hidden(*at)).unwrap_or(0);
             let before = driven.core.watch_runs();
             driven.call(
                 CallKind::Mutation,
                 "watch:bump",
                 &object(vec![
                     ("run", Value::String(RUN.to_owned())),
-                    ("n", Value::Float64(f64::from(last))),
+                    ("n", Value::Float64(f64::from(edit.row(count)))),
                     ("body", Value::String("bumped".to_owned())),
                 ]),
             )?;
@@ -2264,10 +2291,18 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             )?,
         );
     }
-    let (few, many) = (
-        loads(pack, &dir.join("loads-n"), n)?,
-        loads(pack, &dir.join("loads-10n"), 10 * n)?,
-    );
+    let mut edits = Vec::new();
+    for edit in [Edit::First, Edit::Middle, Edit::Last] {
+        let name = edit.name();
+        edits.push((
+            edit,
+            loads(pack, &dir.join(format!("loads-{name}-n")), n, edit)?,
+            loads(pack, &dir.join(format!("loads-{name}-10n")), 10 * n, edit)?,
+        ));
+    }
+    let Some((_, few, many)) = edits.last() else {
+        return Err("no list was loaded".to_owned());
+    };
     println!(
         "stand {n} and {} rows: {} and {} loadMores took {} and {} watch runs, at most {} and {} each",
         10 * n,
@@ -2290,12 +2325,19 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         few.causes[3],
         many.causes[3]
     );
-    println!(
-        "stand {n} and {} rows: after the loads, a device edit of the last row took {} and {} watch runs",
-        10 * n,
-        few.edit,
-        many.edit
-    );
+    for (edit, few, many) in &edits {
+        pass &= super::one(
+            "Reached",
+            &format!(
+                "watch runs of a device edit of the {} row after the loads, a list ending on no withheld row",
+                edit.name()
+            ),
+            "runs",
+            u64::from(n),
+            few.edit,
+            many.edit,
+        );
+    }
     for (merged, venue) in [
         (false, "a row's content changed by another device, a query of the row opened before the pinned page's copy of it lands"),
         (true, "a row's content changed twice by another device, the pinned page's copy of the second landing in the turn of the query's copy of the first"),

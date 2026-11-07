@@ -939,23 +939,25 @@ impl Session<'_, '_> {
                 Bound::Range { .. } => None,
             })
             .collect();
-        let paged = |this: &mut Self, continue_cursor: &str, done: bool| {
-            this.state.tracker.pages.push(super::tracker::Paged {
-                key: answer.key.clone(),
-                continue_cursor: continue_cursor.to_owned(),
-                is_done: done,
-                pinned: answer.pinned(),
-                fields: fields.clone(),
-                equal: equal.clone(),
-                scope: scope.clone(),
-            });
-        };
+        let paged =
+            |this: &mut Self, continue_cursor: &str, done: bool, window: Option<(usize, bool)>| {
+                this.state.tracker.pages.push(super::tracker::Paged {
+                    key: answer.key.clone(),
+                    continue_cursor: continue_cursor.to_owned(),
+                    is_done: done,
+                    pinned: answer.pinned(),
+                    fields: fields.clone(),
+                    equal: equal.clone(),
+                    scope: scope.clone(),
+                    window,
+                });
+            };
         if answer.start.as_ref().is_some_and(Cursor::is_end) {
             let continue_cursor = answer
                 .end_cursor
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
-            paged(self, &continue_cursor, true);
+            paged(self, &continue_cursor, true, None);
             return Ok(page_answer(
                 &Buffer::default(),
                 true,
@@ -971,7 +973,7 @@ impl Session<'_, '_> {
             .filter(|end| end.is_start())
             .and(answer.end_cursor.as_ref())
         {
-            paged(self, continue_cursor, false);
+            paged(self, continue_cursor, false, None);
             return Ok(page_answer(
                 &Buffer::default(),
                 false,
@@ -1058,6 +1060,7 @@ impl Session<'_, '_> {
                 )
                 .map_err(typed)?;
         }
+        let window = (self.state.tracker.windows(), stream.order == Order::Desc);
         self.track_window(
             &stream,
             &fields,
@@ -1089,7 +1092,7 @@ impl Session<'_, '_> {
             scanned.1,
             returned,
         );
-        paged(self, &continue_cursor, done);
+        paged(self, &continue_cursor, done, Some(window));
         let split = entries(middle).map(|position| Cursor::at(&scope, position).encode());
         Ok(page_answer(
             &rows,

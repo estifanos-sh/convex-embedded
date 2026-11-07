@@ -199,6 +199,24 @@ pub(crate) fn none(
     pass
 }
 
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+/// A gate held to one at either size; prints its line.
+pub(crate) fn one(
+    item: impl Display,
+    name: &str,
+    unit: &str,
+    n: u64,
+    small: u64,
+    large: u64,
+) -> bool {
+    let pass = small == 1 && large == 1;
+    println!(
+        "{}",
+        gate(item, name, unit, (n, 10 * n), (small, large), "= 1", pass)
+    );
+    pass
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// A gate linear when its count at `10n` is at most twenty times its count at `n`, for a path its
 /// law costs by the value it is handed: a quadratic takes a hundred times. Prints its line.

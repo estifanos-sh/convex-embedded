@@ -174,6 +174,8 @@ pub(crate) struct Paged {
     /// The values the read's leading fields equal, which a deployment's cursor leaves out.
     pub(crate) equal: Vec<ColValue>,
     pub(crate) scope: String,
+    /// The window of the read set its rows were read over, and whether it walks descending.
+    pub(crate) window: Option<(usize, bool)>,
 }
 
 /// What a read must meet to hit a scan: the bounds on the leading fields of the index it read.
@@ -232,6 +234,11 @@ impl Tracker {
             interval,
             matching,
         ));
+    }
+
+    /// The next window's place in the read set.
+    pub(crate) const fn windows(&self) -> usize {
+        self.windows.len()
     }
 
     pub(crate) fn read(&mut self, table: &str, field: &str) {

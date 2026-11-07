@@ -277,6 +277,19 @@ impl Watches {
         lens: &Lens<'_>,
         outbox: &mut Outbox,
     ) {
+        self.finished(watch, run, outcome, false, lens, outbox);
+    }
+
+    /// docs/spec/queries/watches.yaml, Kept
+    fn finished(
+        &mut self,
+        watch: Watch,
+        run: u32,
+        outcome: Option<(Done, Option<Value>, Reads)>,
+        replayed: bool,
+        lens: &Lens<'_>,
+        outbox: &mut Outbox,
+    ) {
         if self
             .watched
             .get(&watch)
@@ -296,11 +309,10 @@ impl Watches {
                     }),
                     _ => None,
                 };
-                (
-                    self.evaluated(watch, Some((done, value, &reads)), lens),
-                    reads.set,
-                    kept,
-                )
+                let shown = self.evaluated(watch, Some((done, value, &reads)), lens);
+                let mut set = reads.set;
+                self.bound(watch, &reads.pages, &mut set, replayed);
+                (shown, set, kept)
             }
             None => (self.evaluated(watch, None, lens), ReadSet::empty(), None),
         };

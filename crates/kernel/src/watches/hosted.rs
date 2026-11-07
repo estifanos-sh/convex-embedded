@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use binding::Scalar;
 use remote::{QueryRefusal, RemoteCursor, RemoteSubscription, RemoteTick, TickEvent};
 use storage::{ColValue, ResultEntry, StorageError};
 use value::{Digest, Domain, Object, Value};
@@ -12,8 +13,8 @@ use value::{Digest, Domain, Object, Value};
 use crate::client::Client;
 use crate::handlers::cursor::{self, Answer, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
-use crate::handlers::tracker::Paged;
-use crate::handlers::{Done, Pins, Reads};
+use crate::handlers::tracker::{Paged, ReadEnd};
+use crate::handlers::{Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
 use super::retained::{Edits, Hold, Reading, Retained};
@@ -530,13 +531,55 @@ impl Watches {
             self.again(watch);
             return;
         };
-        self.ran(
+        self.finished(
             watch,
             kept.run,
             Some((Done::Returned(kept.bytes), kept.value, kept.reads)),
+            true,
             lens,
             outbox,
         );
+    }
+
+    /// docs/spec/queries/pagination.yaml, Reached
+    pub(super) fn bound(&self, watch: Watch, pages: &[Paged], set: &mut ReadSet, kept: bool) {
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
+            return;
+        };
+        let mut unread = Vec::new();
+        for read in pages.iter().filter(|read| !read.pinned) {
+            let Some(((at, descending), end)) = read.window.zip(
+                view.ends
+                    .get(&read.key)
+                    .and_then(|end| Cursor::decode(end))
+                    .filter(|end| end.pin.is_none() && end.past.is_empty()),
+            ) else {
+                continue;
+            };
+            if end.is_start() {
+                unread.push(at);
+                continue;
+            }
+            let Some((window, key)) = set.windows.get_mut(at).zip(end.key()).filter(|_| kept)
+            else {
+                continue;
+            };
+            let end = Some(ReadEnd {
+                key: key.into_iter().map(Scalar::from).collect(),
+                after: !descending,
+            });
+            if descending {
+                window.lower = end;
+            } else {
+                window.upper = end;
+            }
+        }
+        unread.sort_unstable();
+        for at in unread.into_iter().rev() {
+            if at < set.windows.len() {
+                set.windows.remove(at);
+            }
+        }
     }
 
     /// docs/spec/queries/watches.yaml, Paged

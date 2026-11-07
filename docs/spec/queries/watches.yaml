@@ -13,13 +13,14 @@ Kept:
     A hosted watch's run that answered `undefined` while the deployment's copy had not answered it
     is kept: when that copy lands and nothing the run read moved since but the rows the copy first
     disclosed (Paged), the kept run answers, so a query runs once over the same reads, never a
-    second time to answer what the first already computed. A row the store held when the run read
-    it and the copy rewrote moved what the run read, so the query runs again. A copy that withholds
+    second time to answer what the first already computed. What it read then ends at the end its
+    answer pins (queries/pagination.yaml, Reached), so a write past that end does not run it
+    again. A row the store held when the run read it and the copy rewrote moved what the run read, so the query runs again. A copy that withholds
     a row, or whose cursor names no key, stands its end where a run over its rows ends
     (sync/pages.yaml, Stand), so its rows landing run the query again. A lineage pair filed since
     for an id the run met unnamed moves what it rendered, so the query runs again (storage/ids.md,
     Unnamed).
-  from: [Online]
+  from: [Online, principles.Cost]
 
 Paged:
   rule: >-
