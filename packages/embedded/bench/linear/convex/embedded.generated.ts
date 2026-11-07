@@ -152,6 +152,7 @@ export const embeddedManifest = {
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
     row: { kind: "query", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    slots: { kind: "query", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spread: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
@@ -410,7 +411,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "b0bcce411bbea1f9e1eec99927a91814373411cfc2a3c9354aa287668b24e3de";
+export const moduleGraphHash = "24b5e592f6de5afb9c5830b7336c5ece49c94fb207b70b6c18a461c1bdc52eea";
 
 export const schemaHash = "387a986687c2bbf425506a9465295187a1c7f06733b5c5c7c92a737f6c16b4b8";
 
