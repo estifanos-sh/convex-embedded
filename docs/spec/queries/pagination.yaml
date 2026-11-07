@@ -35,7 +35,8 @@ Complete:
   rule: >-
     A store answer given before the deployment's copy arrived is not complete and pins nothing, but
     for one not done over a copy of its page the store retains, as a reopened store holds: its rows
-    are that copy's. Offline, a page with no copy of its own reads, of the copies the store retains
+    and its end are that copy's, even where the store's own run returns the same rows, so the page
+    pins at the copy's cursor and the page chained from it starts where the copy's did. Offline, a page with no copy of its own reads, of the copies the store retains
     of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id` its
     `paginationOpts` held them under (a half the hook split, a page from before a reload), the one
     whose least valid part is known valid latest. A start is the hosted row the page's cursor

@@ -38,6 +38,7 @@ struct Deployment {
     behind: u32,
     unstood: u32,
     unstood_ends: bool,
+    withheld_ends: bool,
 }
 
 struct Ended {
@@ -126,7 +127,17 @@ impl Deployment {
 
     fn page(&mut self, open: &serde_json::Value) -> String {
         let ended = self.ended(open);
-        let stand = ended.returned.last().copied();
+        let withheld = ended
+            .returned
+            .last()
+            .copied()
+            .filter(|_| self.withheld_ends && !ended.done);
+        let stand = ended
+            .returned
+            .iter()
+            .rev()
+            .copied()
+            .find(|at| Some(*at) != withheld);
         let named = stand.filter(|_| !(self.unstood_ends && open.get("end").is_some()));
         if !ended.done {
             match stand {
@@ -145,25 +156,40 @@ impl Deployment {
                 format!("{at}:")
             };
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+            if Some(*at) == withheld {
+                changes.push(format!(
+                    r#"{{"table":"watch","rowId":"{id}","withheld":true}}"#
+                ));
+                continue;
+            }
             changes.push(format!(
                 r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{body}"}}}}"#
             ));
         }
         for (index, at) in ended.returned.iter().enumerate() {
-            skeleton.push("null");
+            if Some(*at) == withheld {
+                skeleton.push(format!(r#"{{"_id":"{}","n":{at}}}"#, Self::id(*at)));
+                continue;
+            }
+            skeleton.push("null".to_owned());
             spliced.push(format!(
                 r#"{{"path":"/page/{index}","table":"watch","rowId":"{}"}}"#,
                 Self::id(*at)
             ));
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],"resultHash":"{}:{}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],{}"resultHash":"{}:{}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
             ended.done,
             Self::cursor(ended.cursor, named),
             spliced.join(","),
+            if withheld.is_some() {
+                r#""withheld":true,"#
+            } else {
+                ""
+            },
             ended.read.first().copied().unwrap_or(self.count),
             ended.cursor,
         )
@@ -361,6 +387,7 @@ fn opened(pack: &str, dir: &Path, count: u32) -> Result<(Driven, Deployment, Str
         behind: 0,
         unstood: 0,
         unstood_ends: false,
+        withheld_ends: false,
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -514,25 +541,42 @@ fn taken(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), String> 
     Ok(checked(&listed(&driven, pages)?, &held))
 }
 
-fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
-    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+fn through(driven: &mut Driven, deployment: &mut Deployment, count: u32) -> Result<u32, String> {
     let mut cursor = Value::Null;
     let mut pages = 0;
     loop {
         pages += 1;
-        let answer = watched(&mut driven, &mut deployment, pages, cursor)?;
+        let answer = watched(driven, deployment, pages, cursor)?;
         let Some(next) = continued(&answer)? else {
-            break;
+            return Ok(pages);
         };
         cursor = next;
         if pages > count {
             return Err("the list never ended".to_owned());
         }
     }
-    let shown: Vec<f64> = (0..count)
+}
+
+fn shown(count: u32) -> Vec<f64> {
+    (0..count)
         .filter(|at| !hidden(*at))
         .map(f64::from)
-        .collect();
+        .collect()
+}
+
+/// docs/spec/sync/pages.yaml, Stand: each page's last row withheld, its stand on the row before,
+/// paged online; offline such a page is refused (docs/spec/queries/watches.yaml, Unreturned).
+fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Listed, String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    deployment.withheld_ends = true;
+    let pages = through(&mut driven, &mut deployment, count)?;
+    Ok(checked(&listed(&driven, pages)?, &shown(count)))
+}
+
+fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    let pages = through(&mut driven, &mut deployment, count)?;
+    let shown = shown(count);
     let online = checked(&listed(&driven, pages)?, &shown);
     driven.drive(vec![CoreInput::Network { online: false }])?;
     deployment.answer(&mut driven)?;
@@ -565,6 +609,27 @@ fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
     })
 }
 
+type Listed = (u64, u64, u64);
+
+fn listing(item: &str, venue: &str, n: u32, few: Listed, many: Listed) -> bool {
+    let mut pass = true;
+    for (name, unit, few, many) in [
+        ("rows listed twice", "rows", few.0, many.0),
+        ("rows missed", "rows", few.1, many.1),
+        ("rows out of order", "steps back", few.2, many.2),
+    ] {
+        pass &= super::none(
+            item,
+            &format!("{name}, {venue}"),
+            unit,
+            u64::from(n),
+            few,
+            many,
+        );
+    }
+    pass
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
     let small = paged(pack, &dir.join("n"), n)?;
@@ -590,72 +655,46 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         .iter()
         .enumerate()
     {
-        let (few, many) = (small.venues[at], large.venues[at]);
-        for (name, unit, few, many) in [
-            ("rows listed twice", "rows", few.0, many.0),
-            ("rows missed", "rows", few.1, many.1),
-            ("rows out of order", "steps back", few.2, many.2),
-        ] {
-            pass &= super::none(
-                "Stand",
-                &format!("{name}, {venue}"),
-                unit,
-                u64::from(n),
-                few,
-                many,
-            );
-        }
+        pass &= listing("Stand", venue, n, small.venues[at], large.venues[at]);
     }
+    pass &= listing(
+        "Stand",
+        "online, each page's last row withheld",
+        n,
+        withheld(pack, &dir.join("withheld-n"), n)?,
+        withheld(pack, &dir.join("withheld-10n"), 10 * n)?,
+    );
     let (few, few_past) = unheld(pack, &dir.join("unheld-n"), n, 2)?;
     let (many, many_past) = unheld(pack, &dir.join("unheld-10n"), 10 * n, 2)?;
-    for (name, unit, few, many) in [
-        ("rows listed twice", "rows", few.0, many.0),
-        ("rows missed", "rows", few.1, many.1),
-        ("rows out of order", "steps back", few.2, many.2),
-        ("pages past the list's end", "pages", few_past, many_past),
-    ] {
-        pass &= super::none(
-            "Complete",
-            &format!("{name}, pages opened offline"),
-            unit,
-            u64::from(n),
-            few,
-            many,
-        );
-    }
+    let venue = "pages opened offline";
+    pass &= listing("Complete", venue, n, few, many);
+    pass &= super::none(
+        "Complete",
+        &format!("pages past the list's end, {venue}"),
+        "pages",
+        u64::from(n),
+        few_past,
+        many_past,
+    );
     let (few, few_done) = reloaded(pack, &dir.join("reloaded-n"), n)?;
     let (many, many_done) = reloaded(pack, &dir.join("reloaded-10n"), 10 * n)?;
-    for (name, unit, few, many) in [
-        ("rows listed twice", "rows", few.0, many.0),
-        ("rows missed", "rows", few.1, many.1),
-        ("rows out of order", "steps back", few.2, many.2),
-        ("pages answered done", "pages", few_done, many_done),
-    ] {
-        pass &= super::none(
-            "Complete",
-            &format!("{name}, pages reloaded offline, a row deleted"),
-            unit,
-            u64::from(n),
-            few,
-            many,
-        );
-    }
-    let few = taken(pack, &dir.join("taken-n"), n)?;
-    let many = taken(pack, &dir.join("taken-10n"), 10 * n)?;
-    for (name, unit, few, many) in [
-        ("rows listed twice", "rows", few.0, many.0),
-        ("rows missed", "rows", few.1, many.1),
-        ("rows out of order", "steps back", few.2, many.2),
-    ] {
-        pass &= super::none(
-            "Taken",
-            &format!("{name}, pages reloaded offline over a split's half"),
-            unit,
-            u64::from(n),
-            few,
-            many,
-        );
-    }
+    let venue = "pages reloaded offline, a row deleted";
+    pass &= listing("Complete", venue, n, few, many);
+    pass &= super::none(
+        "Complete",
+        &format!("pages answered done, {venue}"),
+        "pages",
+        u64::from(n),
+        few_done,
+        many_done,
+    );
+    pass &= listing(
+        "Taken",
+        "pages reloaded offline over a split's half",
+        n,
+        taken(pack, &dir.join("taken-n"), n)?,
+        taken(pack, &dir.join("taken-10n"), 10 * n)?,
+    );
     Ok(pass)
 }
 

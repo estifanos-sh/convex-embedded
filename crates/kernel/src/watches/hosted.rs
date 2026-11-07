@@ -1421,9 +1421,10 @@ impl Watches {
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
         let withheld = kept.withheld;
         // docs/spec/queries/pagination.yaml, Short
+        let open = kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false));
         let short = !standing.own
             && reads.pages.iter().any(|read| !read.pinned && read.is_done)
-            && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
+            && open
             && (standing.covered
                 || value
                     .get("page")
@@ -1437,7 +1438,9 @@ impl Watches {
         } else {
             Cover::Uncovered
         };
-        if !standing.retained && !short && !reads.unreached && !withheld {
+        // docs/spec/queries/pagination.yaml, Complete
+        let ends = !standing.own && open && reads.pages.iter().any(|read| !read.pinned);
+        if !standing.retained && !short && !ends && !reads.unreached && !withheld {
             return Ok(Served::run(true));
         }
         Ok(match self.copy(watch, reads, kept, Some(value), lens)? {
