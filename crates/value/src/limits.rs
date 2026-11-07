@@ -43,7 +43,7 @@ impl Limits {
     pub const REPLAY_BYTES_WRITTEN: usize = 4_096;
     pub const INSERT_BYTES_WRITTEN: usize = 512;
     pub const MINT_BYTES: usize = 2_304;
-    pub const FIELD_DOCUMENTS_READ: usize = 4;
+    pub const FIELD_DOCUMENTS_READ: usize = 5;
     pub const FIELD_BYTES_READ: usize = 4_096;
     pub const FIELD_DOCUMENTS_WRITTEN: usize = 4;
     pub const FIELD_BYTES_WRITTEN: usize = 2_048;

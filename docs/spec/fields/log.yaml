@@ -342,6 +342,15 @@ Inserted:
     and nothing replaced is not stored twice.
   from: [Once, Hosted, Born, Adopted, mutations/nested.Join, principles.Convex, principles.NoLoss]
 
+Removed:
+  rule: >-
+    A patch naming an optional collaborative field `undefined`, or a replace omitting one, removes
+    it as Convex does, and goes through the log as the write of the kind's empty value (kinds.yaml,
+    Unwritten), which is what a field's root renders and what the row then holds, so concurrent
+    edits merge with it as with any write and none is lost. A required field is refused
+    `EMBEDDED_INVALID_ARGUMENT`, as Convex's validator refuses it.
+  from: [Once, fields/kinds.Omitted, principles.Convex, principles.NoLoss]
+
 Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the

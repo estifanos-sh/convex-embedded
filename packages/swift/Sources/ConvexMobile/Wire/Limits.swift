@@ -40,7 +40,7 @@ extension Wire {
     static let replayBytesWritten: Int = 4096
     static let insertBytesWritten: Int = 512
     static let mintBytes: Int = 2304
-    static let fieldDocumentsRead: Int = 4
+    static let fieldDocumentsRead: Int = 5
     static let fieldBytesRead: Int = 4096
     static let fieldDocumentsWritten: Int = 4
     static let fieldBytesWritten: Int = 2048

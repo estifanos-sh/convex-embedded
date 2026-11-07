@@ -13,11 +13,13 @@ export const { replicated, revisions } = new Module({
     borns: {
       born: "mutation",
       insert: "mutation",
+      insertUnset: "mutation",
       pad: "mutation",
       put: "mutation",
       row: "query",
       rows: "query",
       spend: "mutation",
+      unset: "mutation",
       write: "mutation",
     },
   },

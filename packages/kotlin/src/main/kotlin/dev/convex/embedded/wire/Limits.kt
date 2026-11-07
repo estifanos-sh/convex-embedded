@@ -43,7 +43,7 @@ object Limits {
   const val replayBytesWritten: Long = 4096L
   const val insertBytesWritten: Long = 512L
   const val mintBytes: Long = 2304L
-  const val fieldDocumentsRead: Long = 4L
+  const val fieldDocumentsRead: Long = 5L
   const val fieldBytesRead: Long = 4096L
   const val fieldDocumentsWritten: Long = 4L
   const val fieldBytesWritten: Long = 2048L

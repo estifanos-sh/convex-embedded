@@ -59,6 +59,27 @@ export const put = replicated.mutation({
   },
 });
 
+const howValidator = v.union(v.literal("patch"), v.literal("replace"));
+
+export const unset = replicated.mutation({
+  args: { id: v.id("borns"), field: fieldValidator, how: howValidator },
+  handler: async (ctx, { id, field, how }) => {
+    if (how === "replace") await ctx.db.replace(id, { run: (await ctx.db.get(id))?.run ?? "" });
+    else await ctx.db.patch(id, { [field]: undefined });
+    return null;
+  },
+});
+
+export const insertUnset = replicated.mutation({
+  args: { run: v.string(), field: fieldValidator, how: howValidator, last: v.any() },
+  handler: async (ctx, { run, field, how, last }) => {
+    const id = await ctx.db.insert("borns", { run, [field]: last } as never);
+    if (how === "replace") await ctx.db.replace(id, { run });
+    else await ctx.db.patch(id, { [field]: undefined });
+    return id;
+  },
+});
+
 export const row = replicated.query({
   args: { id: v.id("borns") },
   handler: (ctx, { id }) => ctx.db.get(id),
@@ -82,9 +103,18 @@ export const pad = replicated.mutation({
 });
 
 export const spend = replicated.mutation({
-  args: { run: v.string(), field: fieldValidator, last: v.any(), left: v.number() },
-  handler: async (ctx, { run, field, last, left }) => {
-    const id = await ctx.db.insert("borns", { ...seeded(run, "", field), [field]: last } as never);
+  args: {
+    run: v.string(),
+    field: fieldValidator,
+    last: v.any(),
+    left: v.number(),
+    bare: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { run, field, last, left, bare }) => {
+    const id = await ctx.db.insert(
+      "borns",
+      bare === true ? { run } : ({ ...seeded(run, "", field), [field]: last } as never),
+    );
     for (let reads = 0; reads < 64; reads += 1) {
       const { documentsRead } = await ctx.meta.getTransactionMetrics();
       const take = Math.min(1024, documentsRead.remaining - left);

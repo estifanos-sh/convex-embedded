@@ -115,7 +115,7 @@ export const LIMITS_DECLARATION = {
   replayBytesWritten: 4096,
   insertBytesWritten: 512,
   mintBytes: 2304,
-  fieldDocumentsRead: 4,
+  fieldDocumentsRead: 5,
   fieldBytesRead: 4096,
   fieldDocumentsWritten: 4,
   fieldBytesWritten: 2048,

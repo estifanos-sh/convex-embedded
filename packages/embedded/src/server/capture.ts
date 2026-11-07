@@ -27,12 +27,14 @@ import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
+import { Schema } from "../sequence/schema";
 import { Value } from "../client/value";
 import type {
   Collected,
   Faithful,
   Fence,
   Inserted,
+  Removed,
   Rendered,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -560,7 +562,7 @@ export class Capture implements HostedWriter {
    * Records each collaborative field a write names, the value it leaves, for the replay or the
    * hosted job that diffs it; a replace names every one. Later
    * reads in the mutation return the value written. A row this mutation inserted takes the value
-   * as its seed.
+   * as its seed. {@link Removed}
    */
   private collaborative(
     table: string,
@@ -570,15 +572,24 @@ export class Capture implements HostedWriter {
   ): void {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
-    for (const field of declared.keys()) {
+    for (const [field, definition] of declared) {
       const named = Object.hasOwn(value, field) && value[field] !== undefined;
-      if (!named && !whole) continue;
-      if (!named)
+      const removed = !named && (whole || Object.hasOwn(value, field));
+      if (!named && !removed) continue;
+      if (removed && definition.optional !== true)
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
-          `replace names every collaborative field; ${table}.${field} is missing`,
+          `${whole ? "replace names" : "patch removes"} a required collaborative field; ${table}.${field} is missing`,
         );
-      this.ledger.write(table, id, field, value[field] ?? null);
+      const kind = this.installation.kinds.get(table)?.get(field);
+      this.ledger.write(
+        table,
+        id,
+        field,
+        named
+          ? (value[field] ?? null)
+          : ((kind === undefined ? undefined : Schema.empty(kind)) ?? null),
+      );
     }
   }
 

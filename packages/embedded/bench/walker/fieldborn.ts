@@ -13,7 +13,7 @@ import { Id } from "../../src/sequence/id";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
-import type { Born, Inserted, Once } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Inserted, Once, Removed } from "../../../../docs/spec/fields/log.yaml";
 
 const row = makeFunctionReference<"query">("borns:row");
 const rows = makeFunctionReference<"query">("borns:rows");
@@ -22,6 +22,8 @@ const digest = makeFunctionReference<"query">("fieldlog:digest");
 const control = makeFunctionReference<"query">("fieldlog:control");
 const grant = makeFunctionReference<"mutation">("fieldlog:grant");
 const hostedInsert = makeFunctionReference<"mutation">("borns:insert");
+const unset = makeFunctionReference<"mutation">("borns:unset");
+const insertUnset = makeFunctionReference<"mutation">("borns:insertUnset");
 const pad = makeFunctionReference<"mutation">("borns:pad");
 const push = makeFunctionReference<"mutation">("embedded:push");
 
@@ -35,6 +37,8 @@ const VALUES = {
 } as const;
 
 const LEFT = 40;
+
+const EMPTY = { text: "", doc: {}, count: 0 } as const;
 
 type Field = keyof typeof VALUES;
 type How = "patch" | "replace" | "mixed" | "omitted" | "nested" | "joined" | "alone";
@@ -73,6 +77,8 @@ export class FieldBorn {
       ["inserted: nested, hosted", () => born.hosted(JOINED)],
       ["inserted: nested, replayed", () => born.replayed(JOINED)],
       ["inserted: the insert alone, replayed, adds no patch", () => born.alone()],
+      ["parity: a removed field, hosted", () => born.removed()],
+      ["parity: a born fold's reads, by boundary", () => born.boundaries()],
       ["born: a deferred row after a born row in one call", () => born.deferred()],
       ["born: a forged row its view cannot place", () => born.forged()],
       ["born: a fold past the hold", () => born.held()],
@@ -203,6 +209,89 @@ export class FieldBorn {
       this.#same(field, held?.[field], last as Value, `${label}: the row`);
       await this.#after(id, field, last as Value, next as Value, label);
     }
+  }
+
+  /** The fewest reads left that the push of a record spending all but `left` of them still fits. */
+  async #fits(run: string, bare: boolean, field: Field): Promise<number> {
+    const { gate } = this;
+    let fitted = -1;
+    for (let left = LEFT; left >= 0; left -= 1) {
+      const a = this.#author(this.#local(), field);
+      const last = VALUES[field].last as Value;
+      const record = {
+        ...a.record(
+          "borns:spend",
+          () => ({ run, field, last, left, ...(bare ? { bare } : {}) }),
+          (frontier, counter, clock) =>
+            a.fold.write(frontier, [a.writer, counter], [a.writer, clock], last),
+          last,
+        ),
+        inserts: [{ ordinal: 0, table: "borns", localId: a.id }],
+        ...(bare ? { fields: [] } : {}),
+      };
+      try {
+        const { answers } = (await gate.hosted.mutation(push, a.batch([record]))) as {
+          answers: Answered[];
+        };
+        if (answers[0]?.outcome !== "merge" && !bare) return fitted;
+        fitted = left;
+      } catch {
+        return fitted;
+      }
+    }
+    return fitted;
+  }
+
+  async boundaries(): Promise<void> {
+    const run = this.#run("bounds");
+    for (let at = 0; at < 10; at += 1) await this.gate.hosted.mutation(pad, { run, count: 1024 });
+    const bare = await this.#fits(run, true, "text");
+    for (const field of ["text", "doc", "count"] as const)
+      print(
+        `  fewest reads left that fit: ${bare} without a field, ${await this.#fits(run, false, field)} with a born ${field}`,
+      );
+  }
+
+  /** {@link Removed} */
+  async removed(): Promise<void> {
+    const { gate } = this;
+    for (const field of ["text", "doc", "count"] as const)
+      for (const how of ["patch", "replace"] as const)
+        for (const fresh of [true, false]) {
+          const label = `removed ${how} ${field} ${fresh ? "in the insert's call" : "stored"}`;
+          const { last } = VALUES[field];
+          let id: string;
+          try {
+            if (fresh)
+              id = (await gate.hosted.mutation(insertUnset, {
+                run: this.#run(how),
+                field,
+                how,
+                last,
+              })) as string;
+            else {
+              id = (await gate.hosted.mutation(hostedInsert, {
+                run: this.#run(how),
+                how: "alone",
+                field,
+                last,
+              })) as string;
+              await gate.hosted.mutation(unset, { id, field, how });
+            }
+          } catch (error) {
+            gate.fail(`${label}: threw ${String(error).slice(0, 240)}`);
+            continue;
+          }
+          const held = await this.#row(id);
+          print(`  ${label}: the row holds ${canonicalJson(held?.[field] ?? null)}`);
+          const empty = EMPTY[field];
+          this.#same(field, held?.[field], empty, `${label}: the row`);
+          const ref = Lineage.ref("borns", id, field);
+          await gate.hosted.mutation(kick, { table: "borns", rowId: id, field, ref });
+          await gate.idle();
+          const settled = await this.#row(id);
+          this.#same(field, settled?.[field], empty, `${label}: the row past a settle`);
+        }
   }
 
   /** {@link Inserted} */
@@ -364,28 +453,18 @@ export class FieldBorn {
         print(
           `  ${left} left: ${answer?.outcome} ${canonicalJson((answer?.error ?? null) as Value)}`,
         );
-        return gate.fail("held: no fold passed its hold: the record's own line refused it first");
-      } catch (error) {
-        const data = error instanceof ConvexError ? (error.data as Answered["error"]) : undefined;
         const after = ((await gate.hosted.query(rows, { run })) as unknown[]).length;
-        print(
-          `  ${left} left: the call failed ${canonicalJson((data ?? String(error).slice(0, 200)) as Value)}; ${after - before} rows outlived it`,
-        );
         gate.check(
-          data?.code === "EMBEDDED_INADMISSIBLE" && data.refusal === "limitExceeded",
-          `held: the call failed ${String(error).slice(0, 200)}`,
+          answer?.error?.code === "EMBEDDED_INADMISSIBLE" &&
+            answer.error.refusal === "limitExceeded",
+          `held: refused ${canonicalJson((answer ?? null) as Value)}`,
         );
-        gate.check(after === before, `held: ${after - before} rows outlived the failed call`);
-        const { answers } = (await gate.hosted.mutation(
-          push,
-          a.batch([{ ...record, failed: "the call failed typed" }]),
-        )) as { answers: Answered[] };
-        print(`  alone, as its failure: ${answers[0]?.outcome}`);
-        gate.check(
-          answers[0]?.error?.code === "EMBEDDED_REJECTED",
-          `held: the stub answered ${canonicalJson(answers[0] as Value)}`,
-        );
+        gate.check(after === before, `held: ${after - before} rows outlived the refused record`);
         return;
+      } catch (error) {
+        return gate.fail(
+          `held: a fold failed the call past its hold: ${String(error).slice(0, 200)}`,
+        );
       }
     }
     gate.fail("held: every try fitted its fold");

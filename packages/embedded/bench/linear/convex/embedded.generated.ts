@@ -28,11 +28,13 @@ export const embeddedManifest = {
   borns: {
     born: { kind: "mutation", placement: "replicated", visibility: "internal" },
     insert: { kind: "mutation", placement: "replicated", visibility: "public" },
+    insertUnset: { kind: "mutation", placement: "replicated", visibility: "public" },
     pad: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
     row: { kind: "query", placement: "replicated", visibility: "public" },
     rows: { kind: "query", placement: "replicated", visibility: "public" },
     spend: { kind: "mutation", placement: "replicated", visibility: "public" },
+    unset: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   cards: {
@@ -381,7 +383,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "4c28a5d0f061078a990d20536ee7a3c66e3cf7f7617aa5f5939ea0746eccc4f9";
+export const moduleGraphHash = "c11dbaa04edaf21c0b65805f82cd18d8f994469badf6add4c83e5cc032b74134";
 
 export const schemaHash = "9ea7a3b6289f0d37927bcbf13dfb60c1448ea022bcbdba2e69af1dbf7c3251e2";
 
