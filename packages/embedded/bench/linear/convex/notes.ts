@@ -142,7 +142,7 @@ export const edit = replicated.mutation({
       id,
       plain === true ? { plain: after } : { body: { text: after, marks: note.body.marks } },
     );
-    if (plain === true && removed.length > 0 && note.run !== undefined)
+    if (removed.length > 0 && note.run !== undefined)
       await ctx.db.insert("removals", { run: note.run, removed: removed.join("") });
     return { after, removed: removed.join("") };
   },
@@ -228,7 +228,7 @@ export const whole = replicated.query({
   handler: async (ctx, { id }) => await ctx.db.get(id),
 });
 
-/** The scalars the plain-text keystrokes of `run` removed, as the runs that stand removed them. */
+/** The scalars the keystrokes of `run` removed, as the runs that stand removed them. */
 export const removals = replicated.query({
   args: { run: v.string() },
   handler: async (ctx, { run }) =>

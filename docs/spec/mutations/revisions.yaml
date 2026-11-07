@@ -20,6 +20,17 @@ Named:
     device's field store renders each at the write's record while it is pending.
   from: [AfterImage, principles.Cost]
 
+Shown:
+  rule: >-
+    A collaborative after-image is what the write's own view rendered: its row at the frontier it
+    was authored on, each row that frontier names as the device held it when the write ran. Before
+    an answer, a refusal or a row filed below its writer's later rows changes a row such a view
+    names, each held record of the device standing on that row keeps the value its view renders
+    until its row leaves the device, a rotation moving it with its row (sync/reclaim.yaml, Rotate),
+    and its archive takes that value; a record no such change reached is rendered at its view when
+    archived.
+  from: [AfterImage, Named, fields/merge.Replaced, sync/reclaim.Rotate, principles.Cost]
+
 When:
   rule: >-
     A refused, Head or `none` record is archived at its answer; a Head'ed one stays shown until the

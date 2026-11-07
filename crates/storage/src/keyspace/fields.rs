@@ -317,6 +317,62 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// docs/spec/mutations/revisions.yaml, Shown
+    pub(crate) fn field_shown_write(
+        &mut self,
+        place: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+        shown: &value::Value,
+    ) -> Result<(), StorageError> {
+        let key = self.shown(place, writer, counter)?;
+        self.write(key, shown.encode());
+        Ok(())
+    }
+
+    pub(crate) fn field_shown_read(
+        &self,
+        place: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+    ) -> Result<Option<value::Value>, StorageError> {
+        let key = self.shown(place, writer, counter)?;
+        self.read(key)?
+            .map(|bytes| {
+                value::Value::decode(&bytes)
+                    .map_err(|refusal| corrupt("a record's shown value", &refusal))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn field_shown_held(
+        &self,
+        place: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        let key = self.shown(place, writer, counter)?;
+        self.read_with(key, &mut |_| {})
+    }
+
+    pub(crate) fn field_shown_delete(
+        &mut self,
+        place: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.shown(place, writer, counter)?.into_bytes();
+        self.delete_held(key)
+    }
+
+    fn shown(&self, place: Place<'_>, writer: &Writer, counter: u64) -> Result<Key, StorageError> {
+        Ok(self
+            .place(Table::FieldDeferred, place)?
+            .fixed(b"shown")
+            .fixed(&writer.0)
+            .fixed(&counter.to_be_bytes()))
+    }
+
     pub(crate) fn field_typed_write(
         &mut self,
         place: Place<'_>,

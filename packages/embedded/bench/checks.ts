@@ -1728,13 +1728,12 @@ async function parent(): Promise<void> {
   const writes = hostedTyped === undefined ? typed : [...typed, hostedTyped];
   const removed = new Set(writes.flatMap((report) => report.removed));
   // A replayed backspace removes what the deployment's text held where it ran, not what its
-  // device showed: the runs that stand answer for every plain-text keystroke.
-  if (spec!.plain === true)
-    for (const chars of (await hosted.query(removals, { run })) as string[])
-      for (const ch of chars) {
-        const was = marker(ch);
-        if (was !== undefined) removed.add(was);
-      }
+  // device showed: the runs that stand answer for every keystroke, a Head'ed one among them.
+  for (const chars of (await hosted.query(removals, { run })) as string[])
+    for (const ch of chars) {
+      const was = marker(ch);
+      if (was !== undefined) removed.add(was);
+    }
   const kept = new Set(shown.flatMap((report) => report.kept));
   const struck = new Set(shown.flatMap((report) => report.struck));
   const shouted = new Set(typed.flatMap((report) => report.shouted));

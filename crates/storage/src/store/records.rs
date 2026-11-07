@@ -1080,6 +1080,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             time: 1.0,
         },
     )?;
+    keys.field_shown_write(place, &writer, 1, &value::Value::String("shown".to_owned()))?;
     keys.field_replica_write(
         IDENTITY,
         &crate::fields::Replica {
