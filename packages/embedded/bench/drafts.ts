@@ -43,6 +43,8 @@ const SAVE = mutation("rev:create");
 const OTHERS = 64;
 const TITLE = "Opened";
 const TYPED = "typed offline";
+const EDITED = `${TITLE} edited!`;
+const WRITTEN = `${TYPED}!`;
 const LIKED = 2;
 const PAGE = { numItems: 32, cursor: null };
 
@@ -242,6 +244,7 @@ export class DraftsCheck {
     const unheldHosted =
       unstored === undefined ? undefined : await this.hostedId(String(unstored.slug));
 
+    const blocks = { id: opened, paginationOpts: PAGE };
     const writes: Write[] = [];
     const attempt = async (name: string, write: () => Promise<unknown>): Promise<void> => {
       const outcome = await write().then(
@@ -256,16 +259,16 @@ export class DraftsCheck {
       await input.click();
       await input.press("End");
       await input.pressSequentially(" edited");
+      await device.until(READ, { id: opened }, (row) => titleOf(row) === `${TITLE} edited`);
     });
-    await attempt("title edited", () =>
-      device.mutation(EDIT_TITLE, { id: opened, next: `${TITLE} edited!` }),
-    );
+    await attempt("title edited", () => device.mutation(EDIT_TITLE, { id: opened, next: EDITED }));
     await attempt("block typed", async () => {
       await device.page.locator("[data-block] [contenteditable]").first().click();
       await device.page.keyboard.type(TYPED);
+      await device.until(BLOCKS, blocks, (page) => texts(page).join("|") === TYPED);
     });
     await attempt("block written", () =>
-      device.mutation(EDIT, { id: block, content: { text: `${TYPED}!`, marks: [] } }),
+      device.mutation(EDIT, { id: block, content: { text: WRITTEN, marks: [] } }),
     );
     for (let like = 0; like < LIKED; like += 1)
       await attempt("liked", () => device.mutation(LIKES, { id: opened, delta: 1 }));
@@ -286,7 +289,6 @@ export class DraftsCheck {
     const read = async (name: string, reference: Query, args: Record<string, Value>) => {
       reads.push(await this.read(device, name, reference, args));
     };
-    const blocks = { id: opened, paginationOpts: PAGE };
     await read("documents:list", LIST, { paginationOpts: PAGE });
     await read("documents:read", READ, { id: opened });
     await read("documents:search", SEARCH, { query: TITLE, paginationOpts: PAGE });
@@ -312,8 +314,8 @@ export class DraftsCheck {
       failures.push(`offline the list holds ${shown.listed}, not ${stored.listed - 1}`);
     const shownTitle = titleOf(await device.query(READ, { id: opened }));
     const shownText = texts(await device.query(BLOCKS, blocks)).join("|");
-    if (shownTitle?.includes("edited") !== true) failures.push(`offline title: ${shownTitle}`);
-    if (!shownText.includes(TYPED)) failures.push(`offline blocks: ${shownText}`);
+    if (shownTitle !== EDITED) failures.push(`offline title: ${shownTitle}`);
+    if (shownText !== WRITTEN) failures.push(`offline blocks: ${shownText}`);
 
     await device.link(true);
     await device.hint(true);
@@ -336,7 +338,7 @@ export class DraftsCheck {
     const deployedLikes = typeof likes === "number" ? likes : undefined;
     if (deployedTitle !== shownTitle)
       failures.push(`the deployment's title ${deployedTitle}, the device's ${shownTitle}`);
-    if (!deployedText.includes(TYPED)) failures.push(`the deployment's blocks: ${deployedText}`);
+    if (deployedText !== WRITTEN) failures.push(`the deployment's blocks: ${deployedText}`);
     if (deployedLikes !== LIKED) failures.push(`the deployment counts ${deployedLikes} likes`);
     await this.reached(READ, { id: removedHosted }, (row) => asList(row).length === 0);
     const unheldGone =

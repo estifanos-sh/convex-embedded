@@ -10,6 +10,7 @@ import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
+import { Placing } from "../component/sequenced/placing";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, currentRuntime } from "../contract/wire";
@@ -269,6 +270,7 @@ export class Push {
         fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
       );
       const refs = new Set([...named, ...unnamed]);
+      const ids = Placing.named(pushed.fields.map(({ row }) => row));
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         if (Object.hasOwn(authored, Transport.FIELD))
@@ -294,7 +296,7 @@ export class Push {
                   written: [...written.values()],
                   tails: [...refs].flatMap((field) => {
                     const tail = tails.get(field);
-                    return tail === undefined ? [] : [{ field, tail: tail.wire }];
+                    return tail === undefined ? [] : [{ field, tail: tail.named(ids) }];
                   }),
                   woken: [...refs].filter((field) => woken.has(field)),
                   named: lineages.known(),

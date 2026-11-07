@@ -374,10 +374,11 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * keystroke applied), every typed keystroke is in the final value, deleted, or in an archived
  * image, every device went idle, and the devices committed writes at all. A device that cannot go
  * on (a throw, or a wait its bound ended), a record the deployment refused `EMBEDDED_INVARIANT`
- * (read off the function log as it lands) or a run past its guard ends the check red with the
- * reason, the device's replication error among it, in the report the run owes (`verdict.ts`,
- * `device.ts`). The field's root is not one the product exposes, so it is reported as such. It
- * writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
+ * (read off the function log as it lands, from the pushes that began once this check did) or a run
+ * past its guard ends the check red with the reason, the device's replication error among it, in
+ * the report the run owes (`verdict.ts`, `device.ts`). The field's root is not one the product
+ * exposes, so it is reported as such. It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1
+ * when red.
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
@@ -1357,11 +1358,17 @@ async function device(index: number): Promise<void> {
 async function parent(): Promise<void> {
   const stage = { at: "start", detail: (): string => "" };
   let scanned = 0;
+  const begun = Date.now() / 1000;
   void new Marks(`${out}.backend.functions.jsonl`)
-    .until(Date.now() / 1000, (events) => {
+    .until(begun, (events) => {
       const fresh = events.slice(scanned);
       scanned = events.length;
-      return fresh.some(({ logLines }) => JSON.stringify(logLines).includes("EMBEDDED_INVARIANT"));
+      return fresh.some(
+        ({ identifier, executionTimestamp, logLines }) =>
+          identifier === "embedded:push" &&
+          Number(executionTimestamp) >= begun &&
+          JSON.stringify(logLines).includes("EMBEDDED_INVARIANT"),
+      );
     })
     .then(
       () => verdict.fail(`the deployment refused a record EMBEDDED_INVARIANT at ${stage.at}`),

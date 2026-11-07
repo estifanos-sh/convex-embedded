@@ -393,8 +393,9 @@ fn unheld(pack: &str, dir: &Path, count: u32, held: u32) -> Result<((u64, u64, u
     ))
 }
 
-/// docs/spec/queries/pagination.yaml, Complete: pages reopened offline, then a row deleted.
-fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), String> {
+/// docs/spec/queries/pagination.yaml, Complete: pages reopened offline, then a row deleted; and
+/// the pages among them that answered done offline, none of whose copies is done (Short).
+fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<((u64, u64, u64), u64), String> {
     const HELD: u32 = 3;
     let (mut driven, mut deployment, root) = opened(pack, dir, count)?;
     let mut cursor = Value::Null;
@@ -416,6 +417,7 @@ fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), Strin
     driven.published = Some(Vec::new());
     let mut cursor = Value::Null;
     let mut second = None;
+    let mut done = 0;
     for page in 1..=HELD {
         let answer = watched(&mut driven, &mut deployment, page, cursor.clone())?;
         if page == 2 {
@@ -429,8 +431,9 @@ fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), Strin
                     _ => None,
                 });
         }
-        if page < HELD {
-            cursor = continued(&answer)?.ok_or("the reloaded list ended early")?;
+        match continued(&answer)? {
+            Some(next) => cursor = next,
+            None => done += 1,
         }
     }
     let dropped = second.ok_or("the reloaded second page lists no row")?;
@@ -443,7 +446,7 @@ fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), Strin
         ]),
     )?;
     held.retain(|n| n.to_bits() != dropped.to_bits());
-    Ok(checked(&listed(&driven, HELD)?, &held))
+    Ok((checked(&listed(&driven, HELD)?, &held), done))
 }
 
 fn rows(answer: &Value) -> Result<Vec<f64>, String> {
@@ -620,12 +623,13 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
             many,
         );
     }
-    let few = reloaded(pack, &dir.join("reloaded-n"), n)?;
-    let many = reloaded(pack, &dir.join("reloaded-10n"), 10 * n)?;
+    let (few, few_done) = reloaded(pack, &dir.join("reloaded-n"), n)?;
+    let (many, many_done) = reloaded(pack, &dir.join("reloaded-10n"), 10 * n)?;
     for (name, unit, few, many) in [
         ("rows listed twice", "rows", few.0, many.0),
         ("rows missed", "rows", few.1, many.1),
         ("rows out of order", "steps back", few.2, many.2),
+        ("pages answered done", "pages", few_done, many_done),
     ] {
         pass &= super::none(
             "Complete",
