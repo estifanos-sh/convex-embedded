@@ -26,6 +26,7 @@ import type {
   Dead,
   Exact,
   Forced,
+  Highest,
   Listed,
   Removed,
   Reread,
@@ -841,7 +842,8 @@ export class Field {
     return this.#tree(slot);
   }
 
+  /** {@link Highest} */
   ids(): Ids {
-    return this.#ids();
+    return this.#ids(this.tail.keys);
   }
 }

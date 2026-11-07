@@ -15,6 +15,7 @@ import { Author, FieldLog, type Spent } from "./fieldlog";
 import { TailCost } from "./tailcost";
 import type {
   Adopted,
+  Highest,
   Listed,
   Root,
   Settled,
@@ -64,6 +65,10 @@ export class FieldGates {
       [
         "headed: 16 and 64 records at head in one push, past as many unsettled",
         () => gates.headed(),
+      ],
+      [
+        "pushread: 8 and 80 records at head in one push, each deleting a settled scalar",
+        () => gates.pushread(),
       ],
       ["honest: three records of one writer, the middle rejected", () => gates.honest()],
       ["lists: 8 and 32 list records in one push past as many stored", () => gates.lists()],
@@ -341,6 +346,43 @@ export class FieldGates {
   }
 
   /** {@link Tail} */
+  /**
+   * {@link Highest}: the documents a record at head reads at 10N records of one push, each record
+   * deleting the first scalar a settled text still shows, so every earlier row names a settled id.
+   */
+  async pushread(): Promise<void> {
+    const { gate } = this;
+    const each = new Map<number, number>();
+    for (const count of [8, 80]) {
+      const a = await gate.note();
+      let text = "abcdefghijklmnopqrstuvwxyz".repeat(4);
+      await a.send([a.whole(text)]);
+      await gate.idle();
+      const records = Array.from({ length: count }, () => {
+        text = text.slice(1);
+        return { ...a.whole(text), fields: [] };
+      });
+      const answers: { outcome: string }[] = [];
+      const spent = await gate.spent(async () => {
+        answers.push(...(await a.send(records)));
+      });
+      const pushed = spent.get("embedded:push");
+      const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+      each.set(count, (pushed?.documents ?? 0) / count);
+      print(
+        `  ${count} records: ${pushed?.runs ?? 0} pushes, ${pushed?.documents ?? 0} documents, ${((pushed?.documents ?? 0) / count).toFixed(1)} a record`,
+      );
+      gate.check(
+        answers.every(({ outcome }) => outcome === "head"),
+        `pushread: ${count} answered ${[...new Set(answers.map(({ outcome }) => outcome))].join(", ")}`,
+      );
+      gate.check(held?.plain === text, `pushread: the row holds ${JSON.stringify(held?.plain)}`);
+    }
+    const ratio = (each.get(80) ?? 0) / (each.get(8) ?? 1);
+    print(`  documents a record at 80 over 8: ${ratio.toFixed(2)}x`);
+    gate.check(ratio <= 1.5, `pushread: documents a record at 80 are ${ratio.toFixed(2)}x 8's`);
+  }
+
   async headed(): Promise<void> {
     const { gate } = this;
     const each = new Map<number, number>();

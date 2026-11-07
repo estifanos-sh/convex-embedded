@@ -123,7 +123,7 @@ Tail:
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
     a logged row. A record's tail carries the rows the push logged before it, so a push's tail bytes grow
     with its records squared (the `tailrows` gate is red); each row is read at most once off the
-    transaction and once in it. A rendering record reads in
+    transaction and once in it, and each id its rows name once (Highest). A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
     read (Listed), as the push first read them, and the rows at or below the state a view moves back over (Reads), for no fold rewrites
@@ -132,8 +132,9 @@ Tail:
     it opens the field. The tail also carries the ids its views resolved. The tail is dropped when
     the push ends. A record that writes a field it does not name is handed no tail of it, and no index
     bounded by a snapshot reads its push's own rows: its head write reads its writer's rows and the
-    deployment's past what it holds by their dots, in the transaction, for only its own replica and
-    an earlier record's adopt log them. The tail
+    deployment's past what its tail shows by their dots, in the transaction, for only its own replica and
+    an earlier record's adopt log them, and every row the push renders raises what the tail shows, so
+    a head write reads each row its push deferred or refused once, at the first head write after it. The tail
     holds what Shown reads and crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
   from: [Snapshot, Shown, Unshown, Forced, Listed, Carrying, principles.Cost]
@@ -231,11 +232,12 @@ Highest:
   rule: >-
     A row's origin above its writer's highest folded clock is not looked up, an id minted by the batch
     is known in memory, and a lookup, found or missed, is kept in the push's tail (Tail), for only a
-    fold places an id. Each record is handed every id kept for the fields it is handed, for its view
-    places every row past the root, its tail's among them, and those rows name the ids kept: a push
-    reads an id once however many of its records' views resolve it, and reads ids only where a page
-    splits. The map holds replica writers alone: a Head writer's clock
-    names no record, and its origins are always read.
+    fold places an id, and stands for every row of the call that names the id. Each record is handed
+    every id kept for the fields it is handed, for its view, its head write's compile and an adopt's
+    render place every row past the root, its tail's among them, and those rows name the ids kept: a
+    push reads an id once however many of its records resolve it, so what a record reads does not grow
+    with the records before it, and reads ids only where a page splits. The map holds replica writers
+    alone: a Head writer's clock names no record, and its origins are always looked up.
   from: [Root, Tail, principles.Cost]
 
 Started:

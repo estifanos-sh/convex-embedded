@@ -7,6 +7,7 @@ const REPLICA = 0x01;
 /** {@link Highest} */
 export class Ids {
   readonly #known: Map<string, string | undefined>;
+  readonly #reading = new Map<string, Promise<string | undefined>>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -21,6 +22,12 @@ export class Ids {
     if (id.writer.bytes[0] === REPLICA && id.clock > (this.highest.get(id.writer.hex) ?? -1))
       return undefined;
     if (this.#known.has(id.key)) return this.#known.get(id.key);
+    const reading = this.#reading.get(id.key) ?? this.#read(id);
+    this.#reading.set(id.key, reading);
+    return await reading;
+  }
+
+  async #read(id: Id): Promise<string | undefined> {
     const run = await this.db
       .query("fieldIds")
       .withIndex("by_lo", (q) =>
