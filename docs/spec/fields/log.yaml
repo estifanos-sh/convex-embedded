@@ -178,11 +178,12 @@ Paged:
 
 Runs:
   rule: >-
-    A run is one writer's scalars at consecutive clocks, each the right child of the one before it or,
-    in a descending chain, the left child of the one after it, whose inserting counter and each of its
-    deleters' counters move by a fixed step from its lowest clock; a view knows a prefix of each
-    writer's counters, so it cuts a run at one point per counter, where the run is cut, and runs that
-    continue each other are joined again, so a page holds a run per burst, not per record.
+    A run is one writer's scalars at consecutive clocks, whose inserting counter and each of its
+    deleters' counters move by a fixed step from its lowest clock, each scalar the right child of the
+    scalar at the clock before it or, in a descending chain, the left child of the scalar at the clock
+    before it, which follows it in the text; a view knows a prefix of each writer's counters, so it
+    cuts a run at one point per counter, where the run is cut, and runs that continue each other are
+    joined again, so a page holds a run per burst, not per record.
   from: [Paged, fields/ids.Counter, fields/merge.Frontier]
   source:
     - name: Run-length encoding
