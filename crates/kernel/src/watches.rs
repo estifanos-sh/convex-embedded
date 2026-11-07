@@ -112,6 +112,7 @@ impl Watches {
                 kept: None,
             }),
         );
+        self.trail(watch);
         self.rescope(watch, false);
         self.again(watch);
     }
@@ -208,7 +209,7 @@ impl Watches {
     }
 
     /// The next run the core executes: it leaves the queue. Its journal is the ends it pinned and
-    /// the start of the page its cursor chains from.
+    /// the start of the page its cursor chains from, and the ends of the pages its ends start.
     pub(crate) fn next(&mut self) -> Option<Due> {
         let watch = self.queued.pop_first()?;
         let entry = self.watched.get_mut(&watch)?;
@@ -218,6 +219,7 @@ impl Watches {
         let mut pins = Pins {
             ends: entry.view.ends.clone(),
             starts: BTreeMap::new(),
+            nexts: self.hosts.nexts(&entry.view),
         };
         if let Some(pin) = entry.view.chained() {
             if let Some(start) = self.hosts.starts.get(pin) {

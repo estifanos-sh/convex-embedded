@@ -48,6 +48,7 @@ struct Deployment {
     query_set: u64,
     inserts: VecDeque<u32>,
     windows: Vec<(u64, serde_json::Value)>,
+    opens: Vec<(u64, serde_json::Value)>,
     moved: BTreeMap<u32, f64>,
 }
 
@@ -130,19 +131,27 @@ impl Deployment {
             if pinned.is_some_and(|end| at > end) {
                 break;
             }
-            read.push(at);
-            if !hidden(at) {
-                returned.push(at);
-            }
-            let counted =
-                |rows: &[u32], most: u32| u32::try_from(rows.len()).is_ok_and(|rows| rows >= most);
-            if open && (counted(&returned, PAGE) || counted(&read, READ)) {
-                return Ended {
-                    read,
-                    returned,
-                    cursor: at,
-                    done: false,
+            let arrived = self.moved.iter().filter(|(_, to)| {
+                let to = **to;
+                to > f64::from(at) - 1.0 && to < f64::from(at)
+            });
+            let here = (!self.moved.contains_key(&at)).then_some(at);
+            for row in arrived.map(|(row, _)| *row).chain(here) {
+                read.push(row);
+                if !hidden(row) {
+                    returned.push(row);
+                }
+                let counted = |rows: &[u32], most: u32| {
+                    u32::try_from(rows.len()).is_ok_and(|rows| rows >= most)
                 };
+                if open && (counted(&returned, PAGE) || counted(&read, READ)) {
+                    return Ended {
+                        read,
+                        returned,
+                        cursor: row,
+                        done: false,
+                    };
+                }
             }
         }
         let cursor = pinned.or_else(|| returned.last().copied()).unwrap_or(start);
@@ -179,10 +188,24 @@ impl Deployment {
         )
     }
 
-    fn page(&mut self, open: &serde_json::Value) -> String {
+    fn n(&self, at: u32) -> f64 {
+        self.moved
+            .get(&at)
+            .copied()
+            .unwrap_or_else(|| f64::from(at))
+    }
+
+    fn page(&mut self, open: &serde_json::Value, again: bool) -> String {
         let ended = self.ended(open);
         let ends = if ended.done { 0 } else { self.ends };
-        let mut withheld: Vec<u32> = if self.items == Items::Reversed {
+        let mut withheld: Vec<u32> = if again {
+            ended
+                .returned
+                .iter()
+                .copied()
+                .filter(|at| self.withheld.contains(at))
+                .collect()
+        } else if self.items == Items::Reversed {
             ended.returned.iter().take(ends).copied().collect()
         } else {
             ended.returned.iter().rev().take(ends).copied().collect()
@@ -224,7 +247,8 @@ impl Deployment {
                 continue;
             }
             changes.push(format!(
-                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{body}"}}}}"#
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{},"body":"{body}"}}}}"#,
+                self.n(*at)
             ));
         }
         let order: Vec<u32> = if self.items == Items::Reversed {
@@ -249,7 +273,7 @@ impl Deployment {
             }
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],{}"resultHash":"{}:{}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":null,"splitCursor":null}},"resultRows":[{}],{}"resultHash":"{}:{}:{}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
@@ -263,6 +287,7 @@ impl Deployment {
             },
             ended.read.first().copied().unwrap_or(self.count),
             ended.cursor,
+            self.moved.len(),
         )
     }
 
@@ -289,7 +314,7 @@ impl Deployment {
                 None,
             ),
             (Items::Boxed, false) => (format!(r#"{{"row":null,"n":{at}}}"#), Some(("/row", id))),
-            (_, true) => (format!(r#"{{"_id":"{id}","n":{at}}}"#), None),
+            (_, true) => (format!(r#"{{"_id":"{id}","n":{}}}"#, self.n(at)), None),
             (_, false) => ("null".to_owned(), Some(("", id))),
         }
     }
@@ -342,6 +367,9 @@ impl Deployment {
                 self.query_set = new;
                 let mut updates = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
+                    if add["type"] == "Remove" {
+                        self.opens.retain(|(query, _)| add["queryId"] != *query);
+                    }
                     if add["type"] != "Add" {
                         continue;
                     }
@@ -357,9 +385,16 @@ impl Deployment {
                             storage::CURRENT_WIRE_CONTRACT_ID
                         ),
                         Some("open") => {
+                            let mut pinned = request.clone();
+                            if pinned.get("end").is_none() {
+                                pinned["end"] = serde_json::json!({
+                                    "cursor": format!("s{}", self.ended(request).cursor)
+                                });
+                            }
+                            self.opens.push((query, pinned));
                             let value = format!(
                                 r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
-                                self.page(request),
+                                self.page(request, false),
                                 request["args"]["paginationOpts"]["cursor"]
                             );
                             self.served.keep(&value);
@@ -428,8 +463,17 @@ impl Deployment {
     }
 
     fn shift(&mut self, driven: &mut Driven, at: u32, to: f64) -> Result<(), String> {
+        let read = |this: &Self| -> Vec<u64> {
+            this.opens
+                .iter()
+                .filter(|(_, request)| this.ended(request).read.contains(&at))
+                .map(|(query, _)| *query)
+                .collect()
+        };
+        let mut reached = read(self);
         self.moved.insert(at, to);
-        let updates: Vec<String> = self
+        reached.extend(read(self));
+        let mut updates: Vec<String> = self
             .windows
             .iter()
             .map(|(query, request)| {
@@ -439,6 +483,20 @@ impl Deployment {
                 )
             })
             .collect();
+        for (query, request) in self.opens.clone() {
+            if !reached.contains(&query) {
+                continue;
+            }
+            let value = format!(
+                r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
+                self.page(&request, true),
+                request["args"]["paginationOpts"]["cursor"]
+            );
+            self.served.keep(&value);
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+            ));
+        }
         let text = format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
             super::driver::timestamp(self.seen),
@@ -681,6 +739,7 @@ fn identified(
         query_set: 0,
         inserts: VecDeque::new(),
         windows: Vec::new(),
+        opens: Vec::new(),
         moved: BTreeMap::new(),
     };
     deployment.answer(&mut driven)?;
@@ -1450,19 +1509,12 @@ fn mixes(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     );
     let few = shifted(pack, &dir.join("shifted-n"), n)?;
     let many = shifted(pack, &dir.join("shifted-10n"), 10 * n)?;
-    println!(
-        "stand {n} and {} rows, offline, a withheld end row held whole moved by another device past the next page (not gated): listed twice {} and {}, missed {} and {}, out of order {} and {}, pages answering nothing {} and {}, listed where they no longer stand {} and {}",
-        10 * n,
-        few.listed.0,
-        many.listed.0,
-        few.listed.1,
-        many.listed.1,
-        few.listed.2,
-        many.listed.2,
-        few.loading,
-        many.loading,
-        few.foreign,
-        many.foreign
+    pass &= refusal(
+        ("Stand", "rows listed where they no longer stand"),
+        "offline, a withheld end row held whole moved by another device past the next page",
+        n,
+        &few,
+        &many,
     );
     Ok(pass)
 }

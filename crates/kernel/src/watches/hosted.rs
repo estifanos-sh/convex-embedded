@@ -10,7 +10,7 @@ use storage::{ColValue, ResultEntry, StorageError};
 use value::{Digest, Domain, Object, Value};
 
 use crate::client::Client;
-use crate::handlers::cursor::{self, Cursor};
+use crate::handlers::cursor::{self, Answer, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
 use crate::handlers::tracker::Paged;
 use crate::handlers::{Done, Reads};
@@ -110,6 +110,8 @@ pub(super) struct View {
     pub(super) ends: BTreeMap<String, String>,
     /// The pages whose pinned end a paginated read of the last run started at.
     anchors: Vec<String>,
+    closing: Option<String>,
+    follows: Vec<String>,
     /// The rows, by table and local id, whose remote change may move its subscription.
     filed: BTreeSet<(String, String)>,
     /// docs/spec/storage/ids.md, Unnamed
@@ -136,10 +138,14 @@ impl View {
             (0 | 1, 0 | 1) => Ok(cursors.pop().map(Box::new)),
             _ => Err(()),
         };
+        let end = ends.pop();
+        let closing = end
+            .as_ref()
+            .map(|((_, end), text)| cursor::pin(&format!("{}\0{text}", end.scope)));
         Self {
             hosted,
             cursor,
-            end: ends.pop().map(Box::new),
+            end: end.map(|(end, _)| Box::new(end)),
             described: None,
             retained: None,
             edits: Edits::default(),
@@ -151,6 +157,8 @@ impl View {
             connected: false,
             ends: BTreeMap::new(),
             anchors: Vec::new(),
+            closing,
+            follows: Vec::new(),
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
         }
@@ -203,6 +211,8 @@ pub(super) struct Hosts {
     pub(super) starts: BTreeMap<String, String>,
     /// The watches with a page started at each page's pinned end.
     anchored: BTreeMap<String, BTreeSet<Watch>>,
+    /// The watches whose pinned end each page starts at, by that page's pin.
+    behind: BTreeMap<String, BTreeSet<Watch>>,
     /// Each refused retained result's refusal, which every watch answering into it reports.
     refusals: BTreeMap<String, QueryRefusal>,
     /// The identity partition the subscriptions were formed in.
@@ -234,6 +244,25 @@ impl Hosts {
             _ => {}
         }
     }
+
+    pub(super) fn nexts(&self, view: &View) -> BTreeMap<String, String> {
+        followed(view)
+            .filter_map(|page| Some((page.clone(), self.starts.get(page)?.clone())))
+            .collect()
+    }
+}
+
+fn followed(view: &View) -> impl Iterator<Item = &String> {
+    view.follows.iter().chain(&view.closing)
+}
+
+/// The pins of the pages that start at `end`, by its text or chained from the provisional end.
+fn following(read: &str, end: &str) -> [String; 2] {
+    let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
+    [
+        cursor::pin(&format!("{scope}\0{end}")),
+        cursor::pin(&format!("{scope}\0{}", Answer::provisional(scope, read))),
+    ]
 }
 
 /// The watches filed under one table's rows: by row, and each with how many of its rows it is
@@ -1688,6 +1717,29 @@ impl Watches {
             }
             moved.push((cursor::pin(read), end.cloned()));
         }
+        let now: Vec<String> = entry
+            .view
+            .ends
+            .iter()
+            .flat_map(|(read, end)| following(read, end))
+            .collect();
+        for page in &now {
+            self.hosts
+                .behind
+                .entry(page.clone())
+                .or_default()
+                .insert(watch);
+        }
+        let gone: Vec<String> = match self.watched.get_mut(&watch) {
+            None => Vec::new(),
+            Some(entry) => std::mem::replace(&mut entry.view.follows, now)
+                .into_iter()
+                .filter(|page| !followed(&entry.view).any(|held| held == page))
+                .collect(),
+        };
+        for page in gone {
+            self.unfollow(watch, &page);
+        }
         for (page, end) in moved {
             match end {
                 None => self.hosts.starts.remove(&page),
@@ -1704,6 +1756,38 @@ impl Watches {
             for chained in chained {
                 self.keep(chained, None);
                 self.again(chained);
+            }
+            // docs/spec/sync/pages.yaml, Stand
+            let behind: Vec<Watch> = self
+                .hosts
+                .behind
+                .get(&page)
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            for behind in behind {
+                self.again(behind);
+            }
+        }
+    }
+
+    pub(super) fn trail(&mut self, watch: Watch) {
+        let Some(page) = self
+            .watched
+            .get(&watch)
+            .and_then(|entry| entry.view.closing.clone())
+        else {
+            return;
+        };
+        self.hosts.behind.entry(page).or_default().insert(watch);
+    }
+
+    fn unfollow(&mut self, watch: Watch, page: &str) {
+        if let Some(held) = self.hosts.behind.get_mut(page) {
+            held.remove(&watch);
+            if held.is_empty() {
+                self.hosts.behind.remove(page);
             }
         }
     }
@@ -1750,10 +1834,14 @@ impl Watches {
             .and_then(|described| described.held.as_ref())
             .map(|held| held.key().to_owned());
         let filed: Vec<(String, String)> = entry.view.filed.iter().cloned().collect();
+        let followed: Vec<String> = followed(&entry.view).cloned().collect();
         for page in pins {
             if !self.hosts.anchored.contains_key(&page) {
                 self.hosts.starts.remove(&page);
             }
+        }
+        for page in followed {
+            self.unfollow(watch, &page);
         }
         self.enroll(watch, false, left);
         for (table, id) in filed {
@@ -2014,7 +2102,7 @@ fn paginated(
     value: &Value,
     pointer: &mut String,
     out: &mut Vec<(String, Cursor)>,
-    ends: &mut Vec<(String, Cursor)>,
+    ends: &mut Vec<((String, Cursor), String)>,
 ) {
     match value {
         Value::Array(items) => {
@@ -2035,7 +2123,7 @@ fn paginated(
                 }
                 if let Some(Value::String(text)) = fields.get("endCursor") {
                     if let Some(end) = Cursor::decode(text) {
-                        ends.push((pointer.clone(), end));
+                        ends.push(((pointer.clone(), end), text.clone()));
                     }
                 }
             }

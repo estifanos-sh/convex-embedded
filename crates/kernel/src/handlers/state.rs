@@ -354,6 +354,8 @@ pub(crate) enum Finished {
 pub(crate) struct Pins {
     pub(crate) ends: BTreeMap<String, String>,
     pub(crate) starts: BTreeMap<String, String>,
+    /// docs/spec/sync/pages.yaml, Stand
+    pub(crate) nexts: BTreeMap<String, String>,
 }
 
 pub(crate) struct State {

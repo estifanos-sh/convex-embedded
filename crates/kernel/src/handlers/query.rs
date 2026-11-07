@@ -980,10 +980,25 @@ impl Session<'_, '_> {
         }
         let after = match answer.start.as_ref().filter(|start| !start.is_start()) {
             None => None,
-            Some(start) => Some(self.standing(&stream, start, &fields)?),
+            Some(start) => Some(self.standing(&stream, start, answer.end.as_ref(), &fields)?),
         };
         let end_key = match &answer.end {
-            Some(end) if !end.is_end() => Some(self.standing(&stream, end, &fields)?),
+            Some(end) if !end.is_end() => {
+                let next = answer
+                    .end_cursor
+                    .as_ref()
+                    .filter(|_| !end.past.is_empty())
+                    .and_then(|text| {
+                        let chained = Answer::provisional(&scope, &answer.key);
+                        let next = [text.as_str(), chained.as_str()]
+                            .into_iter()
+                            .find_map(|from| {
+                                pins.nexts.get(&cursor::pin(&format!("{scope}\0{from}")))
+                            });
+                        next.and_then(|next| Cursor::decode(next))
+                    });
+                Some(self.standing(&stream, end, next.as_ref(), &fields)?)
+            }
             _ => None,
         };
         self.track(&stream, true);
@@ -1098,9 +1113,13 @@ impl Session<'_, '_> {
         &mut self,
         stream: &Stream,
         cursor: &Cursor,
+        next: Option<&Cursor>,
         fields: &[String],
     ) -> Result<Vec<ColValue>, Fault> {
         // docs/spec/sync/pages.yaml, Stand
+        let next = next
+            .filter(|_| !cursor.past.is_empty())
+            .and_then(Cursor::key);
         for hosted in cursor.past.iter().rev() {
             let Some(id) = value::RowId::decode(hosted) else {
                 continue;
@@ -1113,7 +1132,7 @@ impl Session<'_, '_> {
                 continue;
             };
             let current = key_of(&row, fields);
-            if self.read_there(stream, cursor, &local, &current, fields)? {
+            if self.read_there(stream, (cursor, next.as_deref()), &local, &current, fields)? {
                 return Ok(current);
             }
         }
@@ -1137,7 +1156,7 @@ impl Session<'_, '_> {
     fn read_there(
         &self,
         stream: &Stream,
-        cursor: &Cursor,
+        (cursor, next): (&Cursor, Option<&[ColValue]>),
         local: &str,
         current: &[ColValue],
         fields: &[String],
@@ -1150,7 +1169,9 @@ impl Session<'_, '_> {
         let past = cursor
             .key()
             .is_none_or(|stand| compare_keys(current, &stand, stream.order) == Ordering::Greater);
-        if !(inside && past) {
+        let before =
+            next.is_none_or(|next| compare_keys(current, next, stream.order) == Ordering::Less);
+        if !(inside && past && before) {
             return Ok(false);
         }
         let Some(Value::Object(base)) = self

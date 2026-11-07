@@ -114,9 +114,11 @@ Stand:
     store holds once one is held (queries/watches.yaml, Upgraded), as the page's end and the next
     page's start alike, so the row the page lists is never the next page's too. It stands at such a
     row only while the row is where the cursor read it: past the stand, inside the read's equality
-    prefix and bounds, its key the one the deployment last sent it at. A row this device's write
-    moved stands elsewhere, so the cursor keeps its stand, and the row is listed where it now
-    stands, as a Convex cursor is a position a moved row does not move.
+    prefix and bounds, its key the one the deployment last sent it at, and before the stand of the
+    pinned end of the page the cursor starts (for a page's start, its own end; for its end, the
+    next page's, which the page runs again when it moves). A row this device's write moved, or
+    another device moved past that end, stands elsewhere, so the cursor keeps its stand, and the
+    row is listed where it now stands, as a Convex cursor is a position a moved row does not move.
   from:
     [
       Sealed,
