@@ -626,7 +626,6 @@ impl Feeds {
         if let Some(shown) = shown {
             if let Some(held) = self.held.get_mut(name) {
                 held.shown = shown;
-                self.passed.insert(name.to_owned());
                 if self.forwarding.contains(name) {
                     let at = place(&held.follow);
                     let through = session
@@ -688,6 +687,11 @@ impl Feeds {
         let Some(held) = self.held.get(name) else {
             return Ok(());
         };
+        let bound = !tail.more
+            && held
+                .read
+                .as_ref()
+                .is_some_and(|(_, asked)| asked.own.is_some());
         let place = (
             held.follow.table.clone(),
             held.follow.row.clone(),
@@ -743,7 +747,11 @@ impl Feeds {
                 }
                 return Ok(());
             }
-            Fed::Applied { .. } => {}
+            Fed::Applied { .. } => {
+                if bound {
+                    self.passed.insert(name.to_owned());
+                }
+            }
         }
         self.ended(name);
         Ok(())

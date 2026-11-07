@@ -476,10 +476,21 @@ export class SessionCheck {
       const word = written?.words.at(-1);
       if (written === undefined || word === undefined) continue;
       const args = { query: word, paginationOpts: { numItems: 8, cursor: null } };
-      const [here, there] = await Promise.all([
-        device.query(SEARCH, args),
-        this.hosted.query(SEARCH, args),
+      let here: unknown;
+      let there: unknown;
+      const answered = await Promise.all([
+        this.within(
+          device.query(SEARCH, args).then((answer) => (here = answer)),
+          `the device's search for ${word}`,
+          failures,
+        ),
+        this.within(
+          this.hosted.query(SEARCH, args).then((answer) => (there = answer)),
+          `the deployment's search for ${word}`,
+          failures,
+        ),
       ]);
+      if (answered.includes(false)) return failures;
       const found = (answer: unknown) => pageOf(answer).map(({ slug }) => slug);
       if (JSON.stringify(found(here)) !== JSON.stringify(found(there)))
         failures.push(
@@ -503,7 +514,9 @@ export class SessionCheck {
       if (!listed) failures.push(`the page's search for ${term} listed nothing`);
       await page.getByLabel("Search documents").fill("");
     }
-    const total = await this.hostedCount();
+    let total = 0;
+    const counted = this.hostedCount().then((count) => (total = count));
+    if (!(await this.within(counted, "the deployment's count", failures))) return failures;
     let rows = await page.locator(".documentList .documentRow").count();
     const before = rows;
     let scrolls = 0;

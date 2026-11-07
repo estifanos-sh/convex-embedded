@@ -91,6 +91,12 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_owed(place))
     }
 
+    /// docs/spec/sync/reclaim.yaml, Spent: each spend the field holds, its writer and counter.
+    #[cfg(feature = "bench")]
+    pub fn spent(&self, place: &FieldPlace) -> Result<Vec<(Writer, u64)>, StorageError> {
+        self.store.read(|txn| txn.fields_spent(place))
+    }
+
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"

@@ -463,7 +463,8 @@ Reread:
     a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
     clamped to it: a count of the caller's own rows discloses no value, and a clamp would hide the
     very rows this rule exists to reach. The log names writers, never replicas, so no caller names
-    another's. Once an answer shows a row of the device its bound did not bring, and every page
+    another's. Once an answer brings the feed to its bound, the cursor standing at the last row
+    the bound lets it read, and shows a row of the device that bound did not bring, and every page
     stands at its latest answer, so a row's change has handed its bound first, the device reads a
     page listing the row again, its fingerprint left out of those the watch names (sync/pages.yaml,
     Watch): the run decides what it discloses as any run does, so the bound and the other devices'
@@ -471,10 +472,12 @@ Reread:
     come only to a caller a held query still returns the row to (fields/disclosure.yaml,
     Capability), and a row no longer returned leaves the page. The read names the transition it
     stands past, `since`, for Convex keeps a read by its arguments and read set, and a second read
-    of an unmoved row would answer the snapshot of the first. `shown` names no writer the store
-    has retired (sync/reclaim.yaml, Rotate), whose answered rows are logged before any of its
-    fresh writer's, so a field owed only a retired writer's rows reads the page again at the first
-    answer.
+    of an unmoved row would answer the snapshot of the first. An answer the feed reads on past
+    asks for nothing, for the bound may still bring the row: a page is read again at an answer
+    that stands at the bound, never at each answer the feed reads. `shown` names no writer the store has retired
+    (sync/reclaim.yaml, Rotate), whose answered rows are logged before any of its fresh writer's,
+    so a field owed a retired writer's rows reads the page again at the first answer that brings
+    its feed to its bound with them unbrought.
   from: [Feed, Unmoved, fields/disclosure.Capability, principles.Events, principles.NoLoss]
   checked: [landed]
   source:

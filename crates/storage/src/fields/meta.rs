@@ -120,7 +120,7 @@ impl Meta {
             .map_or(0, |(_, counter)| counter)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Filed: the feed passed `writer`'s row at `counter`.
+    /// docs/spec/sync/reclaim.yaml, Filed, Spent: the feed passed `writer`'s row at `counter`.
     pub(crate) fn pass(&mut self, own: Option<Writer>, writer: Writer, counter: u64) {
         let tracked = self.passed.is_some_and(|(passed, _)| passed == writer);
         if own == Some(writer) || tracked {
@@ -128,8 +128,14 @@ impl Meta {
             self.passed = Some((writer, filed));
         }
         self.known.raise(writer, counter);
-        self.spent
-            .retain(|(spent, at, _)| *spent != writer || *at > counter);
+        let current = own == Some(writer);
+        self.spent.retain(|(spent, at, _)| {
+            if *spent == writer {
+                *at > counter
+            } else {
+                !current
+            }
+        });
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {

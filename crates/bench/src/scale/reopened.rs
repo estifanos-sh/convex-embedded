@@ -1421,7 +1421,7 @@ struct Copied {
     settled: &'static str,
 }
 
-const COPIES: [Copied; 9] = [
+const COPIES: [Copied; 10] = [
     Copied {
         name: "at its counter",
         records: &[Record::Field("xab"), Record::Field("cxab")],
@@ -1477,6 +1477,15 @@ const COPIES: [Copied; 9] = [
         settled: "xaT",
     },
     Copied {
+        name: "below a refused row, a later record merged",
+        records: &[Record::Field("xab"), Record::Field("cxab")],
+        copy: &[(1, Some("xaT"))],
+        refused: &[2],
+        stamped: &[],
+        late: Some(("cxaT", None)),
+        settled: "cxaT",
+    },
+    Copied {
         name: "under a receipt",
         records: &[
             Record::Field("xab"),
@@ -1523,7 +1532,7 @@ fn copied(
     (index, case): (usize, &Copied),
     awake: bool,
     early: bool,
-) -> Result<(Compared, Option<u64>), String> {
+) -> Result<(Compared, Option<u64>, usize), String> {
     let setup = Setup {
         pages: 1,
         ..Setup::default()
@@ -1563,7 +1572,7 @@ fn copied(
     played.scoped(13, pull())?;
     if let Some((value, copy)) = case.late {
         if let Some(calls) = played.calls.as_mut() {
-            calls.late = Some(("m9", copy));
+            calls.late = copy.map(|copy| ("m9", Some(copy)));
         }
         super::lacked::put(&reader, "m9", ROW, value)?;
         played.scoped(17, pull())?;
@@ -1587,7 +1596,23 @@ fn copied(
     };
     let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
     let moved = played.calls.as_ref().and_then(|calls| calls.moved);
-    Ok(((shown, played.rendered(), unstated, played.ended), moved))
+    let current = reader
+        .fields()
+        .writer()
+        .map_err(|error| error.to_string())?;
+    let spends = reader
+        .fields()
+        .spent(&("notes".to_owned(), ROW.to_owned(), "body".to_owned()))
+        .map_err(|error| error.to_string())?;
+    let spent = spends
+        .iter()
+        .filter(|(writer, _)| Some(*writer) != current)
+        .count();
+    Ok((
+        (shown, played.rendered(), unstated, played.ended),
+        moved,
+        spent,
+    ))
 }
 
 /// docs/spec/sync/reclaim.yaml, Ahead
@@ -1661,7 +1686,7 @@ fn stands(dir: &Path) -> Result<(usize, usize), String> {
 }
 
 /// docs/spec/mutations/online.yaml, Barrier; docs/spec/sync/reclaim.yaml, Rotate
-fn retired(dir: &Path) -> Result<[usize; 4], String> {
+fn retired(dir: &Path) -> Result<[usize; 6], String> {
     let setup = Setup {
         pages: 1,
         reach: Some(1),
@@ -1690,10 +1715,17 @@ fn retired(dir: &Path) -> Result<[usize; 4], String> {
             .collect::<BTreeSet<_>>()
             .len()
     });
-    let read = played.rereads;
+    let (read, owed) = (played.rereads, played.settlements);
     played.bounded()?;
     played.tails()?;
-    Ok([before, writers, read, played.settlements])
+    Ok([
+        before,
+        writers,
+        read,
+        owed,
+        played.rereads - read,
+        played.settlements,
+    ])
 }
 
 struct Asleep {
@@ -1759,11 +1791,11 @@ fn asleep(dir: &Path) -> Result<Asleep, String> {
 
 #[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
 fn rotations_gate(dir: &Path) -> Result<bool, String> {
-    let [before, writers, read, landed] = retired(dir)?;
+    let [before, writers, read, owed, later, landed] = retired(dir)?;
     let played = asleep(dir)?;
     let same = played.shown.as_ref() == played.log.as_ref().ok();
     println!(
-        "H1 retired: {before} owed before, {writers} writers, {read} page read once rotated, {landed} once the feed brought its rows; asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, shown {:?}, the log renders {:?}, ended {:?}",
+        "H1 retired: {before} owed before, {writers} writers, {read} page read once rotated, {owed} owed after it, {later} page reads after its rows landed, {landed} owed once bounded again; asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, shown {:?}, the log renders {:?}, ended {:?}",
         played.left,
         played.calls,
         played.followed,
@@ -1778,6 +1810,8 @@ fn rotations_gate(dir: &Path) -> Result<bool, String> {
         ("retired: answered, its rows unbrought: owed", before, 1),
         ("retired: the store rotated", writers, 2),
         ("retired: its rows unbrought: the page read again", read, 1),
+        ("retired: that one read: its rows landed", owed, 0),
+        ("retired: its rows landed: no page read again", later, 0),
         ("retired: its rows brought: idle", landed, 0),
         ("asleep: left, feeds followed", played.left, 0),
         (
@@ -1839,7 +1873,9 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
     }
     for (index, case) in COPIES.iter().enumerate() {
         for (awake, early) in [(true, false), (false, false), (true, true), (false, true)] {
-            let ((shown, log, unstated, ended), moved) = copied(dir, (index, case), awake, early)?;
+            let ((shown, log, unstated, ended), moved, spent) =
+                copied(dir, (index, case), awake, early)?;
+            let fresh = case.late.is_some_and(|(_, copy)| copy.is_none());
             let receipt = case.stamped.iter().max().map_or(0, |at| {
                 let named = moved.unwrap_or(0);
                 usize::from(named <= u64::try_from(*at).unwrap_or(0))
@@ -1852,13 +1888,17 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
             );
             let wanted = Value::String(format!("{}Z", case.settled));
             let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
-            println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}");
-            for (what, measured, expected) in [
+            println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}, {spent} spends held");
+            let mut lines = vec![
                 ("the row against the log", usize::from(!same), 0),
                 ("a moved row naming less than its receipt", receipt, 0),
                 ("frontiers naming no row", unstated, 0),
                 ("the driver ended", usize::from(ended.is_some()), 0),
-            ] {
+            ];
+            if fresh {
+                lines.push(("spends held once the fresh writer's row passed", spent, 0));
+            }
+            for (what, measured, expected) in lines {
                 let pass = measured == expected;
                 println!(
                     "{}",

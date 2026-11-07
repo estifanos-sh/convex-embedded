@@ -1603,6 +1603,22 @@ impl Txn<'_> {
         })
     }
 
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_spent(
+        &self,
+        place: &FieldPlace,
+    ) -> Result<Vec<(Writer, u64)>, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+        Ok(meta.map_or_else(Vec::new, |meta| {
+            meta.spent
+                .iter()
+                .map(|(writer, counter, _)| (*writer, *counter))
+                .collect()
+        }))
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag
     /// docs/spec/fields/log.yaml, Reread
     pub(crate) fn fields_owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {

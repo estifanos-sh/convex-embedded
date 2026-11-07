@@ -70,8 +70,16 @@ Spent:
     A held row refused by its push answer while a Reclaimed record's row stood below it spends its
     counter ahead of the feed, which can still bring the copy's rows below that counter; each such
     row files below the spend, as below a held row (fields/merge.yaml, Ready), until the feed passes
-    the spent counter.
-  from: [Reclaimed, Filed, fields/merge.Ready, principles.NoLoss]
+    the spent counter. A retired writer's spends also leave once the feed passes a row of the
+    replica's current writer: a row's counter is its record's plus one and a writer's records are
+    admitted in order, so every copy's row at or below a spend is in a record at or below the
+    refused one, which the deployment admitted no later than the transaction that answered the
+    refusal; a push logs its rows
+    in its own transaction at its commit's timestamp, a settle only folding them or flipping one in
+    place (fields/log.yaml, Deferred, Settled); the fresh writer pushes only after the refusal's
+    answer rotated the store; and the feed hands rows in that log order. A copy still live goes on
+    past the refused record, so its later rows stand above every spend.
+  from: [Reclaimed, Filed, Rotate, fields/merge.Ready, fields/log.Feed, principles.NoLoss]
 
 Ahead:
   rule: >-
