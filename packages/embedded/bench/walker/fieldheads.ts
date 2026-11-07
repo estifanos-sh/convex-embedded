@@ -89,6 +89,7 @@ export class FieldHeads {
       ["heads adopting: a hosted run over a row a plain write moved", () => heads.adopting()],
       ["heads deferred: a Head over its writer's own deferred rows", () => heads.deferred()],
       ["heads emptied: a nested key a write omits", () => heads.emptied()],
+      ["heads omitted: a nested key one writer omits, another empties", () => heads.omitted()],
       ["heads nested: a nested call's adopt, handed up", () => heads.nested()],
       ["heads unmoved: a rendering record its row stands past a fold", () => heads.unmoved()],
     ];
@@ -662,6 +663,65 @@ export class FieldHeads {
       gate.check(unminted(folded) === "{}", `emptied ${by}: a fresh feed ${unminted(folded)}`);
       gate.check(unminted(own) === "{}", `emptied ${by}: a holds ${unminted(own)}`);
     }
+  }
+
+  /** {@link Omitted} */
+  async omitted(): Promise<void> {
+    const { gate } = this;
+    const routes: readonly (readonly [string, Value, Value, Value])[] = [
+      [
+        "list",
+        [{ n: 0, v: 0 }],
+        [
+          { n: 0, v: 0 },
+          { n: 1, v: 1 },
+        ],
+        [],
+      ],
+      ["title", "hi", "hiya", ""],
+      ["tally", 3, 5, 3],
+    ];
+    for (const [key, seed, grown, emptied] of routes)
+      for (const first of ["omitted", "emptied"] as const) {
+        const { id, make } = await this.#kinds(`omitted ${key} ${first}`, "nested");
+        const a = await make();
+        await a.send([a.put({ [key]: seed })]);
+        await gate.idle();
+        await a.catchUp();
+        const b = await make();
+        const omit = async (): Promise<void> => {
+          await b.send([b.put({})]);
+          await gate.idle();
+        };
+        const empty = async (): Promise<void> => {
+          await a.send([a.put({ [key]: grown })]);
+          await gate.idle();
+          await a.send([a.put({ [key]: emptied })]);
+          await gate.idle();
+        };
+        if (first === "omitted") await omit().then(empty);
+        else await empty().then(omit);
+        await a.catchUp();
+        await b.catchUp();
+        const fresh = await make();
+        const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+        const [row, folded, own, other] = [
+          unminted(held?.nested),
+          unminted(fresh.fold.value(undefined)),
+          unminted(a.fold.value(undefined)),
+          unminted(b.fold.value(undefined)),
+        ];
+        print(
+          `  ${key}, ${first} first: the row ${row}, a fresh feed ${folded}, a ${own}, b ${other}`,
+        );
+        for (const [named, value] of [
+          ["the row", row],
+          ["a fresh feed", folded],
+          ["a", own],
+          ["b", other],
+        ])
+          gate.check(value === "{}", `omitted ${key}, ${first} first: ${named} holds ${value}`);
+      }
   }
 
   /** {@link Snapshot} */

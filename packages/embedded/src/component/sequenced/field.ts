@@ -331,7 +331,8 @@ export class Field {
     const ids = (this.#viewing ??= this.#ids());
     const writes: Write[] = [];
     const differing: Write[] = [];
-    for (const { route, units, regions: ops } of this.#routes(rows, regions).values()) {
+    const routes = this.#routes(rows, regions);
+    for (const { route, units, regions: ops } of routes.values()) {
       switch (route.kind) {
         case "text": {
           const path = Cuts.steps(route.path);
@@ -393,7 +394,7 @@ export class Field {
     );
     return [
       ...(await this.#unreached(out, regions, rows, after)),
-      ...(await this.#omitted(differing, writes, after)),
+      ...(await this.#omitted(routes.values(), differing, writes, after)),
       ...(await this.#presence(differing, writes, after)),
     ];
   }
@@ -416,25 +417,27 @@ export class Field {
 
   /** {@link Omitted} */
   async #omitted(
+    routes: Iterable<Routed>,
     differing: readonly Write[],
     writes: readonly Write[],
     after: View,
   ): Promise<Cut[]> {
+    const keys = new Map<string, { path: Path; key: string }>();
+    const hold = (path: Path, key: string): void => {
+      keys.set(`${Routes.slot(path)}\u0000${key}`, { path, key });
+    };
+    for (const { route, key } of differing) if (route.kind === "map") hold(route.path, key);
+    for (const { route } of routes)
+      for (const [depth, step] of route.path.entries())
+        if ("key" in step) hold(route.path.slice(0, depth), step.key);
     const out: Cut[] = [];
-    const seen = new Set<string>();
-    for (const { route, key, slot } of differing) {
-      const kind = route.kind === "map" ? Routes.declared(this.kind, route.path, key) : undefined;
-      const at = `${slot}\u0000${key}`;
-      if (kind === undefined || seen.has(at)) continue;
-      seen.add(at);
-      const present = await Registers.set(this.db, this.ref, route, key, writes, after.knows);
+    for (const { path, key } of [...keys.values()].sort((a, b) => b.path.length - a.path.length)) {
+      const kind = Routes.declared(this.kind, path, key);
+      if (kind === undefined) continue;
+      const map: Route = { kind: "map", path };
+      const present = await Registers.set(this.db, this.ref, map, key, writes, after.knows);
       if (present !== undefined)
-        out.push({
-          kind: "presence",
-          path: [...Cuts.steps(route.path), key],
-          present,
-          field: kind,
-        });
+        out.push({ kind: "presence", path: [...Cuts.steps(path), key], present, field: kind });
     }
     return out;
   }
@@ -715,7 +718,8 @@ export class Field {
     const differing: Write[] = [];
     const garbage: string[] = [];
     let seeded = this.seeded;
-    for (const { route, units } of this.#routes(rows, []).values()) {
+    const routes = this.#routes(rows, []);
+    for (const { route, units } of routes.values()) {
       const slot = Routes.slot(route.path);
       const path = Cuts.steps(route.path);
       switch (route.kind) {
@@ -769,7 +773,7 @@ export class Field {
         writes,
         after.knows,
       )),
-      ...(await this.#omitted(differing, writes, after)),
+      ...(await this.#omitted(routes.values(), differing, writes, after)),
       ...(await this.#presence(differing, writes, after)),
     );
     await Registers.store(

@@ -244,8 +244,7 @@ export class Writing {
     digest?: string,
   ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog"> }> {
     const opened = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    if (head !== undefined && opened.root === null)
-      await this.adopt(named, head, hashValue(Domain.PLAIN, head), tail);
+    if (head !== undefined && opened.root === null) await this.adopt(named, head, seen, tail);
     if (await this.#started(named)) this.born.add(named.field);
     const [writer, counter] = dot;
     const { hex: deployment } = Writer.deployment();

@@ -224,6 +224,8 @@ export default defineEmbeddedSchema({
         tree: v.optional(e.tree(v.object({ v: v.number() }))),
         cell: e.cell(v.union(v.string(), v.number())).optional(),
         ids: e.list(v.id("notes")).optional(),
+        title: v.optional(e.text()),
+        tally: v.optional(e.count()),
       }),
     ),
     page: e.doc(
