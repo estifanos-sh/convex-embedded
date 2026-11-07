@@ -147,8 +147,13 @@ pub(crate) fn gate<T: Display>(
     bound: &str,
     pass: bool,
 ) -> String {
+    let text = |text: &str| serde_json::Value::String(text.to_owned());
     format!(
-        "gate {{\"item\":\"{item}\",\"gate\":\"{name}\",\"unit\":\"{unit}\",\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":\"{bound}\",\"pass\":{pass}}}"
+        "gate {{\"item\":{},\"gate\":{},\"unit\":{},\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":{},\"pass\":{pass}}}",
+        text(&item.to_string()),
+        text(name),
+        text(unit),
+        text(bound),
     )
 }
 
