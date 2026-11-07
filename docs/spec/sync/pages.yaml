@@ -108,8 +108,19 @@ Stand:
     cursors by their sealed text, and sends a sealed cursor back as the cursor or end it names; a
     page whose cursor has no place and starts at a sealed cursor holds no row of the read on the
     device, so its run there answers no row up to it. A withheld row is not one the answer carries,
-    so no stand names it (Unreturned), and a page ending on one takes its stand from the row before.
-  from: [Sealed, Unreturned, principles.Authorization, principles.Deterministic]
+    so no stand names it (Unreturned), and a page ending on one takes its stand from the row before;
+    the device's cursor of that page names the withheld rows it ends on past its stand, and stands
+    at the last of them the store holds once one is held (queries/watches.yaml, Upgraded), as the
+    page's end and the next page's start alike, so the row the page lists is never the next page's
+    too.
+  from:
+    [
+      Sealed,
+      Unreturned,
+      queries/watches.Upgraded,
+      principles.Authorization,
+      principles.Deterministic,
+    ]
   checked: [disclose]
 
 Forged:

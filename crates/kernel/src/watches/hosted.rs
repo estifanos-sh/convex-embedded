@@ -1473,6 +1473,7 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let result = &kept.entry;
+        let past = past(result);
         let mut retained = Retained::new(result, &store, reading);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(None);
@@ -1493,7 +1494,7 @@ impl Watches {
             Ok(None) => Ok(None),
             Ok(Some(value)) => {
                 entry.view.unresolved = None;
-                Ok(self.end(watch, reads, value, kept.turn.is_some()))
+                Ok(self.end(watch, reads, value, kept.turn.is_some(), past))
             }
             // The deployment's copy cannot be read back over what the store holds: the device's
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
@@ -1520,7 +1521,14 @@ impl Watches {
     /// pinned, once it has); or else the device's cursor at the position the deployment's cursor
     /// names, which holds even once the rows of the page were deleted. A value that paginated
     /// nothing is served as it is; one that paginated and answers no page is not served.
-    fn end(&self, watch: Watch, reads: &Reads, value: Value, taken: bool) -> Option<Value> {
+    fn end(
+        &self,
+        watch: Watch,
+        reads: &Reads,
+        value: Value,
+        taken: bool,
+        past: Vec<String>,
+    ) -> Option<Value> {
         let [read] = reads.pages.as_slice() else {
             return reads.pages.is_empty().then_some(value);
         };
@@ -1583,11 +1591,12 @@ impl Watches {
         } else {
             ran(read)
         };
-        let at = fields
+        let mut at = fields
             .get("continueCursor")
             .and_then(Value::as_str)
             .and_then(|ended| ended_at(ended, read, run))?;
         if !read.pinned {
+            at.past = past;
             fields.insert("continueCursor", Value::String(at.encode()));
             return Some(Value::Object(fields));
         }
@@ -1887,6 +1896,34 @@ fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<
     }
     let position = read.fields.iter().cloned().zip(values).collect();
     Some(Cursor::sealed(&read.scope, Some(position), sealed))
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn past(entry: &ResultEntry) -> Vec<String> {
+    let Some(page) = entry
+        .withheld
+        .then(|| entry.skeleton.get("page").and_then(Value::as_array))
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    let carried: BTreeSet<usize> = entry
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let rest = row.path.strip_prefix("/page/")?;
+            rest.split('/').next()?.parse().ok()
+        })
+        .collect();
+    let mut past = Vec::new();
+    for (at, item) in page.iter().enumerate().rev() {
+        match item.get("_id") {
+            Some(Value::String(id)) if !carried.contains(&at) => past.push(id.clone()),
+            _ => break,
+        }
+    }
+    past.reverse();
+    past
 }
 
 /// Whether the copy `fields` ends at the pinned `end`, so its split falls inside the page.

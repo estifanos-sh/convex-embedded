@@ -20,6 +20,8 @@ pub(crate) struct Cursor {
     pub(crate) pin: Option<String>,
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) sealed: Option<String>,
+    /// docs/spec/sync/pages.yaml, Stand
+    pub(crate) past: Vec<String>,
 }
 
 /// A read's scope: what a cursor of it stands for, so another read cannot use it.
@@ -45,6 +47,7 @@ impl Cursor {
             position: Some(position),
             pin: None,
             sealed: None,
+            past: Vec::new(),
         }
     }
 
@@ -54,6 +57,7 @@ impl Cursor {
             position,
             pin: None,
             sealed: Some(sealed),
+            past: Vec::new(),
         }
     }
 
@@ -64,6 +68,7 @@ impl Cursor {
             position: None,
             pin,
             sealed: None,
+            past: Vec::new(),
         }
     }
 
@@ -109,6 +114,13 @@ impl Cursor {
             body.push_str(",\"e\":");
             storage::json::write_text(sealed, &mut body);
         }
+        for (at, id) in self.past.iter().enumerate() {
+            body.push_str(if at == 0 { ",\"w\":[" } else { "," });
+            storage::json::write_text(id, &mut body);
+        }
+        if !self.past.is_empty() {
+            body.push(']');
+        }
         body.push('}');
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
     }
@@ -136,12 +148,20 @@ impl Cursor {
         if pin.is_some() && sealed.is_some() {
             return None;
         }
+        let mut past = Vec::new();
+        if let Some(held) = body.get("w") {
+            sealed.as_ref()?;
+            for id in storage::json::array(held.get()).ok()? {
+                past.push(string(id)?);
+            }
+        }
         let Some(entries) = body.get("k") else {
             return Some(Self {
                 scope,
                 position: None,
                 pin,
                 sealed,
+                past,
             });
         };
         if pin.is_some() {
@@ -165,6 +185,7 @@ impl Cursor {
             position: Some(position),
             pin: None,
             sealed,
+            past,
         })
     }
 

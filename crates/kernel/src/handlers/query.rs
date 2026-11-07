@@ -1100,6 +1100,19 @@ impl Session<'_, '_> {
         cursor: &Cursor,
         fields: &[String],
     ) -> Result<Vec<ColValue>, Fault> {
+        // docs/spec/sync/pages.yaml, Stand
+        for hosted in cursor.past.iter().rev() {
+            let Some(id) = value::RowId::decode(hosted) else {
+                continue;
+            };
+            let Some(local) = self.mapped(&stream.def.name, id)? else {
+                continue;
+            };
+            self.state.tracker.doc(&stream.def.name, local.clone());
+            if let Some(row) = self.stored(&stream.def, &local)? {
+                return Ok(key_of(&row, fields));
+            }
+        }
         let key = cursor.key().unwrap_or_default();
         let Some(ColValue::Text(row_id)) = key.last() else {
             return Ok(key);

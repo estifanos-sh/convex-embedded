@@ -39,6 +39,7 @@ struct Deployment {
     unstood: u32,
     unstood_ends: bool,
     withheld_ends: bool,
+    withheld: Vec<u32>,
 }
 
 struct Ended {
@@ -139,6 +140,9 @@ impl Deployment {
             .copied()
             .find(|at| Some(*at) != withheld);
         let named = stand.filter(|_| !(self.unstood_ends && open.get("end").is_some()));
+        if let Some(at) = withheld.filter(|at| !self.withheld.contains(at)) {
+            self.withheld.push(at);
+        }
         if !ended.done {
             match stand {
                 None => self.unstood += 1,
@@ -195,6 +199,39 @@ impl Deployment {
         )
     }
 
+    fn window(&self, request: &serde_json::Value) -> String {
+        let args = &request["args"];
+        let (lo, hi) = (
+            args["lo"].as_f64().unwrap_or(0.0),
+            args["hi"].as_f64().unwrap_or(0.0),
+        );
+        let (mut members, mut changes, mut spliced) = (Vec::new(), Vec::new(), Vec::new());
+        let rows = (0..self.count).filter(|at| (lo..hi).contains(&f64::from(*at)));
+        for (index, at) in rows.enumerate() {
+            let id = Self::id(at);
+            let body = if hidden(at) {
+                HIDDEN.to_owned()
+            } else {
+                format!("{at}:")
+            };
+            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+            changes.push(format!(
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{body}"}}}}"#
+            ));
+            spliced.push(format!(
+                r#"{{"path":"/{index}","table":"watch","rowId":"{id}"}}"#
+            ));
+        }
+        format!(
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0}}]}}"#,
+            members.join(","),
+            changes.join(","),
+            vec!["null"; spliced.len()].join(","),
+            spliced.join(","),
+            args["lo"]
+        )
+    }
+
     fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
         let frame: serde_json::Value =
             serde_json::from_str(message).map_err(|error| error.to_string())?;
@@ -209,6 +246,9 @@ impl Deployment {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     let value = match request["kind"].as_str() {
+                        Some("open") if request["functionName"] == "watch:window" => {
+                            self.window(request)
+                        }
                         Some("open") => {
                             let value = format!(
                                 r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
@@ -295,6 +335,43 @@ fn listed(driven: &Driven, pages: u32) -> Result<Vec<f64>, String> {
     Ok(listed)
 }
 
+fn repaged(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    pages: u32,
+) -> Result<(Vec<f64>, u64), String> {
+    let mut cursor = Value::Null;
+    for page in 1..=pages {
+        let held = answered(driven, page);
+        driven.drive(vec![CoreInput::Watch {
+            watch: page,
+            provider: 0,
+            request: request(CallKind::Query, "watch:shown", &shown_args(cursor)),
+            hosted: true,
+        }])?;
+        deployment.answer(driven)?;
+        let next = answered(driven, page).or(held);
+        cursor = match next.as_ref().map(continued).transpose()?.flatten() {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    answering(driven, pages)
+}
+
+fn answering(driven: &Driven, pages: u32) -> Result<(Vec<f64>, u64), String> {
+    let (mut listed, mut refused) = (Vec::new(), 0);
+    for page in 1..=pages {
+        match answered(driven, page) {
+            Some(answer) => {
+                listed.extend(rows(&answer).map_err(|error| format!("page {page}: {error}"))?);
+            }
+            None => refused += 1,
+        }
+    }
+    Ok((listed, refused))
+}
+
 fn checked(listed: &[f64], shown: &[f64]) -> (u64, u64, u64) {
     let twice = listed
         .iter()
@@ -323,25 +400,32 @@ fn watched(
     asked(driven, deployment, page, vec![("cursor", cursor)])
 }
 
+fn paginated(options: Vec<(&str, Value)>) -> Value {
+    let mut paged = vec![
+        ("numItems", Value::Float64(f64::from(PAGE))),
+        ("maximumRowsRead", Value::Float64(f64::from(READ))),
+    ];
+    paged.extend(options);
+    object(vec![
+        ("run", Value::String(RUN.to_owned())),
+        ("paginationOpts", object(paged)),
+    ])
+}
+
+fn shown_args(cursor: Value) -> Value {
+    paginated(vec![("cursor", cursor)])
+}
+
 fn asked(
     driven: &mut Driven,
     deployment: &mut Deployment,
     page: u32,
     options: Vec<(&str, Value)>,
 ) -> Result<Value, String> {
-    let mut paged = vec![
-        ("numItems", Value::Float64(f64::from(PAGE))),
-        ("maximumRowsRead", Value::Float64(f64::from(READ))),
-    ];
-    paged.extend(options);
-    let args = object(vec![
-        ("run", Value::String(RUN.to_owned())),
-        ("paginationOpts", object(paged)),
-    ]);
     driven.drive(vec![CoreInput::Watch {
         watch: page,
         provider: 0,
-        request: request(CallKind::Query, "watch:shown", &args),
+        request: request(CallKind::Query, "watch:shown", &paginated(options)),
         hosted: true,
     }])?;
     deployment.answer(driven)?;
@@ -388,6 +472,7 @@ fn opened(pack: &str, dir: &Path, count: u32) -> Result<(Driven, Deployment, Str
         unstood: 0,
         unstood_ends: false,
         withheld_ends: false,
+        withheld: Vec::new(),
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -564,13 +649,112 @@ fn shown(count: u32) -> Vec<f64> {
         .collect()
 }
 
-/// docs/spec/sync/pages.yaml, Stand: each page's last row withheld, its stand on the row before,
-/// paged online; offline such a page is refused (docs/spec/queries/watches.yaml, Unreturned).
-fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Listed, String> {
+/// docs/spec/queries/watches.yaml, Unreturned
+fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
+    let (mut driven, mut deployment, root) = opened(pack, dir, count)?;
+    deployment.withheld_ends = true;
+    let pages = through(&mut driven, &mut deployment, count)?;
+    let shown = shown(count);
+    let online = checked(&listed(&driven, pages)?, &shown);
+    let mut cursors = vec![Value::Null];
+    for page in 1..pages {
+        let answer = answered(&driven, page).ok_or("a page answered nothing online")?;
+        cursors.push(continued(&answer)?.ok_or("a page before the last is done")?);
+    }
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let (again_paged, mut refused) = repaged(&mut driven, &mut deployment, pages)?;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &object(vec![
+            ("run", Value::String(format!("{RUN}-elsewhere"))),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(8.0)),
+        ]),
+    )?;
+    let (written, again) = answering(&driven, pages)?;
+    refused += again;
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    drop(driven);
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    started(&mut driven, &root, false)?;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    for (page, cursor) in (1..).zip(cursors) {
+        driven.drive(vec![CoreInput::Watch {
+            watch: page,
+            provider: 0,
+            request: request(CallKind::Query, "watch:shown", &shown_args(cursor)),
+            hosted: true,
+        }])?;
+    }
+    let (reloaded, again) = answering(&driven, pages)?;
+    refused += again;
+    let offline = [again_paged, written, reloaded]
+        .iter()
+        .map(|listed| checked(listed, &shown))
+        .fold((0, 0, 0), |sum, venue| {
+            (sum.0 + venue.0, sum.1 + venue.1, sum.2 + venue.2)
+        });
+    Ok(Withheld {
+        online,
+        offline,
+        refused,
+    })
+}
+
+/// docs/spec/queries/watches.yaml, Upgraded
+fn upgraded(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
     let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
     deployment.withheld_ends = true;
     let pages = through(&mut driven, &mut deployment, count)?;
-    Ok(checked(&listed(&driven, pages)?, &shown(count)))
+    let held = deployment.withheld.clone();
+    let first = held
+        .first()
+        .copied()
+        .ok_or("no page ended on a withheld row")?;
+    for (watch, at) in (pages + 1..).zip(held) {
+        let args = object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("lo", Value::Float64(f64::from(at))),
+            ("hi", Value::Float64(f64::from(at + 1))),
+        ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider: 0,
+            request: request(CallKind::Query, "watch:window", &args),
+            hosted: true,
+        }])?;
+        deployment.answer(&mut driven)?;
+    }
+    let mut shown = shown(count);
+    let online = checked(&listed(&driven, pages)?, &shown);
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let inserted = f64::from(first) + 0.5;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(8.0)),
+            ("from", Value::Float64(inserted)),
+        ]),
+    )?;
+    shown.push(inserted);
+    let (offline, refused) = answering(&driven, pages)?;
+    Ok(Withheld {
+        online,
+        offline: checked(&offline, &shown),
+        refused,
+    })
 }
 
 fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
@@ -610,6 +794,33 @@ fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
 }
 
 type Listed = (u64, u64, u64);
+
+struct Withheld {
+    online: Listed,
+    offline: Listed,
+    refused: u64,
+}
+
+fn venue(item: &str, venue: &str, n: u32, few: &Withheld, many: &Withheld) -> bool {
+    let mut pass = listing(
+        item,
+        &format!("online, {venue}"),
+        n,
+        few.online,
+        many.online,
+    );
+    let offline = format!("offline, {venue}");
+    pass &= listing(item, &offline, n, few.offline, many.offline);
+    pass &= super::none(
+        item,
+        &format!("pages refused, {offline}"),
+        "pages",
+        u64::from(n),
+        few.refused,
+        many.refused,
+    );
+    pass
+}
 
 fn listing(item: &str, venue: &str, n: u32, few: Listed, many: Listed) -> bool {
     let mut pass = true;
@@ -657,12 +868,19 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     {
         pass &= listing("Stand", venue, n, small.venues[at], large.venues[at]);
     }
-    pass &= listing(
+    pass &= venue(
         "Stand",
-        "online, each page's last row withheld",
+        "each page's last row withheld",
         n,
-        withheld(pack, &dir.join("withheld-n"), n)?,
-        withheld(pack, &dir.join("withheld-10n"), 10 * n)?,
+        &withheld(pack, &dir.join("withheld-n"), n)?,
+        &withheld(pack, &dir.join("withheld-10n"), 10 * n)?,
+    );
+    pass &= venue(
+        "Upgraded",
+        "each withheld row held whole, a row inserted after the first",
+        n,
+        &upgraded(pack, &dir.join("upgraded-n"), n)?,
+        &upgraded(pack, &dir.join("upgraded-10n"), 10 * n)?,
     );
     let (few, few_past) = unheld(pack, &dir.join("unheld-n"), n, 2)?;
     let (many, many_past) = unheld(pack, &dir.join("unheld-10n"), 10 * n, 2)?;
