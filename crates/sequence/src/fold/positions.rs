@@ -22,15 +22,21 @@ pub struct Placed {
     pub side: Side,
 }
 
-#[derive(Clone)]
-pub(super) struct Node {
-    pub(super) id: Id,
-    pub(super) parent: u32,
-    pub(super) side: Side,
+/// Handles `first..first + len`, ids counting up by one, each the right child of the one before.
+#[derive(Clone, Copy)]
+struct Chain {
+    writer: u32,
+    clock: u64,
+    len: u32,
+    parent: u32,
+    side: Side,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Links {
     left: u32,
     right: u32,
     next: u32,
-    pub(super) row: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -241,8 +247,12 @@ impl Shifts {
 
 /// docs/spec/fields/conflicts.yaml, Origins
 pub(super) struct Positions {
-    pub(super) nodes: Vec<Node>,
-    ids: FxHashMap<Id, u32>,
+    rows: Vec<u32>,
+    chains: BTreeMap<u32, Chain>,
+    links: FxHashMap<u32, Links>,
+    slots: FxHashMap<Writer, u32>,
+    minted: Vec<(Writer, BTreeMap<u64, u32>)>,
+    live: usize,
     order: Tree<Run>,
     free: BTreeMap<u32, Vec<u32>>,
     freeing: (u32, u32),
@@ -250,24 +260,156 @@ pub(super) struct Positions {
 
 impl Positions {
     pub(super) fn new() -> Self {
+        let root = Chain {
+            writer: 0,
+            clock: 0,
+            len: 1,
+            parent: NONE,
+            side: Side::Right,
+        };
         Self {
-            nodes: vec![Node {
-                id: Id {
-                    writer: Writer([0; WRITER]),
-                    clock: 0,
-                },
-                parent: NONE,
-                side: Side::Right,
-                left: NONE,
-                right: NONE,
-                next: NONE,
-                row: NONE,
-            }],
-            ids: FxHashMap::default(),
+            rows: vec![NONE],
+            chains: BTreeMap::from([(ROOT, root)]),
+            links: FxHashMap::default(),
+            slots: FxHashMap::from_iter([(Writer([0; WRITER]), 0)]),
+            minted: vec![(Writer([0; WRITER]), BTreeMap::new())],
+            live: 0,
             order: Tree::new(),
             free: BTreeMap::new(),
             freeing: (0, 0),
         }
+    }
+
+    fn chain(&self, node: u32) -> Option<(u32, Chain)> {
+        let (first, chain) = self.chains.range(..=node).next_back()?;
+        (node - first < chain.len).then_some((*first, *chain))
+    }
+
+    fn writer(&mut self, writer: &Writer) -> u32 {
+        if let Some(slot) = self.slots.get(writer) {
+            return *slot;
+        }
+        let slot = u32::try_from(self.minted.len()).unwrap_or(NONE);
+        self.minted.push((*writer, BTreeMap::new()));
+        self.slots.insert(*writer, slot);
+        slot
+    }
+
+    pub(super) fn id(&self, node: u32) -> Id {
+        let (first, chain) = self.chain(node).unwrap_or((
+            node,
+            Chain {
+                writer: 0,
+                clock: 0,
+                len: 1,
+                parent: NONE,
+                side: Side::Right,
+            },
+        ));
+        Id {
+            writer: self.minted[chain.writer as usize].0,
+            clock: chain.clock + u64::from(node - first),
+        }
+    }
+
+    pub(super) fn row(&self, node: u32) -> u32 {
+        self.rows[node as usize]
+    }
+
+    pub(super) fn parent(&self, node: u32) -> (u32, Side) {
+        match self.chain(node) {
+            Some((first, chain)) if first == node => (chain.parent, chain.side),
+            Some(_) => (node - 1, Side::Right),
+            None => (NONE, Side::Right),
+        }
+    }
+
+    pub(super) fn handles(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn plain(&self, node: u32) -> Links {
+        let inside = self
+            .chain(node)
+            .is_some_and(|(first, chain)| node - first + 1 < chain.len);
+        Links {
+            left: NONE,
+            right: if inside { node + 1 } else { NONE },
+            next: NONE,
+        }
+    }
+
+    fn held(&self, node: u32) -> Links {
+        self.links
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| self.plain(node))
+    }
+
+    fn put(&mut self, node: u32, links: Links) {
+        if links == self.plain(node) {
+            self.links.remove(&node);
+        } else {
+            self.links.insert(node, links);
+        }
+    }
+
+    fn split(&mut self, node: u32) {
+        let Some((first, chain)) = self.chain(node) else {
+            return;
+        };
+        if first == node {
+            return;
+        }
+        let before = node - 1;
+        let links = self.held(before);
+        let offset = node - first;
+        if let Some(held) = self.chains.get_mut(&first) {
+            held.len = offset;
+        }
+        let clock = chain.clock + u64::from(offset);
+        self.chains.insert(
+            node,
+            Chain {
+                clock,
+                len: chain.len - offset,
+                parent: before,
+                side: Side::Right,
+                ..chain
+            },
+        );
+        self.minted[chain.writer as usize].1.insert(clock, node);
+        self.put(before, links);
+    }
+
+    fn mint(&mut self, (parent, side): (u32, Side), first: &Id, start: u32, len: u32) {
+        let writer = self.writer(&first.writer);
+        if side == Side::Right && parent != ROOT && parent + 1 == start {
+            let free = !self.links.contains_key(&parent);
+            let held = self.chain(parent).filter(|(at, chain)| {
+                free && at + chain.len == start
+                    && chain.writer == writer
+                    && chain.clock + u64::from(chain.len) == first.clock
+            });
+            if let Some((at, _)) = held {
+                if let Some(chain) = self.chains.get_mut(&at) {
+                    chain.len += len;
+                }
+                return;
+            }
+        }
+        self.chains.insert(
+            start,
+            Chain {
+                writer,
+                clock: first.clock,
+                len,
+                parent,
+                side,
+            },
+        );
+        self.minted[writer as usize].1.insert(first.clock, start);
+        self.link(parent, side, start);
     }
 
     /// docs/spec/fields/merge.yaml, Seed
@@ -276,11 +418,9 @@ impl Positions {
         let mut stretches: Vec<u64> = Vec::new();
         let (mut before, mut showing, mut stretch) = (ROOT, true, 0);
         for (node, shown) in self.ahead() {
-            let held = &self.nodes[node as usize];
             if before != ROOT
-                && held.parent == before
-                && held.side == Side::Right
-                && held.id == self.nodes[before as usize].id.add(1)
+                && self.parent(node) == (before, Side::Right)
+                && self.id(node) == self.id(before).add(1)
             {
                 if let Some(chain) = chains.last_mut() {
                     chain.1 += 1;
@@ -298,11 +438,11 @@ impl Positions {
         stretches.push(stretch);
         out.count(chains.len());
         for (node, len) in chains {
-            let held = &self.nodes[node as usize];
-            let anchor = (held.parent != ROOT).then(|| self.nodes[held.parent as usize].id);
+            let (parent, side) = self.parent(node);
+            let anchor = (parent != ROOT).then(|| self.id(parent));
             ids.opt_id(out, anchor.as_ref());
-            write_side(out, held.side);
-            ids.id(out, &held.id);
+            write_side(out, side);
+            ids.id(out, &self.id(node));
             out.u64(u64::from(len));
         }
         out.count(stretches.len());
@@ -320,24 +460,23 @@ impl Positions {
             let side = read_side(reader)?;
             let first = ids.read_id(reader)?;
             let len = reader.u32()?;
-            let start = u32::try_from(out.nodes.len()).unwrap_or(NONE);
+            let start = u32::try_from(out.rows.len()).unwrap_or(NONE);
             anchors.push((start, anchor, side));
-            for offset in 0..len {
-                let id = first.add(offset);
-                let node = start + offset;
-                out.ids.insert(id, node);
-                out.nodes.push(Node {
-                    id,
-                    parent: if offset == 0 { ROOT } else { node - 1 },
-                    side: if offset == 0 { side } else { Side::Right },
-                    left: NONE,
-                    right: NONE,
-                    next: NONE,
-                    row: FLOOR,
-                });
-                if offset > 0 {
-                    out.link(node - 1, Side::Right, node);
-                }
+            out.rows.resize(out.rows.len() + len as usize, FLOOR);
+            if len > 0 {
+                let writer = out.writer(&first.writer);
+                out.chains.insert(
+                    start,
+                    Chain {
+                        writer,
+                        clock: first.clock,
+                        len,
+                        parent: ROOT,
+                        side,
+                    },
+                );
+                out.minted[writer as usize].1.insert(first.clock, start);
+                out.live += len as usize;
             }
         }
         for (start, anchor, side) in anchors {
@@ -347,7 +486,9 @@ impl Positions {
                     .ok_or_else(|| reader.refusal_at(reader.at(), "a chain's anchor"))?,
                 None => ROOT,
             };
-            out.nodes[start as usize].parent = parent;
+            if let Some(chain) = out.chains.get_mut(&start) {
+                chain.parent = parent;
+            }
             out.link(parent, side, start);
         }
         let (mut first, mut shown) = (1, true);
@@ -367,7 +508,7 @@ impl Positions {
             }
             shown = !shown;
         }
-        if first as usize != out.nodes.len() {
+        if first as usize != out.rows.len() {
             return Err(reader.refusal_at(reader.at(), "a shown stretch per position"));
         }
         Ok(out)
@@ -388,7 +529,7 @@ impl Positions {
             .next()
             .and_then(|(held, runs)| runs.pop().map(|first| (*held, first)));
         let Some((held, first)) = found else {
-            return u32::try_from(self.nodes.len()).unwrap_or(NONE);
+            return u32::try_from(self.rows.len()).unwrap_or(NONE);
         };
         if self.free.get(&held).is_some_and(Vec::is_empty) {
             self.free.remove(&held);
@@ -410,17 +551,22 @@ impl Positions {
     }
 
     pub(super) fn find(&self, id: &Id) -> Option<u32> {
-        self.ids.get(id).copied()
+        let slot = self.slots.get(&id.writer)?;
+        let (clock, first) = self.minted[*slot as usize]
+            .1
+            .range(..=id.clock)
+            .next_back()?;
+        let chain = self.chains.get(first)?;
+        let offset = id.clock - clock;
+        (offset < u64::from(chain.len)).then(|| first + u32::try_from(offset).unwrap_or(NONE))
     }
 
     pub(super) fn live(&self, node: u32) -> bool {
-        self.nodes
-            .get(node as usize)
-            .is_some_and(|held| self.ids.get(&held.id) == Some(&node))
+        node != ROOT && self.chain(node).is_some()
     }
 
     pub(super) fn len(&self) -> usize {
-        self.ids.len()
+        self.live
     }
 
     fn handle(&self, at: At) -> u32 {
@@ -520,28 +666,32 @@ impl Positions {
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
         let mut reached = false;
         self.each(work, &mut |node, _, _| {
-            reached = seen.knows(rows, self.nodes[node as usize].row);
+            reached = seen.knows(rows, self.row(node));
             !reached
         });
         reached
     }
 
     fn link(&mut self, parent: u32, side: Side, node: u32) {
+        let mut above = self.held(parent);
         let head = match side {
-            Side::Left => &mut self.nodes[parent as usize].left,
-            Side::Right => &mut self.nodes[parent as usize].right,
+            Side::Left => &mut above.left,
+            Side::Right => &mut above.right,
         };
         let next = std::mem::replace(head, node);
-        self.nodes[node as usize].next = next;
+        self.put(parent, above);
+        let mut own = self.held(node);
+        own.next = next;
+        self.put(node, own);
     }
 
     #[cfg(feature = "bench")]
     fn placed_at(&self, node: u32) -> Placed {
-        let held = &self.nodes[node as usize];
+        let (parent, side) = self.parent(node);
         Placed {
-            id: held.id,
-            anchor: (held.parent != ROOT).then(|| self.nodes[held.parent as usize].id),
-            side: held.side,
+            id: self.id(node),
+            anchor: (parent != ROOT).then(|| self.id(parent)),
+            side,
         }
     }
 
@@ -559,26 +709,14 @@ impl Positions {
         };
         let place = self.seat((left, right, side), first, work);
         let start = self.claim(len);
-        let (mut parent, mut on) = (anchor, side);
-        for offset in 0..len {
-            let node = start + offset;
-            let id = first.add(offset);
-            let held = Node {
-                id,
-                parent,
-                side: on,
-                left: NONE,
-                right: NONE,
-                next: NONE,
-                row,
-            };
-            match self.nodes.get_mut(node as usize) {
-                Some(slot) => *slot = held,
-                None => self.nodes.push(held),
-            }
-            self.link(parent, on, node);
-            self.ids.insert(id, node);
-            (parent, on) = (node, Side::Right);
+        let end = (start + len) as usize;
+        if self.rows.len() < end {
+            self.rows.resize(end, row);
+        }
+        self.rows[start as usize..end].fill(row);
+        if len > 0 {
+            self.mint((anchor, side), first, start, len);
+            self.live += len as usize;
         }
         work.sought += 1;
         if let Some(place) = place {
@@ -601,9 +739,10 @@ impl Positions {
         (low, high): (Option<u64>, Option<u64>),
         work: &mut Work,
     ) -> Vec<(u64, u32)> {
+        let links = self.held(node);
         let mut at = match side {
-            Side::Left => self.nodes[node as usize].left,
-            Side::Right => self.nodes[node as usize].right,
+            Side::Left => links.left,
+            Side::Right => links.right,
         };
         let mut found = Vec::new();
         while at != NONE {
@@ -612,7 +751,7 @@ impl Positions {
             if low.is_none_or(|low| rank > low) && high.is_none_or(|high| rank < high) {
                 found.push((rank, at));
             }
-            at = self.nodes[at as usize].next;
+            at = self.held(at).next;
         }
         found.sort_unstable();
         found
@@ -628,9 +767,10 @@ impl Positions {
             Side::Left => right,
             Side::Right => left,
         };
+        let links = self.held(anchor);
         let children = match side {
-            Side::Left => self.nodes[anchor as usize].left,
-            Side::Right => self.nodes[anchor as usize].right,
+            Side::Left => links.left,
+            Side::Right => links.right,
         };
         let after = |node: u32, work: &mut Work| {
             if node == ROOT {
@@ -655,10 +795,7 @@ impl Positions {
             }
         }
         let siblings = self.among(anchor, side, (low, high), work);
-        if let Some((_, larger)) = siblings
-            .iter()
-            .find(|(_, node)| self.nodes[*node as usize].id > *first)
-        {
+        if let Some((_, larger)) = siblings.iter().find(|(_, node)| self.id(*node) > *first) {
             let mut opening = *larger;
             while let Some((_, node)) = self.among(opening, Side::Left, (low, high), work).first() {
                 opening = *node;
@@ -692,22 +829,26 @@ impl Positions {
     }
 
     pub(super) fn unseat(&mut self, node: u32, work: &mut Work) {
-        let Node {
-            parent, side, next, ..
-        } = self.nodes[node as usize].clone();
+        self.split(node);
+        let (parent, side) = self.parent(node);
+        let next = self.held(node).next;
+        let mut above = self.held(parent);
         let head = match side {
-            Side::Left => &mut self.nodes[parent as usize].left,
-            Side::Right => &mut self.nodes[parent as usize].right,
+            Side::Left => &mut above.left,
+            Side::Right => &mut above.right,
         };
         if *head == node {
             *head = next;
+            self.put(parent, above);
         } else {
             let mut at = *head;
-            while at != NONE && self.nodes[at as usize].next != node {
-                at = self.nodes[at as usize].next;
+            while at != NONE && self.held(at).next != node {
+                at = self.held(at).next;
             }
             if at != NONE {
-                self.nodes[at as usize].next = next;
+                let mut links = self.held(at);
+                links.next = next;
+                self.put(at, links);
             }
         }
         let (at, _) = self.before(node, work);
@@ -733,9 +874,11 @@ impl Positions {
         };
         let mut on = side;
         for node in start..start + len {
-            let held = &mut self.nodes[node as usize];
-            held.parent = parent;
-            held.side = on;
+            self.split(node);
+            if let Some(chain) = self.chains.get_mut(&node) {
+                chain.parent = parent;
+                chain.side = on;
+            }
             self.link(parent, on, node);
             (parent, on) = (node, Side::Right);
         }
@@ -753,27 +896,31 @@ impl Positions {
     }
 
     pub(super) fn unlink(&mut self, node: u32, work: &mut Work) {
-        let id = self.nodes[node as usize].id;
         self.unseat(node, work);
-        self.ids.remove(&id);
+        self.split(node + 1);
+        if let Some(chain) = self.chains.remove(&node) {
+            self.minted[chain.writer as usize].1.remove(&chain.clock);
+            self.live -= 1;
+        }
+        self.links.remove(&node);
         self.release(node);
     }
 
     pub(super) fn bare(&self, node: u32, row: u32) -> bool {
-        let held = &self.nodes[node as usize];
+        let held = self.held(node);
         [held.left, held.right].into_iter().all(|mut child| {
             while child != NONE {
-                if self.nodes[child as usize].row != row {
+                if self.rows[child as usize] != row {
                     return false;
                 }
-                child = self.nodes[child as usize].next;
+                child = self.held(child).next;
             }
             true
         })
     }
 
     pub(super) fn leaf(&self, node: u32) -> bool {
-        let node = &self.nodes[node as usize];
+        let node = self.held(node);
         node.left == NONE && node.right == NONE
     }
 
@@ -789,10 +936,10 @@ impl Positions {
             work.passed += 1;
             right = self.next(right, work);
         }
-        let mut child = self.nodes[left as usize].right;
+        let mut child = self.held(left).right;
         while child != NONE && !known(child) {
             work.passed += 1;
-            child = self.nodes[child as usize].next;
+            child = self.held(child).next;
         }
         let side = if child == NONE {
             Side::Right
@@ -821,7 +968,7 @@ impl Positions {
 
     #[cfg(feature = "bench")]
     pub(super) fn slots(&self) -> (usize, usize) {
-        (self.nodes.len() - 1, self.ids.len())
+        (self.rows.len() - 1, self.live)
     }
 
     #[cfg(feature = "bench")]

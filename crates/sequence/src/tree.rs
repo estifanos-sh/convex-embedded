@@ -177,6 +177,7 @@ pub struct Tree<U: Unit> {
     free_nodes: Vec<u32>,
     /// Slots emptied since their owner last took them.
     freed: Vec<Slot>,
+    left: Left,
     #[cfg(feature = "bench")]
     steps: Steps,
     fault: Fault,
@@ -232,7 +233,7 @@ impl Clone for Steps {
 
 /// The leaves a range write left emptied, past their cap, and under a quarter of it, and the
 /// nodes it left a child short.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Left {
     emptied: Vec<u32>,
     grown: Vec<u32>,
@@ -288,6 +289,7 @@ impl<U: Unit> Tree<U> {
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
+            left: Left::default(),
             #[cfg(feature = "bench")]
             steps: Steps::default(),
             fault: Fault::default(),
@@ -318,6 +320,7 @@ impl<U: Unit> Tree<U> {
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
+            left: Left::default(),
             #[cfg(feature = "bench")]
             steps: Steps::default(),
             fault: Fault::default(),
@@ -732,12 +735,6 @@ impl<U: Unit> Tree<U> {
         if U::INDEXED {
             self.index.assign(&key, &last, leaf);
             self.index.insert(key, leaf);
-        }
-    }
-
-    fn unfile(&mut self, unit: &U) {
-        if U::INDEXED {
-            self.index.remove(&unit.key(), &unit.last());
         }
     }
 
@@ -1363,14 +1360,14 @@ impl<U: Unit> Tree<U> {
             let tag = std::mem::take(&mut self.tag);
             self.push(Slot::Node(self.root), &tag);
         }
-        let mut left = Left::default();
+        let mut left = std::mem::take(&mut self.left);
         self.visit(self.root, (from, to), write, &mut left);
-        for leaf in left.emptied {
+        for leaf in left.emptied.drain(..) {
             if let Some(node) = self.drop_leaf(leaf) {
                 left.nodes.push(node);
             }
         }
-        for leaf in left.grown {
+        for leaf in left.grown.drain(..) {
             if self.leaves[wide(leaf)].units.len() > U::CAP {
                 self.split_leaf(
                     leaf,
@@ -1382,14 +1379,15 @@ impl<U: Unit> Tree<U> {
                 );
             }
         }
-        for leaf in left.thin {
+        for leaf in left.thin.drain(..) {
             if let Some(node) = self.mend(leaf) {
                 left.nodes.push(node);
             }
         }
-        for node in left.nodes {
+        for node in left.nodes.drain(..) {
             self.mend_node(node);
         }
+        self.left = left;
         self.shrink();
     }
 
@@ -1611,7 +1609,7 @@ impl<U: Unit> Tree<U> {
         let high = self.place_of(leaf, to);
         let high = self.cut_in(high);
         let (start, end) = (wide(low.span), wide(high.span));
-        let mut removed = Vec::new();
+        let mut removed = 0;
         let held = &mut self.leaves[wide(leaf)];
         held.dirty = true;
         match write {
@@ -1625,12 +1623,20 @@ impl<U: Unit> Tree<U> {
                     change(unit);
                 }
             }
-            Write::Remove => removed = held.units.drain(start..end).collect(),
+            Write::Remove => {
+                removed = end - start;
+                if U::INDEXED {
+                    for unit in &held.units[start..end] {
+                        self.index.remove(&unit.key(), &unit.last());
+                    }
+                }
+                held.units.drain(start..end);
+            }
         }
-        self.units -= removed.len();
+        self.units -= removed;
         // Only runs the write touched, and their neighbours, can newly continue each other.
         let mut index = start.saturating_sub(1);
-        let mut stop = if removed.is_empty() { end } else { start };
+        let mut stop = if removed == 0 { end } else { start };
         while index + 1 < held.units.len() && index <= stop {
             if held.units[index].continues(&held.units[index + 1]) {
                 let next = held.units.remove(index + 1);
@@ -1642,19 +1648,9 @@ impl<U: Unit> Tree<U> {
             }
         }
         let (len, empty) = (held.units.len(), held.units.is_empty());
-        for unit in &removed {
-            self.unfile(unit);
-        }
-        if !removed.is_empty() {
-            let starts: Vec<U::Key> = self.leaves[wide(leaf)]
-                .units
-                .iter()
-                .map(Unit::key)
-                .collect();
-            for key in starts {
-                if U::INDEXED {
-                    self.index.insert(key, leaf);
-                }
+        if removed > 0 && U::INDEXED {
+            for unit in &self.leaves[wide(leaf)].units {
+                self.index.insert(unit.key(), leaf);
             }
         }
         if empty {

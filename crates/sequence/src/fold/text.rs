@@ -106,7 +106,7 @@ impl Text {
     pub(super) fn decode(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
         let mut out = Self::new();
         out.pos = Positions::decode(reader, ids)?;
-        out.scalars.resize(out.pos.nodes.len(), '\0');
+        out.scalars.resize(out.pos.handles(), '\0');
         let text = reader.text()?;
         let mut scalars = text.chars();
         let mut live = Vec::new();
@@ -147,7 +147,7 @@ impl Text {
     }
 
     fn visible(&self, rows: &Rows, seen: &Seen, node: u32) -> bool {
-        seen.knows(rows, self.pos.nodes[node as usize].row) && !self.deleted(rows, seen, node)
+        seen.knows(rows, self.pos.row(node)) && !self.deleted(rows, seen, node)
     }
 
     pub(super) fn holds(&self, id: &Id) -> bool {
@@ -311,7 +311,7 @@ impl Text {
         let start = self
             .pos
             .insert((left, right, side), (first, len), (row, true), scope.work);
-        self.scalars.resize(self.pos.nodes.len(), '\0');
+        self.scalars.resize(self.pos.handles(), '\0');
         for (offset, scalar) in (0u32..).zip(text.chars()) {
             self.scalars[(start + offset) as usize] = scalar;
         }
@@ -489,7 +489,7 @@ impl Text {
         if !Self::stands(frontier, (by, index), changer, rows) {
             return;
         }
-        let visible = rows.names(frontier, by, self.pos.nodes[node as usize].row)
+        let visible = rows.names(frontier, by, self.pos.row(node))
             && !self.deleters.get(&node).is_some_and(|held| {
                 held.iter()
                     .any(|row| *row != by && rows.names(frontier, by, *row))
@@ -527,9 +527,7 @@ impl Text {
     }
 
     pub(super) fn minter(&self, id: &Id) -> Option<u32> {
-        self.pos
-            .find(id)
-            .map(|node| self.pos.nodes[node as usize].row)
+        self.pos.find(id).map(|node| self.pos.row(node))
     }
 
     /// Whether `uninsert` takes the run whole: every child of its nodes is `row`'s, taken first.
@@ -584,7 +582,7 @@ impl Text {
             if pending {
                 self.cover(node, (row, index))?;
             }
-            if seen.knows(scope.rows, self.pos.nodes[node as usize].row) {
+            if seen.knows(scope.rows, self.pos.row(node)) {
                 self.strike(node, (row, index), scope);
                 self.remarks(node, (row, index), holds, scope.rows);
             }
@@ -719,15 +717,14 @@ impl Text {
             0 => ROOT,
             _ => self.at(lens, rank - 1, work)?,
         };
-        let known = |node: u32| seen.knows(rows, self.pos.nodes[node as usize].row);
+        let known = |node: u32| seen.knows(rows, self.pos.row(node));
         let (left, right, side) = self.pos.origin(left, &known, work);
-        let id =
-            |node: u32| (node != ROOT && node != NONE).then(|| self.pos.nodes[node as usize].id);
+        let id = |node: u32| (node != ROOT && node != NONE).then(|| self.pos.id(node));
         Some((id(left), id(right), side))
     }
 
     pub(super) fn id(&self, node: u32) -> Id {
-        self.pos.nodes[node as usize].id
+        self.pos.id(node)
     }
 
     pub(super) fn ahead<'s>(
@@ -885,11 +882,11 @@ impl Text {
         dot: &dyn Fn(&mut value::Writer, u32),
     ) {
         for at in self.pos.ordered() {
-            let node = &self.pos.nodes[at as usize];
-            out.raw(&node.id.bytes());
-            out.raw(&self.pos.nodes[node.parent as usize].id.bytes());
-            out.bool(node.side == Side::Left);
-            dot(out, node.row);
+            let (parent, side) = self.pos.parent(at);
+            out.raw(&self.pos.id(at).bytes());
+            out.raw(&self.pos.id(parent).bytes());
+            out.bool(side == Side::Left);
+            dot(out, self.pos.row(at));
             let mut deleters: Vec<_> = self
                 .deleters
                 .get(&at)

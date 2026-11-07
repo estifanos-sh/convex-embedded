@@ -1027,6 +1027,19 @@ fn edits(dir: &Path) -> Result<bool, Failed> {
     Ok(held)
 }
 
+fn refused_all(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
+    let label = format!("fielded-refused-all-{chars}-{n}");
+    let (landed, sent) = offline(dir, &label, &text(), chars, n)?;
+    let (usage, settled) = HEAP.measure(|| -> Result<(), Failed> {
+        for one in &sent {
+            landed.device.rejected(one)?;
+        }
+        Ok(())
+    });
+    settled?;
+    Ok(usage.blocks)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
     let mut held = texts(dir)?;
     held &= super::flat(
@@ -1037,13 +1050,21 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         drained(dir, 1_000)?,
         drained(dir, 10_000)?,
     );
-    held &= super::flat(
+    held &= super::linear(
         3,
         "refusal pending",
         "allocations",
         500,
         refused(dir, 1_000, 500)?,
         refused(dir, 1_000, 5_000)?,
+    );
+    held &= super::linear(
+        3,
+        "refusal of every pending",
+        "allocations",
+        500,
+        refused_all(dir, 1_000, 500)?,
+        refused_all(dir, 1_000, 5_000)?,
     );
     held &= super::linear(
         3,
@@ -1079,7 +1100,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         small.1,
         large.1,
     );
-    held &= super::linear(
+    held &= super::flat(
         "backlog",
         "unsynced inserts folds held",
         "folds",

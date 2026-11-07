@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
+use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHasher};
 use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::diff::Diff;
@@ -118,7 +119,7 @@ struct Held {
     stamp: u64,
     order: u64,
     frontier: Frontier,
-    ops: Vec<Op>,
+    ops: Arc<[Op]>,
     at: Option<u32>,
 }
 
@@ -132,6 +133,8 @@ pub struct Fold {
     named: BTreeSet<(Id, u32, u64, u32, bool)>,
     knowers: BTreeSet<(u32, u64, u32, u64)>,
     out: BTreeSet<Dot>,
+    /// The rows in the fold a row out of it can hold out: never an authored one.
+    liable: BTreeSet<Dot>,
     reach: FxHashMap<u32, Vec<Path>>,
     lenses: Vec<Lens>,
     order: u64,
@@ -166,6 +169,7 @@ impl Fold {
             named: BTreeSet::new(),
             knowers: BTreeSet::new(),
             out: BTreeSet::new(),
+            liable: BTreeSet::new(),
             reach: FxHashMap::default(),
             lenses: Vec::new(),
             order: 0,
@@ -369,7 +373,7 @@ impl Fold {
                     stamp: row.stamp,
                     order: self.order,
                     frontier: row.frontier.clone(),
-                    ops: row.ops.clone(),
+                    ops: Arc::from(row.ops.as_slice()),
                     at,
                 },
             );
@@ -460,6 +464,8 @@ impl Fold {
         }
         if held.at.is_none() {
             self.out.insert(dot);
+        } else if !held.authored {
+            self.liable.insert(dot);
         }
         self.held.insert(dot, held);
     }
@@ -473,6 +479,7 @@ impl Fold {
             }
         }
         self.out.remove(&dot);
+        self.liable.remove(&dot);
         Some(held)
     }
 
@@ -506,11 +513,12 @@ impl Fold {
             }
         };
         if folded {
-            for by in self.held.range((slot, counter + 1)..=(slot, u64::MAX)) {
-                add(*by.0);
+            for by in self.liable.range((slot, counter + 1)..=(slot, u64::MAX)) {
+                add(*by);
             }
         } else {
-            for by in self.out.range((slot, counter + 1)..=(slot, u64::MAX)) {
+            let past = counter.max(self.rows.answered(self.rows.named(slot)));
+            if let Some(by) = self.out.range((slot, past + 1)..=(slot, u64::MAX)).next() {
                 add(*by);
             }
         }
@@ -584,20 +592,22 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Withheld
     fn hold_out(&mut self, dot: Dot) -> Result<(), Error> {
         let mut taken = BTreeSet::new();
-        let mut queue = vec![dot];
-        while let Some(dot) = queue.pop() {
+        let mut queue = Vec::new();
+        let mut walked = Some(dot);
+        while let Some(dot) = walked {
             let mut next = BTreeSet::new();
             self.waiters(dot, true, &mut next);
-            self.dependents(dot, &mut next);
+            self.dependents(dot, &mut |key| {
+                if self.folded(key) {
+                    next.insert(key);
+                }
+            });
             for key in next {
-                let folded = self
-                    .held
-                    .get(&(key.1, key.2))
-                    .is_some_and(|held| held.at.is_some());
-                if folded && taken.insert(key) {
+                if taken.insert(key) {
                     queue.push((key.1, key.2));
                 }
             }
+            walked = queue.pop();
         }
         let mut failed = None;
         for key in taken.iter().rev() {
@@ -718,7 +728,7 @@ impl Fold {
                 stamp: PENDING,
                 order: self.order,
                 frontier: named,
-                ops: ops.clone(),
+                ops: Arc::from(ops.as_slice()),
                 at: Some(at),
             },
         );
@@ -875,7 +885,7 @@ impl Fold {
         self.rows.metas[at as usize].pending = false;
         if self.rows.metas[at as usize].stamp != stamp {
             let mut lifted = Vec::new();
-            for op in &held.ops {
+            for op in held.ops.iter() {
                 self.lift(op, at, stamp, &mut lifted);
             }
             self.rows.metas[at as usize].stamp = stamp;
@@ -897,19 +907,25 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Dependents
-    fn dependents(&self, (slot, counter): Dot, jobs: &mut BTreeSet<Standing>) {
+    fn dependents(&self, (slot, counter): Dot, each: &mut dyn FnMut(Standing)) {
         let Some(held) = self.held.get(&(slot, counter)) else {
             return;
         };
-        for op in &held.ops {
+        for op in held.ops.iter() {
             for (_, by, on, ..) in self.naming(op) {
                 if (*by, *on) != (slot, counter) {
                     if let Some(standing) = self.standing((*by, *on)) {
-                        jobs.insert(standing);
+                        each(standing);
                     }
                 }
             }
         }
+    }
+
+    fn folded(&self, key: Standing) -> bool {
+        self.held
+            .get(&(key.1, key.2))
+            .is_some_and(|held| held.at.is_some())
     }
 
     fn naming(&self, op: &Op) -> impl Iterator<Item = &(Id, u32, u64, u32, bool)> {
@@ -986,7 +1002,7 @@ impl Fold {
                     stamp,
                     order: first.0,
                     frontier: row.frontier.clone(),
-                    ops: row.ops.clone(),
+                    ops: Arc::from(row.ops.as_slice()),
                     at: None,
                 },
             ),
@@ -1003,16 +1019,14 @@ impl Fold {
         let mut jobs = BTreeSet::from([first]);
         let mut walked = first;
         loop {
-            let mut found = BTreeSet::new();
             self.work.walked += self.held.get(&(walked.1, walked.2)).map_or(0, |held| {
                 1 + held.ops.iter().filter(|op| op.run().is_some()).count() as u64
             });
-            self.dependents((walked.1, walked.2), &mut found);
-            jobs.extend(found.into_iter().filter(|key| {
-                self.held
-                    .get(&(key.1, key.2))
-                    .is_some_and(|held| held.at.is_some())
-            }));
+            self.dependents((walked.1, walked.2), &mut |key| {
+                if self.folded(key) {
+                    jobs.insert(key);
+                }
+            });
             let Some(next) = jobs
                 .range((
                     std::ops::Bound::Excluded(walked),
@@ -1352,7 +1366,7 @@ impl Fold {
             return Ok(());
         };
         held.frontier.clone_from(&row.frontier);
-        held.ops.clone_from(&row.ops);
+        held.ops = Arc::from(row.ops.as_slice());
         let at = held.at;
         self.enter(replaced, held);
         if let Some(at) = at {
@@ -1504,7 +1518,7 @@ impl Fold {
         if !held.ops.iter().all(|op| self.bare(op, at)) {
             return Err(Error::mismatch("a row removed under a row still held"));
         }
-        let ops = held.ops.clone();
+        let ops = Arc::clone(&held.ops);
         for (undo, op) in ops.iter().enumerate().rev() {
             if !self.unput(op, at, ordinal(undo)) {
                 return Err(Error::mismatch("a row removed under a row still held"));
@@ -1514,6 +1528,7 @@ impl Fold {
         if let Some(held) = self.held.get_mut(&dot) {
             held.at = None;
             self.out.insert(dot);
+            self.liable.remove(&dot);
         }
         Ok(())
     }
@@ -1525,10 +1540,10 @@ impl Fold {
         if held.at.is_some() {
             return Ok(());
         }
-        let (stamp, frontier, ops) = (held.stamp, held.frontier.clone(), held.ops.clone());
-        if !self.returns(dot, held.authored, &frontier) || self.gone(&ops) {
+        if !self.returns(dot, held.authored, &held.frontier) || self.gone(&held.ops) {
             return Ok(());
         }
+        let (stamp, frontier, ops) = (held.stamp, held.frontier.clone(), Arc::clone(&held.ops));
         let writer = *self.rows.named(dot.0);
         let Ok(at) = self.fold(writer, dot.1, stamp, &frontier, &ops, true)? else {
             return Ok(());
@@ -1539,10 +1554,13 @@ impl Fold {
             held.at = Some(at);
             held.order = self.order;
             self.out.remove(&dot);
+            if !held.authored {
+                self.liable.insert(dot);
+            }
         }
         self.waiters(dot, false, jobs);
-        let mut found = BTreeSet::new();
-        self.dependents(dot, &mut found);
+        let mut found = Vec::new();
+        self.dependents(dot, &mut |key| found.push(key));
         let mut failed = None;
         for key in found {
             if jobs.insert(key) {
@@ -1561,15 +1579,16 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Replaced
     fn gone(&self, ops: &[Op]) -> bool {
-        let mut minted = FxHashSet::default();
-        for op in ops {
-            op.mints(&mut |id| {
-                minted.insert(id);
-            });
-        }
+        let minted = |id: &Id| {
+            ops.iter().any(|op| {
+                op.run().is_some_and(|(first, last)| {
+                    id.writer == first.writer && (first.clock..=last.clock).contains(&id.clock)
+                })
+            })
+        };
         ops.iter().any(|op| {
             let mut gone = false;
-            op.names(&mut |id, _| gone |= !minted.contains(&id) && !self.present(op, &id));
+            op.names(&mut |id, _| gone |= !self.present(op, &id) && !minted(&id));
             gone
         })
     }

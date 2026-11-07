@@ -319,11 +319,8 @@ impl Data {
         creation_time: f64,
         skip: &[Arc<str>],
     ) -> Result<Doc, StorageError> {
-        // A row is no longer than its document and bitmap, and a column takes eight bytes of slot
-        // and a key at most nine bytes longer than its value, so the keys never grow the buffer.
         let width = self.shape.names().len().div_ceil(8);
-        let mut out =
-            Writer::with_capacity(8 + width + 2 * document.len() + 17 * self.columns.len());
+        let mut out = Writer::with_capacity(8 + width + document.len() + 17 * self.columns.len());
         out.raw(&creation_time.to_bits().to_be_bytes());
         self.shape
             .write_encoded(document, skip, &mut out)
@@ -355,7 +352,7 @@ impl Data {
     /// `value`, its creation time first: nothing else of it is copied out.
     pub(crate) fn keys(&self, value: &[u8]) -> Result<Doc, StorageError> {
         let (number, data) = self.split(value)?;
-        let mut bytes = Vec::with_capacity(8 + data.len() + 17 * self.columns.len());
+        let mut bytes = Vec::with_capacity(8 + 17 * self.columns.len());
         bytes.extend_from_slice(value.get(..8).unwrap_or_default());
         self.cols(&mut self.entries(data)?, &mut bytes)?;
         Ok(Doc {

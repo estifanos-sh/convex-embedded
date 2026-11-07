@@ -420,16 +420,20 @@ impl Txn<'_> {
         id: &str,
     ) -> Result<Option<value::Value>, StorageError> {
         let table = self.store().runtime(table)?;
-        let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
+        let data = &table.layout.data;
+        let ids = [id.to_owned()];
+        let mut read = None;
+        self.documents(&table, |documents| {
+            documents.visit(&ids, &mut |_, time, stored| {
+                read = Some((time, data.decode(stored)?));
+                Ok(())
+            })
+        })?;
+        let Some((time, mut fields)) = read else {
             return Ok(None);
         };
-        let data = &table.layout.data;
-        let mut fields = data.decode(doc.data())?;
         fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
-        fields.insert(
-            "_creationTime".to_owned(),
-            value::Value::Float64(doc.creation_time()),
-        );
+        fields.insert("_creationTime".to_owned(), value::Value::Float64(time));
         Ok(Some(value::Value::Object(fields)))
     }
 

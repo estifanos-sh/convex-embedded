@@ -11,9 +11,12 @@ generation's overlay half past `OVERLAY`, named by the field's meta with the ver
 
 ## Resident
 
-A field is decoded for one operation and leaves when it ends: resident memory is what in-flight work
-reads, never the backlog, the same for one pending record or a hundred thousand. What stays is its
-rendering (Rendered), never its decoded engine state.
+A decoded field stays only while operations of its kind keep touching it: the next local write puts
+out the fields the last local writes touched and it did not, the next feed or answer those of feeds
+and answers, so neither kind puts out what the other is working on. A field put out is rebuilt from
+its log when next touched. Resident memory is what in-flight work reads, never the backlog, the same
+for one pending record or a hundred thousand, with no size bound, no count and no clock. What stays
+past that is its rendering (Rendered).
 
 ## Rendered
 

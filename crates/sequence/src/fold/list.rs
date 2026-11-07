@@ -209,7 +209,7 @@ impl List {
             let mut retired = Vec::new();
             let mut hidden = 0u32;
             for (node, shown) in sequence.ahead() {
-                let key = sequence.nodes[node as usize].id;
+                let key = sequence.id(node);
                 if shown {
                     let item = self.keys.get(&key).copied().unwrap_or(key);
                     if self.written(&item, &key, true, out, ids) {
@@ -299,7 +299,7 @@ impl List {
             let sequence = Positions::decode(reader, ids)?;
             let (mut shown, mut hidden) = (Vec::new(), Vec::new());
             for (node, visible) in sequence.ahead() {
-                let key = sequence.nodes[node as usize].id;
+                let key = sequence.id(node);
                 if visible {
                     shown.push(key);
                 } else {
@@ -433,7 +433,7 @@ impl List {
                 continue;
             };
             let flagged = current.get(item) == Some(&(parent, key)) && held.retracts.is_empty();
-            let visible = seen.knows(rows, sequence.nodes[node as usize].row)
+            let visible = seen.knows(rows, sequence.row(node))
                 && at_lens.is_some_and(|place| place.1 == key)
                 && !retracted;
             let shifts = stance.shifts.entry(parent).or_insert_with(Shifts::new);
@@ -1192,9 +1192,7 @@ impl List {
 
     pub(super) fn minter(&self, parent: Option<&Id>, id: &Id) -> Option<u32> {
         let sequence = self.sequences.get(&parent.copied())?;
-        sequence
-            .find(id)
-            .map(|node| sequence.nodes[node as usize].row)
+        sequence.find(id).map(|node| sequence.row(node))
     }
 
     pub(super) fn unseat(
@@ -1403,7 +1401,7 @@ impl List {
         sequence: &Positions,
     ) -> Option<Id> {
         let item = self.keys.get(key)?;
-        let shown = seen.knows(rows, sequence.nodes[node as usize].row)
+        let shown = seen.knows(rows, sequence.row(node))
             && look(overlay, &self.current, item).is_some_and(|place| place.1 == *key)
             && !self.retracted(rows, seen, item);
         shown.then_some(*item)
@@ -1437,7 +1435,7 @@ impl List {
         };
         let whole = seen.whole();
         sequence.each(work, &mut |node, flagged, _| {
-            let key = sequence.nodes[node as usize].id;
+            let key = sequence.id(node);
             let item = if whole {
                 flagged.then(|| self.keys.get(&key).copied()).flatten()
             } else {
@@ -1509,10 +1507,9 @@ impl List {
         let Some(sequence) = self.sequences.get(&parent.copied()) else {
             return Some((None, None, Side::Right));
         };
-        let known = |node: u32| seen.knows(rows, sequence.nodes[node as usize].row);
+        let known = |node: u32| seen.knows(rows, sequence.row(node));
         let (left, right, side) = sequence.origin(left, &known, work);
-        let id =
-            |node: u32| (node != ROOT && node != NONE).then(|| sequence.nodes[node as usize].id);
+        let id = |node: u32| (node != ROOT && node != NONE).then(|| sequence.id(node));
         Some((id(left), id(right), side))
     }
 
@@ -1592,12 +1589,13 @@ impl List {
                 continue;
             };
             for at in sequence.ordered() {
-                let node = &sequence.nodes[at as usize];
-                out.raw(&node.id.bytes());
-                out.raw(&sequence.nodes[node.parent as usize].id.bytes());
-                out.bool(node.side == Side::Left);
-                dot(out, node.row);
-                out.option(self.keys.get(&node.id), &mut |out, id| out.raw(&id.bytes()));
+                let (parent, side) = sequence.parent(at);
+                let id = sequence.id(at);
+                out.raw(&id.bytes());
+                out.raw(&sequence.id(parent).bytes());
+                out.bool(side == Side::Left);
+                dot(out, sequence.row(at));
+                out.option(self.keys.get(&id), &mut |out, id| out.raw(&id.bytes()));
             }
         }
         let mut items: Vec<(&Id, &Item)> = self.items.iter().collect();

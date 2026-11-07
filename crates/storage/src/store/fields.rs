@@ -16,8 +16,8 @@ use crate::fields::{
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
-    CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, IdMappingContent,
-    RetainedRevision, RowKey, SettledRows, WriteBatch,
+    CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite,
+    IdMappingContent, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -29,19 +29,51 @@ const VALUE_BYTES: usize = value::Limits::DOCUMENT_BYTES;
 #[derive(Default)]
 pub(crate) struct Residents {
     folds: FxHashMap<Vec<u8>, Fold>,
+    touched: FxHashSet<Vec<u8>>,
+    written: FxHashSet<Vec<u8>>,
+    fed: FxHashSet<Vec<u8>>,
     wanted: FxHashSet<FieldPlace>,
     changed: FxHashSet<FieldPlace>,
     answered: FxHashSet<String>,
     left: FxHashSet<FieldPlace>,
 }
 
+/// docs/spec/storage/fields/cost.md, Resident
+#[derive(Clone, Copy)]
+enum Stay {
+    Written,
+    Fed,
+}
+
 impl Residents {
     pub(super) fn clear(&mut self) {
         self.folds.clear();
+        self.touched.clear();
+        self.written.clear();
+        self.fed.clear();
     }
 
     pub(crate) fn resident(&self) -> usize {
         self.folds.len()
+    }
+
+    fn put(&mut self, key: Vec<u8>, fold: Fold) {
+        self.touched.insert(key.clone());
+        self.folds.insert(key, fold);
+    }
+
+    fn stay(&mut self, stay: Stay) {
+        let touched = std::mem::take(&mut self.touched);
+        let (mine, other) = match stay {
+            Stay::Written => (&mut self.written, &self.fed),
+            Stay::Fed => (&mut self.fed, &self.written),
+        };
+        for key in mine.iter() {
+            if !touched.contains(key) && !other.contains(key) {
+                self.folds.remove(key);
+            }
+        }
+        *mine = touched;
     }
 }
 
@@ -281,7 +313,7 @@ impl Txn<'_> {
             fold
         };
         let answer = work(&mut fold)?;
-        self.store().fields.lock().folds.insert(key, fold);
+        self.store().fields.lock().put(key, fold);
         Ok(answer)
     }
 
@@ -383,6 +415,7 @@ impl Txn<'_> {
         replica.next = dot;
         replica.clock = clock;
         self.fields_replica_write(&replica)?;
+        self.store().fields.lock().stay(Stay::Written);
         Ok(Authored {
             counter: wire(counter),
             clock: wire(first),
@@ -1410,11 +1443,23 @@ impl Txn<'_> {
 
     /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
     /// what the fold renders once the field has landed (docs/spec/fields/log.yaml, Feed).
+    pub(crate) fn fields_feed(
+        &self,
+        place: &FieldPlace,
+        tail: &Tail,
+        up_to: Option<i64>,
+        flipped: &mut Vec<RetainedRevision>,
+    ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
+        let answer = self.fields_tail(place, tail, up_to, flipped)?;
+        self.store().fields.lock().stay(Stay::Fed);
+        Ok(answer)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one transaction's steps, in the order the answer's rows take them"
     )]
-    pub(crate) fn fields_feed(
+    fn fields_tail(
         &self,
         place: &FieldPlace,
         tail: &Tail,
@@ -1876,7 +1921,7 @@ impl Txn<'_> {
         if at_path(&doc, field) == value.as_ref() {
             return Ok(committed);
         }
-        let mut object = Object::clone(&doc);
+        let mut object = doc;
         put_path(&mut object, field, value);
         committed.push(self.commit(
             WriteBatch {
@@ -1890,6 +1935,7 @@ impl Txn<'_> {
             },
             &CommitOptions {
                 source: CommitSource::Remote,
+                changes: CommitChanges::Omit,
                 ..CommitOptions::default()
             },
         )?);
@@ -2175,11 +2221,22 @@ impl Txn<'_> {
 
     /// Resolves the rows of the queued `push` by its answer: each stands stamped, is replaced by
     /// a head row, or is refused and spent; the document follows what its fold then renders.
+    pub(super) fn fields_settle(
+        &self,
+        push: &crate::push::Push,
+        resolved: &SettledRows,
+        flips: &mut Vec<RetainedRevision>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let moved = self.fields_answer(push, resolved, flips)?;
+        self.store().fields.lock().stay(Stay::Fed);
+        Ok(moved)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one transaction's steps, in the order the answer's rows take them"
     )]
-    pub(super) fn fields_settle(
+    fn fields_answer(
         &self,
         push: &crate::push::Push,
         resolved: &SettledRows,
@@ -2517,7 +2574,7 @@ impl Txn<'_> {
             let (old, new) = (keyed(from)?, keyed(to)?);
             let mut residents = self.store().fields.lock();
             if let Some(fold) = residents.folds.remove(&old) {
-                residents.folds.insert(new, fold);
+                residents.put(new, fold);
             }
         }
         Ok(())
