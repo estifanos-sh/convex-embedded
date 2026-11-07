@@ -1,7 +1,7 @@
 //! `stand <pack> [dir]`: `watch:shown` paged online, then offline after inserts between each
 //! page's stand and its sealed cursor, against a deployment whose pages spend their read on
 //! filtered rows (docs/spec/sync/pages.yaml, Stand; docs/spec/queries/pagination.yaml, Short,
-//! Reloaded, Complete): no row listed twice, missed or out of order, and no early `done`.
+//! Reloaded, Complete, Taken): no row listed twice, missed or out of order, and no early `done`.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -37,6 +37,7 @@ struct Deployment {
     served: super::driver::Served,
     behind: u32,
     unstood: u32,
+    unstood_ends: bool,
 }
 
 struct Ended {
@@ -126,6 +127,7 @@ impl Deployment {
     fn page(&mut self, open: &serde_json::Value) -> String {
         let ended = self.ended(open);
         let stand = ended.returned.last().copied();
+        let named = stand.filter(|_| !(self.unstood_ends && open.get("end").is_some()));
         if !ended.done {
             match stand {
                 None => self.unstood += 1,
@@ -160,7 +162,7 @@ impl Deployment {
             changes.join(","),
             skeleton.join(","),
             ended.done,
-            Self::cursor(ended.cursor, stand),
+            Self::cursor(ended.cursor, named),
             spliced.join(","),
             ended.read.first().copied().unwrap_or(self.count),
             ended.cursor,
@@ -262,16 +264,7 @@ fn listed(driven: &Driven, pages: u32) -> Result<Vec<f64>, String> {
     for page in 1..=pages {
         let answer =
             answered(driven, page).ok_or_else(|| format!("page {page} answers nothing"))?;
-        for row in answer
-            .get("page")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("page {page} answers no page"))?
-        {
-            match row.get("n") {
-                Some(Value::Float64(n)) => listed.push(*n),
-                _ => return Err(format!("page {page} lists a row with no `n`")),
-            }
-        }
+        listed.extend(rows(&answer).map_err(|error| format!("page {page}: {error}"))?);
     }
     Ok(listed)
 }
@@ -301,16 +294,23 @@ fn watched(
     page: u32,
     cursor: Value,
 ) -> Result<Value, String> {
+    asked(driven, deployment, page, vec![("cursor", cursor)])
+}
+
+fn asked(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    page: u32,
+    options: Vec<(&str, Value)>,
+) -> Result<Value, String> {
+    let mut paged = vec![
+        ("numItems", Value::Float64(f64::from(PAGE))),
+        ("maximumRowsRead", Value::Float64(f64::from(READ))),
+    ];
+    paged.extend(options);
     let args = object(vec![
         ("run", Value::String(RUN.to_owned())),
-        (
-            "paginationOpts",
-            object(vec![
-                ("numItems", Value::Float64(f64::from(PAGE))),
-                ("cursor", cursor),
-                ("maximumRowsRead", Value::Float64(f64::from(READ))),
-            ]),
-        ),
+        ("paginationOpts", object(paged)),
     ]);
     driven.drive(vec![CoreInput::Watch {
         watch: page,
@@ -360,6 +360,7 @@ fn opened(pack: &str, dir: &Path, count: u32) -> Result<(Driven, Deployment, Str
         served: super::driver::Served::default(),
         behind: 0,
         unstood: 0,
+        unstood_ends: false,
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -443,6 +444,71 @@ fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), Strin
     )?;
     held.retain(|n| n.to_bits() != dropped.to_bits());
     Ok(checked(&listed(&driven, HELD)?, &held))
+}
+
+fn rows(answer: &Value) -> Result<Vec<f64>, String> {
+    answer
+        .get("page")
+        .and_then(Value::as_array)
+        .ok_or("a page answers no page")?
+        .iter()
+        .map(|row| match row.get("n") {
+            Some(Value::Float64(n)) => Ok(*n),
+            _ => Err("a page lists a row with no `n`".to_owned()),
+        })
+        .collect()
+}
+
+/// docs/spec/queries/pagination.yaml, Taken: a page reloaded offline with no copy of its own
+/// answers the longer copy a split's first half left from its start.
+fn taken(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), String> {
+    const SPANNED: u32 = 3;
+    let (mut driven, mut deployment, root) = opened(pack, dir, count)?;
+    deployment.unstood_ends = true;
+    let mut cursor = Value::Null;
+    for page in 1..=SPANNED {
+        let answer = watched(&mut driven, &mut deployment, page, cursor)?;
+        cursor = continued(&answer)?.ok_or("the list ended before the split")?;
+    }
+    let half = asked(
+        &mut driven,
+        &mut deployment,
+        SPANNED + 1,
+        vec![("cursor", Value::Null), ("endCursor", cursor)],
+    )?;
+    let held = rows(&half)?;
+    driven.drive(
+        (1..=SPANNED)
+            .map(|watch| CoreInput::Unwatch { watch })
+            .collect(),
+    )?;
+    deployment.answer(&mut driven)?;
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    drop(driven);
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    started(&mut driven, &root, false)?;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let mut cursor = Value::Null;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let options = vec![("cursor", cursor), ("id", Value::Float64(2.0))];
+        let answer = asked(&mut driven, &mut deployment, pages, options)?;
+        let Some(next) = continued(&answer)? else {
+            break;
+        };
+        cursor = next;
+        if pages > count {
+            return Err("the reloaded list never ended".to_owned());
+        }
+    }
+    Ok(checked(&listed(&driven, pages)?, &held))
 }
 
 fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
@@ -564,6 +630,22 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         pass &= super::none(
             "Complete",
             &format!("{name}, pages reloaded offline, a row deleted"),
+            unit,
+            u64::from(n),
+            few,
+            many,
+        );
+    }
+    let few = taken(pack, &dir.join("taken-n"), n)?;
+    let many = taken(pack, &dir.join("taken-10n"), 10 * n)?;
+    for (name, unit, few, many) in [
+        ("rows listed twice", "rows", few.0, many.0),
+        ("rows missed", "rows", few.1, many.1),
+        ("rows out of order", "steps back", few.2, many.2),
+    ] {
+        pass &= super::none(
+            "Taken",
+            &format!("{name}, pages reloaded offline over a split's half"),
             unit,
             u64::from(n),
             few,

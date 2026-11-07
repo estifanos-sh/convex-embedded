@@ -1490,7 +1490,7 @@ impl Watches {
             Ok(None) => Ok(None),
             Ok(Some(value)) => {
                 entry.view.unresolved = None;
-                Ok(self.end(watch, reads, value))
+                Ok(self.end(watch, reads, value, kept.turn.is_some()))
             }
             // The deployment's copy cannot be read back over what the store holds: the device's
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
@@ -1517,7 +1517,7 @@ impl Watches {
     /// pinned, once it has); or else the device's cursor at the position the deployment's cursor
     /// names, which holds even once the rows of the page were deleted. A value that paginated
     /// nothing is served as it is; one that paginated and answers no page is not served.
-    fn end(&self, watch: Watch, reads: &Reads, value: Value) -> Option<Value> {
+    fn end(&self, watch: Watch, reads: &Reads, value: Value, taken: bool) -> Option<Value> {
         let [read] = reads.pages.as_slice() else {
             return reads.pages.is_empty().then_some(value);
         };
@@ -1574,10 +1574,16 @@ impl Watches {
             fields.insert("continueCursor", Value::String(continued));
             return Some(Value::Object(fields));
         }
+        // docs/spec/queries/pagination.yaml, Taken
+        let run = if taken {
+            last(&fields, read)
+        } else {
+            ran(read)
+        };
         let at = fields
             .get("continueCursor")
             .and_then(Value::as_str)
-            .and_then(|ended| ended_at(ended, read, ran(read)))?;
+            .and_then(|ended| ended_at(ended, read, run))?;
         if !read.pinned {
             fields.insert("continueCursor", Value::String(at.encode()));
             return Some(Value::Object(fields));
@@ -1848,7 +1854,7 @@ fn sealed_boundary(sealed: String) -> Value {
 }
 
 /// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it
-/// (docs/spec/sync/pages.yaml, Stand), `run` where the device's own run of it ended. The cursor,
+/// (docs/spec/sync/pages.yaml, Stand), `run` where the rows it answers end. The cursor,
 /// not the page's last item, names the end, so a page whose rows were all deleted still ends there.
 fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<Cursor> {
     let body = storage::json::object(ended).ok()?;
@@ -1895,6 +1901,24 @@ fn ends_at(fields: &Object, read: &Paged, end: &Cursor) -> bool {
 /// Where the device's own run of the page `read` ended, when its cursor names a place.
 fn ran(read: &Paged) -> Option<cursor::Position> {
     Cursor::decode(&read.continue_cursor)?.position
+}
+
+/// Where the last row of the page `fields` answers stands in the order `read` walks.
+fn last(fields: &Object, read: &Paged) -> Option<cursor::Position> {
+    let Some(Value::Object(row)) = fields.get("page")?.as_array()?.last() else {
+        return None;
+    };
+    Some(
+        read.fields
+            .iter()
+            .map(|field| {
+                (
+                    field.clone(),
+                    ColValue::of(crate::handlers::convert::at(row, field)),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Whether two cursors stand at one place, ignoring the field `ignored`.

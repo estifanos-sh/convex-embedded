@@ -55,9 +55,10 @@ Complete:
     the copy taken ends and, offline, answers the store's rows from there whether or not a copy of
     that start is retained, so the first in key order stands for them. Reloaded pages so pin along
     the ends of the pages the store retains, never at a staler tiling's, and a copy landing offline
-    runs again the pages that read the copies of its query from the same start, holding no copy of
-    their own and pinning no end. A page with no copy to read offline, as one its partition never
-    held, pins where its first answer not done ends, as Convex's journal pins a first answer: the
+    runs again the pages that read the copies of its query from the same start while they hold no
+    copy of their own and have pinned no end yet: a page that took a copy pins at that copy's end
+    (Taken) as any complete answer pins (Pin), and reads the store to it from then on. A page with
+    no copy to read offline, as one its partition never held, pins where its first answer not done ends, as Convex's journal pins a first answer: the
     page chained from its cursor starts there, so a page left to float would take that page's rows
     as rows of its own leave it, listing them twice; online its subscription carries that end
     (Sent), and the deployment's copy, holding rows the store lacked, grows the page rather than
@@ -67,6 +68,17 @@ Complete:
     store answers it.
   from: [Pin, Sent, Halves, queries/watches.Online, sync/pages.Stand]
   checked: [watch, session]
+
+Taken:
+  rule: >-
+    A page answering a copy another page holds from its start (Complete) ends where that copy's
+    rows end: the copy's cursor, at its stand, or with none at the copy's last row, else at the
+    page's start, never where the page's own run ended, which read to another count or end. So no
+    page lists a row past its `continueCursor`, and the page chained from it starts past the
+    copy's last row: a page reloaded over a split's first half, longer than its own run, lists its
+    rows once, as Convex's page ends where its rows do.
+  from: [Complete, sync/pages.Stand, principles.Deterministic]
+  checked: [session]
 
 Unpinned:
   rule: >-

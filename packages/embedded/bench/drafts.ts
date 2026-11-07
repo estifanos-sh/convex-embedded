@@ -119,6 +119,8 @@ const idOf = (answer: unknown): string => {
  * `PREFIX.backend.SCALE.drafts.json` and exits 1 when red.
  */
 export class DraftsCheck {
+  private readonly tag = crypto.randomUUID().replaceAll("-", "").slice(0, 8);
+  private readonly opened = `drafts-${this.tag}-opened`;
   private readonly hosted: ConvexHttpClient;
   private readonly gate: Gate;
 
@@ -141,7 +143,7 @@ export class DraftsCheck {
     this.gate.raise();
     const device = new BrowserReplica(
       this.browser,
-      join(stores, `drafts-${crypto.randomUUID().slice(0, 8)}`),
+      join(stores, `drafts-${this.tag}`),
       this.demo.built,
       `http://127.0.0.1:${this.demo.port}`,
       1,
@@ -190,12 +192,13 @@ export class DraftsCheck {
   private async walk(device: BrowserReplica, failures: string[]): Promise<Report> {
     const { settleMs } = this.setting;
     await device.open(true);
-    const opened = idOf(await device.mutation(WRITE, { slug: "opened", title: TITLE }));
-    await this.hosted.mutation(WRITE, { slug: "other", title: "Other 0" });
-    const others = [await this.hostedId("other")];
+    const opened = idOf(await device.mutation(WRITE, { slug: this.opened, title: TITLE }));
+    await this.hosted.mutation(WRITE, { slug: `drafts-${this.tag}-other`, title: "Other 0" });
+    const others = [await this.hostedId(`drafts-${this.tag}-other`)];
     for (let n = 1; n < OTHERS; n += 1) {
-      await this.hosted.mutation(WRITE, { slug: `other-${n}`, title: `Other ${n}` });
-      others.push(await this.hostedId(`other-${n}`));
+      const slug = `drafts-${this.tag}-other-${n}`;
+      await this.hosted.mutation(WRITE, { slug, title: `Other ${n}` });
+      others.push(await this.hostedId(slug));
     }
     const block = idOf({
       _id: await device.mutation(INSERT, {
@@ -226,7 +229,10 @@ export class DraftsCheck {
     const offlineListed = asList(
       await device.query(LIST, { paginationOpts: { numItems: 64, cursor: null } }),
     ).map(Object);
-    const doomed = offlineListed.find(({ slug }) => slug !== "opened" && slug !== undefined);
+    const doomed = offlineListed.find(
+      ({ slug }) =>
+        typeof slug === "string" && slug.startsWith(`drafts-${this.tag}-`) && slug !== this.opened,
+    );
     if (doomed === undefined) throw new Error("drafts: the store lists no other document");
     const removed = idOf(doomed);
     const removedHosted = await this.hostedId(String(doomed.slug));
@@ -315,7 +321,7 @@ export class DraftsCheck {
     this.gate.release();
     await device.idle();
     const ask = (name: Query, args: Record<string, Value>) => this.hosted.query(name, args);
-    const hosted = await this.hostedId("opened");
+    const hosted = await this.hostedId(this.opened);
     const placed = { id: hosted, paginationOpts: PAGE };
     await Promise.all([
       this.reached(READ, { id: hosted }, (row) => titleOf(row) === shownTitle),
