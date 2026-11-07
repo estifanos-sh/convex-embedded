@@ -37,6 +37,9 @@ enum Throwing {
     Nothing,
     For(usize),
     Always,
+    Timed(usize),
+    TimedOnce(usize),
+    TimedFor(usize),
 }
 
 #[derive(Default)]
@@ -57,6 +60,7 @@ struct Played {
     answers: usize,
     receipted: usize,
     threw: usize,
+    batches: usize,
     reasons: Vec<String>,
     posts: usize,
     hosted: usize,
@@ -76,6 +80,7 @@ impl Played {
             answers: usize::MAX,
             receipted: 0,
             threw: 0,
+            batches: 0,
             reasons: Vec::new(),
             posts: 0,
             hosted: 0,
@@ -97,6 +102,12 @@ impl Played {
     fn untyped(request: u64) -> String {
         format!(
             r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error"}}"#
+        )
+    }
+
+    fn timed(request: u64) -> String {
+        format!(
+            r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Uncaught Error: Function execution timed out (maximum duration: 1s)"}}"#
         )
     }
 
@@ -131,19 +142,45 @@ impl Played {
         })
     }
 
+    fn carries(records: &[Json], at: usize) -> bool {
+        records.iter().any(|record| {
+            record.get("failed").is_none() && record["randomSeed"] == format!("m{at}").as_str()
+        })
+    }
+
     fn throws(&self, records: &[Json]) -> bool {
         match self.throwing {
-            Throwing::Nothing => false,
             Throwing::Always => true,
-            Throwing::For(at) => records.iter().any(|record| {
-                record.get("failed").is_none() && record["randomSeed"] == format!("m{at}").as_str()
-            }),
+            Throwing::For(at) => Self::carries(records, at),
+            Throwing::Nothing
+            | Throwing::Timed(_)
+            | Throwing::TimedOnce(_)
+            | Throwing::TimedFor(_) => false,
+        }
+    }
+
+    fn times(&mut self, records: &[Json]) -> bool {
+        match self.throwing {
+            Throwing::Timed(over) => records.len() > over,
+            Throwing::TimedFor(at) => Self::carries(records, at),
+            Throwing::TimedOnce(at) if Self::carries(records, at) => {
+                self.throwing = Throwing::Nothing;
+                true
+            }
+            Throwing::Nothing | Throwing::For(_) | Throwing::Always | Throwing::TimedOnce(_) => {
+                false
+            }
         }
     }
 
     fn batch(&mut self, id: u64, request: &Json) -> String {
         let empty = Vec::new();
         let records = request["records"].as_array().unwrap_or(&empty);
+        self.batches += 1;
+        if self.times(records) {
+            self.threw += 1;
+            return Self::timed(id);
+        }
         if self.throws(records) {
             self.threw += 1;
             return Self::typed(id, "EMBEDDED_INVALID_ARGUMENT");
@@ -686,6 +723,7 @@ fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uplo
 struct Thrown {
     disclosed: u64,
     calls: u64,
+    batches: u64,
     starts: u64,
     stalled: u64,
     refused: u64,
@@ -725,6 +763,7 @@ fn thrown(dir: &Path, n: usize, throwing: Throwing, label: &str) -> Result<Throw
     Ok(Thrown {
         disclosed: count(disclosed),
         calls: count(played.threw),
+        batches: count(played.batches),
         starts,
         stalled: device.queued()?,
         refused: count(refused.len()),
@@ -1054,11 +1093,88 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
     Ok(pass && ended)
 }
 
+/// docs/spec/sync/push.yaml, Untyped
+fn timeouts(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut pass = true;
+    for (label, small, large, refused) in [
+        ("batch", Throwing::Timed(8), Throwing::Timed(8), 0),
+        (
+            "once",
+            Throwing::TimedOnce(n / 2),
+            Throwing::TimedOnce(5 * n),
+            0,
+        ),
+        (
+            "record",
+            Throwing::TimedFor(n / 2),
+            Throwing::TimedFor(5 * n),
+            1,
+        ),
+    ] {
+        let (small, large) = (
+            thrown(dir, n, small, &format!("timed-{label}"))?,
+            thrown(dir, 10 * n, large, &format!("timed-{label}"))?,
+        );
+        let item = format!("S5 timed {label}");
+        let sizes = (n as u64, 10 * n as u64);
+        let mut line = |name: &str, unit: &str, counts: (u64, u64), bound: &str, holds: bool| {
+            println!(
+                "{}",
+                super::gate(&item, name, unit, sizes, counts, bound, holds)
+            );
+            pass &= holds;
+        };
+        line(
+            "writes stalled",
+            "writes",
+            (small.stalled, large.stalled),
+            "= 0",
+            small.stalled == 0 && large.stalled == 0,
+        );
+        line(
+            "writes refused",
+            "writes",
+            (small.refused, large.refused),
+            &format!("= {refused}"),
+            small.refused == refused && large.refused == refused,
+        );
+        line(
+            "writes applied",
+            "writes",
+            (small.applied, large.applied),
+            &format!("= n - {refused}"),
+            small.applied + refused == sizes.0 && large.applied + refused == sizes.1,
+        );
+        line(
+            "calls failed",
+            "calls",
+            (small.calls, large.calls),
+            "reported",
+            true,
+        );
+        line(
+            "calls",
+            "calls",
+            (small.batches, large.batches),
+            "reported",
+            true,
+        );
+        line(
+            "replication ended",
+            "ended",
+            (u64::from(small.ended), u64::from(large.ended)),
+            "= 0",
+            !small.ended && !large.ended,
+        );
+    }
+    Ok(pass)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 64;
     let durable = durables(dir, n)?;
     let through = throughs(dir, n)?;
     let uploads = uploads(dir, n)? & outages(dir, n)?;
-    let throws = throws(dir, n)?;
+    let throws = throws(dir, n)? & timeouts(dir, n)?;
     Ok(durable && through && uploads && throws)
 }
