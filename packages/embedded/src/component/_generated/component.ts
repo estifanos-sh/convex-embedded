@@ -196,6 +196,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cap?: string;
             cursor: { seq: number; ts: bigint } | null;
             field: string;
+            own?: string;
             upTo?: bigint;
           }>;
           identity?: string;
@@ -206,6 +207,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           more: boolean;
           named: Array<{ id: string; lineage: string; table: string }>;
           rows: Array<{ refused?: true; row: ArrayBuffer }>;
+          shown?: number;
         }>,
         Name
       >;

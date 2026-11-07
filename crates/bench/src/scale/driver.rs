@@ -754,7 +754,10 @@ impl Served {
             .into_iter()
             .flatten()
             .filter(|(name, _)| {
-                !["dirty", "kind", "runtime", "owed", "known", "result"].contains(&name.as_str())
+                ![
+                    "dirty", "kind", "runtime", "owed", "known", "result", "since",
+                ]
+                .contains(&name.as_str())
             })
             .map(|(name, value)| format!("{name}={value}"))
             .collect::<Vec<_>>();
@@ -770,6 +773,10 @@ impl Served {
         for (page, named) in answer["pages"].as_array().into_iter().flatten().zip(named) {
             self.pages.insert(Self::key(named), page.clone());
         }
+    }
+
+    pub(super) fn repage(&mut self, request: &serde_json::Value, page: serde_json::Value) {
+        self.pages.insert(Self::key(request), page);
     }
 
     pub(super) fn stand(&mut self, query: u64, answer: &str) {
@@ -833,7 +840,6 @@ impl Served {
             })
             .collect()
     }
-
     #[cfg(feature = "device")]
     /// The `rows` read `query`'s answer once `changed`, what changed in its page, is taken in.
     pub(super) fn change(&mut self, query: u64, changed: &str) -> Result<String, String> {
@@ -1588,16 +1594,13 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     })
 }
 
-/// The fields each `open` names when a store follows `n` fields no page granted, its own inserts
-/// each followed from its first write (docs/spec/fields/log.yaml, Followed and Seeded): the most
-/// one open names, and how many all of them name.
-fn capped(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+/// docs/spec/fields/log.yaml, Unlanded
+fn capped(dir: &Path, n: usize) -> Result<usize, String> {
     let (store, entropy) = store(dir, &format!("capped-{n}"))?;
     queued(&store, n, 0, 0)?;
     let mut deployment = entered(store, entropy, 0)?;
     deployment.drain()?;
-    let most = deployment.opened.iter().copied().max().unwrap_or(0);
-    Ok((most, deployment.opened.iter().sum()))
+    Ok(deployment.opened.iter().sum())
 }
 
 /// The changed pages taken up while `n` held pages all change during an in-place authentication:
@@ -2575,15 +2578,15 @@ fn watched(dir: &Path) -> Result<bool, String> {
         large.written,
     );
     let limit = value::Limits::ARRAY_ITEMS;
-    let (most, opened) = capped(dir, limit + 8)?;
+    let opened = capped(dir, limit + 8)?;
     held &= report(
-        "open: fields followed past the array limit",
+        "open: no capability, no call",
         "fields",
         limit + 8,
         as_i64(limit + 8),
         as_i64(opened),
-        "each field once, <= array limit an open",
-        opened == limit + 8 && most <= limit,
+        "= 0",
+        opened == 0,
     );
     Ok(held)
 }

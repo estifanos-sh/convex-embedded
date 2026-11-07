@@ -87,6 +87,15 @@ export const held = replicated.mutation({
   },
 });
 
+export const derive = replicated.mutation({
+  args: { id: v.id("kinds"), hidden: v.id("kinds") },
+  handler: async (ctx, { id, hidden }) => {
+    const [row, other] = await Promise.all([ctx.db.get(id), ctx.db.get(hidden)]);
+    if (row === null || other === null) throw new Error("no row");
+    await ctx.db.patch(id, { derived: row.text });
+  },
+});
+
 export const spread = replicated.mutation({
   args: { id: v.id("kinds"), cell: v.string() },
   handler: async (ctx, { id, cell }) => {

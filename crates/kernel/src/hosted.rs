@@ -553,14 +553,11 @@ impl Core {
             self.unbar(&calls);
             return;
         }
-        let remote = self.store.remote();
-        let read = remote
-            .envelope()
-            .span()
-            .and_then(|(low, _)| Ok((low, remote.pending().read()?.settlements > 0)));
-        let low = match read {
-            Ok((_, true)) => return,
-            Ok((low, false)) => low,
+        if self.replication.landing() {
+            return;
+        }
+        let low = match self.store.remote().envelope().span() {
+            Ok((low, _)) => low,
             Err(error) => {
                 let failure = Failure::from(error);
                 for (asked, _) in std::mem::take(&mut self.hosted.deferred) {

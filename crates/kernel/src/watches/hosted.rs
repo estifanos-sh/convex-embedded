@@ -1412,9 +1412,11 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
+        let deletes = reading.deletes();
         let withheld = kept.withheld;
         // docs/spec/queries/pagination.yaml, Short
-        let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
+        let short = !deletes
+            && reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
             && (standing.covered
                 || value

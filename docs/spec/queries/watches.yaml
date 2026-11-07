@@ -187,8 +187,9 @@ Overlay:
     A run that read such a row, a field with this replica's unplaced record, or its own insert answers
     over the deployment's copy and refusal, whether it builds a value around the row, reads what the
     store cannot answer whole, or is a query the deployment refused that the write lets return; it
-    shows an edit only where its output's bytes differ.
-  from: [Pending]
+    shows an edit only where its output's bytes differ. A row this device deleted leaves any list of
+    the copy that answers, whose end and cursor stand (OwnWrites).
+  from: [Pending, OwnWrites]
   checked: [reads]
 
 Settled:

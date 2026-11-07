@@ -13,11 +13,17 @@ Deployment:
 Barrier:
   rule: >-
     The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle and
-    their records are placed, so the deployment's run reads every earlier write of the device as
-    Convex runs a client's mutations in order, later pushes sent once it is answered, while later
-    mutations still run and resolve on the device.
+    their records are placed and every row of the device they logged is folded: a field a page
+    watches lands it (fields/sequencer.yaml, Lag), and a field none watches, whose bound will not
+    move, reads its feed for the wait alone until `shown` passes it (fields/log.yaml, Reread). So
+    the deployment's run reads every earlier write of the device as Convex runs a client's mutations
+    in order, later pushes sent once it is answered, while later mutations still run and resolve on
+    the device. It does not wait for a row the device no longer holds, for no fold of a deleted row
+    is shown (fields/log.yaml, Collected). The one write it cannot wait for is a field whose
+    capability the deployment no longer takes (fields/feeds.yaml, Unrevoked): no page lists it and
+    no feed reads it, so the run goes without it, as a hosted run reads a settle still scheduled.
   from: [Deployment, principles.NoLoss, principles.Convex, sync/push.Settles, fields/sequencer.Lag]
-  checked: [unlanded]
+  checked: [unlanded, landed]
 
 Offline:
   rule: >-

@@ -2,7 +2,11 @@ import { type Infer, v } from "convex/values";
 
 import { namedValidator } from "./lineage";
 import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
-import type { Answered as AnsweredLaw, Feed } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Answered as AnsweredLaw,
+  Feed,
+  Reread,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
@@ -90,11 +94,12 @@ export const admittedValidator = v.object({ ...answerValidator.fields, admitted:
 
 export const cursorValidator = v.object({ ts: v.int64(), seq: v.number() });
 
-/** {@link Feed}, {@link Diverged} */
+/** {@link Feed}, {@link Diverged}, {@link Reread} */
 export const feedValidator = v.object({
   rows: v.array(v.object({ row: v.bytes(), refused: v.optional(v.literal(true)) })),
   cursor: v.union(cursorValidator, v.null()),
   more: v.boolean(),
   named: v.array(namedValidator),
   diverged: v.optional(v.literal(true)),
+  shown: v.optional(v.number()),
 });

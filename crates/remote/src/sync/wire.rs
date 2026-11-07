@@ -18,6 +18,10 @@ impl Timestamp {
     pub const MIN: Self = Self(0);
     pub const MAX: Self = Self(i64::MAX.unsigned_abs());
 
+    pub(crate) fn nanos(self) -> i64 {
+        self.0.cast_signed()
+    }
+
     pub fn decode(nanos: u64) -> RemoteResult<Self> {
         (nanos <= Self::MAX.0)
             .then_some(Self(nanos))

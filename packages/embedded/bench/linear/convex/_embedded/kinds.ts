@@ -14,6 +14,7 @@ export const { replicated, revisions } = new Module({
       append: "mutation",
       archive: "query",
       bound: "mutation",
+      derive: "mutation",
       edit: "mutation",
       fill: "mutation",
       get: "query",

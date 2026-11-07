@@ -213,6 +213,7 @@ impl Core {
             request.replay.as_ref().map(crate::hosted::kept),
         );
         self.store.remote().envelope().hold(self.hosted.barrier());
+        self.replication.owe();
         self.calls.defer(call, request, arrival);
         self.outbox.track(call);
     }

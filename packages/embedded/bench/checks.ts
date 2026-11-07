@@ -45,6 +45,7 @@ import { HostedListCheck } from "./hostedlist";
 import { UnionsCheck } from "./unions";
 import { PlainCheck } from "./plain";
 import { StructuredCheck } from "./structured";
+import { LandedCheck } from "./landed";
 import { linearSizes } from "./linear/sizes";
 import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
@@ -538,6 +539,7 @@ const SPECS: Record<string, Spec> = {
   unions: { devices: 1, notes: 0, into: one },
   plain: { devices: 2, notes: 0, into: one },
   structured: { devices: 4, notes: 0, into: one },
+  landed: { devices: 2, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -913,6 +915,8 @@ if (workload === "search") {
   await new PlainCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "structured") {
   await new StructuredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "landed") {
+  await new LandedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reread") {
   await new RereadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refile") {

@@ -38,6 +38,7 @@ import { runtimeRequestValidator } from "./batch";
 import { Bounds } from "./bounds";
 import { Identities } from "./identities";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Fingerprint,
   Lean,
@@ -108,8 +109,8 @@ export const pageResultValidator = v.union(
 );
 
 /**
- * A held page's standing read over its span ({@link Watch}, {@link Owed}): the rows the device
- * does not hold, and its part unless it is `result`.
+ * A held page's standing read over its span ({@link Watch}, {@link Owed}, {@link Reread}): the
+ * rows the device does not hold, and its part unless it is `result`.
  */
 export const rowsRequestValidator = v.object({
   kind: v.literal("rows"),
@@ -119,6 +120,7 @@ export const rowsRequestValidator = v.object({
   /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
   known: v.bytes(),
   result: v.optional(v.string()),
+  since: v.optional(v.int64()),
 });
 
 const spanRefusedValidator = v.object({

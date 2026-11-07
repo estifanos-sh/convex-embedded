@@ -751,6 +751,7 @@ export const feed = query({
         cursor: v.union(cursorValidator, v.null()),
         cap: v.optional(v.string()),
         upTo: v.optional(v.int64()),
+        own: v.optional(v.string()),
       }),
     ),
   },
@@ -759,15 +760,22 @@ export const feed = query({
     const capabilities = await Capabilities.open(ctx.db);
     const lineage = new Lineage(ctx.db);
     return await Promise.all(
-      fields.map(async ({ field, cursor, cap, upTo }) => {
+      fields.map(async ({ field, cursor, cap, upTo, own }) => {
         const bound = capabilities.check(identity, field, upTo, cap);
+        let opened: Promise<View> | undefined;
+        const open = async (): Promise<View> =>
+          await (opened ??= Field.open(
+            ctx.db,
+            field,
+            { kind: "value" },
+            ctx.meta.getSnapshotTs(),
+          ).then(({ shown }) => shown));
         const { rows, past, more, values, diverged } = await Log.feed(
           ctx.db,
           field,
           cursor,
           bound,
-          async () =>
-            (await Field.open(ctx.db, field, { kind: "value" }, ctx.meta.getSnapshotTs())).shown,
+          open,
         );
         return {
           rows,
@@ -775,6 +783,7 @@ export const feed = query({
           more,
           named: await lineage.pairs(values),
           ...(diverged === undefined ? {} : { diverged }),
+          ...(own === undefined ? {} : { shown: (await open()).get(Writer.replica(own).hex) }),
         };
       }),
     );

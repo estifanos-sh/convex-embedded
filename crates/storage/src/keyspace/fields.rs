@@ -244,6 +244,47 @@ impl Keys<'_> {
         Ok(())
     }
 
+    pub(crate) fn field_deferred_last(
+        &self,
+        place: Place<'_>,
+        writer: &Writer,
+    ) -> Result<Option<u64>, StorageError> {
+        let prefix = self.place(Table::FieldDeferred, place)?.fixed(&writer.0);
+        let mut last = None;
+        self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut key, _| {
+            last = <[u8; 8]>::try_from(key.fixed(8)?)
+                .ok()
+                .map(u64::from_be_bytes);
+            Ok(true)
+        })?;
+        Ok(last)
+    }
+
+    pub(crate) fn field_deferred_places(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<FieldPlace>, StorageError> {
+        let mut out = Vec::new();
+        let prefix = self.scoped(Table::FieldDeferred, identity)?;
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let table = self.named(Kind::Table, fields.ordinal()?)?;
+                let id = read_id(&mut fields, &table)?;
+                let field = self.named(Kind::Field, fields.ordinal()?)?;
+                let place = (table, id, field);
+                if out.last() != Some(&place) {
+                    out.push(place);
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
     pub(crate) fn field_deferred_read(
         &self,
         place: Place<'_>,

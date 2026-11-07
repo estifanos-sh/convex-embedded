@@ -39,8 +39,9 @@ Watch:
     naming other rows than the page holds is never taken up. An answer is whole at its own
     snapshot, so it lands alone once its transition is past the device's own pushes' fence, and a
     row that changes again never holds it back; the page has answered at that transition
-    (Applied) once an answer names what the store then holds. A field capability the store refuses
-    is read again with its row's fingerprint left out of those the watch names. So a change reruns
+    (Applied) once an answer names what the store then holds. A row whose field needs a later bound
+    than any change handed (fields/log.yaml, Reread; fields/feeds.yaml, Unrevoked) is read again
+    with its fingerprint left out of those the watch names. So a change reruns
     only the watches whose reads it wrote, once for every device holding the same rows, and costs
     the rows it changed.
   from: [Stateless, principles.Deterministic, principles.Cost]

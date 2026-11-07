@@ -96,6 +96,7 @@ struct PageWatch {
     owed: bool,
     prints: Arc<[storage::RemotePrint]>,
     part: Option<String>,
+    since: Option<i64>,
     taken: Option<u64>,
     /// The console output its answers last printed.
     printed: Option<Vec<String>>,
@@ -116,6 +117,7 @@ impl PageWatch {
         self.seam == held.seam
             && self.owed == held.owed
             && self.part == held.part
+            && self.since == held.again.as_ref().map(|again| again.since)
             && (Arc::ptr_eq(&self.prints, &held.prints)
                 || self
                     .prints
@@ -155,10 +157,26 @@ pub(crate) struct HeldPage {
     part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
+    again: Option<Again>,
     /// The page's newest result while the store's record of the page is older: boxed, since a
     /// page holds one only until its write lands and every held page carries the field.
     fresh: Option<Box<Fresh>>,
     seam: Option<Value>,
+}
+
+/// docs/spec/fields/log.yaml, Reread
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Again {
+    since: i64,
+    rows: Vec<(String, String)>,
+}
+
+impl Again {
+    fn names(&self, print: &storage::RemotePrint) -> bool {
+        self.rows
+            .iter()
+            .any(|(table, id)| **table == *print.table && **id == *print.id)
+    }
 }
 
 /// Where a later page can continue a held one: its continue cursor while it is not done, and the
@@ -268,6 +286,7 @@ impl HeldPage {
             prints: Arc::clone(&self.prints),
             part: self.part.clone(),
             owed: false,
+            again: None,
             fresh: None,
             seam: self.seam.clone(),
         }
@@ -348,6 +367,7 @@ impl HeldPage {
             self.part.clone(),
         );
         self.owed = false;
+        self.again = None;
         match page.result.take() {
             Some(pull::PullPart::Stands) => self.stand(),
             Some(pull::PullPart::Whole(result)) => self.answer(Some(result)),
@@ -360,7 +380,11 @@ impl HeldPage {
 
     /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, sorted.
     fn printed(&self) -> Vec<u8> {
-        self.prints.iter().flat_map(|print| print.print).collect()
+        self.prints
+            .iter()
+            .filter(|print| !self.again.as_ref().is_some_and(|again| again.names(print)))
+            .flat_map(|print| print.print)
+            .collect()
     }
 
     /// Whether `answer` carries nothing and names the rows the page holds, its part standing.
@@ -1422,6 +1446,7 @@ impl RowsLane {
                 prints,
                 part: page.part,
                 owed: page.owed,
+                again: None,
                 fresh: None,
                 seam: page.seam,
             };
@@ -2218,6 +2243,7 @@ impl RowsLane {
             prints: Arc::from([]),
             part: None,
             owed: false,
+            again: None,
             fresh: None,
             seam: None,
         };
@@ -2460,6 +2486,7 @@ impl RowsLane {
                 owed: page.owed,
                 prints: Arc::clone(&page.prints),
                 part: page.part.clone(),
+                since: None,
                 taken: Some(stamp),
                 printed: None,
                 first: First::Taken,
@@ -2919,6 +2946,33 @@ impl RowsLane {
         Ok(true)
     }
 
+    pub(crate) fn again(
+        &mut self,
+        session: &mut Session,
+        key: &str,
+        table: String,
+        row: String,
+    ) -> RemoteResult<()> {
+        let Some(page_id) = Self::page_id(key).and_then(|id| self.pages.get_key_value(id)) else {
+            return Ok(());
+        };
+        let page_id = Arc::clone(page_id.0);
+        let Some(page) = self.pages.get_mut(&page_id) else {
+            return Ok(());
+        };
+        let since = session.base.version().ts.nanos();
+        let again = page.again.get_or_insert_with(|| Again {
+            since,
+            rows: Vec::new(),
+        });
+        again.since = since;
+        again.rows.push((table, row));
+        self.unheld.insert(Arc::clone(&page_id));
+        self.unwatched.insert(page_id);
+        self.watched(session)?;
+        Ok(())
+    }
+
     /// Lets go of `page_id`'s watch, the page no longer current until another answers it.
     fn unwatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> Option<PageWatch> {
         let watch = self.watches.remove(page_id)?;
@@ -2958,6 +3012,7 @@ impl RowsLane {
             page.printed(),
             page.part.as_deref(),
             page.owed,
+            page.again.as_ref().map(|again| again.since),
         );
         let watch = PageWatch {
             subscriber_id: session
@@ -2968,6 +3023,7 @@ impl RowsLane {
             owed: page.owed,
             prints: Arc::clone(&page.prints),
             part: page.part.clone(),
+            since: page.again.as_ref().map(|again| again.since),
             taken: None,
             first: if self.printed.remove(&page_id) || replaced {
                 First::Run

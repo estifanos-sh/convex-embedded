@@ -206,6 +206,10 @@ impl Reading {
         Ok(!self.edited.is_empty() || !self.deleted.is_empty())
     }
 
+    pub(super) fn deletes(&self) -> bool {
+        !self.deleted.is_empty()
+    }
+
     /// Whether this result answers over the run that read with `foreign` and `misses` and returned
     /// `value`: a read the local store could not answer defers to it; otherwise the run's value
     /// stands when a covered result agrees with it row for row, or when an uncovered one shows no
@@ -441,6 +445,7 @@ impl<'a> Retained<'a> {
         let mut by_read: BTreeMap<(&str, &[String]), Vec<String>> = BTreeMap::new();
         let mut occurrences: BTreeMap<(&str, &[String], String), usize> = BTreeMap::new();
         let mut locals = Vec::with_capacity(self.entry.rows.len());
+        let mut gone: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
         for row in &self.entry.rows {
             let Some(local) = self.local(&row.table, &row.row_id)? else {
                 return Err(invariant(&format!(
@@ -456,7 +461,7 @@ impl<'a> Retained<'a> {
                 by_read.entry(read).or_default().push(local.id.clone());
             }
             *count += 1;
-            locals.push(local.id);
+            locals.push(local);
         }
         let mut documents: BTreeMap<(&str, &[String], String), Object> = BTreeMap::new();
         for ((table, keys), ids) in &by_read {
@@ -473,7 +478,13 @@ impl<'a> Retained<'a> {
             }
         }
         for (row, local) in self.entry.rows.iter().zip(locals) {
-            let at = (row.table.as_str(), row.keys.as_slice(), local);
+            if local.deleted {
+                if let Some((parent, place)) = element(&mut root, &row.path) {
+                    gone.entry(parent).or_default().insert(place);
+                    continue;
+                }
+            }
+            let at = (row.table.as_str(), row.keys.as_slice(), local.id);
             let last = occurrences.get_mut(&at).is_none_or(|count| {
                 *count -= 1;
                 *count == 0
@@ -499,6 +510,15 @@ impl<'a> Retained<'a> {
                     })?,
             };
             put(&mut root, &row.path, Some(projected(document, &row.keys)));
+        }
+        for (parent, places) in gone.iter().rev() {
+            if let Some(Value::Array(items)) = root.pointer_mut(parent) {
+                let mut at = 0;
+                items.retain(|_| {
+                    at += 1;
+                    !places.contains(&(at - 1))
+                });
+            }
         }
         self.localize(&mut root, returns)?;
         Ok(Some(root))
@@ -674,6 +694,12 @@ fn uncovered(value: &Value, pointer: &mut String, covered: &BTreeSet<&str>) -> b
 }
 
 /// Writes `value` at the RFC 6901 `pointer` of `root`, or takes the key away for `None`.
+fn element<'a>(root: &mut Value, pointer: &'a str) -> Option<(&'a str, usize)> {
+    let (parent, last) = pointer.rsplit_once('/')?;
+    matches!(root.pointer_mut(parent), Some(Value::Array(_)))
+        .then(|| Some((parent, last.parse().ok()?)))?
+}
+
 fn put(root: &mut Value, pointer: &str, value: Option<Value>) {
     let Some((parent, last)) = pointer.rsplit_once('/') else {
         if let Some(value) = value {

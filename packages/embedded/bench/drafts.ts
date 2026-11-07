@@ -40,7 +40,7 @@ const LIKES = mutation("meta:updateLikes");
 const TAGS = mutation("meta:updateTags");
 const SAVE = mutation("rev:create");
 
-const OTHERS = 8;
+const OTHERS = 64;
 const TITLE = "Opened";
 const TYPED = "typed offline";
 const LIKED = 2;

@@ -25,7 +25,7 @@ Unrevoked:
   rule: >-
     The device reports such a refusal, drops the capability until a page discloses the field under
     another, and stays online, the deployment being reachable; any other feed failure is the
-    session's.
+    session's. A device owed rows of the field reads the page again for it (fields/log.yaml, Reread).
   from: [CapabilityRefused, principles.Events]
 
 Durable:

@@ -1525,21 +1525,27 @@ impl Txn<'_> {
         Ok(names)
     }
 
+    pub(crate) fn fields_hosted(&self, table: &str, row: &str) -> Result<String, StorageError> {
+        Ok(
+            match self.id_read(table, row)?.map(|mapping| mapping.mapping) {
+                Some(
+                    IdMappingContent::Mapped { convex_id }
+                    | IdMappingContent::Deleted {
+                        convex_id: Some(convex_id),
+                    },
+                ) => convex_id,
+                _ => row.to_owned(),
+            },
+        )
+    }
+
     pub(crate) fn fields_disclosers(
         &self,
         table: &str,
         row: &str,
     ) -> Result<Vec<String>, StorageError> {
         let identity = self.fields_identity();
-        let hosted = match self.id_read(table, row)?.map(|mapping| mapping.mapping) {
-            Some(
-                IdMappingContent::Mapped { convex_id }
-                | IdMappingContent::Deleted {
-                    convex_id: Some(convex_id),
-                },
-            ) => convex_id,
-            _ => row.to_owned(),
-        };
+        let hosted = self.fields_hosted(table, row)?;
         self.driver
             .keys(&mut |keys| keys.membership_row_subscriptions(&identity, table, &hosted))
     }
@@ -1568,28 +1574,63 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/sequencer.yaml, Lag
-    pub(crate) fn fields_owed(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+    pub(crate) fn fields_owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
         let Some(writer) = self.fields_replica()?.writer else {
-            return Ok(false);
+            return Ok(None);
         };
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let first = self
-            .driver
-            .keys(&mut |keys| keys.field_own_after(at, &writer, 0, 1))?
-            .first()
-            .map(|(counter, _)| *counter);
-        let Some(first) = first else {
-            return Ok(false);
+        let owed = self.driver.keys(&mut |keys| {
+            let first = keys.field_own_after(at, &writer, 0, 1)?;
+            let Some((counter, _)) = first.first() else {
+                return Ok(None);
+            };
+            Ok(keys
+                .field_deferred_read(at, &writer, *counter)?
+                .map(|_| *counter))
+        })?;
+        self.fields_standing(place, owed)
+    }
+
+    fn fields_standing(
+        &self,
+        place: &FieldPlace,
+        owed: Option<u64>,
+    ) -> Result<Option<u64>, StorageError> {
+        Ok(match owed {
+            Some(_) if self.doc_before(&place.0, &place.1)?.is_none() => None,
+            owed => owed,
+        })
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn fields_through(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
+        let Some(writer) = self.fields_replica()?.writer else {
+            return Ok(None);
         };
-        let kind = self.fields_kind(&place.0, &place.2)?;
-        self.fields_rendering();
-        self.fields_fold(place, &kind, &mut |fold| {
-            let mut before = fold.frontier().entries().to_vec();
-            before.retain(|(held, _)| *held != writer);
-            before.push((writer, first - 1));
-            let before = fold.value(Some(&Frontier::new(before))).map_err(engine)?;
-            Ok(before != fold.value(None).map_err(engine)?)
+        let identity = self.fields_identity();
+        let last = self
+            .driver
+            .keys(&mut |keys| keys.field_deferred_last(at_place(&identity, place), &writer))?;
+        self.fields_standing(place, last)
+    }
+
+    pub(crate) fn fields_deferred(&self) -> Result<Vec<String>, StorageError> {
+        let identity = self.fields_identity();
+        let places = self
+            .driver
+            .keys(&mut |keys| keys.field_deferred_places(&identity))?;
+        Ok(places
+            .iter()
+            .map(|place| super::reference(&place.0, &place.1, &place.2))
+            .collect())
+    }
+
+    /// docs/spec/fields/log.yaml, Reread
+    pub(crate) fn fields_own(&self) -> Result<Option<String>, StorageError> {
+        Ok(match self.fields_replica()?.writer {
+            Some(_) => Some(Hex::encode(&self.replica_id()?)),
+            None => None,
         })
     }
 
@@ -1774,6 +1815,10 @@ impl Txn<'_> {
         }
         let landing = !meta.landed && !tail.more && current && !stalled;
         if landing {
+            let handed = meta
+                .unlanded
+                .as_ref()
+                .map(|unlanded| unlanded.grant.clone());
             meta.landed = true;
             if !self.fields_compile(place, &kind, &mut meta)? {
                 return Ok((
@@ -1783,6 +1828,13 @@ impl Txn<'_> {
                     },
                     committed,
                 ));
+            }
+            if let Some(handed) = handed {
+                let stands = self.driver.keys(&mut |keys| keys.field_grant_read(at))?;
+                if stands.is_none_or(|grant| grant.cap != handed.cap || grant.up_to != handed.up_to)
+                {
+                    self.store().fields.lock().changed.insert(place.clone());
+                }
             }
         }
         let render = meta.landed && (moved || landing || meta.unrendered);

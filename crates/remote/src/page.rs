@@ -168,6 +168,7 @@ impl Span {
         known: Vec<u8>,
         result: Option<&str>,
         owed: bool,
+        since: Option<i64>,
     ) -> ConvexArgs {
         let mut rows = Object::of(seam.clone())
             .text("kind", "rows")
@@ -178,6 +179,9 @@ impl Span {
         }
         if owed {
             rows = rows.value("owed", Value::Boolean(true));
+        }
+        if let Some(since) = since {
+            rows = rows.value("since", Value::Int64(since));
         }
         rows.request()
     }

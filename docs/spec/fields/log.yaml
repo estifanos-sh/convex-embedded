@@ -447,8 +447,34 @@ Feed:
     row's save for its own rows, and every anchor it reads is held; the cursor stops before the
     first row the row does not yet render, so a later read may name the rows after it again, and
     `shown` comes only once a row is read. A later bound comes from the page a row's change reruns,
-    or from Seeded.
+    from a page read again for it (Reread), or from Seeded.
   from: [Cursor, Rendered, fields/disclosure.Capability]
+
+Reread:
+  rule: >-
+    A fold can pass a device's rows and write no row: rows that cancel in one slice, a key left as
+    it stood, a flip (Unmoved, Settled), so no page reruns and no bound reaches them. While a device
+    is owed rows of a field (fields/sequencer.yaml, Lag) its feed read names its replica, `own`, and
+    answers `shown`, the highest counter the field shows of the writer that replica hashes to
+    (fields/ids.yaml, Owner), on the field's root and rendered documents, so each fold reruns it and
+    a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
+    clamped to it: a count of the caller's own rows discloses no value, and a clamp would hide the
+    very rows this rule exists to reach. The log names writers, never replicas, so no caller names
+    another's. Once an answer shows a row of the device its bound did not bring, and every page
+    stands at its latest answer, so a row's change has handed its bound first, the device reads a
+    page listing the row again, its fingerprint left out of those the watch names (sync/pages.yaml,
+    Watch): the run decides what it discloses as any run does, so the bound and the other devices'
+    rows under it
+    come only to a caller a held query still returns the row to (fields/disclosure.yaml,
+    Capability), and a row no longer returned leaves the page. The read names the transition it
+    stands past, `since`, for Convex keeps a read by its arguments and read set, and a second read
+    of an unmoved row would answer the snapshot of the first.
+  from: [Feed, Unmoved, fields/disclosure.Capability, principles.Events, principles.NoLoss]
+  checked: [landed]
+  source:
+    - name: Convex query cache
+      what: a cached result stands for as long as its read set is unchanged
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/cache/mod.rs
 
 Seeded:
   rule: >-
@@ -571,7 +597,8 @@ Settled:
     successor or in Wedged. The flip is sound because a flipped row is not
     yet shown, so no feed's cursor has passed it: the feed answers the flag, and a device, holding
     every row, its own and any an answer carried, until the log answers it (fields/merge.yaml, Pending),
-    drops the row and keeps its own write as a `rejected` revision; one that holds no such row spends
+    drops the row and keeps its own write as a `rejected` revision, a bound reaching it whether or
+    not the fold wrote a row (Reread); one that holds no such row spends
     the counter. A later row naming it is spent over or flips in its turn. So concurrent growth past a document ends at the row that crossed it, typed, and never wedges.
   from: [Control, Bounded, Rendered, Refused, Unshown, principles.NoLoss]
 
@@ -800,7 +827,9 @@ Unlanded:
     its seed does for a later bound past a log another device started, or the empty log does with no
     open at all, each write becomes the row it would have been, on that frontier: it merges, and what others wrote since stands beside it. No
     text doubles, for the local fold never reaches the log and a write past the landing is an
-    ordinary row on the rows before it. When no capability is held, the deployment takes none, a
+    ordinary row on the rows before it. A bound a page handed while the writes stood takes over once
+    the log lands, the feed reading to it. When no capability is held (no `open` is sent, the deployment
+    refusing one that carries none), the deployment takes none, a
     write names an item the value it stands on did not hold, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
     runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its after-image
     holding what its write showed, and no landing holds it. A let-go spends the grant it stood

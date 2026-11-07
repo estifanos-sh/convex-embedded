@@ -181,6 +181,7 @@ const CHECKS = [
   "unions",
   "plain",
   "structured",
+  "landed",
   "typists-2",
   "typists-10",
   "typists-10-fields-5",

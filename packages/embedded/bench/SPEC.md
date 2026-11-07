@@ -482,7 +482,15 @@ moving, typing into and deleting blocks ordered by an `e.list(v.id("blocks"))` a
 going offline and back, that must all show what the deployment shows once idle; a write an offline
 device makes on a field its page disclosed but whose state had not landed is refused
 `EMBEDDED_FIELD_PENDING`, counted, never red, and the same refusal online is red,
-docs/spec/fields/disclosure.yaml, Landing, `bench/structured.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+docs/spec/fields/disclosure.yaml, Landing, `bench/structured.ts`), `landed` (two devices watch one
+row: 16 rounds of rows that cancel in one settle, 16 of keyed writes each put back to what the row
+holds, a write past the field's limit from each device, together and one after the other, one
+keeping a `rejected` revision, each ending `idle` and equal to the deployment; a row each field of
+which fits and the two together do not, the text's settle held until the other's rendered, so its
+push is answered and its settle alone flips it, counted by the log; and a forwarded mutation that
+copies the text just written to a plain field reads that write, with the row's page watched and
+again on a reopened store that watches nothing, docs/spec/fields/log.yaml, Reread,
+docs/spec/mutations/online.yaml, Barrier, `bench/landed.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
 `visible` (keystroke → shown on another device) and what became of every keystroke in the
 deployment's final text (merged, Head, gone), and a check passes when every device's value, read

@@ -100,6 +100,13 @@ impl Replication {
         })
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub(crate) fn landing(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(|pending| pending.settlements > 0)
+    }
+
     fn held(&self) -> Option<&Failure> {
         self.diagnostic.as_ref().or(self.failing.as_ref())
     }
@@ -419,7 +426,8 @@ impl Core {
                     _ => {}
                 }
             }
-            if tick.placed > 0 {
+            let landed = tick.pending.as_ref().is_some_and(|p| p.settlements == 0);
+            if tick.placed > 0 || landed {
                 self.hosted.settled();
             }
             if tick.reconnected {

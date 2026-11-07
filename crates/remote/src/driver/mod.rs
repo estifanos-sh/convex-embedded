@@ -1449,6 +1449,7 @@ impl RemoteDriver {
             .feeds
             .lull(&mut self.session, &lulled, &|key| self.rows.awake(key))?;
         if !mismatched {
+            self.pulls.feeds.forward(&self.session)?;
             self.pulls.feeds.follow(&mut self.session)?;
             if self.pulls.feeds.take_stood(&mut self.session, tick)?
                 && !self.authenticating
@@ -1456,9 +1457,25 @@ impl RemoteDriver {
             {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
+            self.reread()?;
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)
+    }
+
+    /// docs/spec/fields/log.yaml, Reread
+    fn reread(&mut self) -> RemoteResult<()> {
+        if self.authenticating || !self.pulls.feeds.passing() || !self.rows.quiet(&self.session) {
+            return Ok(());
+        }
+        let unbound = self
+            .pulls
+            .feeds
+            .unbound(&self.session, &|key| self.rows.awake(key))?;
+        for (page, table, row) in unbound {
+            self.rows.again(&mut self.session, &page, table, row)?;
+        }
+        Ok(())
     }
 
     /// The lanes' part of a turn, which an in-place authentication pauses.

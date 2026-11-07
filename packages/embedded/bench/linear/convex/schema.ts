@@ -202,6 +202,7 @@ export default defineEmbeddedSchema({
   // One row holding every kind, which `kinds` edits as `crates/bench/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),
+    derived: v.optional(v.string()),
     text: e.text(),
     rich: e.text({ marks: true }),
     count: e.count(),

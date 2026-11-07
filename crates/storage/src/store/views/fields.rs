@@ -83,7 +83,11 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_unanswered(place))
     }
 
-    pub fn owed(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+    pub fn hosted(&self, table: &str, row: &str) -> Result<String, StorageError> {
+        self.store.read(|txn| txn.fields_hosted(table, row))
+    }
+
+    pub fn owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| txn.fields_owed(place))
     }
 
@@ -132,6 +136,26 @@ impl Fields<'_> {
     /// The writer this partition's records are named by, when it has authored one.
     pub fn writer(&self) -> Result<Option<Writer>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
+    }
+
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn own(&self) -> Result<Option<String>, StorageError> {
+        self.store.read(|txn| txn.fields_own())
+    }
+
+    pub fn through(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
+        self.store.read(|txn| txn.fields_through(place))
+    }
+
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn deferred(&self) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.fields_deferred())
     }
 
     /// docs/spec/sync/reclaim.yaml, Refused

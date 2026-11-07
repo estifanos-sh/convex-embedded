@@ -1004,8 +1004,44 @@ fn queued(dir: &Path, k: usize, document: usize) -> Result<(u64, u64), Failed> {
     ))
 }
 
+/// docs/spec/fields/sequencer.yaml, Lag
+fn owing(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
+    let mut device = Device::open_on(dir, &format!("fielded-owing-{n}"), NOTES, BODY)?;
+    let mut sent = Vec::with_capacity(n);
+    for at in 0..n {
+        sent.push(device.write(Some(if at % 2 == 0 { "a" } else { "b" }))?);
+    }
+    for one in &sent {
+        device.merged(one)?;
+    }
+    let place = device.place();
+    let reads = file_reads();
+    let (usage, owed) = HEAP.measure(|| device.store.fields().owed(&place));
+    if owed?.is_none() {
+        return Err(failed("an answered row is owed"));
+    }
+    Ok((usage.blocks, file_reads() - reads))
+}
+
 fn keystrokes(dir: &Path) -> Result<bool, Failed> {
     const DOCUMENT: usize = 16 * 1024;
+    let ((blocks, reads), (blocks_large, reads_large)) = (owing(dir, 1_000)?, owing(dir, 10_000)?);
+    let mut owes = super::flat(
+        "B1",
+        "owed per keystroke",
+        "blocks",
+        1_000,
+        blocks,
+        blocks_large,
+    );
+    owes &= super::flat(
+        "B1",
+        "owed per keystroke: reads",
+        "file reads",
+        1_000,
+        reads,
+        reads_large,
+    );
     let ((small, carried), (large, carried_large)) =
         (queued(dir, 100, DOCUMENT)?, queued(dir, 1_000, DOCUMENT)?);
     let (_, carried_wide) = queued(dir, 100, 10 * DOCUMENT)?;
@@ -1039,7 +1075,7 @@ fn keystrokes(dir: &Path) -> Result<bool, Failed> {
             )
         );
     }
-    Ok(pass)
+    Ok(pass && owes)
 }
 
 struct Shaped {

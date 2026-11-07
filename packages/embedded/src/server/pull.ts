@@ -51,6 +51,7 @@ const pullRequestValidator = v.union(
         cursor: v.union(cursorValidator, v.null()),
         cap: v.optional(v.string()),
         upTo: v.optional(v.int64()),
+        own: v.optional(v.string()),
       }),
     ),
   }),

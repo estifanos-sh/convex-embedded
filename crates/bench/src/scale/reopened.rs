@@ -51,6 +51,8 @@ struct Setup {
     optional: bool,
     pages: u64,
     pushes: Pushes,
+    reach: Option<usize>,
+    flips: bool,
 }
 
 impl Default for Setup {
@@ -62,6 +64,8 @@ impl Default for Setup {
             optional: false,
             pages: 0,
             pushes: Pushes::Empty,
+            reach: None,
+            flips: false,
         }
     }
 }
@@ -99,6 +103,14 @@ struct Played {
     calls: Option<Calls>,
     bound: u64,
     settlements: usize,
+    reach: Option<usize>,
+    flips: Option<usize>,
+    owned: BTreeSet<u64>,
+    authored: u64,
+    shown: u64,
+    rereads: usize,
+    known: usize,
+    revisions: usize,
 }
 
 #[derive(Default)]
@@ -199,6 +211,11 @@ impl Played {
                         if let Some(pending) = &tick.pending {
                             self.settlements = pending.settlements;
                         }
+                        self.revisions += tick
+                            .events
+                            .iter()
+                            .filter(|event| matches!(event, TickEvent::Revision(_)))
+                            .count();
                         self.rows
                             .extend(tick.events.into_iter().filter_map(|event| match event {
                                 TickEvent::Row(row) => Some(row),
@@ -231,18 +248,31 @@ impl Played {
 
     fn tail(&self, query: u64) -> String {
         let at = self.asked.get(&query).copied().unwrap_or(0);
-        let (rows, cursor, more) = self.log.get(at).map_or_else(
+        let reached = self
+            .reach
+            .map_or(self.log.len(), |reach| reach.min(self.log.len()));
+        let (rows, cursor, more) = self.log.get(at).filter(|_| at < reached).map_or_else(
             || (String::new(), "null".to_owned(), false),
             |row| {
+                let refused = if self.flips.is_some_and(|from| at >= from) {
+                    r#","refused":true"#
+                } else {
+                    ""
+                };
                 (
-                    format!(r#"{{"row":{{"$bytes":"{row}"}}}}"#),
+                    format!(r#"{{"row":{{"$bytes":"{row}"}}{refused}}}"#),
                     format!(r#"{{"ts":{},"seq":0}}"#, at + 1),
-                    at + 1 < self.log.len(),
+                    at + 1 < reached,
                 )
             },
         );
+        let shown = if self.owned.contains(&query) {
+            format!(r#","shown":{}"#, self.shown)
+        } else {
+            String::new()
+        };
         format!(
-            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"tails":[{{"rows":[{rows}],"cursor":{cursor},"more":{more},"named":[]}}]}},"logLines":[]}}"#
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"tails":[{{"rows":[{rows}],"cursor":{cursor},"more":{more},"named":[]{shown}}}]}},"logLines":[]}}"#
         )
     }
 
@@ -268,10 +298,46 @@ impl Played {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one frame's replies, each kind of frame beside the next"
-    )]
+    fn mutated(&mut self, frame: &serde_json::Value) -> Result<(), String> {
+        let request = &frame["args"][0]["request"];
+        let id = frame["requestId"].as_u64().unwrap_or(0);
+        if request["kind"] == "open" {
+            self.seeds += request["fields"].as_array().map_or(0, Vec::len);
+            if self.sealing {
+                self.sealed.push(frame.to_string());
+                return Ok(());
+            }
+            if self.seeds > OPENS {
+                return Ok(());
+            }
+        }
+        if request["kind"] == "batch" && self.pushes == Pushes::Unanswered {
+            self.pushed += 1;
+            return Ok(());
+        }
+        if request["kind"] == "batch" {
+            self.pushed += 1;
+        }
+        let result = match request["kind"].as_str() {
+            Some("open") => self.seeded(request)?,
+            Some("batch") if self.calls.is_some() => self.batch(request)?,
+            Some("batch") if self.pushes == Pushes::Merged => self.merge(request)?,
+            Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
+            _ => "{}".to_owned(),
+        };
+        let answer = format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
+        );
+        let reclaims = result.contains("reclaimed") || result.contains("acked");
+        match self.calls.as_mut() {
+            Some(calls) if calls.early && reclaims => {
+                calls.answer = Some(answer);
+            }
+            _ => self.feed(&answer),
+        }
+        Ok(())
+    }
+
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -283,6 +349,7 @@ impl Played {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     if add["type"] == "Remove" {
                         self.feeds.remove(&query);
+                        self.owned.remove(&query);
                         self.withheld.retain(|held| *held != query);
                     }
                     if add["type"] != "Add" {
@@ -295,9 +362,24 @@ impl Played {
                     if request["kind"] == "identity" && self.answers == Answers::Refused {
                         updates.push(Self::rotated(query));
                     }
+                    if request["kind"] == "rows" && request.get("since").is_some() {
+                        self.rereads += 1;
+                        self.bound += 1;
+                        self.reach = None;
+                        self.known = super::driver::unbase64(
+                            request["known"]["$bytes"].as_str().unwrap_or(""),
+                        )
+                        .len();
+                        let page = serde_json::from_str(&self.page("notes:get"))
+                            .map_err(|error: serde_json::Error| error.to_string())?;
+                        self.served.repage(request, page);
+                    }
                     if request["kind"] == "feed" {
                         self.feeds.insert(query);
                         self.reads += 1;
+                        if request["fields"][0].get("own").is_some() {
+                            self.owned.insert(query);
+                        }
                         let cursor = &request["fields"][0]["cursor"]["ts"];
                         self.asked.insert(query, Self::integer(cursor));
                         if self.answers == Answers::Refused {
@@ -340,44 +422,7 @@ impl Played {
                 self.version = (new, ts + 1);
                 self.feed(&text);
             }
-            Some("Mutation") => {
-                let request = &frame["args"][0]["request"];
-                let id = frame["requestId"].as_u64().unwrap_or(0);
-                if request["kind"] == "open" {
-                    self.seeds += request["fields"].as_array().map_or(0, Vec::len);
-                    if self.sealing {
-                        self.sealed.push(frame.to_string());
-                        return Ok(());
-                    }
-                    if self.seeds > OPENS {
-                        return Ok(());
-                    }
-                }
-                if request["kind"] == "batch" && self.pushes == Pushes::Unanswered {
-                    self.pushed += 1;
-                    return Ok(());
-                }
-                if request["kind"] == "batch" {
-                    self.pushed += 1;
-                }
-                let result = match request["kind"].as_str() {
-                    Some("open") => self.seeded(request)?,
-                    Some("batch") if self.calls.is_some() => self.batch(request)?,
-                    Some("batch") if self.pushes == Pushes::Merged => self.merge(request)?,
-                    Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
-                    _ => "{}".to_owned(),
-                };
-                let answer = format!(
-                    r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
-                );
-                let reclaims = result.contains("reclaimed") || result.contains("acked");
-                match self.calls.as_mut() {
-                    Some(calls) if calls.early && reclaims => {
-                        calls.answer = Some(answer);
-                    }
-                    _ => self.feed(&answer),
-                }
-            }
+            Some("Mutation") => self.mutated(&frame)?,
             _ => {}
         }
         Ok(())
@@ -592,6 +637,7 @@ impl Played {
                 let bytes = super::driver::unbase64(field["row"]["$bytes"].as_str().unwrap_or(""));
                 let mut row = Row::decode(&bytes).map_err(|error| error.to_string())?;
                 row.stamp = 2;
+                self.authored = row.counter;
                 self.log.push(super::driver::base64(&row.encode()));
             }
             answers.push(
@@ -648,8 +694,36 @@ impl Played {
         self.feeds.len()
     }
 
+    fn passed(&mut self) -> Result<(), String> {
+        self.shown = self.authored;
+        let updates = self
+            .owned
+            .clone()
+            .into_iter()
+            .map(|query| self.tail(query))
+            .collect::<Vec<_>>();
+        self.transition(&updates);
+        self.drain()
+    }
+
+    fn revoked(&mut self) -> Result<(), String> {
+        let updates = self
+            .feeds
+            .iter()
+            .map(|query| {
+                format!(
+                    r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
+                )
+            })
+            .collect::<Vec<_>>();
+        self.transition(&updates);
+        self.drain()
+    }
+
     fn bounded(&mut self) -> Result<(), String> {
         self.bound += 1;
+        self.reach = None;
+        self.shown = self.authored;
         let page = serde_json::from_str::<serde_json::Value>(&self.page("notes:get"))
             .map_err(|error| error.to_string())?;
         let mut updates = Vec::new();
@@ -667,6 +741,7 @@ impl Played {
                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{moved},"logLines":[]}}"#
             ));
         }
+        updates.extend(self.owned.clone().into_iter().map(|query| self.tail(query)));
         self.transition(&updates);
         self.drain()
     }
@@ -752,6 +827,16 @@ impl Played {
             bound: 0,
             settlements: 0,
             calls: None,
+            reach: setup.reach,
+            flips: setup
+                .flips
+                .then_some(usize::try_from(setup.pages).unwrap_or(0)),
+            owned: BTreeSet::new(),
+            authored: 0,
+            shown: 0,
+            rereads: 0,
+            known: 0,
+            revisions: 0,
         };
         played.drain()?;
         Ok((played, reader))
@@ -910,6 +995,7 @@ fn lagged(dir: &Path) -> Result<[usize; 3], String> {
     let setup = Setup {
         pushes: Pushes::Merged,
         pages: 1,
+        reach: Some(1),
         ..Setup::default()
     };
     let (mut played, reader) = Played::open(dir, "lagged", setup, &["notes:get"])?;
@@ -920,18 +1006,96 @@ fn lagged(dir: &Path) -> Result<[usize; 3], String> {
     Ok([pushed, answered, played.settlements])
 }
 
-/// docs/spec/fields/sequencer.yaml, Lag
-fn undone(dir: &Path) -> Result<[usize; 2], String> {
+/// docs/spec/fields/log.yaml, Reread
+fn unmoved(dir: &Path, name: &str, undo: bool) -> Result<[usize; 7], String> {
     let setup = Setup {
         pushes: Pushes::Merged,
         pages: 1,
+        reach: Some(1),
         ..Setup::default()
     };
-    let (mut played, reader) = Played::open(dir, "undone", setup, &["notes:get"])?;
+    let (mut played, reader) = Played::open(dir, name, setup, &["notes:get"])?;
     let value = played.body();
     written(&mut played, &reader, "m1", &format!("{value}y"))?;
-    written(&mut played, &reader, "m2", &value)?;
-    Ok([played.pushed, played.settlements])
+    if undo {
+        written(&mut played, &reader, "m2", &value)?;
+    }
+    let (owed, naming, before) = (played.settlements, played.owned.len(), played.rereads);
+    played.passed()?;
+    Ok([
+        played.pushed,
+        owed,
+        naming,
+        before,
+        played.rereads,
+        played.known,
+        played.settlements,
+    ])
+}
+
+/// docs/spec/fields/log.yaml, Feed
+fn changed(dir: &Path) -> Result<[usize; 2], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        reach: Some(1),
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "changed", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.bounded()?;
+    Ok([played.rereads, played.settlements])
+}
+
+/// docs/spec/fields/log.yaml, Flipped
+fn flipped(dir: &Path) -> Result<[usize; 3], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        reach: Some(1),
+        flips: true,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "flipped", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.passed()?;
+    Ok([played.rereads, played.settlements, played.revisions])
+}
+
+/// docs/spec/fields/feeds.yaml, Unrevoked
+fn revoked(dir: &Path) -> Result<[usize; 3], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        reach: Some(1),
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "revoked", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    let owed = played.settlements;
+    played.revoked()?;
+    Ok([owed, played.rereads, played.settlements])
+}
+
+fn attached(dir: &Path) -> Result<[usize; 3], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        reach: Some(1),
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "attached", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.scoped(5, leave("notes:get"))?;
+    let left = played.settlements;
+    played.scoped(7, scope(&["notes:get"], &[]))?;
+    let back = played.settlements;
+    played.bounded()?;
+    Ok([left, back, played.settlements])
 }
 
 /// docs/spec/fields/log.yaml, Seeded
@@ -1600,17 +1764,42 @@ fn starts(dir: &Path, reopened: usize) -> Result<bool, String> {
 
 fn lagged_gate(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    let [undone_pushed, undone] = undone(dir)?;
     let [pushed, answered, landed] = lagged(dir)?;
+    let [one, owed, naming, before, read, known, stuck] = unmoved(dir, "unmoved", false)?;
+    let [two, undone_owed, _, _, undone_read, _, undone] = unmoved(dir, "undone", true)?;
+    let [moved_read, moved] = changed(dir)?;
+    let [flip_read, flip_owed, flips] = flipped(dir)?;
+    let [revoked_owed, revoked_read, revoked] = revoked(dir)?;
+    let [left, back, attached] = attached(dir)?;
     println!(
-        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; undone: {undone_pushed} pushed, {undone} owed"
+        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; unmoved: {one} pushed, {owed} owed, {naming} feed naming its writer, {read} page read again naming {known} bytes of fingerprints, {stuck} owed once its row came; undone: {two} pushed, {undone_read} read, {undone} owed; moved: {moved_read} read, {moved} owed; flipped: {flip_read} read, {flip_owed} owed, {flips} kept; revoked: {revoked_read} read, {revoked} owed; attached: {left} owed left, {back} back, {attached} landed"
     );
     for (name, shown, expected) in [
         ("lagged: the record goes", pushed, 1),
         ("lagged: answered, its row unrendered: owed", answered, 1),
         ("lagged: its row brought: idle", landed, 0),
-        ("undone: both records go", undone_pushed, 2),
-        ("undone: no row will change: idle", undone, 0),
+        ("unmoved: the record goes", one, 1),
+        ("unmoved: answered: owed", owed, 1),
+        ("unmoved: its feed names its writer", naming, 1),
+        ("unmoved: no page read before the fold", before, 0),
+        ("unmoved: a fold with no row reads the page", read, 1),
+        ("unmoved: the row's fingerprint left out", known, 0),
+        ("unmoved: its row brought: idle", stuck, 0),
+        ("undone: both records go", two, 2),
+        ("undone: owed though the value stands", undone_owed, 1),
+        ("undone: the fold reads the page", undone_read, 1),
+        ("undone: its rows brought: idle", undone, 0),
+        ("moved: the row's change reads no page", moved_read, 0),
+        ("moved: its row brought: idle", moved, 0),
+        ("flipped: the fold reads the page", flip_read, 1),
+        ("flipped: its row refused: idle", flip_owed, 0),
+        ("flipped: a revision kept", flips, 1),
+        ("revoked: owed", revoked_owed, 1),
+        ("revoked: the page hands another", revoked_read, 1),
+        ("revoked: its row brought: idle", revoked, 0),
+        ("attached: no page lists it: owed nothing", left, 0),
+        ("attached: a page lists it again: owed", back, 1),
+        ("attached: its row brought: idle", attached, 0),
     ] {
         let pass = shown == expected;
         println!(
