@@ -1,20 +1,13 @@
 import type { Id } from "../../sequence/id";
-import { type Op, Row } from "../../sequence/fold/row";
+import type { Op, Row } from "../../sequence/fold/row";
 import type { MutationCtx } from "../server";
 import type { Cut } from "./cut";
-import { Bytes } from "./bytes";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import { Ids } from "./ids";
 import { Keys } from "./keys";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
-import type {
-  Dead,
-  Forced,
-  Highest,
-  Intervals,
-  Unplaced,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Dead, Forced, Intervals, Unplaced } from "../../../../../docs/spec/fields/log.yaml";
 import type { Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
 
 const EMPTY_PAGE = '{"w":[],"r":[]}';
@@ -84,7 +77,7 @@ export class Placing {
       minted.get(id.writer.hex)?.find(([lo, hi]) => id.clock >= lo && id.clock <= hi)?.[2];
     const known = new Map<string, string | undefined>();
     const stated = [
-      ...units.flatMap(({ op }) => Placing.ends(op)),
+      ...units.flatMap(({ op }) => Placing.#ends(op)),
       ...regions.flatMap((op) => Placing.#spans(op)),
     ].filter((id): id is Id => id !== undefined && minter(id) === undefined);
     await Promise.all(stated.map(async (id) => known.set(id.key, await ids.key(id))));
@@ -96,7 +89,7 @@ export class Placing {
       seen.add(at);
       const unit = units[at];
       if (unit === undefined) return undefined;
-      const [first, second] = Placing.ends(unit.op);
+      const [first, second] = Placing.#ends(unit.op);
       const end = (id: Id | undefined, which: 0 | 1): string | undefined => {
         if (id === undefined) return which === 0 ? Keys.MIN : Keys.MAX;
         const by = minter(id);
@@ -158,7 +151,7 @@ export class Placing {
   /** {@link Written} */
   static async whole(this: void, ids: Ids, tree: Tree, units: readonly Unit[]): Promise<Placing> {
     const named = units
-      .flatMap(({ op }) => Placing.ends(op))
+      .flatMap(({ op }) => Placing.#ends(op))
       .filter((id): id is Id => id !== undefined);
     const keys = await Promise.all(named.map((id) => ids.key(id)));
     const solid = keys.flatMap((key): Interval[] => (key === undefined ? [] : [[key, key]]));
@@ -187,16 +180,7 @@ export class Placing {
     return this.groups[0]?.fragment;
   }
 
-  /** {@link Highest}: the ids the ops of `rows` look up, by key. */
-  static named(this: void, rows: readonly ArrayBuffer[]): Set<string> {
-    const named = new Set<string>();
-    for (const row of rows)
-      for (const op of Row.decode(Bytes.of(row)).ops)
-        for (const id of Placing.ends(op)) if (id !== undefined) named.add(id.key);
-    return named;
-  }
-
-  static ends(this: void, { form }: Op): readonly (Id | undefined)[] {
+  static #ends(this: void, { form }: Op): readonly (Id | undefined)[] {
     switch (form.kind) {
       case "insert":
         return [form.left, form.right];
@@ -219,7 +203,7 @@ export class Placing {
 
   static #spans(this: void, op: Op): readonly (Id | undefined)[] {
     const { form } = op;
-    return form.kind === "insert" ? [form.first, form.first.add(width(op) - 1)] : Placing.ends(op);
+    return form.kind === "insert" ? [form.first, form.first.add(width(op) - 1)] : Placing.#ends(op);
   }
 
   #place(): void {

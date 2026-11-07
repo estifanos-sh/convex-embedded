@@ -96,6 +96,8 @@ export interface Spent {
   seconds: number;
   conflicted: Set<string>;
   arguments: number;
+  calls: number;
+  tails: number;
   results: number;
   largest: number;
   threw: number;
@@ -104,10 +106,11 @@ export interface Spent {
 
 const crossed = (
   event: Record<string, unknown>,
-): { sizes: number[][]; threw: number; shown: string[] } => {
+): { sizes: number[][]; tails: number; threw: number; shown: string[] } => {
   const sizes: number[][] = [];
   const shown: string[] = [];
   let threw = 0;
+  let tails = 0;
   for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
     const messages: unknown =
       typeof line === "object" && line !== null ? Reflect.get(line, "messages") : undefined;
@@ -123,9 +126,10 @@ const crossed = (
     const args = Number(messages[3]);
     const result = Number(messages[4]);
     if (result < 0) threw += 1;
+    else tails += Number(messages[5] ?? 0);
     sizes.push([args, Math.max(0, result)]);
   }
-  return { sizes, threw, shown };
+  return { sizes, tails, threw, shown };
 };
 
 const name = (event: Record<string, unknown>): string => {
@@ -552,13 +556,17 @@ export class FieldLog {
         seconds: 0,
         conflicted: new Set<string>(),
         arguments: 0,
+        calls: 0,
+        tails: 0,
         results: 0,
         largest: 0,
         threw: 0,
         shown: [],
       };
-      const { sizes, threw, shown } = crossed(event);
+      const { sizes, tails, threw, shown } = crossed(event);
       held.shown.push(...shown);
+      held.tails += tails;
+      held.calls += sizes.length;
       for (const [args = 0, result = 0] of sizes) {
         held.arguments += args;
         held.results += result;

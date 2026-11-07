@@ -1,6 +1,6 @@
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
-import type { Delta, Highest } from "../../../../../docs/spec/fields/log.yaml";
+import type { Delta } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Delta}: the tail a push holds, which each call's answer raises and never replaces. */
 export class Handed {
@@ -34,12 +34,6 @@ export class Handed {
     for (const listed of delta.lists ?? []) this.#lists.set(listed.slot, listed);
     for (const keyed of delta.ids ?? []) this.#ids.set(keyed.id, keyed);
     return this;
-  }
-
-  /** {@link Highest}: the wire with only the ids `named` holds. */
-  named(named: ReadonlySet<string>): Tailed {
-    const wire = this.wire;
-    return { ...wire, ids: wire.ids?.filter(({ id }) => named.has(id)) };
   }
 
   get wire(): Tailed {

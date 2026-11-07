@@ -55,6 +55,10 @@ export class FieldGates {
       ["deferred: a writer whose only row lies past a slice", () => gates.deferred()],
       ["fabricated: a record naming a row no replay inserted", () => gates.fabricated()],
       ["closure: one writer's 32 and 256 records of one field in one push", () => gates.closure()],
+      [
+        "tailrows: one writer's 3 and 30 records of a one-letter field in one push",
+        () => gates.tailrows(),
+      ],
       ["adopted: an outside edit, then two rendering inserts in one push", () => gates.adopted()],
       ["forged: a merge whose frontier names none of its writer's rows", () => gates.forged()],
       [
@@ -632,5 +636,37 @@ export class FieldGates {
       );
       FieldLog.table(spent);
     }
+  }
+
+  /**
+   * {@link Tail}: a push's tail bytes a record at 10N records, its value one letter throughout;
+   * 30 records' calls stay under the 256 log lines Convex keeps of a run.
+   */
+  async tailrows(): Promise<void> {
+    const { gate } = this;
+    const each = new Map<number, number>();
+    let calls = 0;
+    for (const count of [3, 30]) {
+      const a = await gate.note();
+      const records = Array.from({ length: count }, (_, at) => a.whole(at % 2 === 0 ? "a" : "b"));
+      const spent = await gate.spent(async () => {
+        await a.send(records);
+      });
+      const pushed = spent.get("embedded:push");
+      const tails = pushed?.tails ?? 0;
+      each.set(count, tails / count);
+      calls = pushed?.calls ?? 0;
+      print(
+        `  ${count} records in ${pushed?.runs ?? 0} pushes, ${calls} calls: ${tails} tail bytes in nested arguments, ${(tails / count).toFixed(0)} a record; ${pushed?.arguments ?? 0} argument bytes in all`,
+      );
+    }
+    const ratio = (each.get(30) ?? 0) / (each.get(3) ?? 1);
+    print(`  tail bytes a record at 30 over 3: ${ratio.toFixed(2)}x`);
+    gate.check(calls >= 3 * 30, `tailrows: the push's log was cut at ${calls} calls`);
+    gate.red(
+      "dtailrows",
+      ratio <= 1.5,
+      `tailrows: tail bytes a record at 30 are ${ratio.toFixed(2)}x 3's`,
+    );
   }
 }

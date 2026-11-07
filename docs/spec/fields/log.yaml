@@ -213,10 +213,10 @@ Highest:
   rule: >-
     A row's origin above its writer's highest folded clock is not looked up, an id minted by the batch
     is known in memory, and a lookup, found or missed, is kept in the push's tail (Tail), for only a
-    fold places an id; each record is handed only the kept ids its own rows name, so a push's calls
-    carry an id once for each record that names it and their bytes grow with the push's rows, never
-    with its records twice over. A push reads an id once however many of its records name it, and
-    reads ids only where a page splits. The map holds replica writers alone: a Head writer's clock
+    fold places an id. Each record is handed every id kept for the fields it is handed, for its view
+    places every row past the root, its tail's among them, and those rows name the ids kept: a push
+    reads an id once however many of its records' views resolve it, and reads ids only where a page
+    splits. The map holds replica writers alone: a Head writer's clock
     names no record, and its origins are always read.
   from: [Root, Tail, principles.Cost]
 
