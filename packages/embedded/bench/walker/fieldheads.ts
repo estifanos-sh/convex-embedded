@@ -15,7 +15,9 @@ import type { Kind } from "../../src/sequence/schema";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
 import type {
+  Adopted,
   Dead,
+  Hosted,
   Listed,
   Seeded,
   Settled,
@@ -36,6 +38,7 @@ const digest = makeFunctionReference<"query">("fieldlog:digest");
 const probe = makeFunctionReference<"mutation">("fieldlog:probe");
 const grant = makeFunctionReference<"mutation">("fieldlog:grant");
 const push = makeFunctionReference<"mutation">("embedded:push");
+const putKind = makeFunctionReference<"mutation">("kinds:put");
 
 const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 
@@ -58,6 +61,11 @@ const items = (value: Value | undefined): number[] => {
   return (list ?? []).map(({ n }) => n);
 };
 
+const unminted = (value: Value | undefined): string =>
+  canonicalJson(
+    JSON.parse(JSON.stringify(value ?? null), (key, held) => (key === "_id" ? undefined : held)),
+  );
+
 export class FieldHeads {
   constructor(private readonly gate: FieldLog) {}
 
@@ -72,6 +80,7 @@ export class FieldHeads {
       ["heads first: a first write past a digest no row names", () => heads.first()],
       ["heads spelled: an open naming a value by either spelling", () => heads.spelled()],
       ["heads waiting: a shown row a settle has not passed", () => heads.waiting()],
+      ["heads adopting: a hosted run over a row a plain write moved", () => heads.adopting()],
     ];
   }
 
@@ -465,5 +474,76 @@ export class FieldHeads {
     );
     gate.check(after?.plain === "shown, then deferred", `waiting: woken, ${after?.plain}`);
     gate.check(reader.text === after?.plain, `waiting: woken, a feed ${reader.text}`);
+  }
+
+  /** {@link Adopted}, {@link Hosted} */
+  async adopting(): Promise<void> {
+    const list = (...at: number[]): Value => ({ list: at.map((n) => ({ n, v: n })) });
+    const cases: readonly (readonly [string, string, Value, Value, Value])[] = [
+      ["text", "text", "hello", "goodbye", "goodbye!"],
+      ["text", "text", "hello", "goodbye", "goodnight"],
+      ["text", "text", "hello world", "hello there", "hello"],
+      ["text", "text", "hello", "goodbye", "goodbye"],
+      ["count", "count", 5, 10, 11],
+      ["count", "count", 5, 10, 10],
+      ["list", "nested", list(0, 1), list(0, 2), list(0, 2, 3)],
+      ["list", "nested", list(0, 1), list(0, 2), list(0, 2)],
+      ["doc", "map", { a: 1, b: 2 }, { a: 3, b: 2 }, { a: 3, b: 4 }],
+      ["doc", "map", { a: 1, b: 2 }, { a: 3, b: 2 }, { a: 3, b: 2 }],
+    ];
+    for (const [label, field, logged, plain, hosted] of cases)
+      await this.#adopting(label, field, logged, plain, hosted);
+  }
+
+  async #adopting(
+    label: string,
+    field: string,
+    logged: Value,
+    plain: Value,
+    hosted: Value,
+  ): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds(`adopting-${label}`, field);
+    const a = await make();
+    await a.send([a.put(logged)]);
+    await gate.idle();
+    await a.catchUp();
+    const d = await make();
+    await gate.hosted.mutation(outsideKind, { id, fields: { [field]: plain } });
+    try {
+      await gate.hosted.mutation(putKind, { id, field, value: hosted });
+    } catch (error) {
+      return gate.fail(
+        `adopting ${label} ${canonicalJson(hosted)}: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`,
+      );
+    }
+    await gate.idle();
+    const read = async (): Promise<string> =>
+      unminted(((await gate.hosted.query(kindRow, { id })) as Record<string, Value>)[field]);
+    const name = `adopting ${label} ${canonicalJson(logged)} -> ${canonicalJson(plain)} -> ${canonicalJson(hosted)}`;
+    const want = unminted(hosted);
+    const held = await read();
+    await a.catchUp();
+    await d.catchUp();
+    print(`  ${name}: the row holds ${held}; a ${unminted(a.fold.value(undefined))}`);
+    gate.check(held === want, `${name}: the row holds ${held}`);
+    for (const [who, author] of [
+      ["a", a],
+      ["d", d],
+    ] as const)
+      gate.check(
+        unminted(author.fold.value(undefined)) === want,
+        `${name}: ${who} holds ${unminted(author.fold.value(undefined))}`,
+      );
+    await a.send([a.put(logged)]);
+    await gate.idle();
+    await a.catchUp();
+    await d.catchUp();
+    const after = await read();
+    gate.check(after === unminted(logged), `${name}: after a push the row holds ${after}`);
+    gate.check(
+      unminted(d.fold.value(undefined)) === after,
+      `${name}: after a push d holds ${unminted(d.fold.value(undefined))}`,
+    );
   }
 }

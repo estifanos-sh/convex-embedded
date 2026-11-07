@@ -312,11 +312,11 @@ Adopted:
     The field's digest, the newest by log order (Shown), records the value last rendered into the
     row, and a row whose value differs was written outside the replicated functions, a plain write
     between a push and its fold among them, for that push's flagged row names the value it rendered:
-    the next read at a push or a settle compiles a row
+    the next read at a push, a settle or a hosted run compiles a row
     under the deployment's writer taking what the fold renders to what the row holds, so the fold
     follows the row as it does a hosted write, and a device's next feed carries it. A plain mutation
-    can bypass the fence, never the fold; the event is the next push or settle on that field, for
-    Convex gives no trigger on a plain write. A settle that compiles such a row hands a successor,
+    can bypass the fence, never the fold; the event is the next push, settle or hosted run on that field, for
+    Convex gives no trigger on a plain write. A hosted run adopts first, naming the value its row held before the handler wrote, so its own row compiles from what the field renders and every device converges on the value the handler wrote, the plain write's included. A settle that compiles such a row hands a successor,
     for the row's commit timestamp places it in no read of its own transaction.
   from: [Hosted, Whole, Rendered, Shown]
 

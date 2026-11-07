@@ -77,7 +77,13 @@ export class Writes {
     return out;
   }
 
-  async head({ table, rowId, field, ref, inserted }: Written): Promise<Value | undefined> {
+  async head({
+    table,
+    rowId,
+    field,
+    ref,
+    inserted,
+  }: Written): Promise<{ value: Value; digest: string } | undefined> {
     if (inserted) return undefined;
     const row = await this.capture.base(table, rowId);
     if (row === null)
@@ -85,7 +91,10 @@ export class Writes {
     const held = fieldValue(row, field) as Value | undefined;
     return held === undefined
       ? undefined
-      : await this.capture.lineages.lineage(table, field, held, ref);
+      : {
+          value: await this.capture.lineages.lineage(table, field, held, ref),
+          digest: hashValue(Domain.PLAIN, held),
+        };
   }
 
   /** {@link WrittenLaw}, {@link Faithful} */

@@ -265,15 +265,25 @@ export class Writing {
     return { row, cuts, log };
   }
 
-  /** {@link Hosted} */
+  /** {@link Hosted}, {@link Adopted} */
   async hosted(
     named: Named,
     head: Value | undefined,
+    headDigest: string | undefined,
     written: Value | undefined,
     digest: string,
   ): Promise<{ cuts: Cut[]; log: Id<"fieldLog"> } | undefined> {
-    const field = await Field.open(this.db, named.field, named.kind, this.snapshot);
+    const tail = new Tail();
+    let field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     if (field.root === null) return undefined;
+    if (
+      head !== undefined &&
+      headDigest !== undefined &&
+      headDigest !== (field.digest ?? NOTHING)
+    ) {
+      await this.adopt(named, head, headDigest, tail);
+      field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
+    }
     const writer = Writer.deployment();
     const counter = await this.#counter(field);
     const row = await Compile.row(field, head, written, [writer, counter], this.now);

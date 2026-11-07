@@ -180,12 +180,12 @@ export class Mutation {
           : await ctx.runMutation(component.fields.hosted, {
               writes: await Promise.all(
                 logged.map(async (write) => {
-                  const head = await author.head(write);
+                  const held = await author.head(write);
                   return {
                     field: write.ref,
                     owner: { table: write.table, rowId: write.rowId, name: write.field },
                     kind: write.kind,
-                    ...(head === undefined ? {} : { head }),
+                    ...(held === undefined ? {} : { head: held.value, headDigest: held.digest }),
                     written: write.written,
                     digest: hashValue(Domain.PLAIN, write.value ?? null),
                   };
@@ -333,7 +333,7 @@ export class Mutation {
             Mutation.#field(
               verdict,
               started.has(verdict.ref),
-              verdict.verdict === "head" ? await author.head(verdict) : undefined,
+              verdict.verdict === "head" ? (await author.head(verdict))?.value : undefined,
               rendering && verdict.verdict === "merge" && verdict.at !== undefined
                 ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
                 : undefined,

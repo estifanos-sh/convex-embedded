@@ -351,6 +351,7 @@ export const hosted = mutation({
         owner: ownerValidator,
         kind: v.any(),
         head: v.optional(v.any()),
+        headDigest: v.optional(v.string()),
         written: v.optional(v.any()),
         digest: v.string(),
       }),
@@ -364,9 +365,9 @@ export const hosted = mutation({
     const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
     for (const row of bump) await writing.bump(row);
     const rendered: { field: string; cuts: Cut[]; log: string }[] = [];
-    for (const { field, owner, kind, head, written, digest } of writes) {
+    for (const { field, owner, kind, head, headDigest, written, digest } of writes) {
       const named = { field, owner, kind, started: false };
-      const moved = await writing.hosted(named, head, written, digest);
+      const moved = await writing.hosted(named, head, headDigest, written, digest);
       if (moved !== undefined) rendered.push({ field, ...moved });
     }
     return rendered;

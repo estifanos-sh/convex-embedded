@@ -239,6 +239,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             digest: string;
             field: string;
             head?: any;
+            headDigest?: string;
             kind: any;
             owner: { name: string; rowId: string; table: string };
             written?: any;
