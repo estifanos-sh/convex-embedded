@@ -28,6 +28,7 @@ import type {
   Forced,
   Listed,
   Removed,
+  Reread,
   Rendered as RenderedLaw,
   Bounded,
   Root as RootLaw,
@@ -122,6 +123,20 @@ export class Field {
       );
     }
     return field;
+  }
+
+  /** {@link Reread}, {@link Shown} */
+  static async shown(this: void, db: QueryCtx["db"], ref: string, snapshot: bigint): Promise<View> {
+    const rendered = await db
+      .query("fieldRendered")
+      .withIndex("by_field", (q) => q.eq("field", ref))
+      .unique();
+    if (rendered === null) return new View();
+    const shown = View.decode(rendered.shown);
+    const past = rendered.upTo === undefined ? ORIGIN : Log.past(rendered.upTo);
+    for (const { row } of await Log.shown(db, ref, past, snapshot))
+      shown.raise(row.writer.hex, row.counter);
+    return shown;
   }
 
   /** {@link Started} */
@@ -786,8 +801,9 @@ export class Field {
     await Promise.all(garbage.flatMap((id) => Field.#gone(db, id)));
     const last = slice.at(-1);
     this.#folded = [...containers.values()];
+    const upTo = last === undefined ? root.upTo : { ts: Log.stamped(db, last.ts), seq: last.seq };
     await db.patch("fieldRoots", root._id, {
-      upTo: last === undefined ? root.upTo : { ts: Log.stamped(db, last.ts), seq: last.seq },
+      upTo,
       state: keep.bytes,
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
@@ -801,6 +817,7 @@ export class Field {
     if (shows || digest !== undefined)
       await db.patch("fieldRendered", rendered._id, {
         shown: after.bytes,
+        upTo,
         ...(digest === undefined ? {} : { digest }),
       });
     return { cuts, shows };

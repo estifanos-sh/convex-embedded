@@ -763,12 +763,7 @@ export const feed = query({
         const bound = capabilities.check(identity, field, upTo, cap);
         let opened: Promise<View> | undefined;
         const open = async (): Promise<View> =>
-          await (opened ??= Field.open(
-            ctx.db,
-            field,
-            { kind: "value" },
-            ctx.meta.getSnapshotTs(),
-          ).then(({ shown }) => shown));
+          await (opened ??= Field.shown(ctx.db, field, ctx.meta.getSnapshotTs()));
         const { rows, past, more, values, diverged } = await Log.feed(
           ctx.db,
           field,

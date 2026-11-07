@@ -68,6 +68,7 @@ export default defineSchema({
     shown: v.bytes(),
     digest: v.optional(v.string()),
     at: v.optional(v.commitTs()),
+    upTo: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
   }).index("by_field", ["field"]),
   fieldControl: defineTable({
     field: v.string(),

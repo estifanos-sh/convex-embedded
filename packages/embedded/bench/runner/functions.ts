@@ -70,6 +70,7 @@ const USAGE = [
 const NEAR = /Many (.+?) in a single function execution \(actual: (\d+), limit: (\d+)\)/;
 const CROSSED = /Too many (.+?) in a single function execution \(limit: (\d+)\)/;
 const round = (value: number): number => Math.round(value * 10) / 10;
+const SETTLE = /_settle:run$/;
 
 /** A function's name: its component's path, when it runs in one, and identifier. */
 const named = (event: Json): string => {
@@ -171,6 +172,39 @@ export class Functions {
       databaseWriteDocuments: mean(USAGE[2]),
       databaseWriteBytes: mean(USAGE[3]),
     };
+  }
+
+  /** The `embedded:pull` runs in `window` that ran after a settle's commit, the last before them. */
+  settled(window: Window): number {
+    const events = this.within(window);
+    const commits = events
+      .filter(
+        (event) =>
+          event.udfType === "Mutation" &&
+          !event.occInfo &&
+          !event.error &&
+          record(event.usageStats) &&
+          Number(event.usageStats.databaseWriteDocuments ?? 0) > 0,
+      )
+      .map((event) => ({
+        at: Number(event.timestamp),
+        settle: SETTLE.test(text(event.identifier)),
+      }))
+      .sort((a, b) => a.at - b.at);
+    let settled = 0;
+    for (const event of events) {
+      if (event.identifier !== "embedded:pull" || event.cachedResult === true) continue;
+      const at = Number(event.executionTimestamp);
+      let low = 0;
+      let high = commits.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if ((commits[middle]?.at ?? Infinity) <= at) low = middle + 1;
+        else high = middle;
+      }
+      if (commits[low - 1]?.settle === true) settled += 1;
+    }
+    return settled;
   }
 
   /**
@@ -317,8 +351,9 @@ export class Functions {
 
 /**
  * The product checks' verdicts (`bench/checks.ts`), with what each cost the deployment: the calls
- * the devices made and the documents those calls read and wrote over its timed part, per
- * keystroke. A component call is counted inside the call that made it.
+ * the devices and the scheduler made and the documents those calls read and wrote over its timed
+ * part, per keystroke. A nested call is counted inside the call that made it; a scheduled one, a
+ * settle or a component's pass, is a call of its own.
  */
 export class Verdicts {
   readonly rows: readonly [string, Json][];
@@ -532,15 +567,16 @@ export class Verdicts {
       let calls = 0;
       let cached = 0;
       let documents = 0;
+      let settled = 0;
       let conflicts = "-";
       let nearest = "-";
       if (window !== undefined) {
-        for (const [fn, stat] of this.functions.functions(window)) {
-          if (fn.includes("/")) continue;
+        for (const stat of this.functions.functions(window).values()) {
           calls += stat.count - stat.cached;
           cached += stat.cached;
           documents += stat.count * (stat.databaseReadDocuments + stat.databaseWriteDocuments);
         }
+        settled = this.functions.settled(window);
         const pairs = this.functions.conflicts(window);
         conflicts = `${pairs.reduce((sum, pair) => sum + pair.count, 0)}/${pairs.reduce((sum, pair) => sum + pair.failed, 0)}`;
         const limits = this.functions.limits(window);
@@ -556,6 +592,7 @@ export class Verdicts {
         (keystrokes ? calls / keystrokes : 0).toFixed(1),
         (keystrokes ? cached / keystrokes : 0).toFixed(1),
         (keystrokes ? documents / keystrokes : 0).toFixed(1),
+        (keystrokes ? settled / keystrokes : 0).toFixed(2),
         conflicts,
         nearest,
         `${text(happened.heads)}/${text(intended.heads)}`,
@@ -566,7 +603,7 @@ export class Verdicts {
         String(devices.filter((device) => !device.idle).length),
       ];
     });
-    for (const name of this.silent) rows.push([name, "red", ...Array<string>(13).fill("-")]);
+    for (const name of this.silent) rows.push([name, "red", ...Array<string>(14).fill("-")]);
     return new Table(
       [
         "check",
@@ -576,6 +613,7 @@ export class Verdicts {
         "calls/key",
         "cached/key",
         "docs/key",
+        "settled/key",
         "occ",
         "limit",
         "heads",
@@ -587,10 +625,10 @@ export class Verdicts {
       ],
       rows,
       "Product checks (calls/key: calls that ran, cached/key: query results Convex's cache " +
-        "answered; occ: write conflicts/mutations failed after their retries; limit: the " +
+        "answered; settled/key: pulls that ran after a settle's commit, not a push's; occ: write conflicts/mutations failed after their retries; limit: the " +
         "nearest a transaction came to one; heads and rejected: happened/intended; cascade: " +
         "unintended Heads and rejections, and their share of records; parted and busy: devices)",
-      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     );
   }
 }
