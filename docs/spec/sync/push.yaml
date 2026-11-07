@@ -37,8 +37,10 @@ Carried:
 
 Serial:
   rule: >-
-    One call is on the replica's session at a time: the next goes once the last is answered and no
-    merged record awaits its entries through the feed.
+    One call is on the replica's session at a time: the next goes once the last is answered. A
+    merged record whose entries are yet to come through the feed holds no call: its rows are logged,
+    so a later record naming one stands or falls with it (fields/log.yaml, Flipped), and a field no
+    page watches brings its entry only once followed again (Settles).
   from: [Judged]
 
 Waiting:
@@ -57,7 +59,11 @@ Settles:
   rule: >-
     Each answer settles its mutation then its record in one store transaction: a record leaves only
     once answered and, if merged or Head'ed, once the feed of each field it waits in brings its
-    entry: each it wrote, and each other its Head queued that the device follows.
+    entry: each it wrote, and each other its Head queued that the device follows. A field no page
+    watches brings its entry when a page disclosing it is subscribed again (sync/pages.yaml,
+    Closing), and waits on nothing meanwhile: no call (Serial), no rotation (sync/reclaim.yaml,
+    Rotate). A refusal of its row flips then (fields/log.yaml, Flipped); until then the row stands
+    as the store holds it, the device's truth for it as offline (sync/pages.yaml, CatchUp).
   from: [principles.NoLoss]
   checked: [blocks]
 

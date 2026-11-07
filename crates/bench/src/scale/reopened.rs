@@ -8,7 +8,7 @@ use remote::{ChangedRow, Command, Effect, Input, Operations, RemoteDriver, Remot
 use remote::{RemoteSubscription, TickEvent};
 use sequence::fold::{Fold, Op, Row};
 use sequence::{Kind, Writer};
-use storage::{EmbeddedStore, Value};
+use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value};
 use value::Object;
 
 use super::driver::Served;
@@ -95,6 +95,15 @@ struct Played {
     pushed: usize,
     log: Vec<String>,
     asked: BTreeMap<u64, usize>,
+    calls: Option<Calls>,
+}
+
+#[derive(Default)]
+struct Calls {
+    reclaims: Option<i64>,
+    spent: Option<(Writer, u64)>,
+    replicas: Vec<(String, usize)>,
+    stamp: u64,
 }
 
 impl Played {
@@ -331,6 +340,7 @@ impl Played {
                 }
                 let result = match request["kind"].as_str() {
                     Some("open") => self.seeded(request),
+                    Some("batch") if self.calls.is_some() => self.batch(request)?,
                     Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
                     _ => "{}".to_owned(),
                 };
@@ -341,6 +351,67 @@ impl Played {
             _ => {}
         }
         Ok(())
+    }
+
+    fn batch(&mut self, request: &serde_json::Value) -> Result<String, String> {
+        let mut calls = self.calls.take().unwrap_or_default();
+        let records = request["records"].as_array().cloned().unwrap_or_default();
+        let replica = request["replicaId"].as_str().unwrap_or("").to_owned();
+        let writer = Writer::replica(&replica);
+        calls.replicas.push((replica, records.len()));
+        let mut answers = Vec::with_capacity(records.len());
+        let mut through = None;
+        for record in &records {
+            let counter = record["counter"].as_i64().unwrap_or(-1);
+            if let Some(through) = through {
+                answers.push(format!(
+                    r#"{{"outcome":"out-of-order","readyThrough":{through},"rows":[]}}"#
+                ));
+            } else if calls.reclaims == Some(counter) {
+                calls.reclaims = None;
+                calls.spent = Some((writer, u64::try_from(counter + 1).unwrap_or(0)));
+                through = Some(counter);
+                answers.push(format!(
+                    r#"{{"outcome":"reclaimed","readyThrough":{counter},"rows":[]}}"#
+                ));
+            } else {
+                calls.stamp += 1;
+                for field in record["fields"].as_array().into_iter().flatten() {
+                    let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
+                    let mut row = Row::decode(&super::driver::unbase64(bytes))
+                        .map_err(|_| "a pushed row does not decode")?;
+                    row.stamp = 100 + calls.stamp;
+                    self.log.push(super::driver::base64(&row.encode()));
+                }
+                answers.push(format!(
+                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]}}"#,
+                    100 + calls.stamp
+                ));
+            }
+        }
+        self.calls = Some(calls);
+        Ok(format!(
+            r#"{{"answers":[{}],"room":8192}}"#,
+            answers.join(",")
+        ))
+    }
+
+    /// What the log renders, read in its order.
+    fn rendered(&self) -> Result<Value, String> {
+        let mut fold = Fold::new(Kind::Text, Fold::TOP);
+        let spent = self.calls.as_ref().and_then(|calls| calls.spent);
+        for row in &self.log {
+            let row = Row::decode(&super::driver::unbase64(row))
+                .map_err(|_| "a logged row does not decode")?;
+            if row.counter == 1 && row.writer != Writer::deployment() {
+                if let Some((writer, counter)) = spent.filter(|(writer, _)| *writer != row.writer) {
+                    fold.spend(&writer, counter)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            fold.apply(&row).map_err(|error| error.to_string())?;
+        }
+        fold.value(None).map_err(|error| error.to_string())
     }
 
     /// docs/spec/fields/log.yaml, Seeded: a started field's `open` keeps naming its bound.
@@ -478,6 +549,7 @@ impl Played {
             pushed: 0,
             log: rows(setup.pages)?,
             asked: BTreeMap::new(),
+            calls: None,
         };
         played.drain()?;
         Ok((played, reader))
@@ -943,6 +1015,173 @@ fn rotated_gate(dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
+fn typed(store: &EmbeddedStore, mutation: &str, body: &str) -> Result<(), storage::StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: mutation.to_owned(),
+            function: "notes:put".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    let mut patch = Object::new();
+    patch.insert("body", Value::String(body.to_owned()));
+    store.run().write(
+        &RunWrite::Patch {
+            table: "notes".to_owned(),
+            id: ROW.to_owned(),
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        },
+        RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &Value::Object(patch).encode(),
+    )?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
+struct Asleep {
+    left: usize,
+    calls: usize,
+    followed: usize,
+    fresh: bool,
+    moved: usize,
+    shown: Option<Value>,
+    log: Value,
+    ended: Ended,
+}
+
+/// docs/spec/sync/push.yaml, Serial and Settles; docs/spec/sync/reclaim.yaml, Rotate
+fn asleep(dir: &Path) -> Result<Asleep, String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "asleep", setup, &["notes:lazy"])?;
+    met(&reader)?;
+    played.scoped(3, pull())?;
+    played.scoped(5, leave("notes:lazy"))?;
+    let left = played.followed();
+    played.calls = Some(Calls {
+        reclaims: Some(1),
+        ..Calls::default()
+    });
+    let wrote = |error: storage::StorageError| error.to_string();
+    typed(&reader, "m1", "xa").map_err(wrote)?;
+    played.scoped(7, pull())?;
+    typed(&reader, "m2", "xab").map_err(wrote)?;
+    typed(&reader, "m3", "cxab").map_err(wrote)?;
+    played.scoped(9, pull())?;
+    played.scoped(11, pull())?;
+    let calls = played.calls.take().unwrap_or_default();
+    let followed = played.followed();
+    let first = calls.replicas.first().map(|(replica, _)| replica.clone());
+    let last = calls.replicas.last().cloned();
+    played.calls = Some(calls);
+    played.scoped(13, hold("notes:lazy"))?;
+    let image = reader
+        .doc()
+        .image("notes", ROW)
+        .map_err(|error| error.to_string())?;
+    let shown = match image {
+        Some(Value::Object(row)) => row.get("body").cloned(),
+        _ => None,
+    };
+    let (fresh, moved) = last.map_or((false, 0), |(replica, moved)| {
+        (Some(&replica) != first.as_ref(), moved)
+    });
+    Ok(Asleep {
+        left,
+        calls: played
+            .calls
+            .as_ref()
+            .map_or(0, |calls| calls.replicas.len()),
+        followed,
+        fresh,
+        moved,
+        shown,
+        log: played.rendered()?,
+        ended: played.ended,
+    })
+}
+
+fn asleep_gate(dir: &Path) -> Result<bool, String> {
+    let played = asleep(dir)?;
+    let same = played.shown.as_ref() == Some(&played.log);
+    println!(
+        "H1 asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, the row against the log {same}, ended {}",
+        played.left,
+        played.calls,
+        played.followed,
+        played.fresh,
+        played.moved,
+        played.ended.is_some()
+    );
+    let mut held = true;
+    for (name, measured, expected) in [
+        ("asleep: left, feeds followed", played.left, 0),
+        (
+            "asleep: rotated under its entry, feeds followed",
+            played.followed,
+            0,
+        ),
+        ("asleep: calls past an outstanding entry", played.calls, 3),
+        ("asleep: records the fresh writer carried", played.moved, 1),
+        (
+            "asleep: calls under the retired writer",
+            usize::from(!played.fresh),
+            0,
+        ),
+        (
+            "asleep: held again, the row against the log",
+            usize::from(!same),
+            0,
+        ),
+    ] {
+        let pass = measured == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "counted",
+                (1, 1),
+                (measured, measured),
+                &format!("= {expected}"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    let ended = played.ended.is_none();
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "asleep: the driver ended",
+            "ends",
+            (1, 1),
+            (u8::from(!ended), u8::from(!ended)),
+            "= 0",
+            ended
+        )
+    );
+    Ok(held & ended)
+}
+
 fn left_gate(dir: &Path) -> Result<bool, String> {
     let (reading, left, woken) = lingered(dir)?;
     let (rerunning, relanded, rewoken) = relanded(dir)?;
@@ -990,6 +1229,7 @@ fn left_gate(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let mut held = left_gate(dir)?;
+    held &= asleep_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;
     held &= rotated_gate(dir)?;
