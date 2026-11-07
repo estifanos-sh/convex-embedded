@@ -128,6 +128,7 @@ const CHECKS = [
   "refs",
   "spread",
   "blocks",
+  "callsize",
   "minted",
   "epochs",
   "diverged",

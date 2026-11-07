@@ -71,6 +71,7 @@ import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
+import { CallSizeCheck, PushCalls, PushWire, type Sent } from "./callsize";
 import { MintedCheck } from "./minted";
 import { EditedCheck } from "./edited";
 import { LazyCheck } from "./lazy";
@@ -475,6 +476,7 @@ const SPECS: Record<string, Spec> = {
   refs: { devices: 1, notes: 0, into: one },
   spread: { devices: 2, notes: 0, into: one },
   blocks: { devices: 2, notes: 0, into: one },
+  callsize: { devices: 1, notes: 0, into: one },
   minted: { devices: 2, notes: 0, into: one },
   epochs: { devices: 3, notes: 0, into: one },
   diverged: { devices: 1, notes: 0, into: one },
@@ -721,7 +723,7 @@ type Report =
       /** Every marker an archive that matched holds, as typed. */
       kept: number[];
     }
-  | { done: "closed" }
+  | { done: "closed"; calls: Sent[] }
   /** The device could not go on: what it was doing, and why it is not replicating. */
   | { done: "failed"; error: string };
 
@@ -840,6 +842,8 @@ if (workload === "search") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {
   await new EndedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "callsize") {
+  await new CallSizeCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "posted") {
@@ -963,6 +967,7 @@ async function device(index: number): Promise<void> {
   /** The device's replica id, read off the calls it sends. */
   let replicaId: string | undefined;
   const at = join(stores, `checks-${run}-d${index}`);
+  const wire = new PushWire();
   const tabs =
     browser === undefined || built === undefined
       ? undefined
@@ -971,10 +976,12 @@ async function device(index: number): Promise<void> {
   const threaded = (): Replica => {
     const device: Replica = new Replica(join(at, "store.db"), url!, {
       taps: {
+        received: (message) => wire.received(message),
         sent: (message) => {
+          wire.sent(message);
           if (replicaId !== undefined) return;
           replicaId = /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
-          if (replicaId !== undefined && spec!.reopen === undefined) device.untap();
+          if (replicaId !== undefined && spec!.reopen === undefined && !spec!.drain) device.untap();
         },
       },
     });
@@ -1346,7 +1353,7 @@ async function device(index: number): Promise<void> {
         clearInterval(reporting);
         await show();
         await replica.destroy();
-        send({ done: "closed" });
+        send({ done: "closed", calls: wire.calls });
         process.exit(0);
       }
     })();
@@ -1598,6 +1605,7 @@ async function parent(): Promise<void> {
       process.send({ restart: true });
     });
   let started = now();
+  let drainSince = 0;
   stage.at = "type";
   send({ go: "type", at: started });
   const typedHosted = spec!.hosted ? typeHosted(started) : undefined;
@@ -1621,6 +1629,7 @@ async function parent(): Promise<void> {
     };
   if (spec!.drain || spec!.late) {
     stage.at = "drain";
+    drainSince = Date.now() / 1000;
     started = now();
     send({ go: "online" }, [returning]);
     await all("online", [returning]);
@@ -1740,7 +1749,16 @@ async function parent(): Promise<void> {
   const closed = all("shown");
   send({ go: "close" });
   const shown = await closed;
-  await all("closed");
+  const closedAll = await all("closed");
+  if (spec!.drain && spec!.plain === true) {
+    const wire = new PushWire();
+    wire.calls.push(...(closedAll[returning]?.calls ?? []));
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
+    await marks.fence(hosted);
+    const calls = PushCalls.report(wire, marks.lines(drainSince));
+    extra.pushCalls = calls;
+    console.info(`pushCalls: ${JSON.stringify({ ...calls, all: undefined })}`);
+  }
 
   // What became of each typed marker, read off the deployment's final text and the archives.
   const finalCodes = new Set<number>();
