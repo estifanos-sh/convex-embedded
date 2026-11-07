@@ -28,7 +28,8 @@
 //! - `rows`: the allocations of the host ABI's walk of a page's rows as the rows grow
 //!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
-//!   feature), and its reopen of an ended store (`reopen.rs`, alone as `reopen <pack>`).
+//!   feature), a rewritten result's holders (`rewritten.rs`), and its reopen of an ended store
+//!   (`reopen.rs`, alone as `reopen <pack>`).
 //! - `deleted <pack> [dir]`: a store's list once the deployment deleted all but a few of its rows,
 //!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
@@ -102,6 +103,8 @@ mod reopen;
 mod reopened;
 #[cfg(not(target_arch = "wasm32"))]
 mod rewatch;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod rewritten;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

@@ -1276,6 +1276,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         );
         Ok(pass
             & retained_laws(pack, &dir)?
+            & super::rewritten::run(pack, &dir)?
             & exchange_laws(pack, &dir, n)?
             & hosted_laws(pack, &dir, n)?
             & watch_laws(pack, &dir, 5 * n)?
