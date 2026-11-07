@@ -118,8 +118,9 @@ Tail:
     transaction, those past what it covers; in it, those past what it holds as the transaction reads
     them, which is every row read in it, every row it logged, and a row read off it that its
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
-    a logged row. A record therefore costs the pages and ids its ops touch and the rows it adds, and
-    each row is read at most once off the transaction and once in it. A rendering record reads in
+    a logged row. A record's tail carries the rows the push logged before it, so a push's tail bytes grow
+    with its records squared (the `tailrows` gate is red); each row is read at most once off the
+    transaction and once in it. A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
     read (Listed), as the push first read them, and the rows at or below the state a view moves back over (Reads), for no fold rewrites

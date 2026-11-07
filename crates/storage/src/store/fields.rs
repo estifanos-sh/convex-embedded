@@ -2255,9 +2255,18 @@ impl Txn<'_> {
                 .take_while(|(counter, _)| *counter <= limit)
                 .last();
             let held = match last {
-                Some((_, ordinal)) => self
-                    .driver
-                    .keys(&mut |keys| keys.field_row_read(at, ordinal))?,
+                Some((counter, ordinal)) => {
+                    match kept
+                        .iter()
+                        .find(|was| was.writer == own && was.counter == counter)
+                        .and_then(|was| was.version.clone())
+                    {
+                        Some(version) => Some(version),
+                        None => self
+                            .driver
+                            .keys(&mut |keys| keys.field_row_read(at, ordinal))?,
+                    }
+                }
                 None => None,
             };
             match held {

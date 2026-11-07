@@ -1059,6 +1059,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 next: 1,
                 opened: true,
             }),
+            stood: vec![(writer, 1)],
             ..crate::fields::Meta::default()
         },
     )?;

@@ -71,11 +71,19 @@ export class Patch {
     fresh: WeakSet<object>,
   ): object {
     const held = Object.entries(fields);
-    const at = held.findIndex(([name]) => Value.compare(key, name) < 0);
+    const at = held.findIndex(
+      ([name]) => Patch.index(name) === undefined && Value.compare(key, name) < 0,
+    );
     held.splice(at === -1 ? held.length : at, 0, [key, value]);
     const placed = Object.fromEntries(held);
     fresh.add(placed);
     return placed;
+  }
+
+  /** The array index `name` spells; engines enumerate these first, whatever the insertion order. */
+  private static index(name: string): number | undefined {
+    const index = /^(?:0|[1-9]\d*)$/.test(name) ? Number(name) : Number.NaN;
+    return index < 2 ** 32 - 1 ? index : undefined;
   }
 
   /** The container as this patch may write it: itself once copied, else a shallow copy. */

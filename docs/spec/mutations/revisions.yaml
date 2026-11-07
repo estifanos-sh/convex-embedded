@@ -29,8 +29,8 @@ Shown:
     no held record it serves remains; a record's archive renders its view with the first version
     kept for it of each row it names, and every other row as the device holds it. A rotation first
     keeps the value each record such a version reaches renders, moved with its row
-    (sync/reclaim.yaml, Rotate). The cost is the changed row's, never the later records' or the
-    field's.
+    (sync/reclaim.yaml, Rotate). Building a record's archive replays the field's log once, so its
+    cost is the field's log, not the changed row.
   from: [AfterImage, Named, fields/merge.Replaced, sync/reclaim.Rotate, principles.Cost]
 
 When:
