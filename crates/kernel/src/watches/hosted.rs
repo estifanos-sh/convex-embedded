@@ -240,6 +240,8 @@ pub(super) struct Hosts {
     written: (u64, u64),
     #[cfg(feature = "bench")]
     bounded: u64,
+    #[cfg(feature = "bench")]
+    closed: u64,
 }
 
 impl Hosts {
@@ -566,6 +568,17 @@ impl Watches {
     #[cfg(feature = "bench")]
     pub(crate) const fn owed_bounds(&self) -> u64 {
         self.hosts.bounded
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn closed_ends(&self) -> u64 {
+        self.hosts.closed
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn closing(&mut self, pins: &Pins) {
+        let ends = pins.from.len() + pins.bounds.len();
+        self.hosts.closed += u64::try_from(ends).unwrap_or(u64::MAX);
     }
 
     /// Whether the client owes a scope write the watches moved.
@@ -1809,6 +1822,7 @@ impl Watches {
             return;
         };
         let (ends, id, start) = (view.ends.clone(), view.id.clone(), view.seam.clone());
+        let half = view.half.as_ref().map(|(seam, _)| seam.clone());
         let mut moved = false;
         let added = ends.keys().filter(|read| !before.contains_key(*read));
         for read in before.keys().chain(added) {
@@ -1817,7 +1831,8 @@ impl Watches {
                 continue;
             }
             moved = true;
-            for seam in old.into_iter().flat_map(|old| following(read, old, &id)) {
+            let gone = old.into_iter().flat_map(|old| following(read, old, &id));
+            for seam in gone.filter(|seam| half.as_ref() != Some(seam)) {
                 self.depart(watch, &seam);
             }
             if let Some(end) = new {
@@ -1831,7 +1846,7 @@ impl Watches {
             self.repin(&chained, pinned);
         }
         if let Some(start) = start.filter(|_| moved) {
-            self.bounded(&start);
+            self.bounded(&start, watch);
         }
     }
 
@@ -1870,22 +1885,64 @@ impl Watches {
     }
 
     /// docs/spec/sync/pages.yaml, Stand
-    fn bounded(&mut self, seam: &str) {
-        let behind: Vec<Watch> = self
-            .hosts
-            .seams
-            .get(seam)
-            .into_iter()
-            .flat_map(|seam| &seam.before)
+    fn bounded(&mut self, seam: &str, moved: Watch) {
+        let Some(held) = self.hosts.seams.get(seam) else {
+            return;
+        };
+        let mut behind: Vec<Watch> = held
+            .before
+            .iter()
             .filter(|(_, withheld)| **withheld)
             .map(|(watch, _)| *watch)
             .collect();
+        let mut starts = vec![held];
+        for watch in held.before.keys() {
+            let Some(view) = self.watched.get(watch).map(|entry| &entry.view) else {
+                continue;
+            };
+            for (read, end) in &view.ends {
+                let [at, chained] = following(read, end, &view.id);
+                if at != seam {
+                    continue;
+                }
+                starts.extend(
+                    self.hosts
+                        .seams
+                        .get(&chained)
+                        .filter(|chained| chained.pinned.as_ref() == Some(end)),
+                );
+            }
+        }
+        behind.extend(
+            starts
+                .iter()
+                .flat_map(|start| &start.after)
+                .filter(|after| **after != moved && self.stands(**after)),
+        );
         for behind in behind {
             #[cfg(feature = "bench")]
             {
                 self.hosts.bounded += 1;
             }
             self.again(behind);
+        }
+    }
+
+    fn stands(&self, watch: Watch) -> bool {
+        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
+            return false;
+        };
+        match view.chained() {
+            Some(_) => self
+                .hosts
+                .pinned(view.seam.as_ref())
+                .is_some_and(|start| withheld(start)),
+            None => view
+                .cursor
+                .as_ref()
+                .ok()
+                .and_then(Option::as_deref)
+                .is_some_and(|(_, cursor)| !cursor.past.is_empty()),
         }
     }
 
@@ -1906,7 +1963,7 @@ impl Watches {
                 .after
                 .insert(watch);
             if half.is_some() {
-                self.bounded(&seam);
+                self.bounded(&seam, watch);
             }
         }
     }
@@ -1942,7 +1999,7 @@ impl Watches {
                 held.after.remove(&watch);
             }
             if half.is_some() || !ends.is_empty() {
-                self.bounded(&seam);
+                self.bounded(&seam, watch);
             }
             self.depart(watch, &seam);
         }

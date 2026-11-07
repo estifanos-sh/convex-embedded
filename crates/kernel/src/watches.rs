@@ -213,6 +213,8 @@ impl Watches {
     pub(crate) fn next(&mut self) -> Option<Due> {
         let watch = self.queued.pop_first()?;
         let pins = self.pins(watch)?;
+        #[cfg(feature = "bench")]
+        self.closing(&pins);
         let entry = self.watched.get_mut(&watch)?;
         entry.run = entry.run.wrapping_add(1);
         entry.kept = None;

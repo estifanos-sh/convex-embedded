@@ -709,6 +709,13 @@ impl Core {
         self.watches.owed_bounds()
     }
 
+    /// The pinned ends the watch runs so far were handed to stand their starts and ends before.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_closed(&self) -> u64 {
+        self.watches.closed_ends()
+    }
+
     /// The watch runs the core took so far, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]

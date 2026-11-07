@@ -117,9 +117,12 @@ Stand:
     equality prefix and bounds, and before the nearest, in the read's order, of the ends of the
     pages starting at that cursor text, of every list of the query: the ends they pinned, and a
     split half's explicit end. The page ending there and the pages starting there read the same
-    ends, so they stand at one place; a page whose end names withheld rows runs again when a page
-    starting at it pins or moves its end, or a half opens or closes, and a page whose end names
-    none reads no next end and runs again on neither. A row this device's write moved leaves the
+    ends, so they stand at one place; when a page starting at that text pins or moves its end, or a
+    half opens or closes, every page whose bound reads those ends runs again: the pages ending
+    there on withheld rows, and the other pages starting there whose start names withheld rows,
+    of every list. A page stays among those ending at a text while its pinned end or its explicit
+    end is that text. A page whose end names no withheld row reads no next end and runs again on
+    none of these. A row this device's write moved leaves the
     cursor where the deployment sent the row, and one another device moved past that end leaves it
     at its stand; either way the row is listed where it now stands, as a Convex cursor is a
     position a moved row does not move.

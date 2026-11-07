@@ -1608,26 +1608,20 @@ fn list(
     deployment: &mut Deployment,
     first: u32,
     size: u32,
+    id: Option<f64>,
 ) -> Result<Vec<u32>, String> {
     let (mut cursor, mut pages) = (Value::Null, Vec::new());
     loop {
         let watch = first + u32::try_from(pages.len()).unwrap_or(u32::MAX);
         pages.push(watch);
-        let args = object(vec![
-            ("run", Value::String(RUN.to_owned())),
-            (
-                "paginationOpts",
-                object(vec![
-                    ("numItems", Value::Float64(f64::from(size))),
-                    ("maximumRowsRead", Value::Float64(f64::from(4 * size))),
-                    ("cursor", cursor),
-                ]),
-            ),
-        ]);
         driven.drive(vec![CoreInput::Watch {
             watch,
             provider: 0,
-            request: request(CallKind::Query, Items::Plain.query(), &args),
+            request: request(
+                CallKind::Query,
+                Items::Plain.query(),
+                &sized(size, id, vec![("cursor", cursor)]),
+            ),
             hosted: true,
         }])?;
         deployment.answer(driven)?;
@@ -1643,13 +1637,21 @@ fn list(
     }
 }
 
-/// docs/spec/sync/pages.yaml, Stand
-fn lists(pack: &str, dir: &Path, count: u32) -> Result<[Refused; 2], String> {
-    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
-    deployment.ends = 1;
-    let short = list(&mut driven, &mut deployment, 1, PAGE)?;
-    let long = list(&mut driven, &mut deployment, 1001, PAGE + 2)?;
-    for (watch, at) in (2001..).zip(deployment.withheld.clone()) {
+fn sized(size: u32, id: Option<f64>, options: Vec<(&str, Value)>) -> Value {
+    let mut paged = vec![
+        ("numItems", Value::Float64(f64::from(size))),
+        ("maximumRowsRead", Value::Float64(f64::from(4 * size))),
+    ];
+    paged.extend(id.map(|id| ("id", Value::Float64(id))));
+    paged.extend(options);
+    object(vec![
+        ("run", Value::String(RUN.to_owned())),
+        ("paginationOpts", object(paged)),
+    ])
+}
+
+fn hold(driven: &mut Driven, deployment: &mut Deployment, first: u32) -> Result<(), String> {
+    for (watch, at) in (first..).zip(deployment.withheld.clone()) {
         let args = object(vec![
             ("run", Value::String(RUN.to_owned())),
             ("lo", Value::Float64(f64::from(at))),
@@ -1661,8 +1663,28 @@ fn lists(pack: &str, dir: &Path, count: u32) -> Result<[Refused; 2], String> {
             request: request(CallKind::Query, "watch:window", &args),
             hosted: true,
         }])?;
-        deployment.answer(&mut driven)?;
+        deployment.answer(driven)?;
     }
+    Ok(())
+}
+
+/// Lists of 4 and 6 rows a page, and the row ending a page of both, moved between their next ends.
+struct Shared {
+    driven: Driven,
+    deployment: Deployment,
+    short: Vec<u32>,
+    long: Vec<u32>,
+    at: usize,
+    moved: u32,
+    to: f64,
+}
+
+fn sharing(pack: &str, dir: &Path, count: u32) -> Result<Shared, String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    deployment.ends = 1;
+    let short = list(&mut driven, &mut deployment, 1, PAGE, None)?;
+    let long = list(&mut driven, &mut deployment, 1001, PAGE + 2, None)?;
+    hold(&mut driven, &mut deployment, 2001)?;
     let lasts = |driven: &Driven, pages: &[u32]| -> Vec<Option<f64>> {
         pages
             .iter()
@@ -1690,26 +1712,131 @@ fn lists(pack: &str, dir: &Path, count: u32) -> Result<[Refused; 2], String> {
         .copied()
         .find(|withheld| f64::from(*withheld).to_bits() == row.to_bits())
         .ok_or("the row both lists end on is not withheld")?;
-    deployment.shift(&mut driven, moved, to)?;
-    driven.drive(vec![CoreInput::Network { online: false }])?;
-    deployment.answer(&mut driven)?;
-    let mut shown = shown(count);
-    shown.retain(|n| n.to_bits() != row.to_bits());
-    shown.push(to);
-    for watch in short.iter().skip(at).take(3) {
-        shown.extend(inside(&mut driven, *watch)?);
+    Ok(Shared {
+        driven,
+        deployment,
+        short,
+        long,
+        at,
+        moved,
+        to,
+    })
+}
+
+impl Shared {
+    fn shown(&self) -> Vec<f64> {
+        let mut shown = shown(self.deployment.count);
+        shown.retain(|n| n.to_bits() != f64::from(self.moved).to_bits());
+        shown.push(self.to);
+        shown
     }
-    shown.sort_by(f64::total_cmp);
-    let counted = |pages: &[u32]| -> Result<Refused, String> {
-        let (listed, loading) = sequenced(&driven, pages, false)?;
+
+    fn counted(&self, pages: &[u32], shown: &[f64]) -> Result<Refused, String> {
+        let (listed, loading) = sequenced(&self.driven, pages, false)?;
         let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
         Ok(Refused {
-            listed: checked(&listed, &shown),
+            listed: checked(&listed, shown),
             loading,
             foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
         })
-    };
-    Ok([counted(&short)?, counted(&long)?])
+    }
+
+    fn offline(&mut self) -> Result<(), String> {
+        self.deployment
+            .shift(&mut self.driven, self.moved, self.to)?;
+        self.driven
+            .drive(vec![CoreInput::Network { online: false }])?;
+        self.deployment.answer(&mut self.driven)
+    }
+
+    fn after(&self, page: u32) -> Result<Value, String> {
+        answered(&self.driven, page)
+            .as_ref()
+            .map(continued)
+            .transpose()?
+            .flatten()
+            .ok_or_else(|| format!("page {page} has no end"))
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn lists(pack: &str, dir: &Path, count: u32) -> Result<[Refused; 2], String> {
+    let mut shared = sharing(pack, dir, count)?;
+    shared.offline()?;
+    let mut shown = shared.shown();
+    for watch in shared.short.clone().iter().skip(shared.at).take(3) {
+        shown.extend(inside(&mut shared.driven, *watch)?);
+    }
+    shown.sort_by(f64::total_cmp);
+    Ok([
+        shared.counted(&shared.short, &shown)?,
+        shared.counted(&shared.long, &shown)?,
+    ])
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn siblings(pack: &str, dir: &Path, count: u32, halved: bool) -> Result<Refused, String> {
+    let mut shared = sharing(pack, dir, count)?;
+    let (before, after) = (shared.short[shared.at], shared.short[shared.at + 1]);
+    let (start, stop) = (shared.after(before)?, shared.after(after)?);
+    if halved {
+        shared
+            .driven
+            .drive(vec![CoreInput::Unwatch { watch: after }])?;
+        shared.deployment.answer(&mut shared.driven)?;
+    }
+    shared.offline()?;
+    if halved {
+        shared.driven.drive(vec![CoreInput::Watch {
+            watch: 3001,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                Items::Plain.query(),
+                &sized(
+                    PAGE,
+                    Some(2.0),
+                    vec![("cursor", start), ("endCursor", stop)],
+                ),
+            ),
+            hosted: true,
+        }])?;
+    } else {
+        shared
+            .driven
+            .drive(vec![CoreInput::Unwatch { watch: after }])?;
+    }
+    shared.deployment.answer(&mut shared.driven)?;
+    let mut shown = shared.shown();
+    shown.sort_by(f64::total_cmp);
+    shared.counted(&shared.long, &shown)
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn crowded(pack: &str, dir: &Path, count: u32, lists: u32) -> Result<(u64, u64), String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    deployment.ends = 1;
+    let mut firsts = Vec::new();
+    for at in 0..lists {
+        let first = 1 + 1000 * at;
+        list(
+            &mut driven,
+            &mut deployment,
+            first,
+            PAGE,
+            Some(f64::from(at + 1)),
+        )?;
+        firsts.push(first);
+    }
+    hold(&mut driven, &mut deployment, 900_001)?;
+    let (runs, closed) = (driven.core.watch_runs(), driven.core.watch_closed());
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    inside(&mut driven, firsts[0] + 2)?;
+    Ok((
+        driven.core.watch_runs() - runs,
+        driven.core.watch_closed() - closed,
+    ))
 }
 
 fn paged(pack: &str, dir: &Path, count: u32) -> Result<Paged, String> {
@@ -2026,11 +2153,33 @@ fn shared(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             many,
         );
     }
+    for (halved, event) in [
+        (false, "the 4-row list's page after it closed"),
+        (
+            true,
+            "a half of the 4-row list's page after it, closed before the move, opened",
+        ),
+    ] {
+        let name = if halved { "halved" } else { "retired" };
+        pass &= refusal(
+            ("Stand", "rows listed where they no longer stand"),
+            &format!("offline, the 6-row list of two lists of one query, each page ending on a withheld row held whole, the row both end a page on moved by another device past the shorter list's next end, then {event}"),
+            n,
+            &siblings(pack, &dir.join(format!("{name}-n")), n, halved)?,
+            &siblings(pack, &dir.join(format!("{name}-10n")), 10 * n, halved)?,
+        );
+    }
     Ok(pass)
 }
 
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
+    for lists in [1, 3, 10] {
+        let (runs, closed) = crowded(pack, &dir.join(format!("crowded-{lists}")), n, lists)?;
+        println!(
+            "stand {n} rows, {lists} lists sharing every end: going offline and one insert took {runs} watch runs, handed {closed} pinned ends"
+        );
+    }
     let small = paged(pack, &dir.join("n"), n)?;
     let large = paged(pack, &dir.join("10n"), 10 * n)?;
     println!(
