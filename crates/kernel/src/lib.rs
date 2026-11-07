@@ -65,6 +65,8 @@ use crate::replication::Replication;
 use crate::schedule::Schedule;
 use crate::scope::{Attaching, Claim, Scope};
 pub use crate::setup::{Setup, Unit};
+#[cfg(feature = "bench")]
+pub use crate::watches::Queued;
 use crate::watches::Watches;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
@@ -721,6 +723,13 @@ impl Core {
     #[must_use]
     pub const fn watch_runs(&self) -> u64 {
         self.watches.runs()
+    }
+
+    /// Each watch run the core took so far, with what queued it.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn watch_causes(&self) -> &[(u32, Queued)] {
+        self.watches.causes()
     }
 
     /// The providers the core's identity admission and its session holder have examined, which

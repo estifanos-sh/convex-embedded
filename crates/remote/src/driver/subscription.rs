@@ -310,13 +310,14 @@ impl PullLane {
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;
-        tick.projected(&apply.projection);
+        tick.projected(&apply.projection, apply.result_changed.is_some());
         tick.revisions(apply.projection.reroots);
         for id in apply.files {
             tick.row(ChangedRow {
                 table: "_storage".to_owned(),
                 id,
                 fields: Vec::new(),
+                paged: false,
             });
         }
         if let Some(key) = apply.result_changed {

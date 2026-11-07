@@ -59,6 +59,21 @@ pub(crate) struct Watches {
     hosts: Hosts,
     /// The runs taken so far, which the scale gates count.
     runs: u64,
+    #[cfg(feature = "bench")]
+    why: BTreeMap<Watch, Queued>,
+    #[cfg(feature = "bench")]
+    causes: Vec<(Watch, Queued)>,
+}
+
+/// What queued a run, which the scale gates count.
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    Opened,
+    Owed,
+    Landed,
+    Bounded,
+    Other,
 }
 
 /// A run the core executes now.
@@ -79,6 +94,10 @@ impl Watches {
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
             runs: 0,
+            #[cfg(feature = "bench")]
+            why: BTreeMap::new(),
+            #[cfg(feature = "bench")]
+            causes: Vec::new(),
         }
     }
 
@@ -114,6 +133,8 @@ impl Watches {
         );
         self.trail(watch);
         self.rescope(watch, false);
+        #[cfg(feature = "bench")]
+        self.because(watch, Queued::Opened);
         self.again(watch);
     }
 
@@ -203,6 +224,18 @@ impl Watches {
         self.runs
     }
 
+    #[cfg(feature = "bench")]
+    pub(crate) fn because(&mut self, watch: Watch, cause: Queued) {
+        if self.watched.contains_key(&watch) && !self.queued.contains(&watch) {
+            self.why.entry(watch).or_insert(cause);
+        }
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn causes(&self) -> &[(Watch, Queued)] {
+        &self.causes
+    }
+
     /// Whether some watch owes a run.
     pub(crate) fn owing(&self) -> bool {
         !self.queued.is_empty()
@@ -219,6 +252,11 @@ impl Watches {
         entry.run = entry.run.wrapping_add(1);
         entry.kept = None;
         self.runs += 1;
+        #[cfg(feature = "bench")]
+        {
+            let cause = self.why.remove(&watch).unwrap_or(Queued::Other);
+            self.causes.push((watch, cause));
+        }
         Some(Due {
             watch,
             run: entry.run,
@@ -310,12 +348,22 @@ impl Watches {
             tables: Vec::new(),
             rows: Vec::new(),
         };
+        let mut paged = WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
         let mut reported: BTreeSet<(&str, &str)> = BTreeSet::new();
         for event in &tick.events {
-            let TickEvent::Row(ChangedRow { table, id, fields }) = event else {
+            let TickEvent::Row(ChangedRow {
+                table,
+                id,
+                fields,
+                paged: written,
+            }) = event
+            else {
                 continue;
             };
-            let into = &mut change;
+            let into = if *written { &mut paged } else { &mut change };
             if table == "_storage" {
                 wholesale(into, table);
             } else if fields.is_empty() {
@@ -341,11 +389,17 @@ impl Watches {
             }
         }
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        let changed = !change.tables.is_empty() || !change.rows.is_empty();
-        if changed {
+        let moved = !change.tables.is_empty() || !change.rows.is_empty();
+        if moved {
             self.readers.reach(&change, &mut hit);
         }
-        if changed || !hit.is_empty() {
+        let written = !paged.tables.is_empty() || !paged.rows.is_empty();
+        if written {
+            let mut reached: BTreeSet<Reader> = BTreeSet::new();
+            self.readers.reach(&paged, &mut reached);
+            hit.extend(reached.into_iter().filter(|watch| self.paged(*watch)));
+        }
+        if moved || written || !hit.is_empty() {
             self.owe(hit, outbox);
         }
     }
@@ -374,6 +428,8 @@ impl Watches {
         let at = self.version;
         for watch in hit {
             outbox.owe(watch, at);
+            #[cfg(feature = "bench")]
+            self.because(watch, Queued::Owed);
             self.again(watch);
         }
         at

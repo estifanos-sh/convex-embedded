@@ -207,6 +207,7 @@ impl Downloads {
             table: "_storage".to_owned(),
             id: local_storage_id,
             fields: Vec::new(),
+            paged: false,
         }
     }
 }

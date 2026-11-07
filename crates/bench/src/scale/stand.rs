@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use kernel::Queued;
 use value::{Object, Value};
 
 use super::device::{request, Driven};
@@ -1092,6 +1093,7 @@ struct Loads {
     runs: u64,
     pages: u64,
     bounded: u64,
+    causes: [u64; 4],
 }
 
 /// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on no withheld row
@@ -1100,20 +1102,31 @@ fn loads(pack: &str, dir: &Path, count: u32) -> Result<Loads, String> {
     let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
     let first = watched(&mut driven, &mut deployment, 1, Value::Null)?;
     let mut cursor = continued(&first)?.ok_or("the list ended on its first page")?;
-    let (mut most, mut runs, mut pages) = (0, 0, 1);
+    let (mut most, mut runs, mut pages, mut causes) = (0, 0, 1, [0; 4]);
     loop {
         pages += 1;
         let before = driven.core.watch_runs();
+        let from = driven.core.watch_causes().len();
         let answer = watched(&mut driven, &mut deployment, pages, cursor)?;
         let ran = driven.core.watch_runs() - before;
         most = most.max(ran);
         runs += ran;
+        for (watch, cause) in &driven.core.watch_causes()[from..] {
+            let at = match (*watch == pages, *watch + 1 == pages, cause) {
+                (true, _, Queued::Opened) => 0,
+                (true, _, Queued::Owed | Queued::Landed) => 1,
+                (false, true, _) => 2,
+                _ => 3,
+            };
+            causes[at] += 1;
+        }
         let Some(next) = continued(&answer)? else {
             return Ok(Loads {
                 most,
                 runs,
                 pages: u64::from(pages - 1),
                 bounded: driven.core.watch_bounded(),
+                causes,
             });
         };
         cursor = next;
@@ -2125,6 +2138,18 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         many.runs,
         few.most,
         many.most
+    );
+    println!(
+        "stand {n} and {} rows: runs per loadMore by cause, the new page's open {} and {}, the new page on its copy landing {} and {}, the page before {} and {}, other {} and {}",
+        10 * n,
+        few.causes[0],
+        many.causes[0],
+        few.causes[1],
+        many.causes[1],
+        few.causes[2],
+        many.causes[2],
+        few.causes[3],
+        many.causes[3]
     );
     pass &= super::none(
         "Stand",

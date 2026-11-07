@@ -713,6 +713,7 @@ impl Feeds {
                 } else {
                     Vec::new()
                 },
+                paged: false,
             });
         }
         if !named && matches!(fed, Fed::Applied { moved: true, .. }) {
@@ -721,6 +722,7 @@ impl Feeds {
                 table,
                 id,
                 fields: vec![field],
+                paged: false,
             });
         }
         match fed {

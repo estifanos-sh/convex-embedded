@@ -11,11 +11,24 @@ Online:
 Kept:
   rule: >-
     A hosted watch's run that answered `undefined` while the deployment's copy had not answered it
-    is kept: when that copy lands and nothing the run read moved since, the kept run answers, so a
-    query runs once over the same reads, never a second time to answer what the first already
-    computed. A lineage pair filed since for an id the run met unnamed moves what it rendered, so
-    the query runs again (storage/ids.md, Unnamed).
+    is kept: when that copy lands and nothing the run read moved since but the rows the copy itself
+    wrote (Paged), the kept run answers, so a query runs once over the same reads, never a second
+    time to answer what the first already computed. A copy that withholds a row, or whose cursor
+    names no key, stands its end where a run over its rows ends (sync/pages.yaml, Stand), so its
+    rows landing run the query again. A lineage pair filed since for an id the run met unnamed
+    moves what it rendered, so the query runs again (storage/ids.md, Unnamed).
   from: [Online]
+
+Paged:
+  rule: >-
+    Online, the rows a page of the deployment's copy writes reach a hosted watch whose subscription
+    is formed through a landing, not through what its run read: its own copy landing in the same
+    turn answers it (Kept, Rewritten), and a page whose end is pinned answers its copy, which a
+    row written past that end does not move and one written inside it moves by landing again
+    (queries/pagination.yaml, Pin). So a `loadMore` runs its new page once, as Convex runs one
+    query, and the page before it not at all. Any other write a row takes reaches the watch as
+    before, as does every row offline or for a watch the deployment does not answer.
+  from: [Online, Kept, Rewritten, principles.Convex, principles.Cost]
 
 Rewritten:
   rule: >-

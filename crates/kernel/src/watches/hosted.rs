@@ -229,6 +229,8 @@ pub(super) struct Hosts {
     moved: BTreeSet<Watch>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
+    /// docs/spec/queries/watches.yaml, Paged
+    copied: BTreeSet<Watch>,
     /// What the core's own work failed in since the host last heard: a span and its error.
     faults: Vec<(&'static str, String)>,
     /// The remote turns taken up, which alone change the retained results.
@@ -509,24 +511,90 @@ impl Watches {
         for watch in again {
             self.landing(watch, lens, outbox);
         }
+        for watch in std::mem::take(&mut self.hosts.copied) {
+            self.again(watch);
+        }
     }
 
     /// docs/spec/queries/watches.yaml, Kept
     fn landing(&mut self, watch: Watch, lens: &Lens<'_>, outbox: &mut Outbox) {
+        let written = self.hosts.copied.remove(&watch);
         let kept = self
             .watched
             .get_mut(&watch)
-            .and_then(|entry| entry.kept.take());
-        match kept {
-            Some(kept) if !self.queued.contains(&watch) => self.ran(
-                watch,
-                kept.run,
-                Some((Done::Returned(kept.bytes), kept.value, kept.reads)),
-                lens,
-                outbox,
-            ),
-            _ => self.again(watch),
+            .and_then(|entry| entry.kept.take())
+            .filter(|_| !self.queued.contains(&watch) && (!written || self.whole(watch)));
+        let Some(kept) = kept else {
+            #[cfg(feature = "bench")]
+            self.because(watch, super::Queued::Landed);
+            self.again(watch);
+            return;
+        };
+        self.ran(
+            watch,
+            kept.run,
+            Some((Done::Returned(kept.bytes), kept.value, kept.reads)),
+            lens,
+            outbox,
+        );
+    }
+
+    /// docs/spec/queries/watches.yaml, Paged
+    pub(super) fn paged(&mut self, watch: Watch) -> bool {
+        let Some(view) = self
+            .watched
+            .get(&watch)
+            .map(|entry| &entry.view)
+            .filter(|_| self.online() && self.hosts.scoped.contains(&watch))
+        else {
+            return true;
+        };
+        let Some(held) = view
+            .described
+            .as_ref()
+            .and_then(|described| described.held.as_ref())
+        else {
+            return true;
+        };
+        if self.hosts.results.contains(held.key()) {
+            self.hosts.copied.insert(watch);
+            return false;
         }
+        view.ends.is_empty()
+    }
+
+    /// docs/spec/queries/watches.yaml, Kept
+    fn whole(&mut self, watch: Watch) -> bool {
+        let store = Arc::clone(&self.store);
+        let mut whole = false;
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return false;
+        };
+        let Some(key) = entry
+            .view
+            .described
+            .as_ref()
+            .and_then(|described| described.held.as_ref())
+            .map(|held| held.key().to_owned())
+        else {
+            return false;
+        };
+        let view = &mut entry.view;
+        store
+            .job(&mut |store| {
+                whole = retained(store, view, &key).unwrap_or(false)
+                    && view.retained.as_ref().is_some_and(|kept| {
+                        !kept.entry.withheld
+                            && kept
+                                .entry
+                                .skeleton
+                                .get("continueCursor")
+                                .and_then(Value::as_str)
+                                .is_none_or(keyed)
+                    });
+            })
+            .ok();
+        whole
     }
 
     /// Whether a run of `watch` that answers `undefined` now is kept.
@@ -1924,6 +1992,8 @@ impl Watches {
             {
                 self.hosts.bounded += 1;
             }
+            #[cfg(feature = "bench")]
+            self.because(behind, super::Queued::Bounded);
             self.again(behind);
         }
     }
@@ -2119,6 +2189,10 @@ fn sealed_boundary(sealed: String) -> Value {
     let mut at = Object::new();
     at.insert("cursor", Value::String(sealed));
     Value::Object(at)
+}
+
+fn keyed(ended: &str) -> bool {
+    storage::json::object(ended).is_ok_and(|body| body.contains_key("k"))
 }
 
 /// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it

@@ -116,7 +116,7 @@ impl Settlement<'_> {
                 RemoteMutationOutcome::Rejected(code)
             }
         };
-        tick.projected(&settled.projection);
+        tick.projected(&settled.projection, false);
         let mut retained_revisions = settled.projection.reroots;
         retained_revisions.extend(settled.flipped);
         tick.revisions(retained_revisions.iter().cloned());
