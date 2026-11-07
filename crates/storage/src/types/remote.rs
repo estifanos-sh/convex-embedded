@@ -629,6 +629,8 @@ pub struct AuthoritativeApplyResult {
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/storage/ids.md, Unnamed
     pub named: Vec<String>,
+    /// docs/spec/queries/watches.yaml, Paged
+    pub disclosed: FxHashSet<super::doc::RowKey>,
 }
 
 /// A server re-root: a local edit lost a compare-and-swap and was archived instead of destroyed.

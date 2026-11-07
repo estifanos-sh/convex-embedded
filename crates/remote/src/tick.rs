@@ -138,21 +138,21 @@ pub struct ChangedRow {
     pub table: String,
     pub id: String,
     pub fields: Vec<String>,
-    /// A page of the deployment's copy wrote it (docs/spec/queries/watches.yaml, Paged).
+    /// docs/spec/queries/watches.yaml, Paged
     pub paged: bool,
 }
 
 impl ChangedRow {
-    /// Every row `commit` wrote or deleted, whole.
-    pub(crate) fn committed(
-        commit: &storage::CommitResult,
-        paged: bool,
-    ) -> impl Iterator<Item = Self> + '_ {
+    /// Every row `commit` wrote or deleted, whole, `paged` where `projection` disclosed it.
+    pub(crate) fn committed<'a>(
+        commit: &'a storage::CommitResult,
+        projection: Option<&'a storage::AuthoritativeApplyResult>,
+    ) -> impl Iterator<Item = Self> + 'a {
         commit.rows.iter().map(move |row| Self {
             table: row.table.clone(),
             id: row.document_id.clone(),
             fields: Vec::new(),
-            paged,
+            paged: projection.is_some_and(|projection| projection.disclosed.contains(row)),
         })
     }
 }
@@ -246,16 +246,17 @@ impl RemoteTick {
     ) {
         self.rows_applied += projection.committed.len();
         self.named.extend(projection.named.iter().cloned());
+        let disclosed = paged.then_some(projection);
         for commit in &projection.committed {
             self.events
-                .extend(ChangedRow::committed(commit, paged).map(TickEvent::Row));
+                .extend(ChangedRow::committed(commit, disclosed).map(TickEvent::Row));
         }
     }
 
     /// Every row `commit` wrote or deleted, whole.
     pub(crate) fn committed(&mut self, commit: &storage::CommitResult) {
         self.events
-            .extend(ChangedRow::committed(commit, false).map(TickEvent::Row));
+            .extend(ChangedRow::committed(commit, None).map(TickEvent::Row));
     }
 
     pub(crate) fn result(&mut self, key: String) {

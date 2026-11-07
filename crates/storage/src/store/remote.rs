@@ -12,7 +12,7 @@ use std::borrow::Cow;
 
 use value::Value;
 
-use crate::types::{HeldRow, Holding, Membership, RecordOrder};
+use crate::types::{HeldRow, Holding, Membership, RecordOrder, RowKey};
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
 /// its previous version disclosed and this one no longer does, and its key.
@@ -849,6 +849,7 @@ impl Txn<'_> {
             committed,
             reroots,
             named: authoritative.named,
+            disclosed: FxHashSet::default(),
         })
     }
 
@@ -1130,6 +1131,7 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
         let mut named = Vec::new();
+        let mut disclosed = FxHashSet::default();
         self.hosted_numbers_note(&records)?;
         for mut record in records {
             if record.table == super::revision::REVISIONS {
@@ -1220,6 +1222,11 @@ impl Txn<'_> {
                     )?);
                     if deleted {
                         self.rev_delete_current(&record.table, &local_id)?;
+                    } else if existing.is_none() {
+                        disclosed.insert(RowKey {
+                            table: record.table.clone(),
+                            document_id: local_id.clone(),
+                        });
                     }
                     self.remote_doc_write(&head)?;
                     self.origin_base_forget(&record.table, &local_id)?;
@@ -1237,6 +1244,7 @@ impl Txn<'_> {
             committed,
             reroots,
             named,
+            disclosed,
         })
     }
 

@@ -352,7 +352,7 @@ impl Watches {
             tables: Vec::new(),
             rows: Vec::new(),
         };
-        let mut reported: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut reported: BTreeSet<(bool, &str, &str)> = BTreeSet::new();
         for event in &tick.events {
             let TickEvent::Row(ChangedRow {
                 table,
@@ -367,7 +367,7 @@ impl Watches {
             if table == "_storage" {
                 wholesale(into, table);
             } else if fields.is_empty() {
-                if reported.insert((table, id)) {
+                if reported.insert((*written, table, id)) {
                     self.moved(into, table, id);
                 }
             } else {
@@ -383,7 +383,7 @@ impl Watches {
         for event in &tick.events {
             if let TickEvent::Revision(revision) = event {
                 let (table, id) = (&revision.table, &revision.local_document_id);
-                if reported.insert((table, id)) {
+                if reported.insert((false, table, id)) {
                     self.moved(&mut change, table, id);
                 }
             }

@@ -54,6 +54,7 @@ struct Deployment {
     split: Option<u32>,
     asked: Vec<(u64, serde_json::Value)>,
     deleted: BTreeSet<u32>,
+    edited: BTreeMap<u32, String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,16 @@ impl Deployment {
             .unwrap_or_else(|| f64::from(at))
     }
 
+    fn body(&self, at: u32) -> String {
+        if hidden(at) {
+            return HIDDEN.to_owned();
+        }
+        self.edited
+            .get(&at)
+            .cloned()
+            .unwrap_or_else(|| format!("{at}:"))
+    }
+
     fn page(&mut self, open: &serde_json::Value, again: bool) -> String {
         let ended = self.ended(open);
         let ends = if ended.done || self.split == Some(ended.cursor) {
@@ -248,11 +259,7 @@ impl Deployment {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for at in &ended.read {
             let id = Self::id(*at);
-            let body = if hidden(*at) {
-                HIDDEN.to_owned()
-            } else {
-                format!("{at}:")
-            };
+            let body = self.body(*at);
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             if withheld.contains(at) {
                 changes.push(format!(
@@ -358,11 +365,7 @@ impl Deployment {
         let rows = (0..self.count).filter(|at| (lo..hi).contains(&f64::from(*at)));
         for (index, at) in rows.enumerate() {
             let id = Self::id(at);
-            let body = if hidden(at) {
-                HIDDEN.to_owned()
-            } else {
-                format!("{at}:")
-            };
+            let body = self.body(at);
             let n = self
                 .moved
                 .get(&at)
@@ -549,6 +552,44 @@ impl Deployment {
     }
 
     fn transition(&mut self, driven: &mut Driven, updates: &[String]) -> Result<(), String> {
+        let frame = self.framed(updates);
+        driven.drive(vec![frame])?;
+        self.answer(driven)
+    }
+
+    /// Row `at` takes `body`, which moves no key: every open and window that read it answered again.
+    fn edit(&mut self, at: u32, body: &str) -> Vec<String> {
+        self.edited.insert(at, body.to_owned());
+        let update = |query: u64, value: &str| {
+            format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#)
+        };
+        let mut updates = Vec::new();
+        for (query, request) in self.opens.clone() {
+            if !self.ended(&request).read.contains(&at) {
+                continue;
+            }
+            let value = format!(
+                r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
+                self.page(&request, true),
+                request["args"]["paginationOpts"]["cursor"]
+            );
+            self.served.keep(&value);
+            updates.push(update(query, &value));
+        }
+        for (query, request) in &self.windows {
+            let args = &request["args"];
+            let (lo, hi) = (args["lo"].as_f64(), args["hi"].as_f64());
+            if lo
+                .zip(hi)
+                .is_some_and(|(lo, hi)| (lo..hi).contains(&f64::from(at)))
+            {
+                updates.push(update(*query, &self.window(request)));
+            }
+        }
+        updates
+    }
+
+    fn framed(&mut self, updates: &[String]) -> CoreInput<'static> {
         let text = format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
             super::driver::timestamp(self.seen),
@@ -558,11 +599,10 @@ impl Deployment {
         );
         self.version += 1;
         self.seen = self.version;
-        driven.drive(vec![CoreInput::Frame {
+        CoreInput::Frame {
             socket: self.socket,
             text: text.into(),
-        }])?;
-        self.answer(driven)
+        }
     }
 
     /// Deletes `rows`, answering again every open and `rows` read whose page read one.
@@ -842,6 +882,7 @@ fn identified(
         split: None,
         asked: Vec::new(),
         deleted: BTreeSet::new(),
+        edited: BTreeMap::new(),
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -1094,6 +1135,7 @@ struct Loads {
     pages: u64,
     bounded: u64,
     causes: [u64; 4],
+    edit: u64,
 }
 
 /// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on no withheld row
@@ -1121,12 +1163,24 @@ fn loads(pack: &str, dir: &Path, count: u32) -> Result<Loads, String> {
             causes[at] += 1;
         }
         let Some(next) = continued(&answer)? else {
+            let last = (0..count).rev().find(|at| !hidden(*at)).unwrap_or(0);
+            let before = driven.core.watch_runs();
+            driven.call(
+                CallKind::Mutation,
+                "watch:bump",
+                &object(vec![
+                    ("run", Value::String(RUN.to_owned())),
+                    ("n", Value::Float64(f64::from(last))),
+                    ("body", Value::String("bumped".to_owned())),
+                ]),
+            )?;
             return Ok(Loads {
                 most,
                 runs,
                 pages: u64::from(pages - 1),
                 bounded: driven.core.watch_bounded(),
                 causes,
+                edit: driven.core.watch_runs() - before,
             });
         };
         cursor = next;
@@ -1134,6 +1188,91 @@ fn loads(pack: &str, dir: &Path, count: u32) -> Result<Loads, String> {
             return Err("the list never ended".to_owned());
         }
     }
+}
+
+fn shows(driven: &Driven, watch: u32, at: u32) -> Option<String> {
+    let answer = answered(driven, watch)?;
+    let id = Value::String(Deployment::id(at));
+    answer
+        .get("page")
+        .unwrap_or(&answer)
+        .as_array()?
+        .iter()
+        .find(|row| row.get("_id") == Some(&id))?
+        .get("body")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// docs/spec/queries/watches.yaml, Paged: the watches showing other content of a row than the
+/// store holds once another device changed only its content.
+fn edited(pack: &str, dir: &Path, count: u32, merged: bool) -> Result<u64, String> {
+    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    let pages = through(&mut driven, &mut deployment, count)?;
+    let ends = deployment.ends();
+    let at = *ends.get(ends.len() / 2).ok_or("the list has one page")?;
+    let detail = pages + 1;
+    let args = object(vec![
+        ("run", Value::String(RUN.to_owned())),
+        ("lo", Value::Float64(f64::from(at))),
+        ("hi", Value::Float64(f64::from(at + 1))),
+    ]);
+    deployment.edited.insert(at, "edited".to_owned());
+    driven.drive(vec![CoreInput::Watch {
+        watch: detail,
+        provider: 0,
+        request: request(CallKind::Query, "watch:window", &args),
+        hosted: true,
+    }])?;
+    let body = if merged {
+        let mut frames = Vec::new();
+        for effect in std::mem::take(&mut driven.wire) {
+            match effect {
+                CoreEffect::Send { message, .. } => {
+                    if let Some(text) = deployment.reply(&message)? {
+                        frames.push(CoreInput::Frame {
+                            socket: deployment.socket,
+                            text: text.into(),
+                        });
+                    }
+                }
+                other => driven.wire.push(other),
+            }
+        }
+        let updates = deployment.edit(at, "edited again");
+        frames.push(deployment.framed(&updates));
+        driven.drive(frames)?;
+        deployment.answer(&mut driven)?;
+        "edited again"
+    } else {
+        deployment.answer(&mut driven)?;
+        let updates = deployment.edit(at, "edited");
+        deployment.transition(&mut driven, &updates)?;
+        "edited"
+    };
+    let listed = (1..=pages).filter(|page| shows(&driven, *page, at).is_some());
+    if listed.count() == 0 {
+        return Err("no page shows the edited row".to_owned());
+    }
+    let stale = (1..=pages)
+        .filter(|page| shows(&driven, *page, at).is_some_and(|shown| shown != body))
+        .count()
+        + usize::from(shows(&driven, detail, at).as_deref() != Some(body));
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let stored = driven
+        .call(CallKind::Query, "watch:window", &args)?
+        .and_then(|rows| {
+            rows.as_array()?
+                .first()?
+                .get("body")?
+                .as_str()
+                .map(str::to_owned)
+        });
+    if stored.as_deref() != Some(body) {
+        return Err(format!("the store holds {stored:?} of the edited row"));
+    }
+    Ok(u64::try_from(stale).unwrap_or(u64::MAX))
 }
 
 /// docs/spec/queries/pagination.yaml, Position: the deployment deletes every row of the second
@@ -2151,6 +2290,26 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         few.causes[3],
         many.causes[3]
     );
+    println!(
+        "stand {n} and {} rows: after the loads, a device edit of the last row took {} and {} watch runs",
+        10 * n,
+        few.edit,
+        many.edit
+    );
+    for (merged, venue) in [
+        (false, "a row's content changed by another device, a query of the row opened before the pinned page's copy of it lands"),
+        (true, "a row's content changed twice by another device, the pinned page's copy of the second landing in the turn of the query's copy of the first"),
+    ] {
+        let name = if merged { "merged" } else { "edited" };
+        pass &= super::none(
+            "Paged",
+            &format!("watches showing a row's content the store no longer holds, {venue}"),
+            "watches",
+            u64::from(n),
+            edited(pack, &dir.join(format!("{name}-n")), n, merged)?,
+            edited(pack, &dir.join(format!("{name}-10n")), 10 * n, merged)?,
+        );
+    }
     pass &= super::none(
         "Stand",
         "runs of the page before a loadMore's page, a list ending on no withheld row",
