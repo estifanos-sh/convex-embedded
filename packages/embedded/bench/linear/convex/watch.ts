@@ -160,3 +160,42 @@ export const wrapped = replicated.query({
     return { ...result, page: result.page.map((row) => ({ row, n: row.n })) };
   },
 });
+
+/** Moves row `n` of `run` to `n = to` under the run `into`. */
+export const move = replicated.mutation({
+  args: { run: v.string(), n: v.number(), into: v.string(), to: v.number() },
+  handler: async (ctx, { run, n, into, to }) => {
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { run: into, n: to });
+    return null;
+  },
+});
+
+/** `shown`, each page's rows in reverse. */
+export const reversed = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .filter((q) => q.neq(q.field("body"), "hidden"))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.toReversed() };
+  },
+});
+
+/** `shown`, each row wrapped in an object of its own. */
+export const boxed = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .filter((q) => q.neq(q.field("body"), "hidden"))
+      .paginate(paginationOpts);
+    return { ...result, page: result.page.map((row) => ({ row, n: row.n })) };
+  },
+});

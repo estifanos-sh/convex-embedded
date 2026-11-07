@@ -6,21 +6,38 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 import * as $app from "../../watch.js";
 
 const $transports = Transport.of($app, "watch", [
+  "boxed",
   "bump",
   "drop",
   "gated",
   "heads",
   "inserted",
+  "move",
   "paged",
   "points",
+  "reversed",
   "seed",
   "shown",
   "window",
   "wrapped",
 ]);
 
-export const { bump, drop, gated, heads, inserted, paged, points, seed, shown, window, wrapped } =
-  $transports;
+export const {
+  boxed,
+  bump,
+  drop,
+  gated,
+  heads,
+  inserted,
+  move,
+  paged,
+  points,
+  reversed,
+  seed,
+  shown,
+  window,
+  wrapped,
+} = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

@@ -1109,8 +1109,12 @@ impl Session<'_, '_> {
                 continue;
             };
             self.state.tracker.doc(&stream.def.name, local.clone());
-            if let Some(row) = self.stored(&stream.def, &local)? {
-                return Ok(key_of(&row, fields));
+            let Some(row) = self.stored(&stream.def, &local)? else {
+                continue;
+            };
+            let current = key_of(&row, fields);
+            if self.read_there(stream, cursor, &local, &current, fields)? {
+                return Ok(current);
             }
         }
         let key = cursor.key().unwrap_or_default();
@@ -1127,6 +1131,43 @@ impl Session<'_, '_> {
                     == key.get(at).map(ColValue::encode_key)
         });
         Ok(if stands { current } else { key })
+    }
+
+    /// docs/spec/sync/pages.yaml, Stand
+    fn read_there(
+        &self,
+        stream: &Stream,
+        cursor: &Cursor,
+        local: &str,
+        current: &[ColValue],
+        fields: &[String],
+    ) -> Result<bool, Fault> {
+        let inside = stream
+            .bounds
+            .iter()
+            .zip(current)
+            .all(|(bound, held)| bound.holds(held));
+        let past = cursor
+            .key()
+            .is_none_or(|stand| compare_keys(current, &stand, stream.order) == Ordering::Greater);
+        if !(inside && past) {
+            return Ok(false);
+        }
+        let Some(Value::Object(base)) = self
+            .env
+            .store
+            .remote()
+            .doc()
+            .base(&stream.def.name, local)
+            .map_err(typed)?
+        else {
+            return Ok(false);
+        };
+        let hosted = key_of(&base, fields);
+        Ok(fields
+            .iter()
+            .zip(current.iter().zip(&hosted))
+            .all(|(field, (now, read))| field == "_id" || now.compare(read).is_eq()))
     }
 
     /// Tracks a page's window: the keys past its start up to the key it stops at.

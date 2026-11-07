@@ -43,6 +43,24 @@ struct Deployment {
     withheld_ends: bool,
     withheld: Vec<u32>,
     identified: bool,
+    items: Items,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Items {
+    Plain,
+    Reversed,
+    Boxed,
+}
+
+impl Items {
+    const fn query(self) -> &'static str {
+        match self {
+            Self::Plain => "watch:shown",
+            Self::Reversed => "watch:reversed",
+            Self::Boxed => "watch:boxed",
+        }
+    }
 }
 
 struct Ended {
@@ -156,11 +174,13 @@ impl Deployment {
 
     fn page(&mut self, open: &serde_json::Value) -> String {
         let ended = self.ended(open);
-        let withheld = ended
-            .returned
-            .last()
-            .copied()
-            .filter(|_| self.withheld_ends && !ended.done);
+        let withheld = if self.items == Items::Reversed {
+            ended.returned.first()
+        } else {
+            ended.returned.last()
+        }
+        .copied()
+        .filter(|_| self.withheld_ends && !ended.done);
         let stand = ended
             .returned
             .iter()
@@ -198,14 +218,30 @@ impl Deployment {
                 r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{body}"}}}}"#
             ));
         }
-        for (index, at) in ended.returned.iter().enumerate() {
+        let order: Vec<u32> = if self.items == Items::Reversed {
+            ended.returned.iter().rev().copied().collect()
+        } else {
+            ended.returned.clone()
+        };
+        for (index, at) in order.iter().enumerate() {
+            let boxed = self.items == Items::Boxed;
             if Some(*at) == withheld {
-                skeleton.push(format!(r#"{{"_id":"{}","n":{at}}}"#, Self::id(*at)));
+                let item = format!(r#"{{"_id":"{}","n":{at}}}"#, Self::id(*at));
+                skeleton.push(if boxed {
+                    format!(r#"{{"row":{item},"n":{at}}}"#)
+                } else {
+                    item
+                });
                 continue;
             }
-            skeleton.push("null".to_owned());
+            let (item, path) = if boxed {
+                (format!(r#"{{"row":null,"n":{at}}}"#), "/row")
+            } else {
+                ("null".to_owned(), "")
+            };
+            skeleton.push(item);
             spliced.push(format!(
-                r#"{{"path":"/page/{index}","table":"watch","rowId":"{}"}}"#,
+                r#"{{"path":"/page/{index}{path}","table":"watch","rowId":"{}"}}"#,
                 Self::id(*at)
             ));
         }
@@ -399,7 +435,11 @@ fn repaged(
         driven.drive(vec![CoreInput::Watch {
             watch: page,
             provider: 0,
-            request: request(CallKind::Query, "watch:shown", &shown_args(cursor)),
+            request: request(
+                CallKind::Query,
+                deployment.items.query(),
+                &shown_args(cursor),
+            ),
             hosted: true,
         }])?;
         deployment.answer(driven)?;
@@ -413,11 +453,19 @@ fn repaged(
 }
 
 fn answering(driven: &Driven, pages: u32) -> Result<(Vec<f64>, u64), String> {
+    ordered(driven, pages, false)
+}
+
+fn ordered(driven: &Driven, pages: u32, reversed: bool) -> Result<(Vec<f64>, u64), String> {
     let (mut listed, mut refused) = (Vec::new(), 0);
     for page in 1..=pages {
         match answered(driven, page) {
             Some(answer) => {
-                listed.extend(rows(&answer).map_err(|error| format!("page {page}: {error}"))?);
+                let mut rows = rows(&answer).map_err(|error| format!("page {page}: {error}"))?;
+                if reversed {
+                    rows.reverse();
+                }
+                listed.extend(rows);
             }
             None => refused += 1,
         }
@@ -478,7 +526,11 @@ fn asked(
     driven.drive(vec![CoreInput::Watch {
         watch: page,
         provider: 0,
-        request: request(CallKind::Query, "watch:shown", &paginated(options)),
+        request: request(
+            CallKind::Query,
+            deployment.items.query(),
+            &paginated(options),
+        ),
         hosted: true,
     }])?;
     deployment.answer(driven)?;
@@ -539,6 +591,7 @@ fn identified(
         withheld_ends: false,
         withheld: Vec::new(),
         identified,
+        items: Items::Plain,
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -629,8 +682,15 @@ fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<((u64, u64, u64), u64)
 
 /// docs/spec/queries/pagination.yaml, Refused: pages opened offline past the ones held online, the
 /// first ending on a row this device inserted, then online, where the deployment refuses it.
-fn refused(pack: &str, dir: &Path, count: u32, held: u32) -> Result<Refused, String> {
+fn refused(
+    pack: &str,
+    dir: &Path,
+    count: u32,
+    held: u32,
+    withheld: bool,
+) -> Result<Refused, String> {
     let (mut driven, mut deployment, _) = identified(pack, dir, count, true)?;
+    deployment.withheld_ends = withheld;
     let mut cursor = Value::Null;
     for page in 1..=held {
         let answer = watched(&mut driven, &mut deployment, page, cursor)?;
@@ -673,7 +733,7 @@ fn refused(pack: &str, dir: &Path, count: u32, held: u32) -> Result<Refused, Str
         driven.drive(vec![CoreInput::Watch {
             watch: pages,
             provider: 0,
-            request: request(CallKind::Query, "watch:shown", &shown_args(next)),
+            request: request(CallKind::Query, deployment.items.query(), &shown_args(next)),
             hosted: true,
         }])?;
         deployment.answer(&mut driven)?;
@@ -826,7 +886,11 @@ fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
         driven.drive(vec![CoreInput::Watch {
             watch: page,
             provider: 0,
-            request: request(CallKind::Query, "watch:shown", &shown_args(cursor)),
+            request: request(
+                CallKind::Query,
+                deployment.items.query(),
+                &shown_args(cursor),
+            ),
             hosted: true,
         }])?;
     }
@@ -846,20 +910,22 @@ fn withheld(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
 }
 
 /// docs/spec/queries/watches.yaml, Upgraded
-fn upgraded(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
+fn held(
+    pack: &str,
+    dir: &Path,
+    count: u32,
+    items: Items,
+) -> Result<(Driven, Deployment, u32, Vec<u32>), String> {
     let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
     deployment.withheld_ends = true;
+    deployment.items = items;
     let pages = through(&mut driven, &mut deployment, count)?;
     let held = deployment.withheld.clone();
-    let first = held
-        .first()
-        .copied()
-        .ok_or("no page ended on a withheld row")?;
-    for (watch, at) in (pages + 1..).zip(held) {
+    for (watch, at) in (pages + 1..).zip(&held) {
         let args = object(vec![
             ("run", Value::String(RUN.to_owned())),
-            ("lo", Value::Float64(f64::from(at))),
-            ("hi", Value::Float64(f64::from(at + 1))),
+            ("lo", Value::Float64(f64::from(*at))),
+            ("hi", Value::Float64(f64::from(*at + 1))),
         ]);
         driven.drive(vec![CoreInput::Watch {
             watch,
@@ -869,8 +935,19 @@ fn upgraded(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
         }])?;
         deployment.answer(&mut driven)?;
     }
+    Ok((driven, deployment, pages, held))
+}
+
+/// docs/spec/queries/watches.yaml, Upgraded
+fn upgraded(pack: &str, dir: &Path, count: u32, items: Items) -> Result<Withheld, String> {
+    let reversed = items == Items::Reversed;
+    let (mut driven, mut deployment, pages, held) = held(pack, dir, count, items)?;
+    let first = held
+        .first()
+        .copied()
+        .ok_or("no page ended on a withheld row")?;
     let mut shown = shown(count);
-    let online = checked(&listed(&driven, pages)?, &shown);
+    let online = checked(&ordered(&driven, pages, reversed)?.0, &shown);
     driven.drive(vec![CoreInput::Network { online: false }])?;
     deployment.answer(&mut driven)?;
     let inserted = f64::from(first) + 0.5;
@@ -885,11 +962,49 @@ fn upgraded(pack: &str, dir: &Path, count: u32) -> Result<Withheld, String> {
         ]),
     )?;
     shown.push(inserted);
-    let (offline, refused) = answering(&driven, pages)?;
+    shown.sort_by(f64::total_cmp);
+    let (offline, refused) = ordered(&driven, pages, reversed)?;
     Ok(Withheld {
         online,
         offline: checked(&offline, &shown),
         refused,
+    })
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn moved(pack: &str, dir: &Path, count: u32) -> Result<Refused, String> {
+    let (mut driven, mut deployment, pages, held) = held(pack, dir, count, Items::Plain)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let mut shown = shown(count);
+    let moves = [
+        (RUN, f64::from(count) + 0.25),
+        ("elsewhere", 0.0),
+        (RUN, -0.5),
+    ];
+    for (at, (into, to)) in held.iter().zip(moves) {
+        driven.call(
+            CallKind::Mutation,
+            "watch:move",
+            &object(vec![
+                ("run", Value::String(RUN.to_owned())),
+                ("n", Value::Float64(f64::from(*at))),
+                ("into", Value::String(into.to_owned())),
+                ("to", Value::Float64(to)),
+            ]),
+        )?;
+        shown.retain(|n| n.to_bits() != f64::from(*at).to_bits());
+        if into == RUN {
+            shown.push(to);
+        }
+    }
+    shown.sort_by(f64::total_cmp);
+    let (listed, loading) = answering(&driven, pages)?;
+    let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
+    Ok(Refused {
+        listed: checked(&listed, &shown),
+        loading,
+        foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
     })
 }
 
@@ -977,6 +1092,68 @@ fn listing(item: &str, venue: &str, n: u32, few: Listed, many: Listed) -> bool {
     pass
 }
 
+fn refusal(
+    (item, foreign): (&str, &str),
+    venue: &str,
+    n: u32,
+    few: &Refused,
+    many: &Refused,
+) -> bool {
+    let mut pass = listing(item, venue, n, few.listed, many.listed);
+    pass &= super::none(
+        item,
+        &format!("pages answering nothing, {venue}"),
+        "pages",
+        u64::from(n),
+        few.loading,
+        many.loading,
+    );
+    pass &= super::none(
+        item,
+        &format!("{foreign}, {venue}"),
+        "rows",
+        u64::from(n),
+        few.foreign,
+        many.foreign,
+    );
+    pass
+}
+
+fn upgrades(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    pass &= venue(
+        "Upgraded",
+        "each withheld row held whole, a row inserted after the first",
+        n,
+        &upgraded(pack, &dir.join("upgraded-n"), n, Items::Plain)?,
+        &upgraded(pack, &dir.join("upgraded-10n"), 10 * n, Items::Plain)?,
+    );
+    pass &= venue(
+        "Stand",
+        "each page's rows reversed, its first withheld and held whole, a row inserted after it",
+        n,
+        &upgraded(pack, &dir.join("reversed-n"), n, Items::Reversed)?,
+        &upgraded(pack, &dir.join("reversed-10n"), 10 * n, Items::Reversed)?,
+    );
+    pass &= venue(
+        "Stand",
+        "each row wrapped, the page's last withheld and held whole, a row inserted after it",
+        n,
+        &upgraded(pack, &dir.join("boxed-n"), n, Items::Boxed)?,
+        &upgraded(pack, &dir.join("boxed-10n"), 10 * n, Items::Boxed)?,
+    );
+    let few = moved(pack, &dir.join("moved-n"), n)?;
+    let many = moved(pack, &dir.join("moved-10n"), 10 * n)?;
+    pass &= refusal(
+        ("Stand", "rows listed where they no longer stand"),
+        "withheld end rows held whole, then moved offline by index key",
+        n,
+        &few,
+        &many,
+    );
+    Ok(pass)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
     let small = paged(pack, &dir.join("n"), n)?;
@@ -1011,13 +1188,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         &withheld(pack, &dir.join("withheld-n"), n)?,
         &withheld(pack, &dir.join("withheld-10n"), 10 * n)?,
     );
-    pass &= venue(
-        "Upgraded",
-        "each withheld row held whole, a row inserted after the first",
-        n,
-        &upgraded(pack, &dir.join("upgraded-n"), n)?,
-        &upgraded(pack, &dir.join("upgraded-10n"), 10 * n)?,
-    );
+    pass &= upgrades(pack, dir, n)?;
     let (few, few_past) = unheld(pack, &dir.join("unheld-n"), n, 2)?;
     let (many, many_past) = unheld(pack, &dir.join("unheld-10n"), 10 * n, 2)?;
     let venue = "pages opened offline";
@@ -1042,27 +1213,29 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         few_done,
         many_done,
     );
-    for held in [0, 2] {
-        let few = refused(pack, &dir.join(format!("refused-{held}-n")), n, held)?;
-        let many = refused(pack, &dir.join(format!("refused-{held}-10n")), 10 * n, held)?;
-        let venue = format!("{held} pages held, then offline ending on a refused insert, online");
-        pass &= listing("Refused", &venue, n, few.listed, many.listed);
-        pass &= super::none(
-            "Refused",
-            &format!("pages answering nothing, {venue}"),
-            "pages",
-            u64::from(n),
-            few.loading,
-            many.loading,
-        );
-        pass &= super::none(
-            "Refused",
-            &format!("refused rows listed, {venue}"),
-            "rows",
-            u64::from(n),
-            few.foreign,
-            many.foreign,
-        );
+    for (held, withheld) in [(0, false), (2, false), (0, true), (2, true)] {
+        let few = refused(
+            pack,
+            &dir.join(format!("refused-{held}-{withheld}-n")),
+            n,
+            held,
+            withheld,
+        )?;
+        let many = refused(
+            pack,
+            &dir.join(format!("refused-{held}-{withheld}-10n")),
+            10 * n,
+            held,
+            withheld,
+        )?;
+        let ends = if withheld {
+            ", each page's last row withheld"
+        } else {
+            ""
+        };
+        let venue =
+            format!("{held} pages held{ends}, then offline ending on a refused insert, online");
+        pass &= refusal(("Refused", "refused rows listed"), &venue, n, &few, &many);
     }
     pass &= listing(
         "Taken",

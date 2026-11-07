@@ -1925,13 +1925,29 @@ fn past(entry: &ResultEntry) -> Vec<String> {
         .collect();
     let mut past = Vec::new();
     for (at, item) in page.iter().enumerate().rev() {
-        match item.get("_id") {
-            Some(Value::String(id)) if !carried.contains(&at) => past.push(id.clone()),
+        match row_of(item) {
+            Some(id) if !carried.contains(&at) => past.push(id.to_owned()),
             _ => break,
         }
     }
     past.reverse();
     past
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+fn row_of(item: &Value) -> Option<&str> {
+    if let Some(Value::String(id)) = item.get("_id") {
+        return Some(id);
+    }
+    let Value::Object(fields) = item else {
+        return None;
+    };
+    let mut ids = fields.values().filter_map(|field| match field.get("_id") {
+        Some(Value::String(id)) => Some(id.as_str()),
+        _ => None,
+    });
+    let id = ids.next()?;
+    ids.next().is_none().then_some(id)
 }
 
 /// Whether the copy `fields` ends at the pinned `end`, so its split falls inside the page.
