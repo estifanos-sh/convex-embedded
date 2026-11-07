@@ -96,6 +96,19 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_unfollowed(place))
     }
 
+    /// docs/spec/storage/fields/cost.md, Resident
+    pub fn reading(&self, places: &[FieldPlace]) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.fields_reading(places))
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident
+    pub fn unfollowed_all(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.fields_unfollowed_all();
+            Ok(())
+        })
+    }
+
     /// docs/spec/fields/log.yaml, Feed: one field's feed answer, at the bound it was asked under.
     pub fn feed(
         &self,
@@ -236,6 +249,14 @@ impl Fields<'_> {
     pub fn resident(&self) -> usize {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.store().fields.lock().resident()))
+            .unwrap_or(0)
+    }
+
+    /// How many feed reads the store holds as standing.
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.store().fields.lock().reads()))
             .unwrap_or(0)
     }
 }

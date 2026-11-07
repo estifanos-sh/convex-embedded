@@ -28,7 +28,7 @@ const VALUE_BYTES: usize = value::Limits::DOCUMENT_BYTES;
 /// the fields whose feed moved since the driver last read them.
 #[derive(Default)]
 pub(crate) struct Residents {
-    folds: FxHashMap<Vec<u8>, Resident>,
+    folds: FxHashMap<Vec<u8>, Fold>,
     touched: FxHashSet<Vec<u8>>,
     written: FxHashSet<Vec<u8>>,
     answering: FxHashSet<Vec<u8>>,
@@ -36,11 +36,8 @@ pub(crate) struct Residents {
     changed: FxHashSet<FieldPlace>,
     answered: FxHashSet<String>,
     left: FxHashSet<FieldPlace>,
-}
-
-struct Resident {
-    fold: Fold,
-    place: FieldPlace,
+    /// docs/spec/storage/fields/cost.md, Resident
+    reading: FxHashSet<Vec<u8>>,
 }
 
 impl Residents {
@@ -55,9 +52,13 @@ impl Residents {
         self.folds.len()
     }
 
-    fn put(&mut self, key: Vec<u8>, resident: Resident) {
+    pub(crate) fn reads(&self) -> usize {
+        self.reading.len()
+    }
+
+    fn put(&mut self, key: Vec<u8>, fold: Fold) {
         self.touched.insert(key.clone());
-        self.folds.insert(key, resident);
+        self.folds.insert(key, fold);
     }
 
     fn leave(&mut self, key: &[u8]) {
@@ -67,8 +68,11 @@ impl Residents {
         self.answering.remove(key);
     }
 
-    fn moved(&mut self, old: &[u8], new: Vec<u8>, place: FieldPlace) {
-        let Some(resident) = self.folds.remove(old) else {
+    fn moved(&mut self, old: &[u8], new: Vec<u8>) {
+        if self.reading.remove(old) {
+            self.reading.insert(new.clone());
+        }
+        let Some(fold) = self.folds.remove(old) else {
             return;
         };
         if self.written.remove(old) {
@@ -78,8 +82,7 @@ impl Residents {
             self.answering.insert(new.clone());
         }
         self.touched.remove(old);
-        let fold = resident.fold;
-        self.put(new, Resident { fold, place });
+        self.put(new, fold);
     }
 
     fn working(&self, key: &[u8]) -> bool {
@@ -235,6 +238,30 @@ impl Txn<'_> {
         self.fields_replica_write(&replica)
     }
 
+    /// docs/spec/sync/reclaim.yaml, Ahead
+    fn fields_ahead(&self, at: Place<'_>, row: &Row) -> Result<bool, StorageError> {
+        let mut replica = self.fields_replica()?;
+        if row.counter <= replica.next {
+            return Ok(false);
+        }
+        let held = self
+            .driver
+            .keys(&mut |keys| keys.field_own_after(at, &row.writer, 0, 1))?;
+        if !held.is_empty() {
+            return Ok(true);
+        }
+        replica.next = row.counter;
+        replica.clock = row
+            .ops
+            .iter()
+            .filter_map(sequence::fold::Op::run)
+            .map(|(_, last)| last.clock + 1)
+            .fold(replica.clock, u64::max);
+        replica.reclaimed = replica.reclaimed.max(row.counter.checked_sub(1));
+        self.fields_replica_write(&replica)?;
+        Ok(false)
+    }
+
     fn fields_writer(&self) -> Result<(crate::fields::Replica, Writer), StorageError> {
         let mut replica = self.fields_replica()?;
         if let Some(writer) = replica.writer {
@@ -324,12 +351,9 @@ impl Txn<'_> {
                 }
             }
             fold.refold().map_err(engine)?;
-            Resident {
-                fold,
-                place: place.clone(),
-            }
+            fold
         };
-        let answer = work(&mut resident.fold)?;
+        let answer = work(&mut resident)?;
         self.store().fields.lock().put(key, resident);
         Ok(answer)
     }
@@ -347,12 +371,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/storage/fields/cost.md, Resident
-    fn fields_wrote(&self) -> Result<(), StorageError> {
+    fn fields_wrote(&self) {
         let leaving: Vec<Vec<u8>> = {
             let mut residents = self.store().fields.lock();
             let touched = std::mem::take(&mut residents.touched);
             if touched.is_empty() {
-                return Ok(());
+                return;
             }
             let written = std::mem::replace(&mut residents.written, touched);
             written
@@ -360,10 +384,10 @@ impl Txn<'_> {
                 .filter(|key| !residents.working(key))
                 .collect()
         };
-        self.fields_leaving(&leaving)
+        self.fields_leaving(&leaving);
     }
 
-    fn fields_settled(&self) -> Result<(), StorageError> {
+    fn fields_settled(&self) {
         let leaving: Vec<Vec<u8>> = {
             let mut residents = self.store().fields.lock();
             let touched = std::mem::take(&mut residents.touched);
@@ -372,7 +396,7 @@ impl Txn<'_> {
                 .filter(|key| !residents.working(key))
                 .collect()
         };
-        self.fields_leaving(&leaving)
+        self.fields_leaving(&leaving);
     }
 
     fn fields_answering(&self, dot: u64, places: &[FieldPlace]) -> Result<(), StorageError> {
@@ -400,27 +424,19 @@ impl Txn<'_> {
         Ok(())
     }
 
-    fn fields_leaving(&self, leaving: &[Vec<u8>]) -> Result<(), StorageError> {
-        if leaving.is_empty() {
-            return Ok(());
-        }
-        let identity = self.fields_identity();
+    fn fields_leaving(&self, leaving: &[Vec<u8>]) {
+        let mut residents = self.store().fields.lock();
         for key in leaving {
-            let place = {
-                let residents = self.store().fields.lock();
-                residents.folds.get(key).map(|held| held.place.clone())
-            };
-            let Some(place) = place else {
-                continue;
-            };
-            let followed = self.driver.keys(&mut |keys| {
-                Ok(keys
-                    .field_grant_read(at_place(&identity, &place))?
-                    .is_some_and(|grant| !grant.cap.is_empty()))
-            })?;
-            if !followed {
-                self.store().fields.lock().leave(key);
+            if !residents.reading.contains(key) {
+                residents.leave(key);
             }
+        }
+    }
+
+    pub(crate) fn fields_reading(&self, places: &[FieldPlace]) -> Result<(), StorageError> {
+        for place in places {
+            let key = self.fields_key(place)?;
+            self.store().fields.lock().reading.insert(key);
         }
         Ok(())
     }
@@ -428,10 +444,15 @@ impl Txn<'_> {
     pub(crate) fn fields_unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let key = self.fields_key(place)?;
         let mut residents = self.store().fields.lock();
+        residents.reading.remove(&key);
         if !residents.working(&key) {
             residents.leave(&key);
         }
         Ok(())
+    }
+
+    pub(crate) fn fields_unfollowed_all(&self) {
+        self.store().fields.lock().reading.clear();
     }
 
     /// The record of a pushed mutation: every field it wrote is one row under its dot, authored
@@ -532,7 +553,7 @@ impl Txn<'_> {
         replica.next = dot;
         replica.clock = clock;
         self.fields_replica_write(&replica)?;
-        self.fields_wrote()?;
+        self.fields_wrote();
         Ok(Authored {
             counter: wire(counter),
             clock: wire(first),
@@ -1569,7 +1590,7 @@ impl Txn<'_> {
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let answer = self.fields_tail(place, tail, up_to, flipped)?;
-        self.fields_settled()?;
+        self.fields_settled();
         Ok(answer)
     }
 
@@ -1665,6 +1686,11 @@ impl Txn<'_> {
                 break;
             }
             if own {
+                if self.fields_ahead(at, &row)? {
+                    self.driver
+                        .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+                    return Ok((Fed::Wait(row.counter), committed));
+                }
                 let logged = if held.refused {
                     Logged::Spent(row.writer, row.counter)
                 } else {
@@ -2355,7 +2381,7 @@ impl Txn<'_> {
         let mut places = Vec::with_capacity(push.fields.len());
         let moved = self.fields_answer(push, resolved, flips, &mut places)?;
         self.fields_answering(count(push.counter) + 1, &places)?;
-        self.fields_settled()?;
+        self.fields_settled();
         Ok(moved)
     }
 
@@ -2375,6 +2401,13 @@ impl Txn<'_> {
             return Ok(Vec::new());
         };
         let dot = count(push.counter) + 1;
+        let reclaimed = matches!(
+            resolved,
+            SettledRows::Refused {
+                reclaimed: true,
+                ..
+            }
+        );
         let mut moved = Vec::new();
         let mut carried = FxHashSet::default();
         let mut spent = FxHashSet::default();
@@ -2399,8 +2432,21 @@ impl Txn<'_> {
                     }),
                 };
                 let before = meta.refused.len();
+                let deep = meta
+                    .refused
+                    .iter()
+                    .find(|refused| reclaimed && refused.names(&writer, dot))
+                    .map(|refused| refused.ordinal);
                 meta.refused
                     .retain(|refused| !(answered && refused.names(&writer, dot)));
+                if let Some(ordinal) = deep {
+                    let kind = self.fields_kind(&place.0, &place.2)?;
+                    self.fields_reclaim(&place, &kind, &mut meta, wrote, (&writer, dot))?;
+                    let key = self.fields_key(&place)?;
+                    self.driver
+                        .keys(&mut |keys| keys.field_row_delete(at, ordinal))?;
+                    self.store().fields.lock().leave(&key);
+                }
                 if meta.refused.len() < before {
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
@@ -2475,14 +2521,25 @@ impl Txn<'_> {
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
+                    if reclaimed {
+                        self.fields_reclaim(&place, &kind, &mut meta, wrote, (&writer, dot))?;
+                    }
                     self.driver.keys(&mut |keys| {
-                        keys.field_row_write(at, ordinal, &Logged::Spent(writer, dot))?;
+                        if reclaimed {
+                            keys.field_row_delete(at, ordinal)?;
+                            keys.field_meta_write(at, &meta)?;
+                        } else {
+                            keys.field_row_write(at, ordinal, &Logged::Spent(writer, dot))?;
+                        }
                         keys.field_own_delete(at, &writer, dot)
                     })?;
                     spent.insert((place.0.clone(), place.1.clone()));
                     if resident {
                         self.fields_fold(&place, &kind, &mut |fold| {
                             fold.replace(&writer, dot, None).map_err(engine)?;
+                            if reclaimed {
+                                return Ok(());
+                            }
                             fold.spend(&writer, dot).map_err(engine)
                         })?;
                     }
@@ -2518,6 +2575,72 @@ impl Txn<'_> {
             self.fields_unfollow(table, row)?;
         }
         Ok(moved)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
+    fn fields_reclaim(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        meta: &mut Meta,
+        wrote: &crate::push::FieldRow,
+        (writer, dot): (&Writer, u64),
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let row = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
+        let first = meta.stood.is_none();
+        let stood = *meta.stood.get_or_insert_with(|| row.frontier.get(writer));
+        let limit = if first { usize::MAX } else { 1 };
+        let above = self
+            .driver
+            .keys(&mut |keys| keys.field_own_after(at, writer, dot, limit))?;
+        if above.is_empty() {
+            meta.stood = None;
+            meta.known = view(&meta.known, *writer, stood);
+        } else if first {
+            self.fields_keep(place, kind, &above)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
+    fn fields_keep(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        above: &[(u64, u64)],
+    ) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let records = self.fields_records()?;
+        for (counter, ordinal) in above {
+            let Some(Logged::Held(row)) = self
+                .driver
+                .keys(&mut |keys| keys.field_row_read(at, *ordinal))?
+            else {
+                return Err(corrupt("a held row's entry names no held row"));
+            };
+            let (Some(record), Some(value)) =
+                (records.get(counter), self.fields_image(place, kind, &row)?)
+            else {
+                continue;
+            };
+            let Some(mut push) = self.queued_push_held(&record.mutation_id)? else {
+                continue;
+            };
+            for wrote in push.fields.clone() {
+                if wrote.table == place.0
+                    && wrote.field == place.2
+                    && self.fields_row_now(&wrote.table, &wrote.row_id)? == place.1
+                {
+                    let named = (wrote.table, wrote.row_id, wrote.field);
+                    self.fields_show(&mut push.after_images, &named, value.clone())?;
+                }
+            }
+            self.queued_push_held_write(&record.mutation_id, &push)?;
+        }
+        Ok(())
     }
 
     /// The spent counters and carried rows an answer hands a field (docs/spec/fields/merge.yaml,
@@ -2642,13 +2765,21 @@ impl Txn<'_> {
             else {
                 continue;
             };
+            if push.after_images.iter().any(|image| {
+                matches!(
+                    image,
+                    crate::push::Image::Value { table, row_id, value: Value::Object(fields), .. }
+                        if *table == wrote.table
+                            && *row_id == wrote.row_id
+                            && at_path(fields, &wrote.field).is_some()
+                )
+            }) {
+                continue;
+            }
             let kind = self.fields_kind(&place.0, &place.2)?;
-            let mut through = authored.frontier.clone();
-            through.raise(authored.writer, authored.counter);
-            self.fields_rendering();
-            let mut value = self.fields_fold(&place, &kind, &mut |fold| {
-                fold.value(Some(&through)).map_err(engine)
-            })?;
+            let Some(mut value) = self.fields_image(&place, &kind, &authored)? else {
+                continue;
+            };
             let runtime = self.store().runtime(&place.0)?;
             self.localize_ids(&runtime.def, &place.2, &mut value)?;
             images.push((
@@ -2661,6 +2792,21 @@ impl Txn<'_> {
             ));
         }
         Ok(images)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Named
+    fn fields_image(
+        &self,
+        place: &FieldPlace,
+        kind: &Kind,
+        authored: &Row,
+    ) -> Result<Option<Value>, StorageError> {
+        let mut through = authored.frontier.clone();
+        through.raise(authored.writer, authored.counter);
+        self.fields_rendering();
+        self.fields_fold(place, kind, &mut |fold| {
+            shown(&place.2, fold.value(Some(&through)))
+        })
     }
 
     /// The id the store files `row` under now: a minted id while its row's mapping is filed under
@@ -2702,11 +2848,7 @@ impl Txn<'_> {
             };
             let (old, new) = (keyed(from)?, keyed(to)?);
             let mut residents = self.store().fields.lock();
-            residents.moved(
-                &old,
-                new,
-                (table.to_owned(), to.to_owned(), def.field.clone()),
-            );
+            residents.moved(&old, new);
         }
         Ok(())
     }
@@ -2747,6 +2889,7 @@ impl Txn<'_> {
             })?;
             let mut residents = self.store().fields.lock();
             residents.leave(&key);
+            residents.reading.remove(&key);
             residents
                 .left
                 .insert((table.to_owned(), row.to_owned(), def.field.clone()));
@@ -2799,6 +2942,7 @@ impl Txn<'_> {
         };
         let queue = self.fields_queued()?;
         let mut renames = Renames::new(from, to);
+        let mut settled: FxHashMap<FieldPlace, u64> = FxHashMap::default();
         let mut pushes = Vec::with_capacity(queue.len());
         for id in queue {
             let push = self
@@ -2833,7 +2977,17 @@ impl Txn<'_> {
                     continue;
                 }
                 let mut moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
-                renames.row(&mut moved);
+                let bound = if let Some(bound) = settled.get(&place) {
+                    *bound
+                } else {
+                    let bound = renames
+                        .settled(moved.frontier.get(&from))
+                        .min(meta.stood.take().unwrap_or(u64::MAX));
+                    meta.known = view(&meta.known, from, bound);
+                    settled.insert(place.clone(), bound);
+                    bound
+                };
+                renames.row(&mut moved, bound);
                 moved.counter = new;
                 wrote.row = moved.encode();
                 if let Some(refused) = refused {
@@ -2895,7 +3049,7 @@ impl Txn<'_> {
                 let place = (wrote.table.clone(), row, wrote.field.clone());
                 let at = at_place(&identity, &place);
                 let mut moved = Row::decode(&wrote.row).map_err(|_| corrupt("a queued row"))?;
-                renames.row(&mut moved);
+                renames.row(&mut moved, 0);
                 wrote.row = moved.encode();
                 if let Some(ordinal) = self
                     .driver

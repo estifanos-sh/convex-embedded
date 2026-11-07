@@ -40,6 +40,8 @@ pub(crate) struct Meta {
     pub(crate) unrendered: bool,
     /// docs/spec/fields/log.yaml, Deep
     pub(crate) refused: Vec<Refused>,
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
+    pub(crate) stood: Option<u64>,
 }
 
 /// docs/spec/fields/log.yaml, Deep
@@ -125,6 +127,7 @@ impl Meta {
             out.str(&refused.mutation_id);
             out.bool(refused.sole);
         }
+        out.option(self.stood.as_ref(), &mut |out, stood| out.u64(*stood));
         out.finish()
     }
 
@@ -162,6 +165,7 @@ impl Meta {
                 sole: reader.bool()?,
             });
         }
+        let stood = reader.option(&mut |reader| reader.u64())?;
         reader.finish()?;
         Ok(Self {
             next,
@@ -171,6 +175,7 @@ impl Meta {
             unlanded,
             unrendered,
             refused,
+            stood,
         })
     }
 }

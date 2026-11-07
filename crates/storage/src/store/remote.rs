@@ -45,7 +45,7 @@ pub(super) struct Applied<'a> {
 /// Convex client reads as `error.data`.
 fn rejected_data(rows: Option<&crate::types::SettledRows>) -> Option<&Value> {
     match rows {
-        Some(crate::types::SettledRows::Refused { data }) => data.as_ref(),
+        Some(crate::types::SettledRows::Refused { data, .. }) => data.as_ref(),
         _ => None,
     }
 }

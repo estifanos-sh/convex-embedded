@@ -72,12 +72,19 @@ impl Renames {
         }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(crate) fn settled(&self, held: u64) -> u64 {
+        self.counters
+            .first()
+            .map_or(held, |(old, _)| held.min(old.saturating_sub(1)))
+    }
+
     /// A row's frontier and ops: every id they mint or name, and every item their paths name.
-    pub(crate) fn row(&self, row: &mut Row) {
+    pub(crate) fn row(&self, row: &mut Row, settled: u64) {
         if self.from != self.to {
             let held = row.frontier.get(&self.from);
             if held > 0 {
-                row.frontier = self.frontier(&row.frontier, held);
+                row.frontier = self.frontier(&row.frontier, held, settled);
             }
             if row.writer == self.from {
                 row.writer = self.to;
@@ -90,17 +97,14 @@ impl Renames {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
-    fn frontier(&self, frontier: &Frontier, held: u64) -> Frontier {
+    fn frontier(&self, frontier: &Frontier, held: u64, settled: u64) -> Frontier {
         let mut known: Vec<(Writer, u64)> = frontier
             .entries()
             .iter()
             .filter(|(writer, _)| *writer != self.from)
             .copied()
             .collect();
-        let settled = self
-            .counters
-            .first()
-            .map_or(held, |(old, _)| held.min(old.saturating_sub(1)));
+        let settled = held.min(settled);
         if settled > 0 {
             known.push((self.from, settled));
         }

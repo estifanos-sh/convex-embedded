@@ -83,7 +83,7 @@ struct Followed {
 }
 
 impl Followed {
-    fn open(dir: &Path, label: &str, k: usize, follow: bool) -> Result<Self, Failed> {
+    fn open(dir: &Path, label: &str, k: usize, grant: bool, read: bool) -> Result<Self, Failed> {
         let mut device = Device::open_on(dir, label, NOTES, BODY)?;
         let mut logs = Vec::with_capacity(k);
         for at in 0..k {
@@ -98,18 +98,31 @@ impl Followed {
             let mut log = Log::new(Kind::Text);
             let row = log.own(&sent)?;
             let id = device.id().to_owned();
-            if follow {
+            if grant {
                 let (table, row, field) = device.place();
                 device
                     .store
                     .fields()
                     .grant_all(&[(table, row, field, "cap".to_owned(), 0)])?;
             }
+            if read {
+                device.store.fields().reading(&[device.place()])?;
+            }
             let tail = log.tail(&[&row]);
             device.store.fields().feed(&device.place(), &tail, None)?;
             logs.push((id, log, text));
         }
         Ok(Self { device, logs })
+    }
+
+    fn read(&mut self, at: usize) -> Result<(), Failed> {
+        let Some((id, _, _)) = self.logs.get(at) else {
+            return Err(failed("no such field"));
+        };
+        let id = id.clone();
+        self.device.select(&id);
+        let place = self.device.place();
+        self.device.store.fields().reading(&[place])
     }
 
     fn feed(&mut self, at: usize, rows: &[&Row]) -> Result<(), Failed> {
@@ -156,7 +169,7 @@ impl Followed {
 }
 
 fn passive(dir: &Path, n: usize) -> Result<u64, Failed> {
-    let mut followed = Followed::open(dir, &format!("stays-passive-{n}"), 2, true)?;
+    let mut followed = Followed::open(dir, &format!("stays-passive-{n}"), 2, true, true)?;
     let before = replayed(&followed.device);
     for at in 0..n {
         followed.theirs(at % 2)?;
@@ -165,7 +178,7 @@ fn passive(dir: &Path, n: usize) -> Result<u64, Failed> {
 }
 
 fn typist(dir: &Path, n: usize) -> Result<u64, Failed> {
-    let mut followed = Followed::open(dir, &format!("stays-typist-{n}"), 2, true)?;
+    let mut followed = Followed::open(dir, &format!("stays-typist-{n}"), 2, true, true)?;
     let before = replayed(&followed.device);
     for _ in 0..n {
         let sent = followed.own(0)?;
@@ -177,7 +190,7 @@ fn typist(dir: &Path, n: usize) -> Result<u64, Failed> {
 }
 
 fn alternating(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
-    let mut followed = Followed::open(dir, &format!("stays-refused-{n}"), 2, false)?;
+    let mut followed = Followed::open(dir, &format!("stays-refused-{n}"), 2, false, false)?;
     let mut sent = Vec::with_capacity(n);
     for at in 0..n {
         sent.push((at % 2, followed.own(at % 2)?));
@@ -198,9 +211,31 @@ fn alternating(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
     ))
 }
 
+fn reclaimed(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
+    let mut followed = Followed::open(dir, &format!("stays-reclaimed-{n}"), 1, true, true)?;
+    let mut sent = Vec::with_capacity(n);
+    for _ in 0..n {
+        sent.push(followed.own(0)?);
+    }
+    let fields = |followed: &Followed| {
+        let fields = followed.device.store.fields();
+        (fields.replayed(), fields.rendered())
+    };
+    let before = fields(&followed);
+    let (usage, answered) = HEAP.measure(|| {
+        for one in &sent {
+            followed.device.reclaimed(one)?;
+        }
+        Ok::<_, Failed>(())
+    });
+    answered?;
+    let after = fields(&followed);
+    Ok((after.0 - before.0, after.1 - before.1, usage.blocks))
+}
+
 fn held(dir: &Path, k: usize) -> Result<(u64, u64, u64), Failed> {
     let (usage, opened) = HEAP.measure(|| {
-        let mut followed = Followed::open(dir, &format!("stays-held-{k}"), k, true)?;
+        let mut followed = Followed::open(dir, &format!("stays-held-{k}"), k, true, true)?;
         for at in 0..k {
             followed.theirs(at)?;
         }
@@ -222,8 +257,44 @@ fn held(dir: &Path, k: usize) -> Result<(u64, u64, u64), Failed> {
     Ok((resident, left, usage.live.max(0).cast_unsigned()))
 }
 
+#[derive(Clone, Copy)]
+enum Leaving {
+    Landed,
+    Typed,
+    Never,
+}
+
+/// docs/spec/storage/fields/cost.md, Resident
+fn left(dir: &Path, k: usize, leaving: Leaving) -> Result<(u64, u64), Failed> {
+    let label = format!("stays-left-{k}-{}", leaving as u8);
+    let mut followed = Followed::open(dir, &label, k, true, false)?;
+    let mut most = 0;
+    let unfollow = |followed: &Followed| {
+        let place = followed.device.place();
+        followed.device.store.fields().unfollowed(&place)
+    };
+    for at in 0..k {
+        if !matches!(leaving, Leaving::Never) {
+            followed.read(at)?;
+        }
+        let sent = followed.own(at)?;
+        most = most.max(followed.device.store.fields().resident());
+        if matches!(leaving, Leaving::Typed) {
+            unfollow(&followed)?;
+        }
+        followed.landed(at, &sent)?;
+        most = most.max(followed.device.store.fields().resident());
+        if matches!(leaving, Leaving::Landed) {
+            unfollow(&followed)?;
+        }
+        most = most.max(followed.device.store.fields().resident());
+    }
+    let resident = followed.device.store.fields().resident();
+    Ok((most as u64, resident as u64))
+}
+
 fn accepted(dir: &Path, k: usize) -> Result<u64, Failed> {
-    let mut followed = Followed::open(dir, &format!("stays-accepted-{k}"), k, false)?;
+    let mut followed = Followed::open(dir, &format!("stays-accepted-{k}"), k, false, false)?;
     let mut sent = Vec::with_capacity(k);
     for at in 0..k {
         sent.push(followed.own(at)?);
@@ -335,6 +406,60 @@ fn returning(n: u64) -> Result<u64, Failed> {
     Ok(fold.work.waited - before)
 }
 
+fn reclaimed_gates(dir: &Path, n: usize, m: usize) -> Result<bool, Failed> {
+    let unit = "rows replayed";
+    let (small, large) = (reclaimed(dir, n)?, reclaimed(dir, m)?);
+    println!(
+        "stays: {n} and {m} records reclaimed in one field: {} and {} rows replayed, {} and {} renders, {} and {} allocations",
+        small.0, large.0, small.1, large.1, small.2, large.2
+    );
+    let mut pass = super::linear(
+        3,
+        "reclaimed records replay",
+        unit,
+        n as u64,
+        small.0,
+        large.0,
+    );
+    pass &= super::linear(
+        3,
+        "reclaimed records render",
+        "renders",
+        n as u64,
+        small.1,
+        large.1,
+    );
+    Ok(pass)
+}
+
+fn left_gates(dir: &Path) -> Result<bool, Failed> {
+    let mut pass = true;
+    for (leaving, name) in [
+        (Leaving::Landed, "left once landed"),
+        (Leaving::Typed, "left before landing"),
+        (Leaving::Never, "typed with no read"),
+    ] {
+        let (small, large) = (left(dir, 100, leaving)?, left(dir, 1_000, leaving)?);
+        pass &= super::flat(
+            3,
+            &format!("notes {name}, the most"),
+            "folds held",
+            100,
+            small.0,
+            large.0,
+        );
+        pass &= super::flat(
+            3,
+            &format!("notes {name}, at the end"),
+            "folds held",
+            100,
+            small.1,
+            large.1,
+        );
+    }
+    Ok(pass)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
     let unit = "rows replayed";
     let (n, m) = (500, 5_000);
@@ -388,6 +513,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         small.1,
         large.1,
     );
+    pass &= reclaimed_gates(dir, n, m)?;
     let (small, large) = (held(dir, 100)?, held(dir, 1_000)?);
     pass &= super::linear(3, "followed folds", "folds held", 100, small.0, large.0);
     pass &= super::linear(3, "followed bytes", "bytes held", 100, small.2, large.2);
@@ -399,6 +525,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         small.1,
         large.1,
     );
+    pass &= left_gates(dir)?;
     pass &= super::flat(
         3,
         "accepted inserts resident",

@@ -473,6 +473,15 @@ impl Device {
 
     /// docs/spec/mutations/revisions.yaml, Origin
     pub(super) fn rejected(&self, sent: &Sent) -> Result<(), Failed> {
+        self.refused(sent, false)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
+    pub(super) fn reclaimed(&self, sent: &Sent) -> Result<(), Failed> {
+        self.refused(sent, true)
+    }
+
+    fn refused(&self, sent: &Sent, reclaimed: bool) -> Result<(), Failed> {
         self.store
             .remote()
             .settlement()
@@ -490,7 +499,10 @@ impl Device {
                     }],
                     projections: Vec::new(),
                 },
-                rows: Some(SettledRows::Refused { data: None }),
+                rows: Some(SettledRows::Refused {
+                    data: None,
+                    reclaimed,
+                }),
                 observed: None,
             })?;
         Ok(())

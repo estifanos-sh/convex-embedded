@@ -31,6 +31,8 @@ struct Held {
     parked: Option<(Tail, Option<i64>)>,
     opened: bool,
     seeding: bool,
+    /// docs/spec/storage/fields/cost.md, Resident
+    reading: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -75,6 +77,7 @@ impl Feeds {
         self.restored = true;
         let followed = session.store.read(|store| {
             let fields = store.fields();
+            fields.unfollowed_all()?;
             let mut followed = Vec::new();
             for follow in fields.followed()? {
                 let pages = fields.disclosers(&follow.table, &follow.row)?;
@@ -236,6 +239,7 @@ impl Feeds {
                         parked: None,
                         opened: false,
                         seeding: false,
+                        reading: false,
                     },
                 );
             }
@@ -317,6 +321,7 @@ impl Feeds {
         let mut gone = Vec::new();
         let mut opens = Vec::new();
         let mut ended = Vec::new();
+        let mut began = Vec::new();
         for name in std::mem::take(&mut self.moved) {
             let Some(held) = self.held.get_mut(&name) else {
                 continue;
@@ -327,6 +332,9 @@ impl Feeds {
                 cap: held.follow.cap.clone(),
                 up_to: held.follow.up_to,
             });
+            if want.is_none() && std::mem::take(&mut held.reading) {
+                ended.push(place(&held.follow));
+            }
             if held.read.as_ref().map(|(_, asked)| asked) == want.as_ref() {
                 if want.is_none() && !held.opened && !asleep {
                     held.opened = true;
@@ -339,13 +347,6 @@ impl Feeds {
             let stopped = held.read.take().map(|(subscriber, _)| subscriber);
             gone.extend(stopped);
             let Some(asked) = want else {
-                if stopped.is_some() {
-                    ended.push((
-                        held.follow.table.clone(),
-                        held.follow.row.clone(),
-                        held.follow.field.clone(),
-                    ));
-                }
                 continue;
             };
             let subscriber = session.base.subscribe(
@@ -354,6 +355,9 @@ impl Feeds {
             );
             self.queries.insert(subscriber.query(), name);
             held.read = Some((subscriber, asked));
+            if !std::mem::replace(&mut held.reading, true) {
+                began.push(place(&held.follow));
+            }
         }
         for subscriber in gone {
             self.queries.remove(&subscriber.query());
@@ -363,6 +367,11 @@ impl Feeds {
             session
                 .store
                 .write(move |store| Ok(store.fields().unfollowed(&place)?))?;
+        }
+        if !began.is_empty() {
+            session
+                .store
+                .write(move |store| Ok(store.fields().reading(&began)?))?;
         }
         if !opens.is_empty() {
             self.open(session, &opens)?;
@@ -463,6 +472,7 @@ impl Feeds {
         held.follow.cap = None;
         held.follow.up_to = None;
         held.opened = true;
+        held.reading = false;
         self.ended(name);
         session
             .store

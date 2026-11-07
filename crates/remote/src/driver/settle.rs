@@ -22,6 +22,20 @@ pub(super) struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
+    fn rows(&self, code: Option<RejectionCode>) -> storage::SettledRows {
+        match code {
+            None => storage::SettledRows::Stamped {
+                stamp: self.answer.stamp.unwrap_or(0),
+                named: self.answer.named.clone(),
+                archives: self.answer.outcome != Outcome::Merge,
+            },
+            Some(code) => storage::SettledRows::Refused {
+                data: self.answer.data.clone(),
+                reclaimed: code == RejectionCode::Reclaimed,
+            },
+        }
+    }
+
     /// Settle the mutation and its record. A counter the deployment retired before the device
     /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
     /// next pull carries are the deployment's.
@@ -36,16 +50,7 @@ impl Settlement<'_> {
                 ))
             }
         };
-        let rows = match code {
-            None => storage::SettledRows::Stamped {
-                stamp: self.answer.stamp.unwrap_or(0),
-                named: self.answer.named.clone(),
-                archives: self.answer.outcome != Outcome::Merge,
-            },
-            Some(_) => storage::SettledRows::Refused {
-                data: self.answer.data.clone(),
-            },
-        };
+        let rows = self.rows(code);
         let now = session.clock.now_ms();
         let answer = self.answer;
         let committed_at = self.committed_at;

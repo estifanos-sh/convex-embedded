@@ -478,6 +478,7 @@ impl PushLane {
     /// transaction: every record the store holds unresolved goes again under the fresh writer from
     /// counter 0 (docs/spec/sync/reclaim.yaml, Rotate). Whether it rotated.
     fn reclaim(&mut self, session: &Session) -> RemoteResult<bool> {
+        self.reclaimed = session.store.read(|store| Ok(store.fields().reclaim()?))?;
         let Some(through) = self.reclaimed else {
             return Ok(false);
         };

@@ -70,7 +70,7 @@ export class UntypedCheck {
       ((await hosted.query(text, { id, plain: true })) as string | null) ?? "";
 
     const keys = Array.from({ length: KEYS }, (_, at) => String.fromCodePoint(MARKS + at));
-    const wire: Wire = { batches: [], removed: [], outcomes: new Map() };
+    const wire: Wire = { batches: [], outcomes: new Map() };
     const device = new Replica(join(stores, `untyped-${run}`, "store.db"), url, {
       taps: {
         sent: (message) => ReclaimCheck.sent(wire, message),

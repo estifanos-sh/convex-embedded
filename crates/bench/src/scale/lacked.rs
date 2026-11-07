@@ -24,6 +24,20 @@ const ROOM: RunRoom = RunRoom {
 };
 
 pub(super) fn put(store: &EmbeddedStore, id: &str, row: &str, body: &str) -> Result<(), String> {
+    patch(store, id, row, BODY, &Value::String(body.to_owned()))
+}
+
+pub(super) fn plain(store: &EmbeddedStore, id: &str, row: &str) -> Result<(), String> {
+    patch(store, id, row, "title", &Value::Float64(1.0))
+}
+
+fn patch(
+    store: &EmbeddedStore,
+    id: &str,
+    row: &str,
+    field: &str,
+    written: &Value,
+) -> Result<(), String> {
     let run = || {
         store.run().start(RunStart {
             device: false,
@@ -46,11 +60,7 @@ pub(super) fn put(store: &EmbeddedStore, id: &str, row: &str, body: &str) -> Res
                 root: true,
             },
             ROOM,
-            &Value::Object(Object::from([(
-                BODY.to_owned(),
-                Value::String(body.to_owned()),
-            )]))
-            .encode(),
+            &Value::Object(Object::from([(field.to_owned(), written.clone())])).encode(),
         )?;
         store.run().finish(RunFinish::Returned {
             result: None,

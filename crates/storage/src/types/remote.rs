@@ -794,8 +794,12 @@ pub enum SettledRows {
         named: Vec<FieldAnswer>,
         archives: bool,
     },
-    /// The record was refused, with the application's data when it threw some.
-    Refused { data: Option<value::Value> },
+    /// The record was refused, with the application's data when it threw some;
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
+    Refused {
+        data: Option<value::Value>,
+        reclaimed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -66,6 +66,7 @@ const fn pull() -> Command {
 }
 
 type Ended = Option<Result<(), String>>;
+type Compared = (Option<Value>, Result<Value, String>, usize, Ended);
 
 struct Played {
     driver: RemoteDriver,
@@ -87,6 +88,18 @@ struct Played {
     pushed: usize,
     log: Vec<String>,
     asked: BTreeMap<u64, usize>,
+    calls: Option<Calls>,
+}
+
+#[derive(Default)]
+struct Calls {
+    reclaims: BTreeMap<i64, Option<&'static str>>,
+    spent: Vec<(Writer, u64)>,
+    stamp: u64,
+    writer: Option<Writer>,
+    early: bool,
+    answer: Option<String>,
+    unstated: usize,
 }
 
 impl Played {
@@ -238,6 +251,10 @@ impl Played {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one frame's replies, each kind of frame beside the next"
+    )]
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
@@ -325,16 +342,150 @@ impl Played {
                 }
                 let result = match request["kind"].as_str() {
                     Some("open") => self.seeded(request),
+                    Some("batch") if self.calls.is_some() => self.batch(request)?,
                     Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
                     _ => "{}".to_owned(),
                 };
-                self.feed(&format!(
+                let answer = format!(
                     r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
-                ));
+                );
+                match self.calls.as_mut() {
+                    Some(calls) if calls.early && result.contains("reclaimed") => {
+                        calls.answer = Some(answer);
+                    }
+                    _ => self.feed(&answer),
+                }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn batch(&mut self, request: &serde_json::Value) -> Result<String, String> {
+        let mut calls = self.calls.take().unwrap_or_default();
+        let records = request["records"].as_array().cloned().unwrap_or_default();
+        let writer = Writer::replica(request["replicaId"].as_str().unwrap_or(""));
+        calls.writer.get_or_insert(writer);
+        let last = calls.reclaims.keys().next_back().copied();
+        let mut answers = Vec::with_capacity(records.len());
+        let mut through = None;
+        for record in &records {
+            let counter = record["counter"].as_i64().unwrap_or(-1);
+            if let Some(copy) = calls.reclaims.remove(&counter) {
+                let dot = u64::try_from(counter + 1).unwrap_or(0);
+                match copy {
+                    Some(text) => self.copied(writer, dot, text, &calls.spent)?,
+                    None => calls.spent.push((writer, dot)),
+                }
+                through = last;
+                let at = last.unwrap_or(counter);
+                answers.push(format!(
+                    r#"{{"outcome":"reclaimed","readyThrough":{at},"rows":[]}}"#
+                ));
+            } else if let Some(through) = through {
+                answers.push(format!(
+                    r#"{{"outcome":"out-of-order","readyThrough":{through},"rows":[]}}"#
+                ));
+            } else {
+                calls.stamp += 1;
+                for field in record["fields"].as_array().into_iter().flatten() {
+                    let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
+                    let mut row = Row::decode(&super::driver::unbase64(bytes))
+                        .map_err(|_| "a pushed row does not decode")?;
+                    let named = row.frontier.entries().iter();
+                    calls.unstated += named
+                        .filter(|(by, at)| *by != row.writer && !self.logged(by, *at))
+                        .count();
+                    row.stamp = 100 + calls.stamp;
+                    self.log.push(super::driver::base64(&row.encode()));
+                }
+                answers.push(format!(
+                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]}}"#,
+                    100 + calls.stamp
+                ));
+            }
+        }
+        self.calls = Some(calls);
+        Ok(format!(
+            r#"{{"answers":[{}],"room":8192}}"#,
+            answers.join(",")
+        ))
+    }
+
+    fn logged(&self, writer: &Writer, counter: u64) -> bool {
+        self.log.iter().any(|row| {
+            Row::decode(&super::driver::unbase64(row))
+                .is_ok_and(|row| row.writer == *writer && row.counter == counter)
+        })
+    }
+
+    fn copied(
+        &mut self,
+        writer: Writer,
+        counter: u64,
+        text: &str,
+        spent: &[(Writer, u64)],
+    ) -> Result<(), String> {
+        let mut fold = self.folded(spent)?;
+        let frontier = fold.frontier();
+        let ops = fold
+            .write(
+                None,
+                (&writer, counter),
+                (&writer, 500 + counter * 8),
+                &Value::String(text.to_owned()),
+            )
+            .map_err(|error| error.to_string())?;
+        let row = Row {
+            writer,
+            counter,
+            stamp: 150 + counter,
+            frontier,
+            ops,
+        };
+        self.log.push(super::driver::base64(&row.encode()));
+        Ok(())
+    }
+
+    fn folded(&self, spent: &[(Writer, u64)]) -> Result<Fold, String> {
+        let mut fold = Fold::new(Kind::Text, Fold::TOP);
+        for row in &self.log {
+            let row = Row::decode(&super::driver::unbase64(row))
+                .map_err(|_| "a logged row does not decode")?;
+            for (writer, counter) in spent {
+                if row.frontier.get(writer) >= *counter {
+                    fold.spend(writer, *counter)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            fold.apply(&row).map_err(|error| error.to_string())?;
+        }
+        Ok(fold)
+    }
+
+    fn rendered(&self) -> Result<Value, String> {
+        let spent = self.calls.as_ref().map_or(&[][..], |calls| &calls.spent);
+        self.folded(spent)?
+            .value(None)
+            .map_err(|error| error.to_string())
+    }
+
+    fn tails(&mut self) -> Result<(), String> {
+        for _ in 0..16 {
+            let updates: Vec<String> = self.feeds.iter().map(|query| self.tail(*query)).collect();
+            if !updates.is_empty() {
+                self.transition(&updates);
+                self.drain()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn answered(&mut self) -> Result<(), String> {
+        if let Some(answer) = self.calls.as_mut().and_then(|calls| calls.answer.take()) {
+            self.feed(&answer);
+        }
+        self.drain()
     }
 
     /// docs/spec/fields/log.yaml, Seeded: a started field's `open` keeps naming its bound.
@@ -451,6 +602,7 @@ impl Played {
             pushed: 0,
             log: rows(setup.pages)?,
             asked: BTreeMap::new(),
+            calls: None,
         };
         played.drain()?;
         Ok((played, reader))
@@ -829,8 +981,222 @@ fn rotated_gate(dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
+#[derive(Clone, Copy)]
+enum Record {
+    Field(&'static str),
+    Plain,
+}
+
+struct Copied {
+    name: &'static str,
+    records: &'static [Record],
+    copy: &'static [(i64, Option<&'static str>)],
+    settled: &'static str,
+}
+
+const COPIES: [Copied; 3] = [
+    Copied {
+        name: "at its counter",
+        records: &[Record::Field("xab"), Record::Field("cxab")],
+        copy: &[(1, Some("xaT"))],
+        settled: "cxaT",
+    },
+    Copied {
+        name: "below a reclaimed row",
+        records: &[Record::Plain, Record::Field("xab"), Record::Field("cxab")],
+        copy: &[(1, Some("xaS")), (2, Some("xaST"))],
+        settled: "cxaST",
+    },
+    Copied {
+        name: "no row in the field",
+        records: &[Record::Field("xab"), Record::Field("cxab")],
+        copy: &[(1, None)],
+        settled: "cxa",
+    },
+];
+
+/// docs/spec/sync/reclaim.yaml, Reclaimed, Rotate, Wait
+fn copied(dir: &Path, case: &Copied, awake: bool, early: bool) -> Result<Compared, String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let name = format!(
+        "copied-{}-{awake}-{early}",
+        case.records.len() + case.copy.len()
+    );
+    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
+    played.calls = Some(Calls {
+        early,
+        ..Calls::default()
+    });
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    if !awake {
+        played.scoped(5, leave("notes:get"))?;
+    }
+    if let Some(calls) = played.calls.as_mut() {
+        calls.reclaims = case.copy.iter().copied().collect();
+    }
+    for (at, record) in case.records.iter().enumerate() {
+        let id = format!("m{}", at + 1);
+        match record {
+            Record::Field(value) => super::lacked::put(&reader, &id, ROW, value)?,
+            Record::Plain => super::lacked::plain(&reader, &id, ROW)?,
+        }
+    }
+    played.scoped(7, pull())?;
+    if early {
+        if !awake {
+            played.scoped(9, scope(&["notes:get"], &[]))?;
+        }
+        played.tails()?;
+        played.answered()?;
+    }
+    played.scoped(11, pull())?;
+    played.scoped(13, pull())?;
+    if !early && !awake {
+        played.scoped(15, scope(&["notes:get"], &[]))?;
+    }
+    played.tails()?;
+    let image = reader
+        .doc()
+        .image("notes", ROW)
+        .map_err(|error| error.to_string())?;
+    let shown = match image {
+        Some(Value::Object(row)) => row.get("body").cloned(),
+        _ => None,
+    };
+    let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
+    Ok((shown, played.rendered(), unstated, played.ended))
+}
+
+/// docs/spec/sync/reclaim.yaml, Ahead
+fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let name = format!("copied-ahead-{busy}");
+    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
+    played.calls = Some(Calls {
+        early: busy,
+        ..Calls::default()
+    });
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    let writer = played
+        .calls
+        .as_ref()
+        .and_then(|calls| calls.writer)
+        .ok_or("no batch named a writer")?;
+    let shown = |reader: &EmbeddedStore| -> Result<Option<Value>, String> {
+        let image = reader
+            .doc()
+            .image("notes", ROW)
+            .map_err(|error| error.to_string())?;
+        Ok(match image {
+            Some(Value::Object(row)) => row.get("body").cloned(),
+            _ => None,
+        })
+    };
+    if busy {
+        if let Some(calls) = played.calls.as_mut() {
+            calls.reclaims.insert(1, None);
+        }
+        super::lacked::put(&reader, "m1", ROW, "xab")?;
+        played.scoped(7, pull())?;
+    }
+    let spent = played
+        .calls
+        .as_ref()
+        .map_or_else(Vec::new, |calls| calls.spent.clone());
+    played.copied(writer, if busy { 3 } else { 2 }, "xaT", &spent)?;
+    played.tails()?;
+    let Some(Value::String(seen)) = shown(&reader)? else {
+        return Err("no body is shown".to_owned());
+    };
+    super::lacked::put(&reader, "m2", ROW, &format!("c{seen}"))?;
+    played.scoped(9, pull())?;
+    played.answered()?;
+    played.scoped(11, pull())?;
+    played.scoped(13, pull())?;
+    played.tails()?;
+    let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
+    Ok((shown(&reader)?, played.rendered(), unstated, played.ended))
+}
+
+/// docs/spec/storage/fields/cost.md, Resident
+fn stands(dir: &Path) -> Result<(usize, usize), String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "stands", setup, &["notes:get"])?;
+    played.calls = Some(Calls::default());
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    let reading = reader.fields().reads();
+    played.scoped(5, leave("notes:get"))?;
+    Ok((reading, reader.fields().reads()))
+}
+
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn copied_gate(dir: &Path) -> Result<bool, String> {
+    let (reading, left) = stands(dir)?;
+    println!("H1 feed reads the store holds: {reading} standing, {left} once it ended");
+    let mut held = (reading, left) == (1, 0);
+    for busy in [false, true] {
+        let name = format!(
+            "copy's row ahead, {}",
+            if busy { "a push out" } else { "no push out" }
+        );
+        let (shown, log, unstated, ended) = ahead(dir, busy)?;
+        let wanted = Value::String("cxaT".to_owned());
+        let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
+        println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}");
+        held &= same && unstated == 0 && ended.is_none();
+    }
+    for case in &COPIES {
+        for (awake, early) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (shown, log, unstated, ended) = copied(dir, case, awake, early)?;
+            let name = format!(
+                "copy's row {}: {}, feed {} rotation",
+                case.name,
+                if awake { "awake" } else { "asleep" },
+                if early { "before" } else { "after" }
+            );
+            let wanted = Value::String(case.settled.to_owned());
+            let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
+            println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}");
+            for (what, measured, expected) in [
+                ("the row against the log", usize::from(!same), 0),
+                ("frontiers naming no row", unstated, 0),
+                ("the driver ended", usize::from(ended.is_some()), 0),
+            ] {
+                let pass = measured == expected;
+                println!(
+                    "{}",
+                    super::gate(
+                        "H1",
+                        &format!("{name}: {what}"),
+                        "counted",
+                        (1, 1),
+                        (measured, measured),
+                        &format!("= {expected}"),
+                        pass
+                    )
+                );
+                held &= pass;
+            }
+        }
+    }
+    Ok(held)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
-    let mut held = paged_gate(dir)?;
+    let mut held = copied_gate(dir)?;
+    held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;
     held &= rotated_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;

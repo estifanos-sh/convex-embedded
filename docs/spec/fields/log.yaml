@@ -758,7 +758,9 @@ Deep:
     its revision keeping that image, and a row the log settles after all is filed settled in its
     place, the fold rebuilt from the log, for the log is the truth, and its revision removed once
     no field of its row still refuses the record, when refusals alone archived it
-    (mutations/revisions.yaml, Kept).
+    (mutations/revisions.yaml, Kept). A retired writer's held rows are answered records, each of
+    which the log settles or flips in its turn, so the walk takes the current writer's alone, and a
+    render past the bound with none of those is the case above: no loss, and no refusal.
   from:
     [
       runtime/limits/fields.Depth,

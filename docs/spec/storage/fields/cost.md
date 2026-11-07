@@ -14,8 +14,10 @@ length `L` is the field's lifetime history, not its value's size.
 A decoded field stays while one of these holds, and each ends at an event, never a size, a count or
 a clock:
 
-- It has a live follower: the device holds its capability, so a feed read stands on it. It leaves at
-  the follow's end: a refused capability, a read the driver stopped, or the field leaving the store.
+- It has a live follower: a feed read stands on it, a fact the driver sets when it subscribes the
+  read and clears when the read ends, never read off a held capability, which a field keeps asleep.
+  It leaves at the follow's end: a refused capability, a read the driver stopped, or the field
+  leaving the store, or once the write or answer that held it past that end is done.
 - The last local write that touched a field touched it. It leaves at the next local write that
   touches a field; a mutation that touches none changes nothing, so a plain mutation between
   keystrokes rebuilds nothing.

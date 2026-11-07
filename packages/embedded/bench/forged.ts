@@ -318,7 +318,7 @@ export class ForgedCheck {
       badTokens: 0,
       changes: [] as boolean[],
     };
-    const wire: Wire = { batches: [], removed: [], outcomes: new Map() };
+    const wire: Wire = { batches: [], outcomes: new Map() };
     let phase: "expiring" | "refused" | "good" = "expiring";
     let refusedFrom: number | undefined;
     let signal = (): void => {};
