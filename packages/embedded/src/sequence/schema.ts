@@ -6,8 +6,9 @@
  */
 import type { Value } from "convex/values";
 
-import type { Step } from "./op";
+import type { Path, Step } from "./op";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 
 export type Kind =
   | { readonly kind: "text" }
@@ -33,7 +34,18 @@ const TAGS = {
   value: 0x00,
 } as const;
 
+/** Convex refuses a field name opening `$`, so this key is no field's. */
+const PRESENCE = "$presence";
+
 export class Schema {
+  /** The register of a field's presence: {@link Removed}. */
+  static readonly presence: Path = [{ key: PRESENCE }];
+
+  static present(path: Path): boolean {
+    const [step] = path;
+    return path.length === 1 && step !== undefined && "key" in step && step.key === PRESENCE;
+  }
+
   /** The kind's role tag in the visible digest. */
   static tag(kind: Kind): number {
     return TAGS[kind.kind];
@@ -77,6 +89,7 @@ export class Schema {
 
   /** The kind at `path` under `kind`. */
   static at(kind: Kind, path: readonly Step[]): Kind | undefined {
+    if (Schema.present(path)) return { kind: "cell" };
     let at: Kind | undefined = kind;
     for (const step of path) {
       if (at === undefined) return undefined;

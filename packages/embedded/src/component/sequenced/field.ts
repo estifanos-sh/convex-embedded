@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { Writer } from "../../sequence/id";
 import { type Op, Row } from "../../sequence/fold/row";
@@ -27,6 +27,7 @@ import type {
   Exact,
   Forced,
   Listed,
+  Removed,
   Rendered as RenderedLaw,
   Bounded,
   Root as RootLaw,
@@ -384,12 +385,49 @@ export class Field {
       ...(await Registers.cuts(
         this.db,
         this.ref,
-        await this.#plain(differing, rows),
+        await this.#plain(Field.#plainly(differing), rows),
         writes,
         after.knows,
       )),
     );
-    return await this.#unreached(out, regions, rows, after);
+    return [
+      ...(await this.#unreached(out, regions, rows, after)),
+      ...(await this.#presence(differing, writes, after)),
+    ];
+  }
+
+  static #plainly(this: void, writes: readonly Write[]): Write[] {
+    return writes.filter(({ slot }) => slot !== Routes.presence);
+  }
+
+  /** {@link Removed} */
+  async #presence(
+    differing: readonly Write[],
+    writes: readonly Write[],
+    after: View,
+  ): Promise<Cut[]> {
+    if (this.root?.removed !== true && differing.every(({ slot }) => slot !== Routes.presence))
+      return [];
+    const present = await Registers.present(this.db, this.ref, writes, after.knows);
+    return [{ kind: "presence", path: [], present: present !== false, field: this.kind }];
+  }
+
+  /** {@link Removed}: `value`, as what is shown past the tail `rows` renders it. */
+  async presented(value: Value | undefined, rows: readonly Logged[]): Promise<Value | undefined> {
+    const writes = this.#routed(rows).filter(({ slot }) => slot === Routes.presence);
+    if (this.root?.removed !== true && writes.length === 0) return value;
+    const present = await Registers.present(this.db, this.ref, writes, this.shown.knows);
+    return Cuts.present(this.kind, value, present !== false);
+  }
+
+  #routed(rows: readonly Logged[]): Write[] {
+    return rows.flatMap(({ row }) =>
+      row.ops.flatMap((op, index) => {
+        const route = Routes.of(this.kind, op);
+        const write = route === undefined ? undefined : Registers.write(route, op, row, index);
+        return write === undefined ? [] : [write];
+      }),
+    );
   }
 
   /** {@link Unwritten} */
@@ -702,10 +740,11 @@ export class Field {
       ...(await Registers.cuts(
         this.db,
         this.ref,
-        await this.#plain(differing, rows),
+        await this.#plain(Field.#plainly(differing), rows),
         writes,
         after.knows,
       )),
+      ...(await this.#presence(differing, writes, after)),
     );
     await Registers.store(
       db,
@@ -725,6 +764,7 @@ export class Field {
       containers: this.#folded,
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
       ...(bound === root.bound ? {} : { bound }),
+      ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
     });
     const at = typeof rendered.at === "bigint" ? rendered.at : undefined;
     const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;

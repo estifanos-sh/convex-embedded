@@ -353,6 +353,18 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
                 Change::Remove { value: tag }
             }
         }
+        _ if roll < 2 => {
+            return Some(Edit {
+                path: Step::presence(),
+                change: Change::Clear,
+            })
+        }
+        _ if roll < 3 => {
+            return Some(Edit {
+                path: Step::presence(),
+                change: Change::Cell { value: Value::Null },
+            })
+        }
         _ if roll < 8 => {
             return Some(Edit {
                 path: Vec::new(),

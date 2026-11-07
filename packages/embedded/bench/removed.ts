@@ -1,0 +1,203 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+import { ConvexError, type GenericId, type Value } from "convex/values";
+
+import { EmbeddedError } from "../src/lib/error";
+import { canonicalJson } from "../src/lib/hash";
+import { Replica } from "./linear/replica";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+import type { Removed } from "../../../docs/spec/fields/log.yaml";
+
+const insert = makeFunctionReference<"mutation">("borns:insert");
+const put = makeFunctionReference<"mutation">("borns:put");
+const unset = makeFunctionReference<"mutation">("borns:unset");
+const unsetRequired = makeFunctionReference<"mutation">("borns:unsetRequired");
+const row = makeFunctionReference<"query">("borns:row");
+const seedNotes = makeFunctionReference<"mutation">("notes:seed");
+
+const VALUES: Record<"text" | "doc" | "count", Record<"last" | "next" | "beside", Value>> = {
+  text: { last: "written", next: "written and pushed", beside: " and pushed" },
+  doc: {
+    last: { items: [{ n: 0 }, { n: 1 }] },
+    next: { items: [{ n: 0 }, { n: 1 }, { n: 2 }] },
+    beside: { items: [{ n: 0 }, { n: 1 }, { n: 2 }] },
+  },
+  count: { last: 5, next: 6, beside: 1 },
+};
+
+type Held = Record<string, Value> | null;
+
+const plain = (value: unknown): string =>
+  canonicalJson(
+    JSON.parse(
+      JSON.stringify(value ?? null, (key, held: unknown) => (key === "_id" ? undefined : held)),
+    ) as Value,
+  );
+
+/**
+ * The `removed` product check: the device store's own run of a removal offline ({@link Removed}).
+ * It writes `PREFIX.backend.SCALE.removed.json` and exits 1 when red.
+ */
+export class RemovedCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    let stage = "start";
+    const verdict = new Verdict(out, scale, "removed");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
+    const hosted = new ConvexHttpClient(url);
+    const failures: string[] = [];
+    const started = performance.now();
+    const run = crypto.randomUUID().slice(0, 8);
+    const a = new Replica(join(stores, `removed-${run}-a`, "store.db"), url);
+    const b = new Replica(join(stores, `removed-${run}-b`, "store.db"), url);
+    await a.open(true);
+    await b.open(true);
+    const read = (device: Replica, id: string) =>
+      device.query(row, { id: id as GenericId<"borns"> }) as Promise<Held>;
+    const hostedRow = (id: string) =>
+      hosted.query(row, { id: id as GenericId<"borns"> }) as Promise<Held>;
+    const check = (what: string, held: unknown, want: unknown): void => {
+      if (plain(held) !== plain(want))
+        failures.push(`${stage}: ${what} holds ${plain(held)}, not ${plain(want)}`);
+    };
+    const settled = async (device: Replica, what: string): Promise<void> => {
+      const went = await Promise.race([
+        device.idle().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
+      ]);
+      if (!went) failures.push(`${stage}: ${what} never went idle: ${String(device.fault)}`);
+    };
+    const agreed = async (id: string, field: string, want: unknown): Promise<void> => {
+      await settled(a, "the first device");
+      await settled(b, "the second device");
+      const held = (): Promise<Held[]> => Promise.all([hostedRow(id), read(a, id), read(b, id)]);
+      let rows = await held();
+      for (
+        const deadline = performance.now() + settleMs;
+        performance.now() < deadline &&
+        rows.some((answer) => plain(answer?.[field]) !== plain(want));
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        rows = await held();
+      }
+      for (const [at, answer] of rows.entries())
+        check(
+          ["the deployment", "the first device", "the second device"][at] ?? "",
+          answer?.[field],
+          want,
+        );
+      const [deployment, first, second] = rows;
+      for (const answer of [deployment, first, second])
+        if (want === undefined && answer !== null && answer !== undefined && field in answer)
+          failures.push(`${stage}: a row holds the key ${field}`);
+    };
+    try {
+      for (const field of ["text", "doc", "count"] as const)
+        for (const how of ["patch", "replace"] as const) {
+          const { last, next, beside } = VALUES[field];
+          stage = `${how} ${field}`;
+          const id = (await hosted.mutation(insert, {
+            run: `${run}-${how}-${field}`,
+            how: "alone",
+            field,
+            last,
+          })) as string;
+          for (const device of [a, b])
+            await new Promise<void>((resolve) => {
+              device.watch<Held>(row, { id: id as GenericId<"borns"> }, (answer) => {
+                if (answer !== null && answer !== undefined) resolve();
+              });
+            });
+          await a.online(false);
+          await a.mutation(unset, { id, field, how });
+          check("the offline device", (await read(a, id))?.[field], undefined);
+          await a.close();
+          await a.open(false);
+          check("the reopened device", (await read(a, id))?.[field], undefined);
+          await a.close();
+          await a.open(true);
+          await new Promise<void>((resolve) => {
+            a.watch<Held>(row, { id: id as GenericId<"borns"> }, (answer) => {
+              if (answer !== null && answer !== undefined) resolve();
+            });
+          });
+          await agreed(id, field, undefined);
+
+          stage = `${how} ${field}, written again`;
+          await b.mutation(put, { id, field, value: next });
+          await agreed(id, field, next);
+
+          stage = `${how} ${field}, beside an edit`;
+          await a.mutation(put, { id, field, value: last });
+          await agreed(id, field, last);
+          await a.online(false);
+          await a.mutation(unset, { id, field, how });
+          await b.mutation(put, { id, field, value: next });
+          await settled(b, "the second device");
+          await a.online(true);
+          await agreed(id, field, beside);
+        }
+      stage = "required";
+      const [note] = (await hosted.mutation(seedNotes, { run, count: 1 })) as string[];
+      if (note === undefined) throw new EmbeddedError("EMBEDDED_INVARIANT", "no note");
+      await new Promise<void>((resolve) => {
+        a.watch<unknown>(makeFunctionReference<"query">("notes:text"), { id: note }, (answer) => {
+          if (answer !== null) resolve();
+        });
+      });
+      for (const how of ["patch", "replace"] as const)
+        await a.mutation(unsetRequired, { id: note, how }).then(
+          () => failures.push(`required ${how}: the device wrote it`),
+          (error: unknown) => {
+            const code =
+              error instanceof EmbeddedError
+                ? error.code
+                : error instanceof ConvexError
+                  ? String((error.data as { code?: string }).code)
+                  : String(error);
+            if (code !== "EMBEDDED_INVALID_ARGUMENT")
+              failures.push(`required ${how}: refused ${code}`);
+          },
+        );
+    } catch (error) {
+      failures.push(`${stage}: ${String(error).slice(0, 400)}`);
+    }
+    clearTimeout(guard);
+    await a.destroy();
+    await b.destroy();
+    const report = {
+      browser: "node",
+      rows: [],
+      timed: [
+        (performance.timeOrigin + started) / 1000,
+        (performance.timeOrigin + performance.now()) / 1000,
+      ],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: 0 },
+        happened: { heads: 0, rejected: 0 },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
+      },
+    };
+    for (const failure of failures) console.error(`removed: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.removed.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}

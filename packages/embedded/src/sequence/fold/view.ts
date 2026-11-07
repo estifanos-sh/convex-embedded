@@ -185,6 +185,13 @@ export class View implements Base {
     return this.#renders(path, Schema.at(this.kind, path)) ? false : undefined;
   }
 
+  removed(): boolean {
+    const held = this.#container(Schema.presence);
+    if (held?.kind !== "cell") return false;
+    const best = held.cell.best(this.#rows, this.#seen, this.#work);
+    return best !== undefined && best.value === undefined;
+  }
+
   #renders(path: Path, kind: Kind | undefined): boolean {
     return View.renders(this.#held, this.#slot, [this.#rows, this.#seen], path, kind, this.#work);
   }

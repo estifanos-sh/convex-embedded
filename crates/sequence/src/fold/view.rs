@@ -260,4 +260,14 @@ impl Base for View<'_> {
     fn same_item(&self, _: &[Step], _: &Id, _: &Value) -> bool {
         false
     }
+
+    fn removed(&self) -> bool {
+        let Some(Container::Cell(presence)) = self.containers.get(Step::presence().as_slice())
+        else {
+            return false;
+        };
+        presence
+            .best(self.rows, self.seen, &mut self.work.borrow_mut())
+            .is_some_and(|entry| entry.value.is_none())
+    }
 }

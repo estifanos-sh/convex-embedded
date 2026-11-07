@@ -27,7 +27,6 @@ import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
-import { Schema } from "../sequence/schema";
 import { Value } from "../client/value";
 import type {
   Collected,
@@ -276,7 +275,7 @@ export class Capture implements HostedWriter {
   /** {@link Inserted} */
   async seat(): Promise<void> {
     for (const { table, id, field, value } of this.ledger.unseated())
-      await this.store(table, id, field, value);
+      await this.store(table, id, field, value ?? undefined);
   }
 
   async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
@@ -381,9 +380,12 @@ export class Capture implements HostedWriter {
       this.#handed.add(memberKey(table, rowId));
       const row: GenericDocument = { ...value };
       if (declared !== undefined) {
-        Object.assign(row, await this.source?.overlay(table, value));
+        for (const [field, held] of Object.entries(
+          (await this.source?.overlay(table, value)) ?? {},
+        ))
+          assignField(row, field, held ?? DELETE_FIELD);
         for (const [field, written] of this.ledger.written(table, rowId))
-          assignField(row, field, written);
+          assignField(row, field, written === null ? DELETE_FIELD : written);
       }
       const key = memberKey(table, rowId);
       if (this.writes !== undefined) {
@@ -560,7 +562,7 @@ export class Capture implements HostedWriter {
 
   /**
    * Records each collaborative field a write names, the value it leaves, for the replay or the
-   * hosted job that diffs it; a replace names every one. Later
+   * hosted job that diffs it; a replace names every required one and removes the rest. Later
    * reads in the mutation return the value written. A row this mutation inserted takes the value
    * as its seed. {@link Removed}
    */
@@ -581,15 +583,12 @@ export class Capture implements HostedWriter {
           "EMBEDDED_INVALID_ARGUMENT",
           `${whole ? "replace names" : "patch removes"} a required collaborative field; ${table}.${field} is missing`,
         );
-      const kind = this.installation.kinds.get(table)?.get(field);
-      this.ledger.write(
-        table,
-        id,
-        field,
-        named
-          ? (value[field] ?? null)
-          : ((kind === undefined ? undefined : Schema.empty(kind)) ?? null),
-      );
+      if (named && value[field] === null)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${table}.${field} is a collaborative field, which holds no null`,
+        );
+      this.ledger.write(table, id, field, named ? value[field] : null);
     }
   }
 

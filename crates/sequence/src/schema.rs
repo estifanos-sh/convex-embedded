@@ -24,6 +24,9 @@ pub enum Kind {
     Value,
 }
 
+/// docs/spec/fields/log.yaml, Removed
+static PRESENCE: Kind = Kind::Cell;
+
 impl Kind {
     #[must_use]
     pub const fn tag(&self) -> u8 {
@@ -88,6 +91,9 @@ impl Kind {
     /// The kind at `path` under this one.
     #[must_use]
     pub fn at<'a>(&'a self, path: &[Step]) -> Option<&'a Self> {
+        if Step::present(path) {
+            return Some(&PRESENCE);
+        }
         let mut kind = self;
         for step in path {
             kind = match step {

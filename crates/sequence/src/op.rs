@@ -228,6 +228,20 @@ const CHANGES: u64 = 13;
 const ANSWERS: u64 = 7;
 
 impl Step {
+    /// Convex refuses a field name opening `$`, so this key is no field's.
+    const PRESENCE: &'static str = "$presence";
+
+    /// The register of a field's presence: docs/spec/fields/log.yaml, Removed.
+    #[must_use]
+    pub fn presence() -> Path {
+        vec![Self::Key(Self::PRESENCE.to_owned())]
+    }
+
+    #[must_use]
+    pub fn present(path: &[Self]) -> bool {
+        matches!(path, [Self::Key(key)] if key == Self::PRESENCE)
+    }
+
     /// `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count, its items
     /// among the message's ids.
     pub fn write(path: &[Self], out: &mut Bytes, ids: &mut Writers) {

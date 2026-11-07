@@ -2647,15 +2647,20 @@ impl Render<'_> {
         Ok(((!self.omitted(kind, path, &value)).then_some(value), true))
     }
 
+    /// docs/spec/fields/kinds.yaml, Omitted; docs/spec/fields/log.yaml, Removed
     fn omitted(&mut self, kind: &Kind, path: &[Step], value: &Value) -> bool {
-        let Some((Step::Key(key), parent)) = path.split_last() else {
-            return false;
+        let register = match path.split_last() {
+            None => match self.containers.get(Step::presence().as_slice()) {
+                Some(Container::Cell(presence)) => Some(presence),
+                _ => None,
+            },
+            Some((Step::Key(key), parent)) => match self.containers.get(parent) {
+                Some(Container::Map(map)) => map.0.get(key),
+                _ => None,
+            },
+            Some(_) => None,
         };
-        let Some(Container::Map(map)) = self.containers.get(parent) else {
-            return false;
-        };
-        map.0
-            .get(key)
+        register
             .and_then(|held| held.best(self.rows, self.seen, self.work))
             .is_some_and(|entry| entry.value.is_none())
             && kind

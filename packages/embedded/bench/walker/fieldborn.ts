@@ -8,6 +8,7 @@ import { Same } from "../../src/component/sequenced/same";
 import { Domain } from "../../src/lib/domain";
 import { canonicalJson, hashValue } from "../../src/lib/hash";
 import { Minted } from "../../src/lib/minted";
+import { Fold } from "../../src/sequence/fold/field";
 import { Frontier, Row } from "../../src/sequence/fold/row";
 import { Id } from "../../src/sequence/id";
 import { Kinds } from "../../src/server/kinds";
@@ -24,6 +25,8 @@ const grant = makeFunctionReference<"mutation">("fieldlog:grant");
 const hostedInsert = makeFunctionReference<"mutation">("borns:insert");
 const unset = makeFunctionReference<"mutation">("borns:unset");
 const insertUnset = makeFunctionReference<"mutation">("borns:insertUnset");
+const unsetRequired = makeFunctionReference<"mutation">("borns:unsetRequired");
+const seedNotes = makeFunctionReference<"mutation">("notes:seed");
 const pad = makeFunctionReference<"mutation">("borns:pad");
 const push = makeFunctionReference<"mutation">("embedded:push");
 
@@ -39,6 +42,15 @@ const VALUES = {
 const LEFT = 40;
 
 const EMPTY = { text: "", doc: {}, count: 0 } as const;
+
+/** What a removal leaves beside `next`, written on `last`: {@link Removed}. */
+const BESIDE = {
+  text: " and pushed",
+  doc: { items: [{ n: 0 }, { n: 1 }, { n: 2 }] },
+  count: 1,
+} as const;
+
+const NOTHING = hashValue(Domain.PLAIN, null);
 
 type Field = keyof typeof VALUES;
 type How = "patch" | "replace" | "mixed" | "omitted" | "nested" | "joined" | "alone";
@@ -78,6 +90,10 @@ export class FieldBorn {
       ["inserted: nested, replayed", () => born.replayed(JOINED)],
       ["inserted: the insert alone, replayed, adds no patch", () => born.alone()],
       ["parity: a removed field, hosted", () => born.removed()],
+      ["parity: a removed field, replayed", () => born.gone()],
+      ["parity: a removal beside an edit", () => born.beside()],
+      ["parity: a removal past a seed", () => born.seeded()],
+      ["parity: a required field stays", () => born.required()],
       ["parity: a born fold's reads, by boundary", () => born.boundaries()],
       ["born: a deferred row after a born row in one call", () => born.deferred()],
       ["born: a forged row its view cannot place", () => born.forged()],
@@ -284,14 +300,233 @@ export class FieldBorn {
           }
           const held = await this.#row(id);
           print(`  ${label}: the row holds ${canonicalJson(held?.[field] ?? null)}`);
-          const empty = EMPTY[field];
-          this.#same(field, held?.[field], empty, `${label}: the row`);
+          this.#absent(held?.[field], `${label}: the row`);
           const ref = Lineage.ref("borns", id, field);
           await gate.hosted.mutation(kick, { table: "borns", rowId: id, field, ref });
           await gate.idle();
           const settled = await this.#row(id);
-          this.#same(field, settled?.[field], empty, `${label}: the row past a settle`);
+          this.#absent(settled?.[field], `${label}: the row past a settle`);
         }
+  }
+
+  #absent(held: unknown, what: string): void {
+    this.gate.check(
+      held === undefined || held === null,
+      `${what}: holds ${canonicalJson((held ?? null) as Value)}, not nothing`,
+    );
+  }
+
+  #remove(a: Author, rowId: string, field: Field, how: "patch" | "replace") {
+    return a.record(
+      "borns:unset",
+      () => ({ id: rowId, field, how }),
+      (frontier, counter, clock) =>
+        a.fold.write(frontier, [a.writer, counter], [a.writer, clock], null),
+    );
+  }
+
+  async #held(field: Field, label: string): Promise<[string, Author, Author] | undefined> {
+    const { gate } = this;
+    const a = this.#author(this.#local(), field);
+    const { answers } = (await gate.hosted.mutation(
+      push,
+      a.batch([this.#inserted(a, this.#run(label), "alone", field)]),
+    )) as { answers: Answered[] };
+    const id = answers[0]?.effects?.inserts[0]?.id;
+    if (id === undefined) {
+      gate.fail(`${label}: answered ${canonicalJson(answers[0] as Value)}`);
+      return undefined;
+    }
+    await gate.idle();
+    const devices = [this.#author(id, field), this.#author(id, field)] as const;
+    const ref = Lineage.ref("borns", id, field);
+    const { cap, upTo } = (await gate.hosted.mutation(grant, { field: ref })) as {
+      cap: string;
+      upTo: bigint;
+    };
+    const settled = await this.#row(id);
+    await gate.hosted.mutation(push, {
+      request: {
+        kind: "open",
+        runtime: this.#runtime,
+        epoch: gate.epoch,
+        fields: [
+          {
+            table: "borns",
+            rowId: id,
+            field,
+            digest: hashValue(Domain.PLAIN, settled?.[field] ?? null),
+            cap,
+            upTo,
+          },
+        ],
+      },
+    });
+    for (const device of devices) await device.catchUp();
+    return [id, ...devices];
+  }
+
+  async #settled(id: string, field: Field): Promise<Record<string, Value> | null> {
+    const ref = Lineage.ref("borns", id, field);
+    await this.gate.hosted.mutation(kick, { table: "borns", rowId: id, field, ref });
+    await this.gate.idle();
+    return await this.#row(id);
+  }
+
+  async #agree(
+    id: string,
+    field: Field,
+    want: Value | undefined,
+    devices: readonly Author[],
+    label: string,
+  ): Promise<void> {
+    const { gate } = this;
+    const settled = await this.#settled(id, field);
+    const fresh = this.#author(id, field);
+    await fresh.catchUp();
+    const named = await gate.hosted.query(digest, { field: Lineage.ref("borns", id, field) });
+    const held: readonly (readonly [Value | undefined, string])[] = [
+      [settled?.[field], `${label}: the row past a settle`],
+      [fresh.fold.value(undefined), `${label}: a fresh feed`],
+    ];
+    for (const device of devices) await device.catchUp();
+    const all = [
+      ...held,
+      ...devices.map(
+        (device, at) => [device.fold.value(undefined), `${label}: device ${at}`] as const,
+      ),
+    ];
+    for (const [value, what] of all)
+      if (want === undefined) this.#absent(value, what);
+      else if (value === undefined || value === null)
+        gate.fail(`${what}: holds nothing, not ${canonicalJson(want)}`);
+      else this.#same(field, value, want, what);
+    gate.check(
+      named ===
+        (settled?.[field] === undefined ? NOTHING : hashValue(Domain.PLAIN, settled[field])),
+      `${label}: the digest does not hash what the row holds`,
+    );
+    await this.#unwedged(Lineage.ref("borns", id, field), label);
+  }
+
+  /** {@link Removed} */
+  async gone(): Promise<void> {
+    const { gate } = this;
+    for (const field of ["text", "doc", "count"] as const)
+      for (const how of ["patch", "replace"] as const) {
+        const label = `replayed removal ${how} ${field}`;
+        const held = await this.#held(field, label);
+        if (held === undefined) continue;
+        const [id, a, b] = held;
+        const [answer] = (await a.send([this.#remove(a, id, field, how)])) as Answered[];
+        const row = await this.#row(id);
+        print(
+          `  ${label}: ${answer?.outcome}, the row ${canonicalJson(row?.[field] ?? null)}, device ${canonicalJson(a.fold.value(undefined))}`,
+        );
+        gate.check(answer?.outcome === "merge", `${label}: answered ${answer?.outcome}`);
+        if (how === "replace") this.#absent(row?.[field], `${label}: the row`);
+        this.#absent(a.fold.value(undefined), `${label}: the device`);
+        await this.#agree(id, field, undefined, [a, b], label);
+        const { next } = VALUES[field];
+        await b.send([this.#put(b, id, field, next as Value)]);
+        await this.#agree(id, field, next as Value, [a, b], `${label}, written again`);
+        await a.send([this.#remove(a, id, field, how)]);
+        await this.#agree(id, field, undefined, [a, b], `${label}, removed again`);
+        await a.send([this.#put(a, id, field, EMPTY[field])]);
+        await this.#agree(id, field, EMPTY[field], [a, b], `${label}, written empty`);
+        await b.send([this.#remove(b, id, field, how)]);
+        await this.#agree(id, field, undefined, [a, b], `${label}, removed at the empty value`);
+      }
+  }
+
+  /** {@link Removed} */
+  async beside(): Promise<void> {
+    for (const field of ["text", "doc", "count"] as const)
+      for (const first of ["removal", "edit"] as const) {
+        const label = `removal beside an edit of ${field}, the ${first} first`;
+        const held = await this.#held(field, label);
+        if (held === undefined) continue;
+        const [id, a, b] = held;
+        const removal = this.#remove(a, id, field, "patch");
+        const edit = this.#put(b, id, field, VALUES[field].next as Value);
+        for (const [device, record] of first === "removal"
+          ? ([
+              [a, removal],
+              [b, edit],
+            ] as const)
+          : ([
+              [b, edit],
+              [a, removal],
+            ] as const))
+          await device.send([record]);
+        await this.#agree(id, field, BESIDE[field] as Value, [a, b], label);
+        await a.send([this.#remove(a, id, field, "replace")]);
+        await this.#agree(id, field, undefined, [a, b], `${label}, removed on what stood`);
+      }
+    for (const first of ["removal", "write"] as const) {
+      const label = `removal beside a write of the empty value, the ${first} first`;
+      const held = await this.#held("text", label);
+      if (held === undefined) continue;
+      const [id, a, b] = held;
+      const removal = this.#remove(a, id, "text", "patch");
+      const write = this.#put(b, id, "text", "");
+      for (const [device, record] of first === "removal"
+        ? ([
+            [a, removal],
+            [b, write],
+          ] as const)
+        : ([
+            [b, write],
+            [a, removal],
+          ] as const))
+        await device.send([record]);
+      await this.#agree(id, "text", undefined, [a, b], label);
+    }
+  }
+
+  /** {@link Removed} */
+  async seeded(): Promise<void> {
+    const { gate } = this;
+    for (const field of ["text", "doc", "count"] as const) {
+      const label = `removal past a seed of ${field}`;
+      const held = await this.#held(field, label);
+      if (held === undefined) continue;
+      const [id, a, b] = held;
+      for (const value of ["last", "next", "last", "next"] as const)
+        await a.send([this.#put(a, id, field, VALUES[field][value] as Value)]);
+      await this.#agree(id, field, VALUES[field].next as Value, [a, b], `${label}, rewritten`);
+      await a.send([this.#remove(a, id, field, "patch")]);
+      await this.#agree(id, field, undefined, [a, b], label);
+      const kind = this.#kind(field);
+      const loaded = Fold.decode(kind, Fold.TOP, b.fold.encode());
+      this.#absent(loaded.value(undefined), `${label}: the fold loaded from its snapshot`);
+      const ops = loaded.write(undefined, [b.writer, 1000], [b.writer, 1000], EMPTY[field]);
+      gate.check(
+        ops.some((op) => op.form.kind === "cell"),
+        `${label}: a loaded fold's write of the empty value says nothing of its presence`,
+      );
+    }
+  }
+
+  /** {@link Removed} */
+  async required(): Promise<void> {
+    const { gate } = this;
+    const [id] = (await gate.hosted.mutation(seedNotes, {
+      run: this.#run("required"),
+      count: 1,
+    })) as string[];
+    for (const how of ["patch", "replace"] as const) {
+      const refused = await gate.hosted.mutation(unsetRequired, { id, how }).then(
+        () => undefined,
+        (error: unknown) =>
+          error instanceof ConvexError ? (error.data as Answered["error"]) : error,
+      );
+      print(`  required ${how}: ${canonicalJson((refused ?? null) as Value)}`);
+      gate.check(
+        (refused as Answered["error"])?.code === "EMBEDDED_INVALID_ARGUMENT",
+        `required ${how}: not refused EMBEDDED_INVALID_ARGUMENT`,
+      );
+    }
   }
 
   /** {@link Inserted} */

@@ -352,11 +352,23 @@ Inserted:
 Removed:
   rule: >-
     A patch naming an optional collaborative field `undefined`, or a replace omitting one, removes
-    it as Convex does, and goes through the log as the write of the kind's empty value (fields/kinds.yaml,
-    Unwritten), which is what a field's root renders and what the row then holds, so concurrent
-    edits merge with it as with any write and none is lost. A required field is refused
-    `EMBEDDED_INVALID_ARGUMENT`, as Convex's validator refuses it.
-  from: [Once, fields/kinds.Omitted, principles.Convex, principles.NoLoss]
+    it as Convex does: the row holds no key for it, so a read sees none and an index files it as
+    absent. It authors what a write of the kind's empty value authors and, unless the field already
+    stands removed, a `Clear` of the field's presence, a register beside its containers under the
+    key `$presence`, which no Convex field name can be. While that register's latest write known to
+    a view, by stamp, writer, counter and op index, is a `Clear` and the field's value there is the
+    kind's empty value, the field renders absent: the fold's value is `null`, which a field never
+    holds, and the digest the row's. A row beside the removal that left a value (an insert into the
+    removed text, an item, a key, a count's sum) renders that value, what the removal deleted staying
+    deleted, so no write is lost and the fold is one value in every order. A later write of a value
+    renders it, the register standing, and one of the empty value on a field so removed `Cell`s the
+    register, for its rows alone would leave it absent. A settle renders what the fold does: the row
+    loses the key, or holds what a row beside the removal left. A removal of a field no write
+    started authors nothing and starts nothing, and one in the call that inserted the row leaves it
+    as if never written. A required field is refused `EMBEDDED_INVALID_ARGUMENT`, as Convex's
+    validator refuses it, and a collaborative field is never written `null`.
+  from: [Once, fields/kinds.Omitted, fields/merge.Fold, principles.Convex, principles.NoLoss]
+  checked: [removed]
 
 Hosted:
   rule: >-

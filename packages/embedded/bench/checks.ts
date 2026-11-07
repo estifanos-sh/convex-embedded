@@ -58,6 +58,7 @@ import { SearchCheck } from "./search";
 import { SearchHostedCheck } from "./searchhosted";
 import { BatchedCheck } from "./batched";
 import { UnlandedCheck } from "./unlanded";
+import { RemovedCheck } from "./removed";
 import { UnreadCheck } from "./unread";
 import { DisclosedCheck } from "./disclosed";
 import { DiscloseCheck } from "./disclose";
@@ -185,6 +186,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   refused `limitExceeded` (`hostedlist.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
+ * - `removed`: a device offline removes an optional collaborative field, by patch and by replace,
+ *   and the row ends absent on every holder, beside an edit what the edit left (`removed.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
  *   device, so a read of it waits or is refused rather than answering empty (`unread.ts`).
  * - `disclosed`: a page's run reads two rows and returns one: the other's title is never disclosed
@@ -456,6 +459,7 @@ const SPECS: Record<string, Spec> = {
   nested: { devices: 1, notes: 0, into: one },
   ceiling: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
+  removed: { devices: 2, notes: 0, into: one },
   disclosed: { devices: 1, notes: 0, into: one },
   disclose: { devices: 1, notes: 0, into: one },
   unlanded: { devices: 1, notes: 0, into: one },
@@ -735,6 +739,8 @@ if (workload === "search") {
   await new CeilingCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "parts") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "removed") {
+  await new RemovedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unread") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "disclosed") {

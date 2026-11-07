@@ -15,10 +15,23 @@ const $transports = Transport.of($app, "borns", [
   "rows",
   "spend",
   "unset",
+  "unsetRequired",
   "write",
 ]);
 
-export const { born, insert, insertUnset, pad, put, row, rows, spend, unset, write } = $transports;
+export const {
+  born,
+  insert,
+  insertUnset,
+  pad,
+  put,
+  row,
+  rows,
+  spend,
+  unset,
+  unsetRequired,
+  write,
+} = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

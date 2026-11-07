@@ -3,9 +3,11 @@ import { type Infer, v, type Value } from "convex/values";
 import { hostedError } from "../../lib/error";
 import { Key } from "../../sequence/key";
 import type { Path } from "../../sequence/op";
+import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Scalars } from "./fragment";
-import type { Rendered } from "../../../../../docs/spec/fields/log.yaml";
+import { Same } from "./same";
+import type { Removed, Rendered } from "../../../../../docs/spec/fields/log.yaml";
 
 const stepValidator = v.string();
 
@@ -40,6 +42,12 @@ export const cutValidator = v.union(
     present: v.boolean(),
   }),
   v.object({ kind: v.literal("value"), path: v.array(stepValidator), value: v.optional(v.any()) }),
+  v.object({
+    kind: v.literal("presence"),
+    path: v.array(stepValidator),
+    present: v.boolean(),
+    field: v.any(),
+  }),
 );
 export type Cut = Infer<typeof cutValidator>;
 
@@ -60,6 +68,7 @@ export class Cuts {
     let out = value;
     const texts = new Map<string, Extract<Cut, { kind: "text" }>[]>();
     for (const cut of cuts) {
+      if (cut.kind === "presence") continue;
       if (cut.kind === "text") {
         const key = JSON.stringify(cut.path);
         const held = texts.get(key);
@@ -94,7 +103,16 @@ export class Cuts {
       const path = group[0]?.path ?? [];
       out = Cuts.#at(out, path, (held) => Cuts.#text(held, group));
     }
+    for (const cut of cuts)
+      if (cut.kind === "presence") out = Cuts.present(cut.field as Kind, out, cut.present);
     return out;
+  }
+
+  /** {@link Removed} */
+  static present(this: void, kind: Kind, value: Value | undefined, present: boolean) {
+    const empty = Schema.empty(kind);
+    if (empty === undefined || !Same.value(kind, value, empty)) return value;
+    return present ? (value ?? empty) : undefined;
   }
 
   static #at(

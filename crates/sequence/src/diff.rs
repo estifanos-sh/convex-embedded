@@ -247,6 +247,10 @@ pub trait Base {
     fn unset(&self, _: &[Step]) -> Option<bool> {
         None
     }
+    /// docs/spec/fields/log.yaml, Removed
+    fn removed(&self) -> bool {
+        false
+    }
 }
 
 pub struct Diff<'a> {
@@ -589,7 +593,21 @@ impl<'a> Diff<'a> {
             own,
             edits: Vec::new(),
         };
-        diff.container(&[], written, false)?;
+        let empty = base.kind().empty();
+        match &empty {
+            Some(empty) if matches!(written, Value::Null) => {
+                diff.container(&[], empty, false)?;
+                if !base.removed() {
+                    diff.push(&Step::presence(), Change::Clear);
+                }
+            }
+            _ => {
+                diff.container(&[], written, false)?;
+                if base.removed() && empty.is_some_and(|empty| Values::same(written, &empty)) {
+                    diff.push(&Step::presence(), Change::Cell { value: Value::Null });
+                }
+            }
+        }
         Ok(diff.edits)
     }
 

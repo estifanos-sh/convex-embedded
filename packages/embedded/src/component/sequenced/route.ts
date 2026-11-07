@@ -1,7 +1,7 @@
 import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import type { Op } from "../../sequence/fold/row";
-import type { Containers } from "../../../../../docs/spec/fields/log.yaml";
+import type { Containers, Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 /** {@link Containers} */
@@ -11,6 +11,9 @@ export type Route =
   | { readonly kind: "list"; readonly path: Path; readonly at: Kind };
 
 export class Routes {
+  /** {@link Removed} */
+  static readonly presence = Routes.slot(Schema.presence);
+
   static slot(this: void, path: Path): string {
     return JSON.stringify(path.flatMap((step) => ("key" in step ? [step.key] : [])));
   }
@@ -24,6 +27,7 @@ export class Routes {
 
   /** {@link Unwritten} */
   static reaches(this: void, kind: Kind, op: Op): string[] {
+    if (Schema.present(op.path)) return [];
     const keys: string[] = [];
     let at: Kind | undefined = kind;
     for (const step of op.path) {
@@ -50,6 +54,7 @@ export class Routes {
   }
 
   static of(this: void, kind: Kind, op: Op): Route | undefined {
+    if (Schema.present(op.path)) return { kind: "cell", path: op.path };
     let at: Kind | undefined = kind;
     for (const [depth, step] of op.path.entries()) {
       if (at === undefined) return undefined;

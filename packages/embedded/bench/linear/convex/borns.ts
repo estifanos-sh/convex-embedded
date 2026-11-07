@@ -70,6 +70,19 @@ export const unset = replicated.mutation({
   },
 });
 
+export const unsetRequired = replicated.mutation({
+  args: { id: v.id("notes"), how: howValidator },
+  handler: async (ctx, { id, how }) => {
+    if (how === "patch") await ctx.db.patch(id, { plain: undefined } as never);
+    else {
+      const held = await ctx.db.get(id);
+      if (held === null) return;
+      const { _id, _creationTime, plain: _plain, ...kept } = held;
+      await ctx.db.replace(id, kept as never);
+    }
+  },
+});
+
 export const insertUnset = replicated.mutation({
   args: { run: v.string(), field: fieldValidator, how: howValidator, last: v.any() },
   handler: async (ctx, { run, field, how, last }) => {

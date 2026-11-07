@@ -186,7 +186,7 @@ export class Mutation {
                     owner: { table: write.table, rowId: write.rowId, name: write.field },
                     kind: write.kind,
                     ...(held === undefined ? {} : { head: held.value, headDigest: held.digest }),
-                    written: write.written,
+                    ...(write.written === undefined ? {} : { written: write.written }),
                     digest: hashValue(Domain.PLAIN, write.value ?? null),
                   };
                 }),
@@ -465,7 +465,10 @@ export class Mutation {
         return {
           ...base,
           ...(verdict.at === undefined ? {} : { at: verdict.at }),
-          compile: { ...(head === undefined ? {} : { head }), written: verdict.written },
+          compile: {
+            ...(head === undefined ? {} : { head }),
+            ...(verdict.written === undefined ? {} : { written: verdict.written }),
+          },
         };
     }
   }

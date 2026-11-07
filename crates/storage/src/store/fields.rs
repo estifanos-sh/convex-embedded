@@ -157,6 +157,11 @@ fn put_path(object: &mut Object, path: &str, value: Option<Value>) {
     }
 }
 
+/// docs/spec/fields/log.yaml, Removed
+fn stays(value: Value) -> Option<Value> {
+    (!matches!(value, Value::Null)).then_some(value)
+}
+
 fn known_covers(known: &Frontier, row: &Row) -> bool {
     row.frontier
         .entries()
@@ -312,7 +317,6 @@ impl Txn<'_> {
             if value.size() > VALUE_BYTES {
                 return Err(too_large());
             }
-            named.push(place.clone());
             let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
             let starts = stored.is_none()
                 && (*absent
@@ -320,6 +324,10 @@ impl Txn<'_> {
                         table: place.0.clone(),
                         document_id: place.1.clone(),
                     }));
+            if starts && matches!(value, Value::Null) {
+                continue;
+            }
+            named.push(place.clone());
             let mut meta = match stored {
                 Some(meta) if meta.landed => meta,
                 None if starts => Meta {
@@ -447,7 +455,7 @@ impl Txn<'_> {
             let mut document =
                 Value::decode(&write.data).map_err(|_| corrupt("a batch's document"))?;
             if let Value::Object(fields) = &mut document {
-                put_path(fields, field, Some(value.clone()));
+                put_path(fields, field, stays(value.clone()));
                 write.data = std::borrow::Cow::Owned(document.encode());
             }
         }
@@ -871,7 +879,7 @@ impl Txn<'_> {
             } = image
             {
                 if *table == place.0 && *row_id == place.1 {
-                    put_path(fields, &place.2, Some(value.clone()));
+                    put_path(fields, &place.2, stays(value.clone()));
                 }
             }
         }
@@ -1817,7 +1825,7 @@ impl Txn<'_> {
         };
         object.remove("_id");
         object.remove("_creationTime");
-        put_path(&mut object, field, Some(value));
+        put_path(&mut object, field, stays(value));
         let images = [crate::push::Image::Value {
             table: table.clone(),
             row_id: id.clone(),
@@ -1916,11 +1924,12 @@ impl Txn<'_> {
         };
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
-        if at_path(&doc, field) == Some(&value) {
+        let value = stays(value);
+        if at_path(&doc, field) == value.as_ref() {
             return Ok(committed);
         }
         let mut object = Object::clone(&doc);
-        put_path(&mut object, field, Some(value));
+        put_path(&mut object, field, value);
         committed.push(self.commit(
             WriteBatch {
                 doc_writes: vec![DocWrite::listed(
@@ -2256,7 +2265,7 @@ impl Txn<'_> {
                 None if landed => {
                     let place = (table.to_owned(), id.to_owned(), def.field.clone());
                     let kind = self.fields_kind(table, &def.field)?;
-                    Some(self.fields_value(&place, &kind)?)
+                    stays(self.fields_value(&place, &kind)?)
                 }
                 None => None,
             };

@@ -19,7 +19,7 @@ import { Placing, type Unit } from "./placing";
 import { Routes } from "./route";
 import { Scalars } from "./fragment";
 import { View } from "./view";
-import type { Listed, Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Listed, Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
 
 type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
 
@@ -54,6 +54,7 @@ export class Compile {
     const frontier = view.frontier;
     const compile = new Compile(field, await field.rows(view), frontier, dot, view);
     await compile.#walk(field.kind, [], head, written).catch(Compile.#typed);
+    compile.#presence(head, written);
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
   }
 
@@ -99,6 +100,14 @@ export class Compile {
 
   #push(path: Path, form: Form): void {
     this.ops.push({ path, form });
+  }
+
+  /** {@link Removed} */
+  #presence(head: Value | undefined, written: Value | undefined): void {
+    if (written === undefined) {
+      if (head !== undefined) this.#push(Schema.presence, { kind: "clear" });
+    } else if (head === undefined && Values.equal(written, Schema.empty(this.field.kind) ?? null))
+      this.#push(Schema.presence, { kind: "cell", value: null });
   }
 
   async #walk(

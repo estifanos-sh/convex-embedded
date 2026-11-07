@@ -119,6 +119,7 @@ const CHECKS = [
   "nested",
   "ceiling",
   "unread",
+  "removed",
   "disclosed",
   "disclose",
   "unlanded",

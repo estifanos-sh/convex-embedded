@@ -20,6 +20,7 @@ export const { replicated, revisions } = new Module({
       rows: "query",
       spend: "mutation",
       unset: "mutation",
+      unsetRequired: "mutation",
       write: "mutation",
     },
   },

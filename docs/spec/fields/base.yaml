@@ -8,6 +8,7 @@ Device:
 
 Replace:
   rule: >-
-    A `replace` must name every collaborative field, refused `EMBEDDED_INVALID_ARGUMENT` otherwise,
-    where Convex would drop the field: dropping it would delete a log other writers still merge into.
-  from: [principles.NoLoss, principles.Typed]
+    A `replace` must name every required collaborative field, refused `EMBEDDED_INVALID_ARGUMENT`
+    otherwise, as Convex's validator refuses it; one omitting an optional field removes it, the log
+    other writers merge into standing (fields/log.yaml, Removed).
+  from: [principles.Convex, principles.NoLoss, principles.Typed]

@@ -59,6 +59,7 @@ export default defineSchema({
     remainder: v.optional(v.number()),
     purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
     containers: v.array(containerValidator),
+    removed: v.optional(v.literal(true)),
   })
     .index("by_field", ["field"])
     .index("by_bound", ["field", "bound"]),

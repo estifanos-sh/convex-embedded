@@ -2,12 +2,13 @@ import type { Value } from "convex/values";
 
 import { Key } from "../../sequence/key";
 import type { Op, Row } from "../../sequence/fold/row";
+import { Schema } from "../../sequence/schema";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Cut } from "./cut";
 import { Cuts } from "./cut";
 import type { Known } from "./fragment";
 import { Routes, type Route } from "./route";
-import type { Adopted, Keyed } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Keyed, Removed } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Write {
   readonly slot: string;
@@ -65,7 +66,7 @@ export class Registers {
   static async #winner(
     db: QueryCtx["db"],
     field: string,
-    { slot, key, route }: Write,
+    { slot, key, route }: Pick<Write, "slot" | "key" | "route">,
     writes: readonly Write[],
     known: Known,
   ): Promise<Write | undefined> {
@@ -92,6 +93,27 @@ export class Registers {
     }
     return best;
   }
+
+  /** {@link Removed}: whether a view renders the field, or nothing where no write it knows says. */
+  static async present(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    writes: readonly Write[],
+    known: Known,
+  ): Promise<boolean | undefined> {
+    const route: Route = { kind: "cell", path: Schema.presence };
+    const winner = await Registers.#winner(
+      db,
+      field,
+      { ...Registers.#presence, route },
+      writes,
+      known,
+    );
+    return winner === undefined ? undefined : winner.value !== undefined;
+  }
+
+  static readonly #presence = { slot: Routes.presence, key: CELL };
 
   /** {@link Adopted} */
   static async all(

@@ -41,7 +41,12 @@ import type {
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
-import type { Diff as DiffLaw, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type {
+  Diff as DiffLaw,
+  Omitted,
+  Unwritten,
+} from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Removed } from "../../../../../docs/spec/fields/log.yaml";
 
 type Container =
   | { readonly kind: "text"; readonly text: Text }
@@ -1979,15 +1984,23 @@ export class Fold {
       : [value, reached];
   }
 
+  /** {@link Omitted}, {@link Removed} */
   #omitted(seen: Seen, kind: Kind, path: Step[], value: Value): boolean {
-    const last = path.at(-1);
-    if (last === undefined || !("key" in last)) return false;
-    const parent = this.#containers.get(slot(path.slice(0, -1)))?.container;
-    if (parent?.kind !== "map") return false;
-    const best = parent.map.keys.get(last.key)?.best(this.#rows, seen, this.work);
+    const best = this.#register(path)?.best(this.#rows, seen, this.work);
     if (best === undefined || best.value !== undefined) return false;
     const empty = Schema.empty(kind);
     return empty !== undefined && Values.equal(value, empty);
+  }
+
+  #register(path: Step[]): Register | undefined {
+    const last = path.at(-1);
+    if (last === undefined) {
+      const held = this.#containers.get(slot(Schema.presence))?.container;
+      return held?.kind === "cell" ? held.cell : undefined;
+    }
+    if (!("key" in last)) return undefined;
+    const parent = this.#containers.get(slot(path.slice(0, -1)))?.container;
+    return parent?.kind === "map" ? parent.map.keys.get(last.key) : undefined;
   }
 
   #rendered(

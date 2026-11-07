@@ -215,6 +215,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 present: boolean;
               }
             | { kind: "value"; path: Array<string>; value?: any }
+            | {
+                field: any;
+                kind: "presence";
+                path: Array<string>;
+                present: boolean;
+              }
           >;
           more: boolean;
           moved?: true;
@@ -270,6 +276,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 present: boolean;
               }
             | { kind: "value"; path: Array<string>; value?: any }
+            | {
+                field: any;
+                kind: "presence";
+                path: Array<string>;
+                present: boolean;
+              }
           >;
           field: string;
           log: string;
@@ -368,6 +380,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   present: boolean;
                 }
               | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
             >;
             started: boolean;
             upTo?: bigint;
@@ -466,6 +484,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   present: boolean;
                 }
               | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
             >;
             field: string;
             log: string;
@@ -580,6 +604,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 present: boolean;
               }
             | { kind: "value"; path: Array<string>; value?: any }
+            | {
+                field: any;
+                kind: "presence";
+                path: Array<string>;
+                present: boolean;
+              }
           >;
           digest?: string;
           full: boolean;
@@ -613,6 +643,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 present: boolean;
               }
             | { kind: "value"; path: Array<string>; value?: any }
+            | {
+                field: any;
+                kind: "presence";
+                path: Array<string>;
+                present: boolean;
+              }
           >;
           started: boolean;
           tail: {
@@ -656,6 +692,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 present: boolean;
               }
             | { kind: "value"; path: Array<string>; value?: any }
+            | {
+                field: any;
+                kind: "presence";
+                path: Array<string>;
+                present: boolean;
+              }
           >;
           unstated: boolean;
         },

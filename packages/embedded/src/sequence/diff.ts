@@ -20,6 +20,7 @@ import { Values } from "./values";
 import { Members } from "./v2/keyed";
 import type { Leaf } from "./v2/view";
 import type { Diff as DiffLaw, Omitted, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 
 export interface Prose {
   render(): string;
@@ -61,6 +62,8 @@ export interface Base {
   unreached?(path: Path): boolean;
   /** {@link Omitted} */
   unset?(path: Path): boolean | undefined;
+  /** {@link Removed} */
+  removed?(): boolean;
 }
 
 /** A count of present slots below each slot. */
@@ -664,7 +667,16 @@ export class Diff {
   static edits(base: Base, written: Value, writer: Writer, clock: number): Edit[] {
     Fits.check(base.kind, written);
     const diff = new Diff(base, writer, clock);
-    diff.#container([], written, false);
+    const empty = Schema.empty(base.kind);
+    const removed = base.removed?.() === true;
+    if (written === null && empty !== undefined) {
+      diff.#container([], empty, false);
+      if (!removed) diff.#push(Schema.presence, { kind: "clear" });
+    } else {
+      diff.#container([], written, false);
+      if (removed && empty !== undefined && Values.equal(written, empty))
+        diff.#push(Schema.presence, { kind: "cell", value: null });
+    }
     return diff.edits;
   }
 

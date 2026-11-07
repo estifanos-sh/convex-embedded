@@ -200,13 +200,12 @@ export class Bases {
     return this.#unmetered;
   }
 
-  async overlay(table: string, row: GenericDocument): Promise<Record<string, Value>> {
+  /** {@link Removed} */
+  async overlay(table: string, row: GenericDocument): Promise<Record<string, Value | undefined>> {
     const rowId = typeof row._id === "string" ? row._id : "";
-    const out: Record<string, Value> = {};
-    for (const { field } of this.#fields.get(key(table, rowId)) ?? []) {
-      const { value } = await this.based(table, rowId, field, row);
-      if (value !== undefined) out[field] = value;
-    }
+    const out: Record<string, Value | undefined> = {};
+    for (const { field } of this.#fields.get(key(table, rowId)) ?? [])
+      out[field] = (await this.based(table, rowId, field, row)).value;
     return out;
   }
 

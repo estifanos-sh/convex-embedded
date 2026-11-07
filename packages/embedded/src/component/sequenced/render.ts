@@ -20,7 +20,8 @@ export class Render {
 
   static async value(this: void, field: Field): Promise<Value | undefined> {
     const render = new Render(field, await field.rows(field.shown));
-    return await render.#walk(field.kind, []);
+    const value = await render.#walk(field.kind, []);
+    return await field.presented(value, render.tail);
   }
 
   #units(slot: string): Unit[] {

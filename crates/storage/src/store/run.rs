@@ -917,19 +917,25 @@ impl Txn<'_> {
         };
         let read = DocumentSize::fields(&current, target.hosted);
         same_time("replace", time, creation_time)?;
-        if let Some(merge) = def
-            .merge_fields
-            .iter()
-            .find(|merge| !replaced.contains_key(&merge.field))
-        {
-            return Err(refused(format!(
-                "replace names every collaborative field; {}.{} is missing",
-                def.name, merge.field
-            )));
+        let mut cleared = Vec::new();
+        for merge in &def.merge_fields {
+            if replaced.contains_key(&merge.field) {
+                continue;
+            }
+            if !merge.optional {
+                return Err(refused(format!(
+                    "replace names every required collaborative field; {}.{} is missing",
+                    def.name, merge.field
+                )));
+            }
+            cleared.push(Arc::from(merge.field.as_str()));
         }
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
         let merged = sized(&written, &replaced);
+        if run.touched(table, id).is_some_and(|row| row.fresh) {
+            cleared.clear();
+        }
         let (replaced, size) = stage_check(
             target.runtime,
             replaced,
@@ -950,7 +956,7 @@ impl Txn<'_> {
         row.write = Some(Staged {
             data: replaced,
             written,
-            cleared: Vec::new(),
+            cleared,
             creation_time,
             merge_only: false,
             data_only: false,
