@@ -110,16 +110,27 @@ Tail:
     a logged row. A record therefore costs the pages and ids its ops touch and the rows it adds, and
     each row is read at most once off the transaction and once in it. A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
-    conflicts with it. The tail also carries each list slot's stored rows past its seed as the
-    push first read them, which a push never writes, so the push reads those rows once, and a call
-    reads a slot's seed once however many times it opens the field. The tail is dropped when the
+    conflicts with it. The tail also carries each list slot's stored rows past its seed, and the
+    slot's every stored row where a view its seed passed read them (Listed), as the push first read
+    them, and the rows at or below the state a view moves back over (Reads), for no fold rewrites
+    those and each record of a push behind them names the same ones (Carrying): a push never
+    writes these, so it reads them once, and a call reads a slot's seed once however many times
+    it opens the field. The tail is dropped when the
     push ends. A record that writes a field it does not name is handed no tail of it, and no index
     bounded by a snapshot reads its push's own rows: its head write reads its writer's rows and the
     deployment's past what it holds by their dots, in the transaction, for only its own replica and
     an earlier record's adopt log them. The tail
     holds what Shown reads and crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
-  from: [Snapshot, Shown, Unshown, Forced, Listed, principles.Cost]
+  from: [Snapshot, Shown, Unshown, Forced, Listed, Carrying, principles.Cost]
+
+Carrying:
+  rule: >-
+    A tail carries a slot's rows a Convex array at a time, each `arrayItems` of them an entry under
+    a key of its own, for a slot holds more rows than one array, and every call of the push that
+    folds the slot takes the rows as its argument, which costs the slot's bytes a call and reads
+    nothing.
+  from: [principles.Convex, principles.Cost]
 
 Delta:
   rule: >-
@@ -597,8 +608,10 @@ Listed:
     to them. A meet knows only the writers that logged, and a device that held the row while one
     writer wrote it stands behind that writer by the round trip its answer took, so a seed is no
     floor: the record of a writer not yet logged is read at the frontier it names, a view its seed
-    passed folding the slot from its first stored row, which costs the slot's rows for each record
-    the writer makes before it lands the seed, and from its first row the meet holds it. A fold
+    passed folding the slot from its first stored row, which costs the slot's rows for each push
+    of the records the writer made before it landed the seed (Tail), and from its first row the
+    meet holds it. Rows past what one call reads or hands refuse the record `limitExceeded`
+    (runtime/limits/transactions.yaml, Convex). A fold
     from a seed takes such a row as naming the seed (fields/merge.yaml, Seed), which only a range
     could tell from what its author saw, so a row holding a range the seed passed is read at what
     is shown, a Head (Dead), and a Head compiled at a frontier the seed passed whose diff authors a

@@ -1,6 +1,7 @@
 import { type Infer, v } from "convex/values";
 
 import { Hex } from "../../lib/digest";
+import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
@@ -8,6 +9,7 @@ import { View } from "./view";
 import type { Stored } from "./lists";
 import type {
   Adopted,
+  Carrying,
   Delta,
   Shown,
   Tail as TailLaw,
@@ -87,6 +89,22 @@ export class Tail {
     const id = `${writer}:${logged.row.counter}`;
     if (this.#given.get(at(logged)) === logged.refused) this.#added.delete(id);
     else this.#added.set(id, logged);
+  }
+
+  /** {@link Carrying} */
+  carried(key: string): readonly Listed[] | undefined {
+    const rows: Listed[] = [];
+    for (let part = 0; ; part += 1) {
+      const held = this.lists.get(`${key}\u0001${part}`);
+      if (held === undefined) return part === 0 ? undefined : rows;
+      rows.push(...held);
+    }
+  }
+
+  carry(key: string, rows: readonly Listed[]): void {
+    const width = LIMITS.arrayItems;
+    for (let part = 0; part === 0 || part * width < rows.length; part += 1)
+      this.lists.set(`${key}\u0001${part}`, rows.slice(part * width, (part + 1) * width));
   }
 
   get #all(): Logged[] {

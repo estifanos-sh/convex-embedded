@@ -1,10 +1,40 @@
-import { mutationGeneric } from "convex/server";
+import { makeFunctionReference, mutationGeneric } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 /** A plain Convex paper of `run`, the `inserts` check's control for `papers:create`. */
 export const create = mutationGeneric({
   args: { run: v.string() },
   handler: async (ctx, { run }) => await ctx.db.insert("plainPapers", { run, blocks: [] }),
+});
+
+export const spoil = mutationGeneric({
+  args: { paper: v.id("plainPapers") },
+  handler: async (ctx, { paper }) => {
+    await ctx.db.patch(paper, { run: "spoiled" });
+    throw new Error("spoiled");
+  },
+});
+
+export const write = mutationGeneric({
+  args: { paper: v.id("plainPapers"), run: v.string() },
+  handler: async (ctx, { paper, run }) => {
+    await ctx.db.patch(paper, { run });
+  },
+});
+
+/** A plain Convex write of `kinds:edit`'s shape: a read, a caught nested throw, a nested write. */
+export const edit = mutationGeneric({
+  args: { paper: v.id("plainPapers"), run: v.string() },
+  handler: async (ctx, { paper, run }) => {
+    await ctx.db.get(paper);
+    try {
+      await ctx.runMutation(makeFunctionReference<"mutation">("plain:spoil"), { paper });
+    } catch (error) {
+      if (!String(error).includes("spoiled")) throw error;
+    }
+    await ctx.runMutation(makeFunctionReference<"mutation">("plain:write"), { paper, run });
+    return await ctx.db.get(paper);
+  },
 });
 
 /** A plain Convex block after `after`, the `inserts` check's control for `papers:insert`. */

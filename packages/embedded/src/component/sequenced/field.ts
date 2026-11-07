@@ -87,7 +87,7 @@ export class Field {
     readonly tail: Tail,
     readonly entered: boolean,
   ) {
-    this.lists = { held: tail.seeds, carried: tail.lists };
+    this.lists = { held: tail.seeds, tail };
   }
 
   /** {@link TailLaw} */
@@ -584,15 +584,32 @@ export class Field {
 
   async #dots(ranges: readonly (readonly [string, number, number])[]): Promise<Logged[]> {
     const read = ranges.filter((range) => !this.#read.has(range.join()));
-    const fresh = await Log.dots(this.db, this.ref, read);
-    for (const range of read)
-      this.#read.set(
-        range.join(),
+    const key = (range: readonly [string, number, number]): string => `\u0002${range.join()}`;
+    const fresh = await Log.dots(
+      this.db,
+      this.ref,
+      read.filter((range) => this.tail.carried(key(range)) === undefined),
+    );
+    for (const range of read) {
+      const carried = this.tail.carried(key(range));
+      const rows =
+        carried?.map(({ row, ts, seq }) => ({
+          row: Row.decode(Bytes.of(row)),
+          ts,
+          seq,
+          refused: false,
+        })) ??
         fresh.filter(
           ({ row }) =>
             row.writer.hex === range[0] && row.counter > range[1] && row.counter <= range[2],
-        ),
-      );
+        );
+      if (carried === undefined)
+        this.tail.carry(
+          key(range),
+          rows.map(({ row, ts, seq }) => ({ row: Bytes.buffer(row.encode()), ts, seq })),
+        );
+      this.#read.set(range.join(), rows);
+    }
     return ranges
       .flatMap((range) => this.#read.get(range.join()) ?? [])
       .sort((a, b) => Log.order(a, b));

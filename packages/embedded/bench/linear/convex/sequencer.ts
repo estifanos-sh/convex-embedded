@@ -25,6 +25,11 @@ export const kept = queryGeneric({
   },
 });
 
+export const control = queryGeneric({
+  args: { field: v.string() },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.fields.control, args),
+});
+
 /** Writes nothing: a call the `reset` check waits to see in the function log, after every slice's. */
 export const mark = mutationGeneric({
   args: {},

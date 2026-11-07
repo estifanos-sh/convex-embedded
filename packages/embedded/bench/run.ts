@@ -111,6 +111,8 @@ const CHECKS = [
   "letgo",
   "pushes",
   "inserts",
+  "behind",
+  "behind-limit",
   "actions",
   "parts",
   "nested",

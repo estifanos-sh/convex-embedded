@@ -42,6 +42,9 @@ export const WARNING = 0.8;
  */
 const NESTED = /in a single function execution \(limit: \d+( bytes)?\)/;
 
+/** How convex-backend words a nested call's arguments or return past 16 MiB ({@link Limit.arguments}). */
+const SIZED = /(Arguments for .+ are|return value is) too large \(actual: /;
+
 /**
  * What one transaction may still spend, as Convex itself counts it
  * (`ctx.meta.getTransactionMetrics`, convex-js `src/server/meta.ts`, 1.46.0;
@@ -400,7 +403,8 @@ export class Meter {
     } else if (
       error.message.includes("This is a Convex limit") ||
       error.message.includes("ran out of memory") ||
-      NESTED.test(error.message)
+      NESTED.test(error.message) ||
+      SIZED.test(error.message)
     ) {
       // A nested run past its own `transactionLimits` leaves the outer metrics uncrossed, so only
       // its text names the limit. That text is untrusted (an application can throw it), so the

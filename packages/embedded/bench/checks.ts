@@ -26,6 +26,7 @@ import { RereadCheck } from "./reread";
 import { StaleCheck } from "./stale";
 import { BasezeroCheck } from "./basezero";
 import { InsertsCheck } from "./inserts";
+import { BehindCheck } from "./behind";
 import { LetgoCheck } from "./letgo";
 import { PushesCheck } from "./pushes";
 import { LogsCheck } from "./logs";
@@ -239,6 +240,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   its record merges, in one session or reopened, so the deployment holds no pin of it (`letgo.ts`).
  * - `pushes`: a device's pushes write what it changed: a session that reads pages and writes
  *   nothing pushes nothing, and a keystroke's call carries no pin its pages still owe (`pushes.ts`).
+ * - `behind`, `behind-limit`: a device returning behind a list's seed (`behind.ts`).
  * - `inserts`: a device's inserts, each after the last, land at N and 10N at a flat cost per
  *   insert, and resolve offline against a deployment it never reaches (`inserts.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
@@ -518,6 +520,8 @@ const SPECS: Record<string, Spec> = {
   letgo: { devices: 1, notes: 0, into: one },
   pushes: { devices: 1, notes: 0, into: one },
   inserts: { devices: 1, notes: 0, into: one },
+  behind: { devices: 2, notes: 0, into: one },
+  "behind-limit": { devices: 2, notes: 0, into: one },
   large: { devices: 1, notes: 0, into: one },
   "hosted-list": { devices: 0, notes: 0, into: one },
   unions: { devices: 1, notes: 0, into: one },
@@ -908,6 +912,11 @@ if (workload === "search") {
   await new PushesCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "inserts") {
   await new InsertsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "behind" || workload === "behind-limit") {
+  await new BehindCheck(
+    { url, scale, operations, out, stores, settleMs, guardMs },
+    workload === "behind-limit",
+  ).run();
 } else if (workload === "gone") {
   await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reconnect") {

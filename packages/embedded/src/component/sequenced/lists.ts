@@ -9,7 +9,7 @@ import { type Frontier, type Op, Row } from "../../sequence/fold/row";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
-import type { Listed as Carried } from "./tail";
+import type { Listed as Carried, Tail } from "./tail";
 import { Routes } from "./route";
 import { View } from "./view";
 import type {
@@ -44,7 +44,7 @@ interface Loaded extends Stored {
 
 export interface Read {
   readonly held: Map<string, Promise<Stored>>;
-  readonly carried: Map<string, readonly Carried[]>;
+  readonly tail: Tail;
 }
 
 /** {@link Whole}, {@link Unheld}, {@link Listed} */
@@ -129,7 +129,9 @@ export class Lists {
     const key = whole ? `${slot}\u0000` : slot;
     const held =
       read?.held.get(key) ??
-      (whole ? Lists.#whole(db, field, slot) : Lists.#stored(db, field, slot, read?.carried));
+      (whole
+        ? Lists.#whole(db, field, slot, read?.tail)
+        : Lists.#stored(db, field, slot, read?.tail));
     read?.held.set(key, held);
     const { bytes, parts, tail } = await held;
     try {
@@ -163,7 +165,7 @@ export class Lists {
     db: QueryCtx["db"],
     field: string,
     slot: string,
-    carried?: Map<string, readonly Carried[]>,
+    carried?: Tail,
   ): Promise<Stored> {
     const parts = await db
       .query("fieldSeeds")
@@ -171,7 +173,7 @@ export class Lists {
       .collect();
     const first = parts[0];
     const bytes = first === undefined ? undefined : Lists.#joined(parts);
-    const held = carried?.get(slot);
+    const held = carried?.carried(slot);
     if (held !== undefined) return { bytes, parts, tail: held };
     const tail: Carried[] = [];
     for await (const listed of db.query("fieldLists").withIndex("by_cursor", (q) =>
@@ -184,7 +186,7 @@ export class Lists {
       if (first === undefined || ts > first.ts || seq > first.seq)
         tail.push({ row: listed.row, ts, seq });
     }
-    carried?.set(slot, tail);
+    carried?.carry(slot, tail);
     return { bytes, parts, tail };
   }
 
@@ -194,12 +196,17 @@ export class Lists {
     db: QueryCtx["db"],
     field: string,
     slot: string,
+    carried?: Tail,
   ): Promise<Stored> {
+    const key = `${slot}\u0000`;
+    const held = carried?.carried(key);
+    if (held !== undefined) return { bytes: undefined, parts: [], tail: held };
     const tail: Carried[] = [];
     for await (const listed of db
       .query("fieldLists")
       .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot)))
       tail.push({ row: listed.row, ...Log.past(listed) });
+    carried?.carry(key, tail);
     return { bytes: undefined, parts: [], tail };
   }
 

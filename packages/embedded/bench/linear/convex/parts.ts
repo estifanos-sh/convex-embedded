@@ -31,6 +31,22 @@ export const grow = replicated.mutation({
   },
 });
 
+export const rewrite = replicated.mutation({
+  args: { run: v.string(), count: v.number(), width: v.number(), fill: v.number() },
+  handler: async (ctx, { run, count, width, fill }) => {
+    const row = await ctx.db
+      .query("parts")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no parts row for ${run}`);
+    const items = Array.from({ length: count }, (_, at) => ({
+      n: Array.from({ length: width }, () => fill + at),
+    }));
+    await ctx.db.patch(row._id, { doc: { items } });
+    return null;
+  },
+});
+
 /** The run's row, whole. */
 export const get = replicated.query({
   args: { run: v.string() },

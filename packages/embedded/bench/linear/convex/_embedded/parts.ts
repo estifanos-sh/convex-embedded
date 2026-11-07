@@ -10,6 +10,12 @@ export const { replicated, revisions } = new Module({
   component: components.embedded,
   schema,
   manifest: {
-    parts: { get: "query", grow: "mutation", poke: "mutation", seed: "mutation" },
+    parts: {
+      get: "query",
+      grow: "mutation",
+      poke: "mutation",
+      rewrite: "mutation",
+      seed: "mutation",
+    },
   },
 });

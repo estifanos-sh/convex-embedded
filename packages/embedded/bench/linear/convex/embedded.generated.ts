@@ -204,11 +204,15 @@ export const embeddedManifest = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
     poke: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rewrite: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   plain: {
     create: { kind: "mutation", placement: "remote", visibility: "public" },
+    edit: { kind: "mutation", placement: "remote", visibility: "public" },
     insert: { kind: "mutation", placement: "remote", visibility: "public" },
+    spoil: { kind: "mutation", placement: "remote", visibility: "public" },
+    write: { kind: "mutation", placement: "remote", visibility: "public" },
   },
   pulled: {
     gated: { kind: "query", placement: "replicated", visibility: "public" },
@@ -266,6 +270,7 @@ export const embeddedManifest = {
     wait: { kind: "action", placement: "remote", visibility: "public" },
   },
   sequencer: {
+    control: { kind: "query", placement: "remote", visibility: "public" },
     kept: { kind: "query", placement: "remote", visibility: "public" },
     lineages: { kind: "query", placement: "remote", visibility: "public" },
     mark: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -383,7 +388,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "c11dbaa04edaf21c0b65805f82cd18d8f994469badf6add4c83e5cc032b74134";
+export const moduleGraphHash = "9afd291530206d3225954beac8280a60f4e62cf6fb992d29ebf583323c58fba2";
 
 export const schemaHash = "9ea7a3b6289f0d37927bcbf13dfb60c1448ea022bcbdba2e69af1dbf7c3251e2";
 
