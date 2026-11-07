@@ -265,8 +265,7 @@ export class Writing {
       [writer.hex, tail.shown.get(writer.hex), counter - 1],
       [deployment, tail.shown.get(deployment), Number.MAX_SAFE_INTEGER],
     ])) {
-      const { row, seq, refused, rendered } = logged;
-      tail.logged(row, seq, refused, rendered === true || row.writer.hex === deployment);
+      tail.read(logged, logged.rendered === true || logged.row.writer.hex === deployment);
       const shows = Log.named(logged, at);
       if (shows !== undefined) tail.rendered(shows);
     }

@@ -299,10 +299,15 @@ export class Tail {
   }
 
   logged(row: Row, seq: number, refused = false, shown = false): void {
-    this.#hold({ ...Log.own(row, seq), refused });
-    const { hex } = row.writer;
-    if (shown) this.#shown.raise(hex, row.counter);
-    if (this.#covered.get(hex) === row.counter - 1) this.#covered.raise(hex, row.counter);
-    if (this.#fixed.get(hex) === row.counter - 1) this.#fixed.raise(hex, row.counter);
+    this.read({ ...Log.own(row, seq), refused }, shown);
+  }
+
+  /** {@link TailLaw} */
+  read(logged: Logged, shown = false): void {
+    this.#hold(logged);
+    const { writer, counter } = logged.row;
+    if (shown) this.#shown.raise(writer.hex, counter);
+    if (this.#covered.get(writer.hex) === counter - 1) this.#covered.raise(writer.hex, counter);
+    if (this.#fixed.get(writer.hex) === counter - 1) this.#fixed.raise(writer.hex, counter);
   }
 }

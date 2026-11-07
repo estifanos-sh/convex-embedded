@@ -93,6 +93,7 @@ export class FieldHeads {
       ["heads nested: a nested call's adopt, handed up", () => heads.nested()],
       ["heads unmoved: a rendering record its row stands past a fold", () => heads.unmoved()],
       ["heads stamped: an unmoved record on the snapshot a fold stamped", () => heads.stamped()],
+      ["heads keyed: a Head reading rows a fold passed, before two records", () => heads.keyed()],
     ];
   }
 
@@ -181,6 +182,51 @@ export class FieldHeads {
     gate.check(answer?.outcome === "merge", `stamped: the record answered ${answer?.outcome}`);
     gate.check(held?.plain === "xab", `stamped: the row holds ${held?.plain}, not "xab"`);
     gate.check(a.text === "xab", `stamped: the log renders ${a.text}, not "xab"`);
+  }
+
+  /** {@link Tail}: Heads reading their writer's rows a quiet fold passed, beside another's row. */
+  async keyed(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("a", a.run)]);
+    await gate.idle();
+    await a.catchUp();
+    await a.send([a.whole("ab", a.run), a.whole("abc", a.run)]);
+    await gate.idle();
+    await a.catchUp();
+    const b = new Author(gate, a.id, undefined);
+    await b.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    await b.send([b.whole("abcZ", a.run)]);
+    const head = a.record(
+      "notes:setRun",
+      () => ({ id: a.id, plain: "abcX", run: a.run }),
+      (frontier, counter, clock) =>
+        a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "abcY"),
+      "abcY",
+    );
+    const typed = (text: string) =>
+      a.edits([{ path: [], change: { kind: "insert", rank: 0, text } }], a.run);
+    const answers = await a.send([head, typed("Q"), typed("R")]);
+    await gate.hosted.mutation(release, {
+      job,
+      table: "notes",
+      rowId: a.id,
+      field: "plain",
+      ref: a.ref,
+    });
+    await gate.idle();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    const fresh = new Author(gate, a.id, undefined);
+    await fresh.catchUp();
+    const outcomes = answers.map(({ outcome }) => outcome).join(", ");
+    print(`  ${outcomes}; the row holds ${held?.plain}, the log renders ${fresh.text}`);
+    gate.check(outcomes === "head, head, head", `keyed: the records answered ${outcomes}`);
+    gate.check(held?.plain === "RQabcYZ", `keyed: the row holds ${held?.plain}, not "RQabcYZ"`);
+    gate.check(
+      fresh.text === held?.plain,
+      `keyed: the log renders ${fresh.text}, the row ${held?.plain}`,
+    );
   }
 
   /** {@link Unplaced}, {@link Dead} */
