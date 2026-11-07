@@ -1,7 +1,8 @@
 //! `stand <pack> [dir]`: `watch:shown` paged online, then offline after inserts between each
 //! page's stand and its sealed cursor, against a deployment whose pages spend their read on
 //! filtered rows (docs/spec/sync/pages.yaml, Stand; docs/spec/queries/pagination.yaml, Short,
-//! Reloaded, Complete, Taken): no row listed twice, missed or out of order, and no early `done`.
+//! Reloaded, Complete, Taken, Refused): no row listed twice, missed or out of order, and no early
+//! `done`.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -34,12 +35,14 @@ struct Deployment {
     count: u32,
     socket: u32,
     version: u64,
+    seen: u64,
     served: super::driver::Served,
     behind: u32,
     unstood: u32,
     unstood_ends: bool,
     withheld_ends: bool,
     withheld: Vec<u32>,
+    identified: bool,
 }
 
 struct Ended {
@@ -58,18 +61,43 @@ impl Deployment {
         token.strip_prefix('s')?.parse().ok()
     }
 
+    /// The row `boundary` names, else, for a row this deployment never held, the first at or
+    /// past the values it names, as a deleted row's boundary stands before every row holding them.
+    fn bound(&self, boundary: &serde_json::Value) -> Option<(u32, bool)> {
+        let row = boundary["rowId"].as_str()?;
+        if let Some(at) = (0..self.count).find(|at| Self::id(*at) == row) {
+            return Some((at, true));
+        }
+        let n = boundary["values"]
+            .as_array()?
+            .iter()
+            .find(|value| value["field"] == "n")?["value"]
+            .as_f64()?;
+        Some((
+            (0..self.count)
+                .find(|at| f64::from(*at) >= n)
+                .unwrap_or(self.count),
+            false,
+        ))
+    }
+
     fn ended(&self, open: &serde_json::Value) -> Ended {
         let options = &open["args"]["paginationOpts"];
         let start = options["cursor"]
             .as_str()
             .and_then(Self::unsealed)
-            .map_or(0, |at| at + 1);
+            .map(|at| at + 1)
+            .or_else(|| {
+                let (at, exact) = self.bound(&open["boundary"])?;
+                Some(if exact { at + 1 } else { at })
+            })
+            .unwrap_or(0);
         let pinned = open["end"]["cursor"]
             .as_str()
             .and_then(Self::unsealed)
-            .or_else(|| {
-                let row = open["end"]["rowId"].as_str()?;
-                (0..self.count).find(|at| Self::id(*at) == row)
+            .or_else(|| match self.bound(&open["end"])? {
+                (at, true) => Some(at),
+                (at, false) => at.checked_sub(1),
             });
         let open = open.get("end").is_none();
         let (mut read, mut returned) = (Vec::new(), Vec::new());
@@ -249,6 +277,10 @@ impl Deployment {
                         Some("open") if request["functionName"] == "watch:window" => {
                             self.window(request)
                         }
+                        Some("identity") if self.identified => format!(
+                            r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+                            storage::CURRENT_WIRE_CONTRACT_ID
+                        ),
                         Some("open") => {
                             let value = format!(
                                 r#"{{"pages":[{}],"spans":[{{"at":0,"cursor":{}}}]}}"#,
@@ -270,12 +302,32 @@ impl Deployment {
                 let text = format!(
                     r#"{{"type":"Transition","startVersion":{{"querySet":{},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{new},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
                     frame["baseVersion"].as_u64().unwrap_or(0),
-                    super::driver::timestamp(self.version),
+                    super::driver::timestamp(self.seen),
                     super::driver::timestamp(self.version + 1),
                     updates.join(",")
                 );
                 self.version += 1;
+                self.seen = self.version;
                 Ok(Some(text))
+            }
+            Some("Mutation") => {
+                let request = &frame["args"][0]["request"];
+                let answers: Vec<String> = request["records"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|record| {
+                        format!(
+                            r#"{{"outcome":"rejected","readyThrough":{},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#,
+                            record["counter"].as_i64().unwrap_or(-1)
+                        )
+                    })
+                    .collect();
+                Ok(Some(format!(
+                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}}}}"#,
+                    frame["requestId"].as_u64().unwrap_or(0),
+                    answers.join(",")
+                )))
             }
             _ => Ok(None),
         }
@@ -288,6 +340,7 @@ impl Deployment {
                 match effect {
                     CoreEffect::Connect { socket, .. } => {
                         self.socket = socket;
+                        self.seen = 0;
                         replies.push(CoreInput::Connected {
                             socket,
                             failure: None,
@@ -461,18 +514,31 @@ fn started(driven: &mut Driven, root: &str, online: bool) -> Result<(), String> 
 }
 
 fn opened(pack: &str, dir: &Path, count: u32) -> Result<(Driven, Deployment, String), String> {
+    identified(pack, dir, count, false)
+}
+
+/// [`opened`], its deployment answering the device's identity read when `identified`, which
+/// a push waits for.
+fn identified(
+    pack: &str,
+    dir: &Path,
+    count: u32,
+    identified: bool,
+) -> Result<(Driven, Deployment, String), String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     started(&mut driven, &root, true)?;
     let mut deployment = Deployment {
         count,
         socket: 0,
         version: 0,
+        seen: 0,
         served: super::driver::Served::default(),
         behind: 0,
         unstood: 0,
         unstood_ends: false,
         withheld_ends: false,
         withheld: Vec::new(),
+        identified,
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -559,6 +625,76 @@ fn reloaded(pack: &str, dir: &Path, count: u32) -> Result<((u64, u64, u64), u64)
     )?;
     held.retain(|n| n.to_bits() != dropped.to_bits());
     Ok((checked(&listed(&driven, HELD)?, &held), done))
+}
+
+/// docs/spec/queries/pagination.yaml, Refused: pages opened offline past the ones held online, the
+/// first ending on a row this device inserted, then online, where the deployment refuses it.
+fn refused(pack: &str, dir: &Path, count: u32, held: u32) -> Result<Refused, String> {
+    let (mut driven, mut deployment, _) = identified(pack, dir, count, true)?;
+    let mut cursor = Value::Null;
+    for page in 1..=held {
+        let answer = watched(&mut driven, &mut deployment, page, cursor)?;
+        cursor = continued(&answer)?.ok_or("the list ended before going offline")?;
+    }
+    let from = listed(&driven, held)?.last().copied().unwrap_or_default();
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("count", Value::Float64(f64::from(PAGE + 1))),
+            ("bytes", Value::Float64(8.0)),
+            ("from", Value::Float64(from + 0.5)),
+        ]),
+    )?;
+    let mut pages = held;
+    loop {
+        pages += 1;
+        let answer = watched(&mut driven, &mut deployment, pages, cursor)?;
+        let Some(next) = continued(&answer)? else {
+            break;
+        };
+        cursor = next;
+        if pages > count {
+            return Err("the offline list never ended".to_owned());
+        }
+    }
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    deployment.answer(&mut driven)?;
+    while let Some(next) = answered(&driven, pages)
+        .as_ref()
+        .map(continued)
+        .transpose()?
+        .flatten()
+    {
+        pages += 1;
+        driven.drive(vec![CoreInput::Watch {
+            watch: pages,
+            provider: 0,
+            request: request(CallKind::Query, "watch:shown", &shown_args(next)),
+            hosted: true,
+        }])?;
+        deployment.answer(&mut driven)?;
+        if pages > 2 * count {
+            return Err("the online list never ended".to_owned());
+        }
+    }
+    let (listed, loading) = answering(&driven, pages)?;
+    let shown = shown(count);
+    let foreign = listed.iter().filter(|n| !shown.contains(n)).count();
+    Ok(Refused {
+        listed: checked(&listed, &shown),
+        loading,
+        foreign: u64::try_from(foreign).unwrap_or(u64::MAX),
+    })
+}
+
+struct Refused {
+    listed: Listed,
+    loading: u64,
+    foreign: u64,
 }
 
 fn rows(answer: &Value) -> Result<Vec<f64>, String> {
@@ -906,6 +1042,28 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         few_done,
         many_done,
     );
+    for held in [0, 2] {
+        let few = refused(pack, &dir.join(format!("refused-{held}-n")), n, held)?;
+        let many = refused(pack, &dir.join(format!("refused-{held}-10n")), 10 * n, held)?;
+        let venue = format!("{held} pages held, then offline ending on a refused insert, online");
+        pass &= listing("Refused", &venue, n, few.listed, many.listed);
+        pass &= super::none(
+            "Refused",
+            &format!("pages answering nothing, {venue}"),
+            "pages",
+            u64::from(n),
+            few.loading,
+            many.loading,
+        );
+        pass &= super::none(
+            "Refused",
+            &format!("refused rows listed, {venue}"),
+            "rows",
+            u64::from(n),
+            few.foreign,
+            many.foreign,
+        );
+    }
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",

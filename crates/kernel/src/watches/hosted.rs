@@ -914,6 +914,12 @@ impl Watches {
         Ok(self.store.id().resolve(table, id)?.hosted())
     }
 
+    /// Whether a write still pending may give the row this device minted `id` for a hosted twin.
+    fn pending(&self, table: &str, id: value::RowId<'_>) -> Result<bool, StorageError> {
+        let filing = self.store.id().resolve(table, id)?;
+        self.store.id().pending(table, &filing)
+    }
+
     /// The hosted boundary a device cursor stands after: its row and the index values it read
     /// there, mapped to hosted ids, or the end of the range.
     fn boundary(
@@ -938,10 +944,12 @@ impl Watches {
         let named = value::RowId::decode(row);
         let convex_id = if let Some((table, id)) = named.and_then(|id| Some((id.table()?, id))) {
             touched.insert((table.to_owned(), row.clone()));
-            let Some(convex_id) = self.hosted_id(table, id)? else {
-                return Ok(Boundary::Unmapped);
-            };
-            convex_id
+            match self.hosted_id(table, id)? {
+                Some(convex_id) => convex_id,
+                // docs/spec/queries/pagination.yaml, Refused
+                None if !self.pending(table, id)? => row.clone(),
+                None => return Ok(Boundary::Unmapped),
+            }
         } else if named.is_some() {
             row.clone()
         } else {

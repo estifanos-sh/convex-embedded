@@ -95,6 +95,17 @@ Sent:
     The device sends its pin with the page's subscription, and the deployment's page ends there too.
   from: [Pin, principles.Deterministic]
 
+Refused:
+  rule: >-
+    A cursor standing on a row this device inserted names its place alone once no pending write
+    may map the row, as when the deployment refused its insert: the device sends the row's values
+    as the boundary, which the deployment, holding no such row, stands before every row holding
+    them, as it stands a deleted row's (Position). So a page pinned there offline, and the page
+    chained from its cursor, subscribe at their ends and tile the deployment's rows, rather than
+    wait on a mapping no event brings; a page may repeat a row the page before it listed, never
+    skip one.
+  from: [Position, Sent, Complete, principles.Events, principles.Deterministic]
+
 Halves:
   rule: >-
     A page the hook splits is two watches, each the query at `{ numItems, cursor, endCursor }`, and a
