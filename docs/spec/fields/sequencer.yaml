@@ -14,7 +14,8 @@ Lag:
     it without them; a device that pushed the record reads `queued` until the feed brings the record's
     row, which needs the bound of a page the row's change reruns or of one read again for it
     (fields/log.yaml, Reread), and until then shows its own write, never the field without it. A
-    row no watched page lists has no such page coming, so it holds no `idle`, nor does a row the
+    row no watched page lists has no such page coming, so it holds no `idle` from the moment it
+    leaves the last of them, that page's landing being the event, nor does a row the
     device no longer holds, whose log the deployment collects and whose rows it never shows
     (fields/log.yaml, Collected), and only an answered row is owed: one still queued waits on its
     own push. A push does not render into the row,

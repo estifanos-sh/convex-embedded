@@ -138,13 +138,14 @@ Short:
     rows a filter skipped, agrees with such a run row for row, and the store holds no row past the
     rows the copy carried, so the run's done is the store's edge, never the range's, and the page
     neither answers done nor pins at the range's end. A run that returns a row of this device's own
-    write, or stands over a copy holding a row this device deleted, answers as before
-    (queries/watches.yaml, OwnWrites).
+    write answers as before (queries/watches.yaml, OwnWrites); a copy holding a row this device
+    deleted answers without it (queries/watches.yaml, Overlay), not done, as the rows past it stand.
   from:
     [
       Reloaded,
       Complete,
       queries/watches.OwnWrites,
+      queries/watches.Overlay,
       principles.Convex,
       principles.Deterministic,
       principles.Cost,

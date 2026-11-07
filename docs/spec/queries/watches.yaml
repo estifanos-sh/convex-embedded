@@ -188,9 +188,13 @@ Overlay:
     over the deployment's copy and refusal, whether it builds a value around the row, reads what the
     store cannot answer whole, or is a query the deployment refused that the write lets return; it
     shows an edit only where its output's bytes differ. A row this device deleted leaves any list of
-    the copy that answers, whose end and cursor stand (OwnWrites).
-  from: [Pending, OwnWrites]
-  checked: [reads]
+    the copy that answers, whose end and cursor stand (OwnWrites); any other place of it reads what
+    the run returned there, the handler deciding what the row's absence reads as. A place inside a
+    list, or under no object of the run's, is one the run does not name, as is any place of a run
+    that threw: the copy cannot be read whole, and the watch waits as for one a field holds back
+    (Holds), offline the run answering.
+  from: [Pending, OwnWrites, Holds]
+  checked: [reads, landed]
 
 Settled:
   rule: >-

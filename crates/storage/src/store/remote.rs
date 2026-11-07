@@ -1316,6 +1316,9 @@ impl Txn<'_> {
         }
 
         if !exited.is_empty() {
+            for member in &exited {
+                self.fields_exited(member)?;
+            }
             self.driver.keys(&mut |keys| {
                 let Some(page) = keys.membership_page(&identity, subscription)? else {
                     return Ok(());

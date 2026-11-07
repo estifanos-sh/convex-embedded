@@ -14,12 +14,19 @@ import { Lineage } from "../src/component/sequenced/lineage";
 import type { Flipped, Reread } from "../../../docs/spec/fields/log.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
+import type { Short } from "../../../docs/spec/queries/pagination.yaml";
+import type { Overlay } from "../../../docs/spec/queries/watches.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const put = makeFunctionReference<"mutation">("kinds:put");
 const get = makeFunctionReference<"query">("kinds:get");
 const archive = makeFunctionReference<"query">("kinds:archive");
 const derive = makeFunctionReference<"mutation">("kinds:derive");
+const drop = makeFunctionReference<"mutation">("kinds:drop");
+const kept = makeFunctionReference<"query">("kinds:row");
+const listed = makeFunctionReference<"query">("kinds:listed");
+const paged = makeFunctionReference<"query">("kinds:paged");
+const nested = makeFunctionReference<"query">("kinds:nested");
 const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 
@@ -36,7 +43,8 @@ const ROUNDS = 16;
 const GROWN = 600_000;
 
 /**
- * {@link Lag}, {@link Reread}, {@link Flipped}, {@link Barrier} (`bench/SPEC.md`). A round's rows
+ * {@link Lag}, {@link Reread}, {@link Flipped}, {@link Barrier}, {@link Overlay}, {@link Short}
+ * (`bench/SPEC.md`). A round's rows
  * are `quiet` when the deployment's own subscription saw no change.
  */
 export class LandedCheck {
@@ -55,10 +63,13 @@ export class LandedCheck {
     const sole = await this.sole(failures);
     const forwarded = await this.forwarded(failures);
     const unwatched = await this.unwatched(failures);
+    const left = await this.left("moved", failures);
+    const gone = await this.left("deleted", failures);
+    const overlaid = await this.overlaid(failures);
     const ended = performance.now();
     clearTimeout(guard);
     console.log(
-      `landed: cancelled ${cancelled} quiet of ${ROUNDS}, keyed ${keyed} quiet of ${ROUNDS}, flipped ${flipped} rejected, ${together} together, sole ${sole}, forwarded ${forwarded} of ${ROUNDS}, unwatched ${unwatched} of ${ROUNDS}, ${(ended - started).toFixed(0)} ms`,
+      `landed: cancelled ${cancelled} quiet of ${ROUNDS}, keyed ${keyed} quiet of ${ROUNDS}, flipped ${flipped} rejected, ${together} together, sole ${sole}, forwarded ${forwarded} of ${ROUNDS}, unwatched ${unwatched} of ${ROUNDS}, left ${left}, gone ${gone}, overlaid ${overlaid} of 3, ${(ended - started).toFixed(0)} ms`,
     );
     const row: Row = {
       browser: "node",
@@ -75,7 +86,19 @@ export class LandedCheck {
       browser: "node",
       rows: [row],
       timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
-      counted: { cancelled, keyed, flipped, together, sole, forwarded, unwatched, rounds: ROUNDS },
+      counted: {
+        cancelled,
+        keyed,
+        flipped,
+        together,
+        sole,
+        forwarded,
+        unwatched,
+        left,
+        gone,
+        overlaid,
+        rounds: ROUNDS,
+      },
       check: {
         pass: failures.length === 0,
         failures,
@@ -311,6 +334,91 @@ export class LandedCheck {
     }
     await device.destroy();
     return carried;
+  }
+
+  async left(how: "moved" | "deleted", failures: string[]): Promise<number> {
+    const { url, stores } = this.setting;
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const id = String(await hosted.mutation(seed, { run }));
+    const path = join(stores, `landed-left-${how}-${run}`, "store.db");
+    const holding = new Replica(path, url);
+    await holding.open(true);
+    const shown = (rows: unknown[]) => rows.length === 1;
+    await this.#bounded(holding.hold<Kept>(kept, { id }, (held) => held !== null));
+    await this.#bounded(holding.hold(listed, { run }, shown));
+    await holding.close();
+    const device = new Replica(path, url);
+    await device.open(true);
+    await this.#bounded(device.hold(listed, { run }, shown));
+    const ref = Lineage.ref("kinds", id, "text");
+    const job: unknown = await hosted.mutation(hold, { field: ref });
+    await device.mutation(put, { id, field: "text", value: "left" });
+    await this.#bounded(device.reach(({ session }) => session.inflightMutations === 0));
+    const owed = await this.#bounded(
+      device
+        .replication((state) => state.status === "online" && state.sync === "queued")
+        .then(() => true),
+    );
+    if (owed === undefined) failures.push(`left ${how}: the write was never owed`);
+    if (how === "moved") await hosted.mutation(put, { id, field: "run", value: `${run}-out` });
+    else await hosted.mutation(drop, { id });
+    const idle = await this.#bounded(device.idle().then(() => true));
+    if (idle === undefined)
+      failures.push(`left ${how}: the device never went idle: ${await device.stall()}`);
+    await hosted.mutation(release, { job, table: "kinds", rowId: id, field: "text", ref });
+    let landed = idle === true ? 1 : 0;
+    if (how === "moved") {
+      const row = await this.#bounded(
+        device.hold<Kept>(kept, { id }, (held) => held?.text === "left"),
+      );
+      if (row === undefined) {
+        const held = await device.query(kept, { id });
+        failures.push(`left ${how}: the row reads ${JSON.stringify(held)?.slice(0, 200)}`);
+        landed = 0;
+      }
+    }
+    await device.destroy();
+    return landed;
+  }
+
+  async overlaid(failures: string[]): Promise<number> {
+    const { url, stores } = this.setting;
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const note = String(await hosted.mutation(seed, { run: `${run}-note` }));
+    const first = String(await hosted.mutation(seed, { run }));
+    await hosted.mutation(seed, { run });
+    await hosted.mutation(seed, { run });
+    const path = join(stores, `landed-overlaid-${run}`, "store.db");
+    const device = new Replica(path, url);
+    type Paged = { page: { _id: string }[]; isDone: boolean; note?: unknown; notes?: unknown[] };
+    const args = { run, note, paginationOpts: { numItems: 2, cursor: null } };
+    const whole = (at: Paged) => at.page.length === 2;
+    await device.open(true);
+    await this.#bounded(device.hold<Paged>(paged, args, whole));
+    await this.#bounded(device.hold<Paged>(nested, args, whole));
+    await device.close();
+    const offline = new Replica(path, url);
+    await offline.open(true);
+    offline.network.cut();
+    await offline.online(false);
+    await this.#bounded(offline.replication((state) => state.status !== "online"));
+    await offline.mutation(drop, { id: note });
+    await offline.mutation(drop, { id: first });
+    const answers = () => true;
+    let right = 0;
+    const shown = (at: Paged) => JSON.stringify(at).slice(0, 300);
+    const listing = await offline.until<Paged>(paged, args, answers);
+    if (listing.note === null) right += 1;
+    else failures.push(`overlaid: the object's place reads ${shown(listing)}`);
+    if (listing.page.length === 1 && !listing.isDone) right += 1;
+    else failures.push(`overlaid: the page ends done=${listing.isDone}: ${shown(listing)}`);
+    const inner = await offline.until<Paged>(nested, args, answers);
+    if (inner.notes?.every((at) => JSON.stringify(at) === '{"note":null}') === true) right += 1;
+    else failures.push(`overlaid: the list's place reads ${shown(inner)}`);
+    await offline.destroy();
+    return right;
   }
 
   async forwarded(failures: string[]): Promise<number> {

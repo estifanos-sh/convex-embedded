@@ -17,7 +17,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite,
-    IdMappingContent, RetainedRevision, RowKey, SettledRows, WriteBatch,
+    IdMappingContent, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -2995,6 +2995,22 @@ impl Txn<'_> {
             let (old, new) = (keyed(from)?, keyed(to)?);
             let mut residents = self.store().fields.lock();
             residents.moved(&old, new);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag
+    pub(super) fn fields_exited(&self, member: &RemoteMember) -> Result<(), StorageError> {
+        let runtime = self.store().runtime(&member.table)?;
+        if runtime.def.merge_fields.is_empty() {
+            return Ok(());
+        }
+        let Some(mapping) = self.id_hosted(&member.table, &member.server_document_id)? else {
+            return Ok(());
+        };
+        let row = self.fields_row_now(&member.table, &mapping.local_id)?;
+        for def in &runtime.def.merge_fields {
+            self.fields_heard(&(member.table.clone(), row.clone(), def.field.clone()));
         }
         Ok(())
     }

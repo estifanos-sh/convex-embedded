@@ -137,15 +137,20 @@ export const embeddedManifest = {
     archive: { kind: "query", placement: "replicated", visibility: "public" },
     bound: { kind: "mutation", placement: "replicated", visibility: "public" },
     derive: { kind: "mutation", placement: "replicated", visibility: "public" },
+    drop: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     fill: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     grow: { kind: "mutation", placement: "replicated", visibility: "public" },
     held: { kind: "mutation", placement: "replicated", visibility: "public" },
+    listed: { kind: "query", placement: "replicated", visibility: "public" },
+    nested: { kind: "query", placement: "replicated", visibility: "public" },
     nestedAppend: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
+    paged: { kind: "query", placement: "replicated", visibility: "public" },
     presence: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
+    row: { kind: "query", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spread: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -402,7 +407,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "64f1a11d2455fc8a4b0f1f2aae7ed3f919e703b5917cff20f792644485f6ca33";
+export const moduleGraphHash = "2017830b42384aa9994df96a44a927a3deb33b66da385f9d605a1edf6119e73b";
 
 export const schemaHash = "322374addca551a69f3c3d47580603f2a40daa5c951cc80d8470d311657025dd";
 

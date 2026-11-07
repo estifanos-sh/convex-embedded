@@ -206,10 +206,6 @@ impl Reading {
         Ok(!self.edited.is_empty() || !self.deleted.is_empty())
     }
 
-    pub(super) fn deletes(&self) -> bool {
-        !self.deleted.is_empty()
-    }
-
     /// Whether this result answers over the run that read with `foreign` and `misses` and returned
     /// `value`: a read the local store could not answer defers to it; otherwise the run's value
     /// stands when a covered result agrees with it row for row, or when an uncovered one shows no
@@ -440,6 +436,7 @@ impl<'a> Retained<'a> {
     pub(super) fn reconstruct(
         &mut self,
         returns: Option<&Walk>,
+        run: Option<&Value>,
     ) -> Result<Option<Value>, StorageError> {
         let mut root = self.entry.skeleton.clone();
         let mut by_read: BTreeMap<(&str, &[String]), Vec<String>> = BTreeMap::new();
@@ -483,6 +480,11 @@ impl<'a> Retained<'a> {
                     gone.entry(parent).or_default().insert(place);
                     continue;
                 }
+                // docs/spec/queries/watches.yaml, Overlay
+                if !run.is_some_and(|run| place(&mut root, run, &row.path)) {
+                    return Ok(None);
+                }
+                continue;
             }
             let at = (row.table.as_str(), row.keys.as_slice(), local.id);
             let last = occurrences.get_mut(&at).is_none_or(|count| {
@@ -693,13 +695,30 @@ fn uncovered(value: &Value, pointer: &mut String, covered: &BTreeSet<&str>) -> b
     }
 }
 
-/// Writes `value` at the RFC 6901 `pointer` of `root`, or takes the key away for `None`.
 fn element<'a>(root: &mut Value, pointer: &'a str) -> Option<(&'a str, usize)> {
     let (parent, last) = pointer.rsplit_once('/')?;
     matches!(root.pointer_mut(parent), Some(Value::Array(_)))
         .then(|| Some((parent, last.parse().ok()?)))?
 }
 
+/// False past anything but an object: a list's places are the copy's alone.
+fn place(root: &mut Value, run: &Value, pointer: &str) -> bool {
+    let Some((_, path)) = pointer.split_once('/') else {
+        *root = run.clone();
+        return true;
+    };
+    let mut at = Some(run);
+    for key in path.split('/') {
+        let Some(Value::Object(fields)) = at else {
+            return false;
+        };
+        at = fields.get(&key.replace("~1", "/").replace("~0", "~"));
+    }
+    put(root, pointer, at.cloned());
+    true
+}
+
+/// Writes `value` at the RFC 6901 `pointer` of `root`, or takes the key away for `None`.
 fn put(root: &mut Value, pointer: &str, value: Option<Value>) {
     let Some((parent, last)) = pointer.rsplit_once('/') else {
         if let Some(value) = value {

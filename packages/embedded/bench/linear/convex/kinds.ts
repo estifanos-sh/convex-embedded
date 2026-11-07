@@ -1,4 +1,4 @@
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
@@ -85,6 +85,11 @@ export const held = replicated.mutation({
     await ctx.db.patch(id, { [field]: value } as never);
     return spun;
   },
+});
+
+export const drop = replicated.mutation({
+  args: { id: v.id("kinds") },
+  handler: (ctx, { id }) => ctx.db.delete(id),
 });
 
 export const derive = replicated.mutation({
@@ -195,6 +200,42 @@ export const get = replicated.query({
       .query("kinds")
       .withIndex("by_run", (q) => q.eq("run", run))
       .first(),
+});
+
+export const row = replicated.query({
+  args: { id: v.id("kinds") },
+  handler: (ctx, { id }) => ctx.db.get(id),
+});
+
+export const listed = replicated.query({
+  args: { run: v.string() },
+  handler: (ctx, { run }) =>
+    ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
+export const paged = replicated.query({
+  args: { run: v.string(), note: v.id("kinds"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, note, paginationOpts }) => ({
+    ...(await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts)),
+    note: await ctx.db.get(note),
+  }),
+});
+
+export const nested = replicated.query({
+  args: { run: v.string(), note: v.id("kinds"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, note, paginationOpts }) => ({
+    ...(await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts)),
+    notes: [{ note: await ctx.db.get(note) }],
+  }),
 });
 
 /**

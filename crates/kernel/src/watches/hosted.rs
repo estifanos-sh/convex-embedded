@@ -1307,7 +1307,7 @@ impl Watches {
         else {
             return Ok(Ok(Landed::Run(false)));
         };
-        let copy = self.copy(watch, reads, &mut kept, lens);
+        let copy = self.copy(watch, reads, &mut kept, None, lens);
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
         }
@@ -1412,11 +1412,9 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
-        let deletes = reading.deletes();
         let withheld = kept.withheld;
         // docs/spec/queries/pagination.yaml, Short
-        let short = !deletes
-            && reads.pages.iter().any(|read| !read.pinned && read.is_done)
+        let short = reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false))
             && (standing.covered
                 || value
@@ -1434,7 +1432,7 @@ impl Watches {
         if !standing.retained && !short && !reads.unreached && !withheld {
             return Ok(Served::run(true));
         }
-        Ok(match self.copy(watch, reads, kept, lens)? {
+        Ok(match self.copy(watch, reads, kept, Some(value), lens)? {
             None if withheld && !self.online() => {
                 return Err(StorageError::FieldPending(kept.entry.key.clone()));
             }
@@ -1455,6 +1453,7 @@ impl Watches {
         watch: Watch,
         reads: &Reads,
         kept: &mut Kept,
+        run: Option<&Value>,
         lens: &Lens<'_>,
     ) -> Result<Option<Value>, StorageError> {
         let store = Arc::clone(&self.store);
@@ -1476,7 +1475,7 @@ impl Watches {
             Some((registry, function)) => registry.declared(function)?.returns_walk.as_ref(),
             None => None,
         };
-        let reconstructed = retained.reconstruct(returns);
+        let reconstructed = retained.reconstruct(returns, run);
         entry.view.unnamed = retained.unnamed;
         match reconstructed {
             // A field the result names is held at another seq: the copy is read once it reaches it.

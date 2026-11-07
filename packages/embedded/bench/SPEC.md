@@ -489,8 +489,14 @@ keeping a `rejected` revision, each ending `idle` and equal to the deployment; a
 which fits and the two together do not, the text's settle held until the other's rendered, so its
 push is answered and its settle alone flips it, counted by the log; and a forwarded mutation that
 copies the text just written to a plain field reads that write, with the row's page watched and
-again on a reopened store that watches nothing, docs/spec/fields/log.yaml, Reread,
-docs/spec/mutations/online.yaml, Barrier, `bench/landed.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+again on a reopened store that watches nothing; a row that leaves its only watched page, a dormant
+page keeping it or the deployment deleting it, while its fold is held, the device going `idle` at
+once and landing the write when a page lists the row again; and, offline over copies the store
+cannot answer whole, a row this device deleted reads as the run returned its place in an object,
+inside a list inside an object, and leaves a page that stays not done,
+docs/spec/fields/log.yaml, Reread, docs/spec/fields/sequencer.yaml, Lag,
+docs/spec/mutations/online.yaml, Barrier, docs/spec/queries/watches.yaml, Overlay,
+docs/spec/queries/pagination.yaml, Short, `bench/landed.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
 `visible` (keystroke → shown on another device) and what became of every keystroke in the
 deployment's final text (merged, Head, gone), and a check passes when every device's value, read
