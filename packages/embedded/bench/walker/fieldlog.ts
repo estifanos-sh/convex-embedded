@@ -24,6 +24,7 @@ import { Marks } from "../marks";
 import { FieldAuth } from "./fieldauth";
 import { FieldFinish } from "./fieldfinish";
 import { FieldGates } from "./fieldgates";
+import { FieldHeads } from "./fieldheads";
 import { FieldLoad } from "./fieldload";
 import { FieldReview } from "./fieldreview";
 import type {
@@ -414,6 +415,7 @@ export class FieldLog {
       ["load 20: job documents per keystroke", () => new FieldLoad(gate).jobs()],
       ...FieldReview.sections(gate),
       ...FieldGates.sections(gate),
+      ...FieldHeads.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
         continue;
@@ -465,10 +467,12 @@ export class FieldLog {
 
   /** {@link Cursor}, {@link Rendered} */
   async converged(author: Author, label: string): Promise<void> {
-    this.check(
-      !(await this.behind(author)),
-      `${label}: a row waits in the log past the field's cursor`,
-    );
+    if (await this.behind(author)) {
+      const held = (await this.hosted.query(control, { field: author.ref })) as {
+        failure?: string;
+      } | null;
+      this.fail(`${label}: a row waits in the log past the field's cursor: ${held?.failure}`);
+    }
     const whole = new Author(this, author.id, undefined, author.table, author.field, author.kind);
     await whole.catchUp();
     const held = (await this.hosted.query(row, { id: author.id })) as Record<

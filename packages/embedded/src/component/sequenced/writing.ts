@@ -176,7 +176,7 @@ export class Writing {
       [writer, counter],
       this.now,
     );
-    if (row.ops.length === 0) await this.shown(named.field, digest);
+    if (row.ops.length === 0) await this.shown(named.field, digest, this.snapshot);
     else {
       const seq = HOSTED_SEQ + counter;
       await Log.append(this.db, named.field, row, seq, {
@@ -190,13 +190,16 @@ export class Writing {
   }
 
   /** {@link Adopted}, {@link Shown} */
-  async shown(ref: string, digest: string): Promise<void> {
+  async shown(ref: string, digest: string, at?: bigint): Promise<void> {
     const rendered = await this.db
       .query("fieldRendered")
       .withIndex("by_field", (q) => q.eq("field", ref))
       .unique();
     if (rendered !== null)
-      await this.db.patch("fieldRendered", rendered._id, { digest, at: this.db.vars.commitTs });
+      await this.db.patch("fieldRendered", rendered._id, {
+        digest,
+        at: at ?? this.db.vars.commitTs,
+      });
   }
 
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead} */
@@ -207,24 +210,34 @@ export class Writing {
     dot: readonly [Writer, number],
     seq: number,
     tail: Tail,
-    stated?: View,
+    pushed?: Row,
   ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog"> }> {
     const opened = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     if (head !== undefined && opened.root === null)
       await this.adopt(named, head, hashValue(Domain.PLAIN, head), tail);
     await this.#started(named);
     const [writer, counter] = dot;
+    const { hex: deployment } = Writer.deployment();
     for (const { row, seq, refused } of await Log.dots(this.db, named.field, [
       [writer.hex, tail.shown.get(writer.hex), counter - 1],
+      [deployment, tail.shown.get(deployment), Number.MAX_SAFE_INTEGER],
     ]))
       tail.logged(row, seq, refused, true);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
+    const stated = pushed === undefined ? undefined : View.of(pushed.frontier);
+    stated?.raise(writer.hex, counter - 1);
     const stood =
-      stated !== undefined && field.ground.past(stated).length === 0 ? stated : undefined;
+      pushed === undefined || stated === undefined || field.below(stated, Log.ranged(pushed))
+        ? undefined
+        : stated;
     const placed = stood === undefined ? undefined : await field.through(stood);
     const read = placed === undefined ? undefined : stood;
     const based = placed === undefined ? head : Cuts.apply(head, placed);
-    const row = await Compile.row(field, based, written, dot, this.now, read);
+    const compiled = await Compile.row(field, based, written, dot, this.now, read);
+    const row =
+      read !== undefined && field.below(read, Log.ranged(compiled))
+        ? await Compile.shown(field, head, compiled, this.now)
+        : compiled;
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
     const cuts = await field.view(after, row);

@@ -1,0 +1,469 @@
+import { randomBytes } from "node:crypto";
+
+import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
+
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { Lineage } from "../../src/component/sequenced/lineage";
+import { Domain } from "../../src/lib/domain";
+import { canonicalJson, hashValue } from "../../src/lib/hash";
+import { Limit } from "../../src/lib/limit";
+import { Minted } from "../../src/lib/minted";
+import { Kinds } from "../../src/server/kinds";
+import { Settle } from "../../src/server/settle";
+import type { Kind } from "../../src/sequence/schema";
+import schema from "../linear/convex/schema";
+import { Author, FieldLog } from "./fieldlog";
+import type {
+  Dead,
+  Listed,
+  Seeded,
+  Settled,
+  Shown,
+  Tail,
+  Unplaced,
+  Wedged,
+} from "../../../../docs/spec/fields/log.yaml";
+
+const kindRow = makeFunctionReference<"query">("fieldlog:kind");
+const row = makeFunctionReference<"query">("fieldlog:row");
+const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
+const outside = makeFunctionReference<"mutation">("fieldlog:outside");
+const outsideKind = makeFunctionReference<"mutation">("fieldlog:outsideKind");
+const hold = makeFunctionReference<"mutation">("fieldlog:hold");
+const release = makeFunctionReference<"mutation">("fieldlog:release");
+const digest = makeFunctionReference<"query">("fieldlog:digest");
+const probe = makeFunctionReference<"mutation">("fieldlog:probe");
+const grant = makeFunctionReference<"mutation">("fieldlog:grant");
+const push = makeFunctionReference<"mutation">("embedded:push");
+
+const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+
+const print = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
+const kind = (named: string): Kind => {
+  const field = schema.analysis.storeSchema.tables
+    .find(({ name }) => name === "kinds")
+    ?.mergeFields?.find(({ field }) => field === named);
+  if (field === undefined) throw new Error(`no field ${named}`);
+  return Kinds.of(field);
+};
+
+type Answered = Awaited<ReturnType<Author["send"]>>[number];
+
+const items = (value: Value | undefined): number[] => {
+  const { list } = (value ?? {}) as { list?: { n: number }[] };
+  return (list ?? []).map(({ n }) => n);
+};
+
+export class FieldHeads {
+  constructor(private readonly gate: FieldLog) {}
+
+  static sections(gate: FieldLog): readonly (readonly [string, () => Promise<void>])[] {
+    const heads = new FieldHeads(gate);
+    return [
+      ["heads behind: a Head behind a list's seed", () => heads.behind()],
+      ["heads text: a Head beside a list, behind its seed", () => heads.beside()],
+      ["heads adopted: an adopt, then a write naming nothing", () => heads.adopted()],
+      ["heads doubled: an adopted list, then a write naming nothing", () => heads.doubled()],
+      ["heads timed: a fold ended by Convex's user timeout", () => heads.timed()],
+      ["heads first: a first write past a digest no row names", () => heads.first()],
+      ["heads spelled: an open naming a value by either spelling", () => heads.spelled()],
+      ["heads waiting: a shown row a settle has not passed", () => heads.waiting()],
+    ];
+  }
+
+  async #kinds(label: string, field: string): Promise<{ id: string; make: () => Promise<Author> }> {
+    const { gate } = this;
+    const id = String(await gate.hosted.mutation(seedKinds, { run: `${label}-${Date.now()}` }));
+    await gate.idle();
+    return {
+      id,
+      make: async () => {
+        const author = new Author(gate, id, undefined, "kinds", field, kind(field));
+        await author.catchUp();
+        return author;
+      },
+    };
+  }
+
+  static #grown(author: Author, n: number): Value {
+    const held = author.fold.value(undefined) as { list?: Value[] } | undefined;
+    return { ...held, list: [...(held?.list ?? []), { n, v: n }] };
+  }
+
+  /** A write of `written` whose device run wrote another value, so its digest never matches. */
+  static #differing(author: Author, written: Value): Record<string, unknown> {
+    return author.record(
+      "kinds:put",
+      () => ({ id: author.id, field: author.field, value: written }),
+      (frontier, counter, clock) =>
+        author.fold.write(frontier, [author.writer, counter], [author.writer, clock], written),
+      "a run the replay does not repeat",
+    );
+  }
+
+  /** {@link Unplaced}, {@link Dead} */
+  async behind(): Promise<void> {
+    for (const passed of [5, 50]) await this.#behind(passed);
+  }
+
+  async #behind(passed: number): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds(`behind ${passed}`, "nested");
+    const a = await make();
+    await a.send([a.put(FieldHeads.#grown(a, 0))]);
+    await gate.idle();
+    await a.catchUp();
+    const d = await make();
+    for (let n = 1; n <= passed; n += 1) {
+      await a.send([a.put(FieldHeads.#grown(a, n))]);
+      await gate.idle();
+      await a.catchUp();
+    }
+    const written = await gate.spent(async () => {
+      await a.send([a.put(FieldHeads.#grown(a, passed + 1))]);
+    });
+    await gate.idle();
+    await a.catchUp();
+    let answer: Answered | undefined;
+    const spent = await gate.spent(async () => {
+      [answer] = await d.send([FieldHeads.#differing(d, FieldHeads.#grown(d, 1000))]);
+    });
+    const [pushed, plain] = [spent.get("embedded:push"), written.get("embedded:push")];
+    print(
+      `  past ${passed} items: the Head's push read ${pushed?.documents} documents, ${pushed?.bytes} bytes; a's own write ${plain?.documents}, ${plain?.bytes}`,
+    );
+    const [next] = await d.send([FieldHeads.#differing(d, FieldHeads.#grown(d, 1001))]);
+    await gate.idle();
+    const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+    const shown = items(held?.nested);
+    print(
+      `  ${answer?.outcome}: a's items, d read [0] and wrote 1000 then 1001; the row holds ${canonicalJson(shown)}`,
+    );
+    gate.check(answer?.outcome === "head", `behind: the record answered ${answer?.outcome}`);
+    gate.check(next?.outcome === "head", `behind: the next record answered ${next?.outcome}`);
+    for (const n of [...Array(passed + 2).keys(), 1000, 1001])
+      gate.check(shown.includes(n), `behind: item ${n} is gone from ${canonicalJson(shown)}`);
+    await a.catchUp();
+    await d.catchUp();
+    gate.check(
+      canonicalJson(a.fold.value(undefined)) === canonicalJson(held?.nested),
+      `behind: the row and a differ: ${canonicalJson(a.fold.value(undefined))}`,
+    );
+  }
+
+  /** {@link Listed} */
+  async beside(): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds("beside", "page");
+    const a = await make();
+    const text = (body: string): Value => ({ text: body, marks: [] });
+    const block = (body: string): Value => ({ type: "p", content: text(body), children: [] });
+    const page = (held: Author, title: string, first: string, added: readonly string[]): Value => {
+      const { blocks = [] } = held.fold.value(undefined) as { blocks?: Record<string, Value>[] };
+      const [head, ...rest] = blocks;
+      return {
+        title: text(title),
+        blocks: [
+          ...(head === undefined ? [block(first)] : [{ ...head, content: text(first) }]),
+          ...rest,
+          ...added.map(block),
+        ],
+      };
+    };
+    await a.send([a.put(page(a, "hello", "abcdef", []))]);
+    await gate.idle();
+    await a.catchUp();
+    const d = await make();
+    for (const [title, first, added] of [
+      ["hello w", "abcdef", "1"],
+      ["hello wo", "abXcdef", "2"],
+      ["hello wor", "abXcdef", "3"],
+      ["hello worl", "abXcdef", "4"],
+    ] as const) {
+      await a.send([a.put(page(a, title, first, [added]))]);
+      await gate.idle();
+      await a.catchUp();
+    }
+    const replayed = page(d, "hello!", "af", []);
+    const authored = page(d, "hello!", "abcde", []);
+    const record = d.record(
+      "kinds:put",
+      () => ({ id, field: "page", value: replayed }),
+      (frontier, counter, clock) =>
+        d.fold.write(frontier, [d.writer, counter], [d.writer, clock], authored),
+      "a run the replay does not repeat",
+    );
+    const [answer] = await d.send([record]);
+    await gate.idle();
+    await a.catchUp();
+    await d.catchUp();
+    const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+    const rendered = canonicalJson(held?.page);
+    print(`  ${answer?.outcome}: the row holds ${rendered}`);
+    const { title, blocks } = (held?.page ?? {}) as {
+      title?: { text: string };
+      blocks?: { content: { text: string } }[];
+    };
+    gate.check(answer?.outcome === "head", `beside: the record answered ${answer?.outcome}`);
+    gate.check(
+      blocks?.[0]?.content.text === "aXf",
+      `beside: a's insert inside d's range: ${blocks?.[0]?.content.text}`,
+    );
+    gate.check(title?.text.includes("worl") === true, `beside: a's title is gone: ${title?.text}`);
+    gate.check(
+      title?.text.includes("!") === true,
+      `beside: d's title edit is gone: ${title?.text}`,
+    );
+    gate.check(blocks?.length === 5, `beside: the row holds ${blocks?.length} blocks, not 5`);
+    for (const [who, author] of [
+      ["a", a],
+      ["d", d],
+    ] as const)
+      gate.check(
+        rendered === canonicalJson(author.fold.value(undefined)),
+        `beside: the row and ${who} differ: ${canonicalJson(author.fold.value(undefined))}`,
+      );
+  }
+
+  /** {@link Tail} */
+  async adopted(): Promise<void> {
+    const { gate } = this;
+    for (const [label, written, expected] of [
+      ["a delete past the fragment", "hello!", "hello!"],
+      ["an append", "big hello! there", "big hello! there"],
+    ] as const) {
+      const a = await gate.note();
+      await a.send([a.whole("hello", a.run)]);
+      await gate.idle();
+      await a.catchUp();
+      await gate.hosted.mutation(outside, { id: a.id, plain: "big hello" });
+      const first = a.whole("hello!", a.run);
+      const side = {
+        ...a.record(
+          "notes:setRun",
+          () => ({ id: a.id, plain: written, run: a.run }),
+          () => [],
+        ),
+        fields: [],
+      };
+      const answers = await a.send([first, side]);
+      await gate.idle();
+      const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+      print(
+        `  ${label}: ${answers.map(({ outcome }) => outcome).join(", ")}; r2 wrote ${JSON.stringify(written)}, the row holds ${JSON.stringify(held?.plain)}`,
+      );
+      gate.check(
+        held?.plain === expected,
+        `adopted: ${label}: the row holds ${JSON.stringify(held?.plain)}, r2 wrote ${JSON.stringify(expected)}`,
+      );
+    }
+  }
+
+  /** {@link Tail} */
+  async doubled(): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds("doubled", "nested");
+    const a = await make();
+    await a.send([a.put(FieldHeads.#grown(a, 0))]);
+    await gate.idle();
+    await a.catchUp();
+    const value = (at: readonly number[]): Value => ({ list: at.map((n) => ({ n, v: n })) });
+    await gate.hosted.mutation(outsideKind, { id, fields: { nested: value([0, 1]) } });
+    const first = a.put(value([0, 2]));
+    const side = {
+      ...a.record(
+        "kinds:put",
+        () => ({ id, field: "nested", value: value([0, 1, 2, 3]) }),
+        () => [],
+      ),
+      fields: [],
+    };
+    const answers = await a.send([first, side]);
+    await gate.idle();
+    const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+    const shown = items(held?.nested);
+    print(
+      `  ${answers.map(({ outcome }) => outcome).join(", ")}; r2 wrote [0,1,2,3], the row holds ${canonicalJson(shown)}`,
+    );
+    gate.check(
+      canonicalJson(shown) === "[0,1,2,3]",
+      `doubled: the row holds ${canonicalJson(shown)}`,
+    );
+  }
+
+  /** {@link Settled} */
+  async timed(): Promise<void> {
+    const { gate } = this;
+    const text = String(
+      await gate.hosted.mutation(probe, { how: "time", run: `timed-${Date.now()}` }),
+    );
+    const owner = { table: "notes", rowId: "row", name: "plain" };
+    const metrics = Object.fromEntries(
+      Limit.METRICS.map((metric) => [metric, { used: 0, remaining: Limit.OF[metric] }]),
+    );
+    const limits: (number | undefined)[] = [];
+    let wedged = 0;
+    let flips = 0;
+    const ctx = {
+      meta: { getTransactionMetrics: () => Promise.resolve(metrics) },
+      scheduler: {
+        runAfter: (_delay: number, _reference: unknown, args: { limit?: number }) => {
+          limits.push(args.limit);
+          return Promise.resolve("job");
+        },
+      },
+      runQuery: (reference: unknown) =>
+        Promise.resolve(
+          reference === "control" ? { owner, term: 0 } : { live: false, term: 0, owner },
+        ),
+      runMutation: (reference: unknown) => {
+        if (reference === "wedge") wedged += 1;
+        else if (reference === "flip") flips += 1;
+        else if (reference !== "hand") throw new Error(text);
+        return Promise.resolve(false);
+      },
+    };
+    const settle: unknown = Reflect.construct(Settle, [
+      {
+        component: { fields: { control: "control", hand: "hand", flip: "flip", wedge: "wedge" } },
+        schema,
+      },
+    ]);
+    const run: unknown = Reflect.get(Object(Reflect.get(Object(settle), "run")), "_handler");
+    if (typeof run !== "function") throw new Error("no handler");
+    let limit: number | undefined;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const at = limits.length;
+      await Reflect.apply(run, undefined, [
+        ctx,
+        { ref: "ref", ...(limit === undefined ? {} : { limit }) },
+      ]);
+      limit = limits[at];
+      if (limit === undefined) break;
+    }
+    print(
+      `  ${JSON.stringify(text)}: narrowed ${canonicalJson(limits)}, ${flips} flip, ${wedged} wedge`,
+    );
+    gate.check(
+      canonicalJson(limits) === "[1024,512,256,128,64,32,16,8,4,2,1]",
+      `timed: a timed-out fold handed successors ${canonicalJson(limits)}`,
+    );
+    gate.check(flips === 1, `timed: ${flips} flips at the one row`);
+  }
+
+  /** {@link Shown} */
+  async first(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    await a.send([a.whole("first", a.run)]);
+    const named: unknown = await gate.hosted.query(digest, { field: a.ref });
+    await gate.hosted.mutation(release, {
+      job,
+      table: a.table,
+      rowId: a.id,
+      field: a.field,
+      ref: a.ref,
+    });
+    await gate.idle();
+    print(
+      `  the digest a settle reads names the row: ${named === hashValue(Domain.PLAIN, "first")}`,
+    );
+    gate.check(
+      named === hashValue(Domain.PLAIN, "first"),
+      "first: the digest reads the compile-less adopt's, past the row its push flagged",
+    );
+  }
+
+  /** {@link Seeded} */
+  async spelled(): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds("spelled", "nested");
+    const a = await make();
+    const lineage = Minted.text("notes", Uint8Array.of(...randomBytes(8), 0, 0, 0, 0, 0, 0, 0, 1));
+    const insert = {
+      ...a.record(
+        "notes:create",
+        () => ({}),
+        () => [],
+      ),
+      fields: [],
+      inserts: [{ ordinal: 0, table: "notes", localId: lineage }],
+    };
+    const { answers } = (await gate.hosted.mutation(push, a.batch([insert]))) as {
+      answers: { outcome: string; effects?: { inserts: { id: string }[] } }[];
+    };
+    const hostedId = answers[0]?.effects?.inserts[0]?.id;
+    print(`  the insert answered ${answers[0]?.outcome}: minted ${lineage}, hosted ${hostedId}`);
+    if (hostedId === undefined) return gate.fail("spelled: the insert named no row");
+    const ref = Lineage.ref("kinds", id, "nested");
+    const { cap, upTo } = (await gate.hosted.mutation(grant, { field: ref })) as {
+      cap: string;
+      upTo: bigint;
+    };
+    await gate.hosted.mutation(outsideKind, { id, fields: { nested: { ids: [hostedId] } } });
+    const opened = async (ids: readonly string[]): Promise<{ upTo: bigint }[]> => {
+      const answer = (await gate.hosted.mutation(push, {
+        request: {
+          kind: "open",
+          runtime: RUNTIME,
+          epoch: gate.epoch,
+          fields: [
+            {
+              table: "kinds",
+              rowId: id,
+              field: "nested",
+              digest: hashValue(Domain.PLAIN, { ids: [...ids] }),
+              cap,
+              upTo,
+            },
+          ],
+        },
+      })) as { fields: { upTo: bigint }[] };
+      return answer.fields;
+    };
+    const seeded = await opened([hostedId]);
+    print(`  the hosted spelling starts the field: ${seeded.length} answers`);
+    gate.check(seeded.length === 1, "spelled: the hosted spelling proved nothing");
+    const bound = await opened([lineage]);
+    print(`  the lineage spelling, bound ${bound[0]?.upTo} past ${upTo}`);
+    gate.check(
+      bound[0] !== undefined && bound[0].upTo > upTo,
+      "spelled: the lineage spelling missed the seed's bound",
+    );
+  }
+
+  /** {@link Wedged} */
+  async waiting(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    await a.send([a.whole("shown", a.run)]);
+    await a.send([a.whole("shown, then deferred")]);
+    const reader = new Author(gate, a.id, undefined, a.table, a.field, a.kind);
+    await reader.catchUp();
+    const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    print(`  held: the row ${JSON.stringify(held?.plain)}, a feed ${JSON.stringify(reader.text)}`);
+    gate.check(held?.plain === "shown", `waiting: the row holds ${JSON.stringify(held?.plain)}`);
+    gate.check(reader.text === "shown", `waiting: a feed folds ${JSON.stringify(reader.text)}`);
+    await gate.hosted.mutation(release, {
+      job,
+      table: a.table,
+      rowId: a.id,
+      field: a.field,
+      ref: a.ref,
+    });
+    await gate.idle();
+    await reader.catchUp();
+    const after = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    print(
+      `  woken: the row ${JSON.stringify(after?.plain)}, a feed ${JSON.stringify(reader.text)}`,
+    );
+    gate.check(after?.plain === "shown, then deferred", `waiting: woken, ${after?.plain}`);
+    gate.check(reader.text === after?.plain, `waiting: woken, a feed ${reader.text}`);
+  }
+}

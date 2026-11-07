@@ -15,7 +15,7 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -403,6 +403,15 @@ export class Meter {
     return message === undefined
       ? undefined
       : new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
+  }
+
+  /** {@link Settled}: a nested run ended by Convex's user timeout, which no metric shows. */
+  static timed(this: void, error: unknown): boolean {
+    return (
+      error instanceof Error &&
+      !(error instanceof ConvexError) &&
+      error.message.startsWith("Function execution timed out")
+    );
   }
 
   static #left(metrics: TransactionMetrics, reserve: Partial<Usage>): Record<Metric, number> {

@@ -199,7 +199,7 @@ and from `bench/walker/fieldfinish.ts` a frontier joined with its writer's last 
 carried rows, empty and omitted declared keys, a deleted row's documents (Collected), concurrent
 growth past a document (Settled), a feed read through a takeover, kicked settles and a narrowing
 settle (Unshown), replaces past 2 MiB of history and a silent writer holding the floor (Dead), and
-each cost at n and 10n, and from `bench/walker/fieldload.ts` loads 17 to 20 beside plain Convex on
+each cost at n and 10n, from `bench/walker/fieldheads.ts` a Head behind a list's seed at two sizes, with a text and a range beside it (Unplaced, Listed), an adopt and then a write naming nothing, of a text and a list (Tail), Convex's real timeout text through a settle's narrowing (Settled), a first write's digest (Shown), an open naming a replica's insert by either spelling (Seeded), and what the row and a feed show while a settle has not passed a shown row (Wedged), and from `bench/walker/fieldload.ts` loads 17 to 20 beside plain Convex on
 the same backend: settles per write and an application's job delay, a hot row's retried settles by
 table and writer, push exhaustions at 1, 2, 3 and 10 writers, and the job documents a keystroke
 leaves. At rest every field's cursor is at its last row (a rolled-back fold of it finds nothing) and

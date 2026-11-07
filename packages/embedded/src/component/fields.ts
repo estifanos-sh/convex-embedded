@@ -143,10 +143,7 @@ export const view = query({
     }
     if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
       return await answer([], { unstated: true });
-    if (
-      held.floor.past(stated).length > 0 ||
-      (decoded !== undefined && Log.ranged(decoded) && held.seeded.past(stated).length > 0)
-    )
+    if (held.below(stated, decoded !== undefined && Log.ranged(decoded)))
       return await answer([], { below: true });
     const cuts = await held.through(stated);
     if (cuts === undefined) return await answer([], { below: true });
@@ -231,11 +228,6 @@ export const push = mutation({
       }
       return Log.closed(row, prior);
     };
-    const stated = async (at: number, field: string): Promise<View> => {
-      const view = View.of((await closed(at, field)).frontier);
-      view.raise(writer.hex, dot - 1);
-      return view;
-    };
     const tainted = async (
       { field, kind }: { field: string; kind: Kind },
       row: Row,
@@ -261,7 +253,7 @@ export const push = mutation({
           [writer, dot],
           args.seq,
           tailed(named.field),
-          at === undefined ? undefined : await stated(at, named.field),
+          at === undefined ? undefined : await closed(at, named.field),
         );
         if (args.rendering) rendered.push({ field: named.field, cuts, log });
         await tainted(named, row, at, cap, upTo);
@@ -397,7 +389,7 @@ export const seed = mutation({
     const out = [];
     for (const { field, owner, cap, upTo, named, proof } of writes) {
       const held = capabilities.check(identity, field, upTo, cap);
-      const seed = await Log.seed(ctx.db, field, named);
+      const seed = await Log.seed(ctx.db, field, proof?.digest ?? named);
       const later = seed !== undefined && seed > held ? seed : held;
       if (proof === undefined) {
         if (seed !== undefined)

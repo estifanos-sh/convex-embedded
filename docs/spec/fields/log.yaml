@@ -52,7 +52,8 @@ Shown:
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
-    on and writes the digest through `fields.shown`, the one push path to `fieldRendered`, for only a
+    on and writes the digest through `fields.shown`, the one push path to `fieldRendered`, stamped
+    with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. The newest digest is the last flagged row's past the cursor
     that names one, else `fieldRendered.digest`. A fold's digest goes through `fields.shown`
     and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
@@ -113,8 +114,9 @@ Tail:
     push first read them, which a push never writes, so the push reads those rows once, and a call
     reads a slot's seed once however many times it opens the field. The tail is dropped when the
     push ends. A record that writes a field it does not name is handed no tail of it, and no index
-    bounded by a snapshot reads its push's own rows: its head write reads its writer's rows past
-    what it holds by their dots, in the transaction, for only its own replica logs them. The tail
+    bounded by a snapshot reads its push's own rows: its head write reads its writer's rows and the
+    deployment's past what it holds by their dots, in the transaction, for only its own replica and
+    an earlier record's adopt log them. The tail
     holds what Shown reads and crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
   from: [Snapshot, Shown, Unshown, Forced, Listed, principles.Cost]
@@ -275,7 +277,8 @@ Unplaced:
     built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
     turn; at a fold, through Settled. A frontier below the floor, or one naming a row its own view
     cannot place, reads and compiles at what is shown (Dead): the record is a Head, never refused
-    for a row another write left unplaced.
+    for a row another write left unplaced. A list's seed is no floor (Listed): a write behind it
+    compiles at its frontier from the slot's first stored row.
   from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:
@@ -342,10 +345,11 @@ Seeded:
     Opening a field names the capability a page gave and, as proof, the digest of the value the
     device holds. The capability is checked first, whatever the row holds or the digest names, so a
     refused caller learns nothing of either. With a capability that verifies and a digest the row
-    still renders, a field no write started is seeded from the row by a row under the deployment's
+    still renders, spelled by its hosted ids or its lineage, a field no write started is seeded from the row by a row under the deployment's
     writer, taking the empty value to what the row holds, stamped with the open's snapshot, and the
     answer is bound to that snapshot, so the bound covers it. A started field keeps the bound named,
-    save that a log whose first row is the deployment's, naming the digest named, answers a bound
+    save that a log whose first row is the deployment's, naming the digest named or the one the row
+    renders where the device named it by its lineage ids (fields/lineage.yaml, Rendered), answers a bound
     covering it, whatever rows others logged after it: such a row takes the empty value to the
     digest it names, seed, adoption or hosted write alike, the device proved it holds what that row
     renders, so the bound discloses nothing, and a row past the seed need never reach the row, so
@@ -447,8 +451,8 @@ Woken:
 Settled:
   rule: >-
     A settle folds what a push admitted, writing state and rendering the row in one transaction. A
-    row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit or a row
-    the fold cannot place, the row's slice narrows, halving from 1,024 rows to one, each attempt its
+    row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit, Convex's
+    user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from 1,024 rows to one, each attempt its
     own settle; a fold of one row that still fails flips that row to an empty refused row and the
     next settle goes on from there, doubling back. The flip is sound because a flipped row is not
     yet shown, so no feed's cursor has passed it: the feed answers the flag, and a device, holding
@@ -530,8 +534,11 @@ Listed:
     the writer makes before it lands the seed, and from its first row the meet holds it. A fold
     from a seed takes such a row as naming the seed (fields/merge.yaml, Seed), which only a range
     could tell from what its author saw, so a row holding a range the seed passed is read at what
-    is shown, a Head (Dead). A writer the meet reads by its lowest row while none is folded. The seed moves only in a settle whose slice ends what its
-    snapshot holds of the log, so every row logged at or below that snapshot past the seed is a later
+    is shown, a Head (Dead), and a Head compiled at a frontier the seed passed whose diff authors a
+    range is folded at that frontier from the slot's first stored row and compiled again, at what is
+    shown, to what that fold renders, so no range spans a scalar its author did not see and every
+    fold reads it alike. A writer the meet reads by its lowest row while none is folded. The seed
+    moves only in a settle whose slice ends what its snapshot holds of the log, so every row logged at or below that snapshot past the seed is a later
     row it names. A row logged past the snapshot is one that settle never read, as one logged after
     it commits: a writer the meet holds names the seed's rows in every later row, for its next row's
     frontier covers its last (fields/merge.yaml, Frontier), and its stamp is past them too, for a
@@ -559,8 +566,11 @@ Wedged:
     A fold's failure no row can end is a bug: the settle's shell runs the fold in a nested mutation
     under limits that hold back the failure's own reads, since a failed call's reads stay counted,
     and catches, recording `EMBEDDED_INVARIANT` on the control document so the wedge is visible,
-    with no retry and no spin; the next push's wake tries again, and a deploy of the fix followed by
-    that wake ends it.
+    with no retry and no spin. What ends the wait is the field's next write, a device's push or a
+    hosted write, whose wake tries again, and a deploy of the fix followed by that wake. The wedge
+    costs readers no value it shows: a row a fold cannot pass and did not flip is shown, every shown
+    row is in the application's row already (Rendered) and a feed delivers it, for neither reads the
+    fold's cursor; only a row past it no push rendered stays out of the row and the feed until then.
   from: [Control, Settled, principles.Typed]
   source:
     - name: Convex limits

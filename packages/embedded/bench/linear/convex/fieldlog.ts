@@ -173,6 +173,11 @@ export const control = query({
   handler: (ctx, { field }) => ctx.runQuery(components.embedded.fields.control, { field }),
 });
 
+export const digest = query({
+  args: { field: v.string() },
+  handler: (ctx, { field }) => ctx.runQuery(components.embedded.fields.digest, { field }),
+});
+
 export const collected = query({
   args: { field: v.string() },
   handler: async (ctx, { field }) =>

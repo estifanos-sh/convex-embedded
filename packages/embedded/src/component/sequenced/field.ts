@@ -185,9 +185,9 @@ export class Field {
     return this.root?.seeded === undefined ? new View() : View.decode(this.root.seeded);
   }
 
-  /** {@link Dead}, {@link Listed}: what a write may read at. */
-  get ground(): View {
-    return this.floor.union(this.seeded);
+  /** {@link Dead}, {@link Listed} */
+  below(stated: View, ranged: boolean): boolean {
+    return this.floor.past(stated).length > 0 || (ranged && this.seeded.past(stated).length > 0);
   }
 
   /** {@link Dead} */
@@ -321,6 +321,7 @@ export class Field {
     regions: readonly Row[],
     before: View,
     after: View,
+    stood = after,
   ): Promise<Cut[]> {
     const out: Cut[] = [];
     const ids = (this.#viewing ??= this.#ids());
@@ -350,7 +351,7 @@ export class Field {
             route.at,
             rows,
             this.lists,
-            after,
+            stood,
           ).catch(Field.#unheld);
           out.push({
             kind: "value",
@@ -573,7 +574,10 @@ export class Field {
           : [],
       );
     const regions = (await this.#dots(excluded)).map(({ row }) => row);
-    return await this.cuts(rows, regions, before, after);
+    const stated = pending === undefined ? undefined : View.of(pending.frontier);
+    const behind =
+      pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
+    return await this.cuts(rows, regions, before, after, behind ? stated : after);
   }
 
   async #dots(ranges: readonly (readonly [string, number, number])[]): Promise<Logged[]> {

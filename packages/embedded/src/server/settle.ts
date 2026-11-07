@@ -245,7 +245,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
 
   /** {@link Settled}, {@link Wedged} */
   static async #faulted(this: void, ctx: Ctx, error: unknown): Promise<boolean> {
-    if ((await new Meter(ctx).refuse(error)) !== undefined) return true;
+    if (Meter.timed(error) || (await new Meter(ctx).refuse(error)) !== undefined) return true;
     if (!(error instanceof ConvexError)) return false;
     const { code } = (error.data ?? {}) as { code?: unknown };
     return code === "EMBEDDED_INVALID_ARGUMENT" || code === "EMBEDDED_INADMISSIBLE";
@@ -291,21 +291,17 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
       const ref = Lineage.ref(table, rowId, field);
       const value =
         held === undefined ? undefined : await lineages.lineage(table, field, held, ref);
+      const renders = hashValue(Domain.PLAIN, held ?? null);
       writes.push({
         field: ref,
         owner: { table, rowId, name: field },
         ...(cap === undefined ? {} : { cap }),
         ...(upTo === undefined ? {} : { upTo }),
         named: digest,
-        ...(row === null || digest !== hashValue(Domain.PLAIN, value ?? null)
+        ...(row === null ||
+        (digest !== renders && digest !== hashValue(Domain.PLAIN, value ?? null))
           ? {}
-          : {
-              proof: {
-                kind,
-                ...(value === undefined ? {} : { value }),
-                digest: hashValue(Domain.PLAIN, held ?? null),
-              },
-            }),
+          : { proof: { kind, ...(value === undefined ? {} : { value }), digest: renders } }),
       });
     }
     const answers = await ctx.runMutation(installation.component.fields.seed, {

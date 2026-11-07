@@ -10,6 +10,7 @@ import { Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
+import { Cuts } from "./cut";
 import type { Field } from "./field";
 import type { Fragment } from "./fragment";
 import { Lists } from "./lists";
@@ -18,7 +19,7 @@ import { Placing, type Unit } from "./placing";
 import { Routes } from "./route";
 import { Scalars } from "./fragment";
 import { View } from "./view";
-import type { Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Listed, Written } from "../../../../../docs/spec/fields/log.yaml";
 
 type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
 
@@ -34,7 +35,7 @@ export class Compile {
     private readonly tail: readonly Logged[],
     private readonly frontier: Frontier,
     private readonly dot: readonly [Writer, number],
-    view: View,
+    private readonly view: View,
   ) {
     this.#minter = Writer.head(dot[0], dot[1]);
     this.#known = view.copy;
@@ -54,6 +55,36 @@ export class Compile {
     const compile = new Compile(field, await field.rows(view), frontier, dot, view);
     await compile.#walk(field.kind, [], head, written).catch(Compile.#typed);
     return new Row(dot[0], dot[1], stamp, frontier, compile.ops);
+  }
+
+  /** {@link Listed}: `row` diffed at what is shown to what its own frontier folds it to. */
+  static async shown(
+    this: void,
+    field: Field,
+    head: Value | undefined,
+    row: Row,
+    stamp: number,
+  ): Promise<Row> {
+    const dot = [row.writer, row.counter] as const;
+    const after = field.shown;
+    after.raise(row.writer.hex, row.counter);
+    const folded = Cuts.apply(head, await field.view(after, row));
+    const unminted = Compile.#unminted(folded, Writer.head(...dot));
+    return await Compile.row(field, head, unminted, dot, stamp);
+  }
+
+  static #unminted<Held extends Value | undefined>(this: void, value: Held, minter: Writer): Held;
+  static #unminted(this: void, value: Value | undefined, minter: Writer): Value | undefined {
+    if (Array.isArray(value)) return value.map((item) => Compile.#unminted(item, minter));
+    const fields = Values.object(value ?? null);
+    if (fields === undefined) return value;
+    return Object.fromEntries(
+      Object.entries(fields).flatMap(([key, held]) => {
+        const minted =
+          key === "_id" && typeof held === "string" ? Id.parse(held)?.writer : undefined;
+        return minted?.hex === minter.hex ? [] : [[key, Compile.#unminted(held, minter)]];
+      }),
+    );
   }
 
   static #typed(this: void, error: unknown): never {
@@ -138,6 +169,7 @@ export class Compile {
           kind,
           this.tail,
           this.field.lists,
+          this.view,
         );
         const ops = fold.write(this.frontier, this.dot, [this.#minter, this.#clock], written ?? []);
         for (const op of ops) {
