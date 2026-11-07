@@ -542,7 +542,9 @@ documents, reloads offline from the shell, edits offline (two edits of one row, 
 delete, a new row), returns with the hop holding the first upgrade and then carrying it while a
 plain Convex client edits the same rows, edits online beside that client, searches and loads
 every page of the list, and hands the store to a second tab and reloads; after each step every
-write stands once, the device equals the deployment once idle, `connectionState()` reads
+write stands once, the device equals the deployment once idle and once a watch of each shows
+every write, another writer's rendering after its call answers (docs/spec/fields/sequencer.yaml,
+Lag), `connectionState()` reads
 connected exactly when the hop carries a connection, every watch and the page's list answer and
 nothing is thrown or logged on the page, with each step's milliseconds, dials and events
 reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). Beside it, `drafts` opens one document of the same build, the deployment listing eight more, and with the network down retitles it and types into a block through the page, likes, tags, saves a revision and deletes a document never opened: each write commits, each query the page holds answers it, what a never opened document leaves pending is named, and once the network returns the deployment shows every write and the device reads as it does, the rows each side holds reported (docs/spec/queries/watches.yaml, Upgraded, `bench/drafts.ts`), and `editor` types into the

@@ -1,6 +1,6 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { Value } from "./value";
-import type { Shared } from "../../../../docs/spec/queries/watches.yaml";
+import type { Ordered, Shared } from "../../../../docs/spec/queries/watches.yaml";
 
 /**
  * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
@@ -54,11 +54,28 @@ export class Patch {
     if (depth === edit.path.length - 1 && !("insert" in edit)) {
       removed?.(Reflect.get(copy, key));
       if ("remove" in edit) Reflect.deleteProperty(copy, key);
-      else Reflect.set(copy, key, edit.value);
+      else if (Array.isArray(copy) || typeof key === "number" || Object.hasOwn(copy, key))
+        Reflect.set(copy, key, edit.value);
+      else return Patch.placed(copy, key, edit.value, fresh);
       return copy;
     }
     Reflect.set(copy, key, Patch.edit(Reflect.get(copy, key), edit, depth + 1, fresh, removed));
     return copy;
+  }
+
+  /** `fields` with the new field `key` placed among them ({@link Ordered}). */
+  private static placed(
+    fields: object,
+    key: string,
+    value: unknown,
+    fresh: WeakSet<object>,
+  ): object {
+    const held = Object.entries(fields);
+    const at = held.findIndex(([name]) => Value.compare(key, name) < 0);
+    held.splice(at === -1 ? held.length : at, 0, [key, value]);
+    const placed = Object.fromEntries(held);
+    fresh.add(placed);
+    return placed;
   }
 
   /** The container as this patch may write it: itself once copied, else a shallow copy. */

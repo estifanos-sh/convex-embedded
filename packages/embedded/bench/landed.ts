@@ -15,7 +15,7 @@ import type { Flipped, Reread } from "../../../docs/spec/fields/log.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
 import type { Short } from "../../../docs/spec/queries/pagination.yaml";
-import type { Overlay } from "../../../docs/spec/queries/watches.yaml";
+import type { Ordered, Overlay } from "../../../docs/spec/queries/watches.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const put = makeFunctionReference<"mutation">("kinds:put");
@@ -36,14 +36,15 @@ type Kept = {
   text: string;
   rich: { text: string };
   derived?: string;
-  map: { a?: number };
+  map: { a?: number; e?: number };
 } | null;
 
 const ROUNDS = 16;
 const GROWN = 600_000;
 
 /**
- * {@link Lag}, {@link Reread}, {@link Flipped}, {@link Barrier}, {@link Overlay}, {@link Short}
+ * {@link Lag}, {@link Reread}, {@link Flipped}, {@link Barrier}, {@link Overlay}, {@link Short},
+ * {@link Ordered}
  * (`bench/SPEC.md`). A round's rows
  * are `quiet` when the deployment's own subscription saw no change.
  */
@@ -67,10 +68,11 @@ export class LandedCheck {
     const gone = await this.left("deleted", failures);
     const overlaid = await this.overlaid(failures);
     const owned = await this.owned(failures);
+    const ordered = await this.ordered(failures);
     const ended = performance.now();
     clearTimeout(guard);
     console.log(
-      `landed: cancelled ${cancelled} quiet of ${ROUNDS}, keyed ${keyed} quiet of ${ROUNDS}, flipped ${flipped} rejected, ${together} together, sole ${sole}, forwarded ${forwarded} of ${ROUNDS}, unwatched ${unwatched} of ${ROUNDS}, left ${left}, gone ${gone}, overlaid ${overlaid} of 3, owned ${owned}, ${(ended - started).toFixed(0)} ms`,
+      `landed: cancelled ${cancelled} quiet of ${ROUNDS}, keyed ${keyed} quiet of ${ROUNDS}, flipped ${flipped} rejected, ${together} together, sole ${sole}, forwarded ${forwarded} of ${ROUNDS}, unwatched ${unwatched} of ${ROUNDS}, left ${left}, gone ${gone}, overlaid ${overlaid} of 3, owned ${owned}, ordered ${ordered} of 2, ${(ended - started).toFixed(0)} ms`,
     );
     const row: Row = {
       browser: "node",
@@ -99,6 +101,7 @@ export class LandedCheck {
         gone,
         overlaid,
         owned,
+        ordered,
         rounds: ROUNDS,
       },
       check: {
@@ -479,6 +482,55 @@ export class LandedCheck {
       );
     await offline.destroy();
     return shown;
+  }
+
+  async ordered(failures: string[]): Promise<number> {
+    const { url, stores } = this.setting;
+    const run = crypto.randomUUID().slice(0, 8);
+    const hosted = new ConvexHttpClient(url);
+    const id = String(await hosted.mutation(seed, { run }));
+    const device = new Replica(join(stores, `landed-ordered-${run}`, "store.db"), url);
+    await device.open(true);
+    let watched: unknown;
+    const stop = device.watch<Kept>(kept, { id }, (row) => {
+      watched = row;
+    });
+    const written = (row: Kept) => row?.derived === "d" && row.map.e === 1 && row.map.a === 2;
+    await this.#bounded(device.until<Kept>(kept, { id }, (row) => row !== null));
+    await device.mutation(put, { id, field: "derived", value: "d" });
+    await device.mutation(put, { id, field: "map", value: { e: 1, a: 2 } });
+    await this.#bounded(device.idle());
+    await this.#bounded(device.until<Kept>(kept, { id }, written));
+    const live = new ConvexClient(url);
+    const theirs = await this.#bounded(
+      new Promise<unknown>((resolve) => {
+        const unwatch = live.onUpdate(kept, { id }, (row: Kept) => {
+          if (!written(row)) return;
+          unwatch();
+          resolve(row);
+        });
+      }),
+    );
+    await live.close();
+    const want = LandedCheck.#keys(theirs);
+    let ordered = 0;
+    for (const [how, answer] of [
+      ["a held watch", watched],
+      ["a query call", await device.query(kept, { id })],
+    ] as const) {
+      const keys = LandedCheck.#keys(answer);
+      if (keys === want) ordered += 1;
+      else failures.push(`ordered: ${how} names ${keys}, the plain Convex client ${want}`);
+    }
+    stop();
+    await device.destroy();
+    return ordered;
+  }
+
+  static #keys(this: void, value: unknown): string {
+    return JSON.stringify(value, (_, held: unknown) =>
+      typeof held === "object" && held !== null ? held : 0,
+    );
   }
 
   async forwarded(failures: string[]): Promise<number> {

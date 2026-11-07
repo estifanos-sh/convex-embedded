@@ -20,9 +20,11 @@
 //! - `woken page online`: the list's publications from the reopen, connected, are loading until
 //!   the deployment's page lands and then its answers, never the store's page of the deleted notes
 //!   (docs/spec/sync/pages.yaml, `CatchUp`; docs/spec/queries/watches.yaml, Online).
-//! - `woken page reconnected`: reopened offline, the list answers the store's page, the device's
-//!   whole truth, and once the network is up keeps it until the deployment's page lands, never
-//!   loading between (docs/spec/queries/watches.yaml, Online).
+//! - `woken page reconnected`: reopened offline with no connection, the list's run reads the note
+//!   whose rich text is only a manifest and is refused `EMBEDDED_FIELD_PENDING`
+//!   (docs/spec/principles.yaml, Deterministic); once the network is up it loads, never refused,
+//!   until the deployment's page lands, and an offline page it answered it keeps until then
+//!   (docs/spec/queries/watches.yaml, Online).
 //! - `empty page not done`: a list whose first page the deployment answers holding no row and not
 //!   done, as a filter that skipped every row its read took does, answers not done and opens one
 //!   page, never a second pinned at the range's end (docs/spec/queries/pagination.yaml, Short).
@@ -313,6 +315,7 @@ struct Device {
     shown: BTreeMap<u32, Vec<Result<usize, String>>>,
     answers: BTreeMap<u32, Vec<Option<CoreAnswer>>>,
     faults: Vec<String>,
+    connects: usize,
 }
 
 impl Device {
@@ -333,6 +336,7 @@ impl Device {
             shown: BTreeMap::new(),
             answers: BTreeMap::new(),
             faults: Vec::new(),
+            connects: 0,
         };
         let install = device.next();
         let start = device.next();
@@ -392,6 +396,7 @@ impl Device {
             for effect in effects {
                 match effect {
                     CoreEffect::Connect { socket, .. } => {
+                        self.connects += 1;
                         deployment.socket = socket;
                         inputs.push(CoreInput::Connected {
                             socket,
@@ -550,7 +555,14 @@ fn reopen(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Reopened, St
     }
     let mut device = Device::open(&db, &placed.root, &mut deployment, online)?;
     device.watch(1, "notes:list", &mut deployment)?;
+    let offline = device.shown.get(&1).map_or(0, Vec::len);
     if !online {
+        if device.connects > 0 {
+            return Err(format!(
+                "reopened offline, the device connected {} times before the network rose",
+                device.connects
+            ));
+        }
         device.drive(vec![CoreInput::Network { online: true }], &mut deployment)?;
     }
     let work = device.core.store_operations();
@@ -566,12 +578,19 @@ fn reopen(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Reopened, St
         )
     });
     let shown = device.shown.remove(&1).unwrap_or_default();
-    Ok((listed, work, shown))
+    Ok((listed, work, shown, if online { 0 } else { offline }))
 }
 
-type Reopened = (Result<usize, String>, u64, Vec<Result<usize, String>>);
+type Reopened = (
+    Result<usize, String>,
+    u64,
+    Vec<Result<usize, String>>,
+    usize,
+);
 
 type Shown = [Result<usize, String>];
+
+type Answered<'a> = (&'a Shown, usize);
 
 /// Whether the list answered done over a filtered deployment, and the pages opened for it.
 fn short(pack: &str, dir: &Path, n: usize) -> Result<(Option<bool>, usize), String> {
@@ -667,10 +686,13 @@ fn unheld(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
 fn unstale(
     id: &str,
     name: &str,
-    (n, (small, large)): (u64, (&Shown, &Shown)),
-    stale: impl Fn(&Shown) -> usize,
+    (n, (small, large)): (u64, (Answered<'_>, Answered<'_>)),
+    stale: impl Fn(&Shown, &Shown) -> usize,
 ) -> bool {
-    let counted = |shown: &Shown| u64::try_from(stale(shown)).unwrap_or(u64::MAX);
+    let counted = |(shown, offline): (&Shown, usize)| {
+        let (offline, online) = shown.split_at(offline.min(shown.len()));
+        u64::try_from(stale(offline, online)).unwrap_or(u64::MAX)
+    };
     let named = |shown: &Shown| {
         shown
             .iter()
@@ -689,7 +711,7 @@ fn unstale(
         super::gate(
             id,
             name,
-            &format!("stale answers ({}; {})", named(small), named(large)),
+            &format!("stale answers ({}; {})", named(small.0), named(large.0)),
             (n, 10 * n),
             (small_stale, large_stale),
             "= 0",
@@ -699,13 +721,13 @@ fn unstale(
     pass
 }
 
-fn woken(n: u64, [small, large, small_offline, large_offline]: [&Shown; 4]) -> bool {
+fn woken(n: u64, [small, large, small_offline, large_offline]: [Answered<'_>; 4]) -> bool {
     let woken = unstale(
         "L3",
         "woken page online",
         (n, (small, large)),
-        |shown: &Shown| {
-            shown
+        |_, online: &Shown| {
+            online
                 .iter()
                 .filter(|listed| listed.as_ref().is_ok_and(|count| *count > KEPT))
                 .count()
@@ -715,13 +737,25 @@ fn woken(n: u64, [small, large, small_offline, large_offline]: [&Shown; 4]) -> b
         "L4",
         "woken page reconnected",
         (n, (small_offline, large_offline)),
-        |shown: &Shown| {
-            shown
+        |offline: &Shown, online: &Shown| {
+            let pending = |listed: &Result<usize, String>| {
+                listed
+                    .as_ref()
+                    .is_err_and(|why| why.contains("EMBEDDED_FIELD_PENDING"))
+            };
+            let paged = offline.iter().any(Result::is_ok);
+            offline
                 .iter()
-                .skip_while(|listed| listed.is_err())
-                .filter(|listed| listed.is_err())
+                .filter(|listed| listed.is_err() && !pending(listed))
                 .count()
-                + usize::from(!matches!(shown.last(), Some(Ok(KEPT))))
+                + online
+                    .iter()
+                    .skip_while(|listed| {
+                        !paged && listed.as_ref().is_err_and(|why| why == "loading")
+                    })
+                    .filter(|listed| listed.is_err())
+                    .count()
+                + usize::from(!matches!(online.last(), Some(Ok(KEPT))))
         },
     );
     woken && reconnected
@@ -752,7 +786,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let woken = woken(n, [&small.2, &large.2, &small_offline.2, &large_offline.2]);
+    let woken = woken(
+        n,
+        [&small, &large, &small_offline, &large_offline].map(|reopened| (&*reopened.2, reopened.3)),
+    );
     let answered = |listed: &Result<usize, String>| -> (u64, String) {
         match listed {
             Ok(count) => (

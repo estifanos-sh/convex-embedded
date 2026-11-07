@@ -16,6 +16,7 @@ import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Cold as ColdRule } from "../../../docs/spec/runtime/shell.yaml";
 import type { Handoff as HandoffRule } from "../../../docs/spec/runtime/tabs.yaml";
 import type { Settled } from "../../../docs/spec/fields/log.yaml";
+import type { Lag } from "../../../docs/spec/fields/sequencer.yaml";
 import type { Held } from "../../../docs/spec/storage/opfs.md";
 import type { Released } from "../../../docs/spec/sync/driver.yaml";
 
@@ -116,11 +117,12 @@ const BURST = 40;
  *    reloads.
  *
  * After each step: every write stands exactly once (each title word once, a deleted document
- * gone, likes summed), the device's documents equal the deployment's once idle (offline, the
- * session's own record of them), `connectionState()` reads connected exactly when the hop
- * carries a connection, every watched query and the page's list answer, and nothing was thrown
- * or logged as an error on the page. Each step's milliseconds and events are reported, never
- * bounded; each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
+ * gone, likes summed), the device's documents equal the deployment's once idle and once a watch
+ * of each shows every write, another writer's rendering after its call answers ({@link Lag})
+ * (offline, the session's own record of them), `connectionState()` reads connected exactly when
+ * the hop carries a connection, every watched query and the page's list answer, and nothing was
+ * thrown or logged as an error on the page. Each step's milliseconds and events are reported,
+ * never bounded; each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.session.json` and exits 1 when red.
  */
 export class SessionCheck {
@@ -419,6 +421,18 @@ export class SessionCheck {
     });
   }
 
+  /** {@link Lag}: another writer's title edit renders on the deployment after its call answers. */
+  private shown(): Promise<void> {
+    const live = new ConvexClient(this.demo.url);
+    return new Promise((resolve) => {
+      const stop = live.onUpdate(READ, { prefix: this.prefix, limit: READ_LIMIT }, (answer) => {
+        if (this.held("the deployment", rows(answer)).length > 0) return;
+        stop();
+        void live.close().then(resolve);
+      });
+    });
+  }
+
   /** Online, the device and the deployment edit the same documents at once. */
   private async concurrent(device: BrowserReplica): Promise<string[]> {
     const [twice, , first, second] = [0, 1, 2, 3].map((n) => this.document(n));
@@ -568,23 +582,36 @@ export class SessionCheck {
     at: (what: string) => void,
   ): Promise<string[]> {
     const failures: string[] = [];
+    const listing = { prefix: this.prefix, limit: READ_LIMIT };
     if (online) {
       if (await this.within(device.idle(), "online and idle", failures)) at("online and idle");
+      if (await this.within(this.shown(), "the deployment's writes", failures))
+        at("the deployment shows every write");
+      const showing = (answer: unknown) => this.held("the device", rows(answer)).length === 0;
+      if (await this.within(device.until(READ, listing, showing), "the device's writes", failures))
+        at("the device shows every write");
     }
-    const mine = rows(await device.query(READ, { prefix: this.prefix, limit: READ_LIMIT }));
+    const mine = rows(await device.query(READ, listing));
     at("device read");
     failures.push(...this.held("the device", mine));
     for (const written of this.written.values()) {
       if (written.deleted || written.likes === 0) continue;
       const id = mine.find(({ slug }) => slug === written.slug)?._id;
       if (id === undefined) continue;
+      if (online) {
+        await this.within(this.counted(id, written.likes), "the deployment's likes", failures);
+        await this.within(
+          device.until(META, { id }, (answer) => likesOf(answer) === written.likes),
+          "the device's likes",
+          failures,
+        );
+      }
       const likes = likesOf(await device.query(META, { id }));
       if (likes !== written.likes)
         failures.push(
           `the device counts ${likes} likes of ${written.slug}, ${written.likes} written`,
         );
       if (!online) continue;
-      await this.within(this.counted(id, written.likes), "the deployment's likes", failures);
       const theirs = likesOf(await this.hosted.query(META, { id }));
       if (theirs !== written.likes)
         failures.push(

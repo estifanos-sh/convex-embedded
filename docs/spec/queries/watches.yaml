@@ -310,6 +310,18 @@ Shared:
     to the app: one it mutates in place is the base the next edits land over (owner, 2026-10-30).
   from: [Publish, principles.Cost]
 
+Ordered:
+  rule: >-
+    Every object of an answer, a watch's and a query call's alike, names its keys in ascending
+    UTF-8 order, as the deployment hands a plain Convex client a query's result: a key an edit adds
+    lands in that order, never after the keys the answer held.
+  from: [Shared, principles.Convex]
+  checked: [landed]
+  source:
+    - name: Convex
+      what: a returned value is a ConvexObject, a BTreeMap of its fields, packed as JSON in that order
+      url: https://github.com/get-convex/convex-backend/blob/bf3fac3588f3457fe2efdfa1a63302e556e9055e/crates/value/src/json/json_packed_value.rs
+
 Unheld:
   rule: >-
     A host's subscriber that cannot land a publication's edits (what they put fails to decode, an
