@@ -26,6 +26,7 @@ import { FieldBorn } from "./fieldborn";
 import { FieldFinish } from "./fieldfinish";
 import { FieldGates } from "./fieldgates";
 import { FieldHeads } from "./fieldheads";
+import { FieldSeed } from "./fieldseed";
 import { FieldLoad } from "./fieldload";
 import { FieldReview } from "./fieldreview";
 import type {
@@ -418,6 +419,7 @@ export class FieldLog {
       ...FieldGates.sections(gate),
       ...FieldHeads.sections(gate),
       ...FieldBorn.sections(gate),
+      ...FieldSeed.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
         continue;

@@ -54,6 +54,17 @@ export const put = replicated.mutation({
   },
 });
 
+/** `put` in a transaction held open by `spin` loop steps, so writes commit inside it. */
+export const held = replicated.mutation({
+  args: { id: v.id("kinds"), field: v.string(), value: v.any(), spin: v.number() },
+  handler: async (ctx, { id, field, value, spin }) => {
+    let spun = 0;
+    for (let at = 0; at < spin; at += 1) spun = (spun + at) % 7;
+    await ctx.db.patch(id, { [field]: value } as never);
+    return spun;
+  },
+});
+
 export const spread = replicated.mutation({
   args: { id: v.id("kinds"), cell: v.string() },
   handler: async (ctx, { id, cell }) => {

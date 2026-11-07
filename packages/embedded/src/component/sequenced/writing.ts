@@ -24,7 +24,6 @@ import type {
   Dead,
   Fence,
   Hosted,
-  Listed,
   Refused,
   Root,
   Seeded,
@@ -102,16 +101,6 @@ export class Writing {
 
   async #started({ field, started, owner }: Named): Promise<boolean> {
     return !started && (await Field.start(this.db, field, owner));
-  }
-
-  /** {@link Listed} */
-  async join(ref: string): Promise<void> {
-    const control = await this.db
-      .query("fieldControl")
-      .withIndex("by_field", (q) => q.eq("field", ref))
-      .unique();
-    if (control !== null)
-      await this.db.patch("fieldControl", control._id, { joined: (control.joined ?? 0) + 1 });
   }
 
   /** {@link Fence} */

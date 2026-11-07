@@ -260,21 +260,16 @@ Purged:
 
 Seed:
   rule: >-
-    A fold loads from a snapshot at a seed floor: a frontier every row above it names, its own
-    writer's entry excepted, so what it covers is a strict prefix in stamp order and one sentinel
-    row (the floor's), stamped the prefix's highest, stands for all of it. A frontier that does not
-    name the floor, or a stamp at or below that, is refused; a row at or below the floor is held. A
-    seed floor starts from the meet of each writer's latest row at or below the root's state, the
-    writer's own entry raised to that row and the whole capped by the state; a settle then seeds the
-    longest prefix of its stored rows that floor covers whose last counters every row after the
-    prefix names, its own writer's entry excepted, and whose stamps lie below theirs. Every later row
-    is met, not only each writer's lowest, for a Head names the head's view, more than its writer's
-    later rows can; so the reads are the stored rows and the rows after them, the meets what their
-    frontiers hold. A push reads the floor in its own transaction, ordered against the settle that
-    raises it, and a fold from a snapshot takes a row of a writer that joined behind the floor as
-    naming it (fields/log.yaml, Listed). It advances only
-    when such a cut exists: under a rolling lag, every row missing another writer's last, none does,
-    and it stays where it is until every writer has been idle for one round trip at once. A row at
+    A fold loads from a snapshot at a seed floor: a frontier it takes every row above it as naming,
+    its own writer's entry excepted, so what it covers is a strict prefix in stamp order and one
+    sentinel row (the floor's), stamped the prefix's highest, stands for all of it. A stamp at or
+    below that is refused, and no row logged reaches one (fields/log.yaml, Stamped); a frontier that
+    does not name the floor is refused, and a fold from a snapshot closes a row's frontier over the
+    floor first, which only a range could tell from what its author saw (fields/log.yaml, Listed);
+    a row at or below the floor is held. A settle seeds the longest prefix of its stored rows whose
+    stamps lie below those of every row after it and whose last counters every range after it
+    names, its own writer's entry excepted, so the reads are the stored rows and the rows after
+    them, the meets what their ranges' frontiers hold. A row at
     the floor can name a refused counter above it, and only as a run directly above the floor, for
     any other row above it names the floor: a builder spends that run, and only that run: a row it
     cannot fold refuses the snapshot, never spent in its place. Nothing pending is at the floor. The

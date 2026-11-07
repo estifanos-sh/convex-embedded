@@ -6,6 +6,7 @@ import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
 import { View } from "./view";
+import type { Doc } from "../server";
 import type { Stored } from "./lists";
 import type {
   Adopted,
@@ -51,6 +52,7 @@ export class Tail {
   readonly #added = new Map<string, Logged>();
   readonly lists: Map<string, readonly Listed[]>;
   readonly seeds = new Map<string, Promise<Stored>>();
+  readonly marks = new Map<string, Promise<Doc<"fieldSeeded"> | null>>();
   readonly #given = new Map<string, boolean>();
   readonly #listed: ReadonlySet<string>;
   readonly #covered: View;

@@ -71,6 +71,7 @@ export class Collect {
       | "fieldKeys"
       | "fieldLists"
       | "fieldSeeds"
+      | "fieldSeeded"
       | "fieldReached"
       | "fieldRendered"
       | "fieldRoots"
@@ -80,7 +81,8 @@ export class Collect {
     const { db } = this;
     yield* db.query("fieldLog").withIndex("by_cursor", (q) => q.eq("field", field));
     yield* db.query("fieldLists").withIndex("by_cursor", (q) => q.eq("field", field));
-    yield* db.query("fieldSeeds").withIndex("by_slot", (q) => q.eq("field", field));
+    yield* db.query("fieldSeeded").withIndex("by_slot", (q) => q.eq("field", field));
+    yield* db.query("fieldSeeds").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldKeys").withIndex("by_key", (q) => q.eq("field", field));
     yield* db.query("fieldReached").withIndex("by_slot", (q) => q.eq("field", field));
     yield* db.query("fieldIds").withIndex("by_lo", (q) => q.eq("field", field));

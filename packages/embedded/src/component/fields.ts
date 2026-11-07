@@ -221,15 +221,9 @@ export const push = mutation({
         });
       return Writing.admit(bytes, writer, dot, args.clock, args.minted, now);
     };
-    const joined = new Set<string>();
     const closed = async (at: number, field: string): Promise<Row> => {
       const row = admitted(at);
-      const prior = await Log.prior(ctx.db, field, row, tailed(field).rows);
-      if (prior === undefined && !joined.has(field)) {
-        joined.add(field);
-        await writing.join(field);
-      }
-      return Log.closed(row, prior);
+      return Log.closed(row, await Log.prior(ctx.db, field, row, tailed(field).rows));
     };
     const tainted = async (
       { field, kind }: { field: string; kind: Kind },

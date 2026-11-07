@@ -7,13 +7,13 @@ import { View } from "./view";
 import type {
   Born,
   Cursor,
-  Dead,
   Feed,
   Idle,
   Listed,
   Settled,
   Shown,
   Slice,
+  Stamped,
   Stated,
   Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
@@ -64,6 +64,7 @@ export class Log {
     return { row, ts: OWN, seq, refused: false };
   }
 
+  /** {@link Stamped} */
   static async append(
     this: void,
     db: MutationCtx["db"],
@@ -72,6 +73,12 @@ export class Log {
     seq: number,
     { refused, rendered, digest, ts }: Mark = {},
   ): Promise<Id<"fieldLog">> {
+    await db
+      .query("fieldRoots")
+      .withIndex("by_bound", (q) =>
+        q.eq("field", field).gte("bound", Log.ranged(row) ? 0 : row.stamp),
+      )
+      .first();
     const bytes = row.encode();
     return await db.insert("fieldLog", {
       field,
@@ -382,10 +389,10 @@ export class Log {
     return doc === null ? batched : Row.decode(Bytes.of(doc.row));
   }
 
-  /** {@link Dead}: an op whose two ends enclose what its author saw between them. */
+  /** {@link Listed} */
   static ranged(this: void, row: Row): boolean {
-    return row.ops.some(({ form }) =>
-      form.kind === "delete" || form.kind === "mark"
+    return row.ops.some(({ path, form }) =>
+      (form.kind === "delete" || form.kind === "mark") && path.some((step) => "item" in step)
         ? form.first.writer.hex !== form.last.writer.hex || form.first.clock !== form.last.clock
         : false,
     );

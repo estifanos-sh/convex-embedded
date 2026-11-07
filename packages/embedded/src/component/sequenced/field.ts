@@ -87,7 +87,7 @@ export class Field {
     readonly tail: Tail,
     readonly entered: boolean,
   ) {
-    this.lists = { held: tail.seeds, tail };
+    this.lists = { held: tail.seeds, marks: tail.marks, tail };
   }
 
   /** {@link TailLaw} */
@@ -649,8 +649,8 @@ export class Field {
     const counts = new Map(root.counts.map(({ slot, sum }) => [slot, sum]));
     const differing: Write[] = [];
     const garbage: string[] = [];
-    let meet: View | undefined;
     let seeded = this.seeded;
+    let bound = root.bound;
     for (const { route, units } of this.#routes(rows, []).values()) {
       const slot = Routes.slot(route.path);
       const path = Cuts.steps(route.path);
@@ -675,8 +675,16 @@ export class Field {
           break;
         }
         case "list": {
-          meet ??= whole ? await this.#meet() : undefined;
-          const settled = await Lists.settle(db, this.ref, route.path, route.at, rows, slice, meet);
+          const settled = await Lists.settle(
+            db,
+            this.ref,
+            route.path,
+            route.at,
+            rows,
+            slice,
+            whole,
+          );
+          for (const { row } of slice) bound = Math.max(bound ?? 0, row.stamp);
           cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
           if (settled.floor !== undefined) seeded = seeded.union(settled.floor);
           break;
@@ -716,6 +724,7 @@ export class Field {
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
       containers: this.#folded,
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
+      ...(bound === root.bound ? {} : { bound }),
     });
     const at = typeof rendered.at === "bigint" ? rendered.at : undefined;
     const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;

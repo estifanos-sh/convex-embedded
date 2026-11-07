@@ -55,10 +55,13 @@ export default defineSchema({
     counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
     floor: v.optional(v.bytes()),
     seeded: v.optional(v.bytes()),
+    bound: v.optional(v.number()),
     remainder: v.optional(v.number()),
     purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
     containers: v.array(containerValidator),
-  }).index("by_field", ["field"]),
+  })
+    .index("by_field", ["field"])
+    .index("by_bound", ["field", "bound"]),
   fieldRendered: defineTable({
     field: v.string(),
     shown: v.bytes(),
@@ -71,7 +74,6 @@ export default defineSchema({
     rowId: v.string(),
     name: v.string(),
     term: v.number(),
-    joined: v.optional(v.number()),
     job: v.optional(v.string()),
     failure: v.optional(v.object({ code: v.string(), message: v.string() })),
   }).index("by_field", ["field"]),
@@ -117,12 +119,17 @@ export default defineSchema({
   }).index("by_cursor", ["field", "slot", "ts", "seq"]),
   fieldSeeds: defineTable({
     field: v.string(),
+    bytes: v.bytes(),
+  }).index("by_field", ["field"]),
+  fieldSeeded: defineTable({
+    field: v.string(),
     slot: v.string(),
-    part: v.number(),
     ts: v.int64(),
     seq: v.number(),
-    bytes: v.bytes(),
-  }).index("by_slot", ["field", "slot", "part"]),
+    rows: v.number(),
+    frontier: v.bytes(),
+    parts: v.array(v.id("fieldSeeds")),
+  }).index("by_slot", ["field", "slot", "ts", "seq"]),
 
   /**
    * The writers a replica's root has pushed as ({@link Bound}), each beside the one it succeeded

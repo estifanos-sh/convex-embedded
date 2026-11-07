@@ -25,7 +25,7 @@ const partsGet = makeFunctionReference<"query">("parts:get");
 const HOSTED = 200;
 const LAST = 16;
 const REWRITES = 4;
-const PINNED = 24;
+const PINNED = 10;
 const ITEMS = { count: 12, width: 8000 };
 const LINEAR = 1.5;
 const SETTLE = "_embedded/transport/_settle:run";
@@ -154,18 +154,18 @@ export class SeedsCheck {
     return { ...spent, mixed };
   }
 
-  async #pinned(run: string): Promise<Record<string, unknown>> {
-    const tag = `${run}:pinned`;
+  async #pinned(run: string, writes: number): Promise<Record<string, unknown>> {
+    const tag = `${run}:pinned:${writes}`;
     this.#stage = `${tag}: hold`;
     await this.#hosted.mutation(partsSeed, { run: tag });
     const row = record(await this.#hosted.query(partsGet, { run: tag }));
     const field = Lineage.ref("parts", String(row?._id), "doc");
     const silent = new Replica(
-      join(this.setting.stores, `seeds-${run}`, "silent.db"),
+      join(this.setting.stores, `seeds-${run}`, `silent-${writes}.db`),
       this.setting.url,
     );
     const writer = new Replica(
-      join(this.setting.stores, `seeds-${run}`, "pinned.db"),
+      join(this.setting.stores, `seeds-${run}`, `pinned-${writes}.db`),
       this.setting.url,
     );
     await silent.open(true);
@@ -175,23 +175,44 @@ export class SeedsCheck {
     await silent.mutation(rewrite, { run: tag, count: 1, width: 1, fill: 1 });
     await silent.idle();
     await this.#settled(field);
-    await silent.destroy();
+    await silent.online(false);
     const since = Date.now() / 1000;
-    this.#stage = `${tag}: ${PINNED} rewrites`;
-    for (let at = 0; at < PINNED; at += 1) {
+    this.#stage = `${tag}: ${writes} rewrites`;
+    for (let at = 0; at < writes; at += 1) {
       await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
       await writer.idle();
     }
     const failure = await this.#settled(field);
+    if (failure !== undefined) this.#failures.push(`${tag}: wedged ${failure}`);
     const outcomes: Record<string, number> = {};
     for (const settled of writer.settled) {
       const key = `${String(settled.outcome)} ${String(settled.code ?? "")}`;
       outcomes[key] = (outcomes[key] ?? 0) + 1;
     }
-    await writer.destroy();
+    for (const [outcome, count] of Object.entries(outcomes))
+      if (!outcome.startsWith("applied")) this.#failures.push(`${tag}: ${count} ${outcome}`);
     const settles = await this.#settles(since);
     for (const died of settles.died) this.#failures.push(`${tag}: a settle died: ${died}`);
-    return { ...settles, outcomes, failure };
+    this.#stage = `${tag}: the silent device returns`;
+    await silent.mutation(rewrite, { run: tag, count: 1, width: 1, fill: 2 });
+    await silent.online(true);
+    await silent.idle();
+    const returned: Record<string, number> = {};
+    for (const settled of silent.settled) {
+      const key = `${String(settled.outcome)} ${String(settled.code ?? "")} ${String(settled.refusal ?? "")}`;
+      returned[key] = (returned[key] ?? 0) + 1;
+    }
+    for (const [outcome, count] of Object.entries(returned))
+      if (!outcome.startsWith("applied") && !outcome.includes("limitExceeded"))
+        this.#failures.push(`${tag}: its return settled ${count} ${outcome}`);
+    await this.#settled(field);
+    await writer.idle();
+    this.#stage = `${tag}: both devices agree`;
+    const doc = JSON.stringify(record(await writer.query(partsGet, { run: tag }))?.doc);
+    await silent.hold(partsGet, { run: tag }, (seen) => JSON.stringify(record(seen)?.doc) === doc);
+    await writer.destroy();
+    await silent.destroy();
+    return { writes, ...settles, outcomes, returned, failure };
   }
 
   async #rewritten(writes: number, run: string): Promise<Record<string, unknown>> {
@@ -246,7 +267,7 @@ export class SeedsCheck {
       await this.#rewritten(REWRITES, run),
       await this.#rewritten(10 * REWRITES, run),
     ];
-    const pinned = await this.#pinned(run);
+    const pinned = [await this.#pinned(run, PINNED), await this.#pinned(run, 10 * PINNED)];
     clearTimeout(guard);
     await this.#client.close();
     const each = hosted.map(({ documents, calls }) => documents / Math.max(1, calls));
@@ -259,6 +280,14 @@ export class SeedsCheck {
     const most = rewritten.map((held) => Number(held.most));
     if (!((most[1] ?? Infinity) <= LINEAR * (most[0] ?? 0)))
       this.#failures.push(`a settle reads ${JSON.stringify(most)} bytes at N and 10N rewrites`);
+    const lagged = pinned.map((held) => Number(held.most));
+    if (!((lagged[1] ?? Infinity) <= LINEAR * (lagged[0] ?? 0)))
+      this.#failures.push(`a settle past a silent device reads ${JSON.stringify(lagged)} bytes`);
+    const racing = hosted.map(({ mixed }) => mixed.documents / Math.max(1, mixed.calls));
+    const raced = (racing[1] ?? Infinity) / (racing[0] ?? 1);
+    console.log(`check seeds: racing ${JSON.stringify(racing)} ratio ${raced.toFixed(2)}`);
+    if (!(raced <= LINEAR))
+      this.#failures.push(`a device racing hosted writes reads ${raced.toFixed(2)}x at 10N`);
     const row: Row = {
       browser: "node",
       scale,

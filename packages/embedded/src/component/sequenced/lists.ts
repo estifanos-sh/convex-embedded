@@ -2,15 +2,14 @@ import type { Value } from "convex/values";
 
 import { EmbeddedError, hostedError, hostedFailure } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import { Writer } from "../../sequence/id";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Fold } from "../../sequence/fold/field";
 import { type Frontier, type Op, Row } from "../../sequence/fold/row";
-import type { Doc, MutationCtx, QueryCtx } from "../server";
+import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
-import type { Listed as Carried, Tail } from "./tail";
+import { type Listed as Carried, Tail } from "./tail";
 import { Routes } from "./route";
 import { View } from "./view";
 import type {
@@ -34,8 +33,8 @@ const UNHELD = new Set([
 ]);
 
 export interface Stored {
+  readonly mark: Doc<"fieldSeeded"> | undefined;
   readonly bytes: Uint8Array | undefined;
-  readonly parts: readonly Doc<"fieldSeeds">[];
   readonly tail: readonly Carried[];
 }
 
@@ -45,6 +44,7 @@ interface Loaded extends Stored {
 
 export interface Read {
   readonly held: Map<string, Promise<Stored>>;
+  readonly marks: Map<string, Promise<Doc<"fieldSeeded"> | null>>;
   readonly tail: Tail;
 }
 
@@ -60,11 +60,7 @@ export class Lists {
     read?: Read,
     after?: View,
   ): Promise<Fold> {
-    const seeded = await Lists.#load(db, field, path, kind, read);
-    const { fold, tail } =
-      after === undefined || View.of(seeded.fold.frontier()).past(after).length === 0
-        ? seeded
-        : await Lists.#load(db, field, path, kind, read, true);
+    const { fold, tail } = await Lists.#load(db, field, path, kind, read, after);
     const closing = View.of(fold.frontier());
     Lists.#stood(
       fold,
@@ -75,11 +71,7 @@ export class Lists {
     return fold;
   }
 
-  /**
-   * {@link Listed}: the fold a settle renders, its slice stored, and the seed moved to the longest
-   * prefix of the rows past it that `floor` covers and every later row names, when the slice ends
-   * what its snapshot holds of the log; the floor it raised to, if it moved.
-   */
+  /** {@link Listed} */
   static async settle(
     this: void,
     db: MutationCtx["db"],
@@ -88,33 +80,92 @@ export class Lists {
     kind: Kind,
     rows: readonly Logged[],
     slice: readonly Logged[],
-    floor: View | undefined,
+    moves: boolean,
   ): Promise<{ fold: Fold; floor: View | undefined }> {
-    const { fold, bytes, parts, tail } = await Lists.#load(db, field, path, kind);
+    const { fold, mark, bytes, tail } = await Lists.#load(db, field, path, kind);
     const seeded = View.of(fold.frontier());
     const stored = tail.map((doc) => Row.decode(Bytes.of(doc.row)));
     Lists.#stood(fold, stored, seeded);
     const later = Lists.#later(fold, path, rows, seeded);
     for (const logged of slice) await Lists.store(db, field, path, logged);
-    if (floor === undefined) return { fold, floor: undefined };
-    const covered = Lists.#covered(seeded, stored, later, floor);
+    if (!moves) return { fold, floor: undefined };
+    const covered = Lists.#covered(seeded, stored, later);
     const last = tail[covered - 1];
     if (last === undefined) return { fold, floor: undefined };
     const seed = Lists.#seed(kind, Lists.#level(path), bytes, stored.slice(0, covered));
     if (seed === undefined) return { fold, floor: undefined };
     const encoded = seed.encode();
-    await Promise.all(parts.map(({ _id }) => db.delete("fieldSeeds", _id)));
-    const slot = Routes.slot(path);
+    const parts: Id<"fieldSeeds">[] = [];
     for (let part = 0; part * PART < encoded.length || part === 0; part += 1)
-      await db.insert("fieldSeeds", {
-        field,
-        slot,
-        part,
-        ts: last.ts,
-        seq: last.seq,
-        bytes: Bytes.buffer(encoded.subarray(part * PART, (part + 1) * PART)),
-      });
-    return { fold, floor: View.of(seed.frontier()) };
+      parts.push(
+        await db.insert("fieldSeeds", {
+          field,
+          bytes: Bytes.buffer(encoded.subarray(part * PART, (part + 1) * PART)),
+        }),
+      );
+    const floor = View.of(seed.frontier());
+    const slot = Routes.slot(path);
+    const passed = (mark?.rows ?? 0) + covered;
+    await db.insert("fieldSeeded", {
+      field,
+      slot,
+      ts: last.ts,
+      seq: last.seq,
+      rows: passed,
+      frontier: floor.bytes,
+      parts,
+    });
+    await Lists.#spaced(db, field, slot, passed);
+    return { fold, floor };
+  }
+
+  /** {@link Listed} */
+  static async #spaced(
+    this: void,
+    db: MutationCtx["db"],
+    field: string,
+    slot: string,
+    newest: number,
+  ): Promise<void> {
+    const marks = await Lists.#marks(db, field, slot).collect();
+    let before = 0;
+    for (const [at, mark] of marks.entries()) {
+      const after = marks[at + 1];
+      if (after === undefined) return;
+      if (after.rows - before > newest - after.rows) {
+        before = mark.rows;
+        continue;
+      }
+      await Promise.all(mark.parts.map((part) => db.delete("fieldSeeds", part)));
+      await db.delete("fieldSeeded", mark._id);
+    }
+  }
+
+  static #marks(this: void, db: QueryCtx["db"], field: string, slot: string) {
+    return db
+      .query("fieldSeeded")
+      .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot));
+  }
+
+  /** {@link Listed} */
+  static async #mark(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    slot: string,
+    read?: Read,
+    after?: View,
+  ): Promise<Doc<"fieldSeeded"> | undefined> {
+    const newest = read?.marks.get(slot) ?? Lists.#marks(db, field, slot).order("desc").first();
+    read?.marks.set(slot, newest);
+    const head = await newest;
+    if (head === null) return undefined;
+    const covered = ({ frontier }: Doc<"fieldSeeded">): boolean =>
+      after === undefined || View.decode(frontier).past(after).length === 0;
+    if (covered(head)) return head;
+    for await (const mark of Lists.#marks(db, field, slot).order("desc"))
+      if (covered(mark)) return mark;
+    return undefined;
   }
 
   static async #load(
@@ -124,26 +175,21 @@ export class Lists {
     path: Path,
     kind: Kind,
     read?: Read,
-    whole = false,
+    after?: View,
   ): Promise<Loaded> {
     const slot = Routes.slot(path);
-    const key = whole ? `${slot}\u0000` : slot;
-    const held =
-      read?.held.get(key) ??
-      (whole
-        ? Lists.#whole(db, field, slot, read?.tail)
-        : Lists.#stored(db, field, slot, read?.tail));
+    const mark = await Lists.#mark(db, field, slot, read, after);
+    const key = mark === undefined ? `${slot}\u0000` : `${slot}\u0000${Tail.key(mark)}`;
+    const held = read?.held.get(key) ?? Lists.#stored(db, field, slot, key, mark, read?.tail);
     read?.held.set(key, held);
-    const { bytes, parts, tail } = await held;
+    const stored = await held;
     try {
       return {
+        ...stored,
         fold:
-          bytes === undefined
+          stored.bytes === undefined
             ? new Fold(kind, Lists.#level(path))
-            : Fold.decode(kind, Lists.#level(path), bytes),
-        bytes,
-        parts,
-        tail,
+            : Fold.decode(kind, Lists.#level(path), stored.bytes),
       };
     } catch (error) {
       if (error instanceof EmbeddedError) throw hostedFailure(error);
@@ -166,49 +212,27 @@ export class Lists {
     db: QueryCtx["db"],
     field: string,
     slot: string,
+    key: string,
+    mark: Doc<"fieldSeeded"> | undefined,
     carried?: Tail,
   ): Promise<Stored> {
-    const parts = await db
-      .query("fieldSeeds")
-      .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot))
-      .collect();
-    const first = parts[0];
-    const bytes = first === undefined ? undefined : Lists.#joined(parts);
-    const held = carried?.carried(slot);
-    if (held !== undefined) return { bytes, parts, tail: held };
+    const parts = await Promise.all((mark?.parts ?? []).map((part) => db.get("fieldSeeds", part)));
+    const bytes = mark === undefined ? undefined : Lists.#joined(parts);
+    const held = carried?.carried(key);
+    if (held !== undefined) return { mark, bytes, tail: held };
     const tail: Carried[] = [];
     for await (const listed of db.query("fieldLists").withIndex("by_cursor", (q) =>
       q
         .eq("field", field)
         .eq("slot", slot)
-        .gte("ts", first?.ts ?? 0n),
+        .gte("ts", mark?.ts ?? 0n),
     )) {
       const { ts, seq } = Log.past(listed);
-      if (first === undefined || ts > first.ts || seq > first.seq)
+      if (mark === undefined || ts > mark.ts || seq > mark.seq)
         tail.push({ row: listed.row, ts, seq });
     }
-    carried?.carry(slot, tail);
-    return { bytes, parts, tail };
-  }
-
-  /** {@link Listed}: every row of the slot, for a view its seed has passed. */
-  static async #whole(
-    this: void,
-    db: QueryCtx["db"],
-    field: string,
-    slot: string,
-    carried?: Tail,
-  ): Promise<Stored> {
-    const key = `${slot}\u0000`;
-    const held = carried?.carried(key);
-    if (held !== undefined) return { bytes: undefined, parts: [], tail: held };
-    const tail: Carried[] = [];
-    for await (const listed of db
-      .query("fieldLists")
-      .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot)))
-      tail.push({ row: listed.row, ...Log.past(listed) });
     carried?.carry(key, tail);
-    return { bytes: undefined, parts: [], tail };
+    return { mark, bytes, tail };
   }
 
   /** {@link Listed}: a row the seed cannot fold refuses it, and nothing is spent in its place. */
@@ -236,10 +260,11 @@ export class Lists {
     return Fold.TOP + path.length;
   }
 
-  static #joined(this: void, parts: readonly Doc<"fieldSeeds">[]): Uint8Array {
-    const out = new Uint8Array(parts.reduce((sum, { bytes }) => sum + bytes.byteLength, 0));
+  static #joined(this: void, parts: readonly (Doc<"fieldSeeds"> | null)[]): Uint8Array {
+    const held = parts.flatMap((part) => (part === null ? [] : [part.bytes]));
+    const out = new Uint8Array(held.reduce((sum, bytes) => sum + bytes.byteLength, 0));
     let at = 0;
-    for (const { bytes } of parts) {
+    for (const bytes of held) {
       out.set(Bytes.of(bytes), at);
       at += bytes.byteLength;
     }
@@ -278,50 +303,30 @@ export class Lists {
     return out;
   }
 
-  /**
-   * {@link Listed}: how many of `stored` the seed may take: a prefix `floor` covers whose last
-   * counters, with the seed's, every row after it names, its own writer's entry excepted.
-   */
-  static #covered(
-    this: void,
-    seeded: View,
-    stored: readonly Row[],
-    later: readonly Row[],
-    floor: View,
-  ): number {
-    let bound = 0;
-    const deployment = Writer.deployment().hex;
-    while (bound < stored.length) {
-      const row = stored[bound];
-      if (row === undefined) break;
-      if (row.writer.hex !== deployment && !floor.knows(row.writer.hex, row.counter)) break;
-      bound += 1;
-    }
+  /** {@link Listed} */
+  static #covered(this: void, seeded: View, stored: readonly Row[], later: readonly Row[]): number {
     const writers = new Set(seeded.held.map(([writer]) => writer));
-    for (const row of stored.slice(0, bound)) writers.add(row.writer.hex);
+    for (const row of stored) writers.add(row.writer.hex);
     const least = new Map<string, number>();
-    const named = (row: Row): void => {
+    let lowest = Infinity;
+    const name = (row: Row): void => {
+      lowest = Math.min(lowest, row.stamp);
+      if (!Log.ranged(row)) return;
       const frontier = View.of(row.frontier);
       for (const writer of writers)
         if (writer !== row.writer.hex)
           least.set(writer, Math.min(least.get(writer) ?? Infinity, frontier.get(writer)));
     };
-    let lowest = Infinity;
-    const name = (row: Row): void => {
-      lowest = Math.min(lowest, row.stamp);
-      named(row);
-    };
     for (const row of later) name(row);
-    for (const row of stored.slice(bound)) name(row);
     const reached = new Map(seeded.held);
     const before: number[] = [];
     const ground: number[] = [];
-    for (const row of stored.slice(0, bound)) {
+    for (const row of stored) {
       before.push(reached.get(row.writer.hex) ?? 0);
       reached.set(row.writer.hex, row.counter);
       ground.push(Math.max(ground.at(-1) ?? 0, row.stamp));
     }
-    for (let at = bound; at > 0; at -= 1) {
+    for (let at = stored.length; at > 0; at -= 1) {
       if (
         (ground[at - 1] ?? 0) < lowest &&
         [...reached].every(([writer, counter]) => counter <= (least.get(writer) ?? Infinity))
