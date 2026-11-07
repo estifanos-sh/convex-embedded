@@ -61,10 +61,11 @@ enum Next {
 }
 
 /// What the deployment failing a call untyped (Convex rolled it back with no typed answer: its
-/// time or memory limit, a conflict past its retries, a failure outside every record's run) leaves
-/// the calls after it to carry. Convex's client rejects a mutation its deployment failed rather
-/// than send it again; the device first finds the record the failure is the run of, so the records
-/// beside it are not refused with it. Each record the failed call carried goes in a call of its
+/// time or memory limit, a failure outside every record's run; a conflict past its retries closes
+/// the socket instead, docs/spec/sync/push.yaml, Closed) leaves the calls after it to carry.
+/// Convex's client rejects a mutation its deployment failed rather than send it again; the device
+/// first finds the record the failure is the run of, so the records beside it are not refused
+/// with it. Each record the failed call carried goes in a call of its
 /// own until the last of them is answered: the record whose run it is fails once more, alone, and
 /// every other record settles by its own call, so no call that failed is sent again as it was.
 #[derive(Clone, Default)]

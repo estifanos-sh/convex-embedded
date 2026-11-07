@@ -40,6 +40,12 @@ enum Throwing {
     Timed(usize),
     TimedOnce(usize),
     TimedFor(usize),
+    Conflicted,
+}
+
+enum Reply {
+    Frame(String),
+    Closed,
 }
 
 #[derive(Default)]
@@ -62,6 +68,8 @@ struct Played {
     threw: usize,
     batches: usize,
     reasons: Vec<String>,
+    closed: usize,
+    rolled: usize,
     posts: usize,
     hosted: usize,
     bound: BTreeMap<String, String>,
@@ -82,6 +90,8 @@ impl Played {
             threw: 0,
             batches: 0,
             reasons: Vec::new(),
+            closed: 0,
+            rolled: 0,
             posts: 0,
             hosted: 0,
             bound: BTreeMap::new(),
@@ -117,13 +127,21 @@ impl Played {
         )
     }
 
-    fn answer(&mut self, frame: &Json) -> Option<String> {
+    fn answer(&mut self, frame: &Json) -> Option<Reply> {
         if frame["type"] != "Mutation" {
             return None;
         }
         let id = frame["requestId"].as_u64()?;
         let request = &frame["args"][0]["request"];
-        Some(match request["kind"].as_str()? {
+        if let Some(records) = request["records"].as_array() {
+            if self.throwing == Throwing::Conflicted && records.len() > 1 {
+                self.batches += 1;
+                self.closed += 1;
+                self.rolled += records.len();
+                return Some(Reply::Closed);
+            }
+        }
+        Some(Reply::Frame(match request["kind"].as_str()? {
             "upload" if self.failing == Failing::ReserveUntyped => Self::untyped(id),
             "upload" => Self::mutation(id, r#"{"uploadUrl":"http://127.0.0.1:9/post"}"#),
             "uploaded" => match self.failing {
@@ -139,7 +157,7 @@ impl Played {
             "batch" => self.batch(id, request),
             "open" => Self::mutation(id, r#"{"fields":[]}"#),
             _ => Self::mutation(id, "null"),
-        })
+        }))
     }
 
     fn carries(records: &[Json], at: usize) -> bool {
@@ -155,7 +173,8 @@ impl Played {
             Throwing::Nothing
             | Throwing::Timed(_)
             | Throwing::TimedOnce(_)
-            | Throwing::TimedFor(_) => false,
+            | Throwing::TimedFor(_)
+            | Throwing::Conflicted => false,
         }
     }
 
@@ -167,9 +186,11 @@ impl Played {
                 self.throwing = Throwing::Nothing;
                 true
             }
-            Throwing::Nothing | Throwing::For(_) | Throwing::Always | Throwing::TimedOnce(_) => {
-                false
-            }
+            Throwing::Nothing
+            | Throwing::For(_)
+            | Throwing::Always
+            | Throwing::TimedOnce(_)
+            | Throwing::Conflicted => false,
         }
     }
 
@@ -435,16 +456,29 @@ impl Device {
                     },
                 );
             }
+            Effect::Send { socket, .. } if self.socket != Some(socket) => {}
             Effect::Send { socket, frame } => {
                 let frame: Json = serde_json::from_str(&frame).map_err(|e| e.to_string())?;
-                if let Some(text) = played.answer(&frame) {
-                    self.driver.input(
+                match played.answer(&frame) {
+                    Some(Reply::Frame(text)) => self.driver.input(
                         now,
                         Input::Frame {
                             socket,
                             text: &text,
                         },
-                    );
+                    ),
+                    Some(Reply::Closed) => {
+                        self.socket = None;
+                        self.driver.input(
+                            now,
+                            Input::Closed {
+                                socket,
+                                reason: "OptimisticConcurrencyControlFailure".to_owned(),
+                                code: Some(1013),
+                            },
+                        );
+                    }
+                    None => {}
                 }
             }
             Effect::Upload { op, .. } => {
@@ -770,6 +804,116 @@ fn thrown(dir: &Path, n: usize, throwing: Throwing, label: &str) -> Result<Throw
         applied: count(applied.len()),
         ended,
     })
+}
+
+struct Conflicted {
+    calls: u64,
+    closed: u64,
+    rolled: u64,
+    applied: u64,
+    twice: u64,
+    refused: u64,
+    stalled: u64,
+    lost: u64,
+    ended: bool,
+}
+
+/// docs/spec/sync/push.yaml, Closed
+fn conflicted(dir: &Path, n: usize) -> Result<Conflicted, String> {
+    let (held, mut entropy) = store(dir, &format!("conflicted-{n}"))?;
+    prepare(&held, &schema()).map_err(|error| error.to_string())?;
+    let mut played = Played::new();
+    played.throwing = Throwing::Conflicted;
+    let mut device = Device::open(Arc::clone(&held), entropy.read())?;
+    for wave in 0..2 {
+        for at in wave * n..(wave + 1) * n {
+            put(&held, at, None).map_err(|error| error.to_string())?;
+        }
+        device.driver.input(
+            device.time(),
+            Input::Call {
+                call: 2 + count(wave),
+                command: remote::Command::Pull {
+                    local_progress: true,
+                },
+            },
+        );
+        device.clocks(&mut played, 4 * n.max(1))?;
+    }
+    let lost = (0..2 * n)
+        .filter(|at| {
+            let mutation = format!("m{at}");
+            !played.applied.contains_key(&mutation) && !device.told.refused.contains_key(&mutation)
+        })
+        .count();
+    Ok(Conflicted {
+        calls: count(played.batches),
+        closed: count(played.closed),
+        rolled: count(played.rolled),
+        applied: count(played.applied.len()),
+        twice: played.twice(),
+        refused: count(device.told.refused.len()),
+        stalled: device.queued()?,
+        lost: count(lost),
+        ended: device.ended.is_some(),
+    })
+}
+
+fn conflicts(dir: &Path, n: usize) -> Result<bool, String> {
+    let (small, large) = (conflicted(dir, n)?, conflicted(dir, 10 * n)?);
+    let mut pass = true;
+    let sizes = (2 * n as u64, 20 * n as u64);
+    let mut line = |name: &str, unit: &str, counts: (u64, u64), bound: &str, holds: bool| {
+        println!(
+            "{}",
+            super::gate("S5 conflicted", name, unit, sizes, counts, bound, holds)
+        );
+        pass &= holds;
+    };
+    for (name, counts) in [
+        ("writes lost", (small.lost, large.lost)),
+        ("writes applied twice", (small.twice, large.twice)),
+        ("writes refused", (small.refused, large.refused)),
+        ("writes stalled", (small.stalled, large.stalled)),
+    ] {
+        line(name, "writes", counts, "= 0", counts == (0, 0));
+    }
+    line(
+        "writes applied",
+        "writes",
+        (small.applied, large.applied),
+        "= n",
+        (small.applied, large.applied) == sizes,
+    );
+    line(
+        "calls closed on a conflict, one each time the window opened",
+        "calls",
+        (small.closed, large.closed),
+        "= 2",
+        (small.closed, large.closed) == (2, 2),
+    );
+    line(
+        "records a closed call carried, each then sent alone",
+        "records",
+        (small.rolled, large.rolled),
+        "= n",
+        (small.rolled, large.rolled) == sizes,
+    );
+    line(
+        "calls",
+        "calls",
+        (small.calls, large.calls),
+        "= n + 2",
+        (small.calls, large.calls) == (sizes.0 + 2, sizes.1 + 2),
+    );
+    line(
+        "replication ended",
+        "ended",
+        (u64::from(small.ended), u64::from(large.ended)),
+        "= 0",
+        !small.ended && !large.ended,
+    );
+    Ok(pass)
 }
 
 fn durables(dir: &Path, n: usize) -> Result<bool, String> {
@@ -1176,5 +1320,6 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let through = throughs(dir, n)?;
     let uploads = uploads(dir, n)? & outages(dir, n)?;
     let throws = throws(dir, n)? & timeouts(dir, n)?;
-    Ok(durable && through && uploads && throws)
+    let conflicts = conflicts(dir, n)?;
+    Ok(durable && through && uploads && throws && conflicts)
 }
