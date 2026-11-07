@@ -15,14 +15,12 @@ collaborative `e.text()`, whose versions the deployment's index reads from
 /** The documents whose collaborative title matches `query`, most relevant first, a page at a time. */
 export const search = replicated.query({
   args: { query: v.string(), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(summaryValidator),
-  handler: async (ctx, args) => {
-    const result = await ctx.db
+  returns: paginationResultValidator(documentValidator),
+  handler: async (ctx, args) =>
+    await ctx.db
       .query("documents")
       .withSearchIndex("search_title", (q) => q.search("title", args.query))
-      .paginate(pageOptions(args.paginationOpts));
-    return { ...result, page: result.page.map(summary) };
-  },
+      .paginate(pageOptions(args.paginationOpts)),
 });
 ```
 

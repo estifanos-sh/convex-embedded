@@ -125,15 +125,13 @@ instead fails the build. In `convex/documents.ts`, which imports `./_embedded/do
 /** Every document, most recently updated first, a page at a time. */
 export const list = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(summaryValidator),
-  handler: async (ctx, args) => {
-    const result = await ctx.db
+  returns: paginationResultValidator(documentValidator),
+  handler: async (ctx, args) =>
+    await ctx.db
       .query("documents")
       .withIndex("by_updatedAt")
       .order("desc")
-      .paginate(pageOptions(args.paginationOpts));
-    return { ...result, page: result.page.map(summary) };
-  },
+      .paginate(pageOptions(args.paginationOpts)),
 });
 ```
 
@@ -265,7 +263,7 @@ export const DocumentMeta = memo(function DocumentMeta(props: {
   const updateReview = useMutation(api.review.update);
   const [tagDraft, setTagDraft] = useState("");
   const likes = held?.likes ?? null;
-  const tags = held?.tags ?? [];
+  const tags = [...(held?.tags ?? [])].sort();
 
   const run = (write: Promise<unknown>): void => void write.catch(reportError);
   const addTag = (): void => {
