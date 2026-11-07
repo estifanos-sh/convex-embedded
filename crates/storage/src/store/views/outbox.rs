@@ -72,7 +72,7 @@ impl Outbox<'_> {
                     })
                     .collect();
                 for id in &queued {
-                    if txn.driver.outbox_read(&mut |outbox| outbox.holds(id)) {
+                    if txn.driver.outbox_read(&mut |outbox| outbox.holds(id))? {
                         continue;
                     }
                     if let Some(push) = txn.queued_push(id)? {
@@ -82,7 +82,10 @@ impl Outbox<'_> {
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
                 let generation = txn.driver.generation();
                 let (mut cut, mut replays) = (Vec::new(), Vec::new());
-                for id in txn.driver.outbox_read(&mut |outbox| outbox.ids(&identity)) {
+                for id in txn
+                    .driver
+                    .outbox_read(&mut |outbox| outbox.ids(&identity))?
+                {
                     if held.contains(id.as_str()) {
                         continue;
                     }
@@ -114,6 +117,7 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Stale: the current partition's carry has queued all it answered.
     pub fn carried(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
+            txn.driver.outbox_read(&mut crate::outbox::Outbox::release);
             let key = carried_key(txn.identity_key.read().as_ref());
             if txn
                 .driver

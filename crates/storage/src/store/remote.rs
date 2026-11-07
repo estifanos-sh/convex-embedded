@@ -304,7 +304,7 @@ impl Txn<'_> {
         let mutation_id = mutation_id.as_str();
         if !self
             .driver
-            .outbox_read(&mut |outbox| outbox.holds(mutation_id))
+            .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
             self.driver.outbox_stage(self.carried(&record)?)?;
         }

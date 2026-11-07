@@ -583,6 +583,7 @@ impl Keys<'_> {
                     }
                     Some(&super::names::NAMES) => "Names".to_owned(),
                     Some(&super::marks::MARKS) => "Marks".to_owned(),
+                    Some(&super::bases::BASES) => "Bases".to_owned(),
                     Some(space) => format!("space {space:#x}"),
                     None => "empty".to_owned(),
                 };

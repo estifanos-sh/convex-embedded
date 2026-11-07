@@ -735,7 +735,24 @@ fn appends(dir: &Path) -> Result<bool, Failed> {
     Ok(held)
 }
 
-fn backlog(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
+struct Backlog {
+    resident: u64,
+    peak: u64,
+    folds: u64,
+    inserted: u64,
+    updated: u64,
+    reads: u64,
+}
+
+fn file_reads() -> u64 {
+    storage::FILES
+        .read()
+        .iter()
+        .map(|class| class.reads)
+        .sum::<u64>()
+}
+
+fn backlog(dir: &Path, n: usize) -> Result<Backlog, Failed> {
     const TYPED: usize = 64;
     let mut device = Device::open_on(dir, &format!("fielded-backlog-{n}"), NOTES, BODY)?;
     let settle = |device: &Device| -> Result<(), Failed> {
@@ -764,11 +781,119 @@ fn backlog(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
     inserted?;
     let chunk = device.store.maintenance().held()?.saturating_sub(before);
     let folds = device.store.fields().resident() as u64;
-    Ok((
-        (written.live - engine).max(0).cast_unsigned(),
-        one.peak.saturating_sub(chunk),
+    let reads = file_reads();
+    let (update, updated) = HEAP.measure(|| {
+        let mut patch = Object::new();
+        patch.insert(BODY, Value::String("u".repeat(TYPED)));
+        device.put(patch).map(drop)
+    });
+    updated?;
+    Ok(Backlog {
+        resident: (written.live - engine).max(0).cast_unsigned(),
+        peak: one.peak.saturating_sub(chunk),
         folds,
-    ))
+        inserted: one.blocks,
+        updated: update.blocks,
+        reads: file_reads() - reads,
+    })
+}
+
+fn answered(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
+    let mut device = Device::open_on(dir, &format!("fielded-answered-{n}"), NOTES, BODY)?;
+    let mut sent = Vec::with_capacity(n);
+    for at in 0..n {
+        let mut row = Object::new();
+        row.insert(BODY, Value::String("k".repeat(64)));
+        sent.push(device.insert(crate::fixture::minted(NOTES, at), row)?);
+    }
+    let outbox = || storage::FILES.read()[lsm::counted::Class::Outbox as usize];
+    let before = outbox();
+    let (usage, settled) = HEAP.measure(|| -> Result<(), Failed> {
+        for one in &sent {
+            device.merged(one)?;
+        }
+        Ok(())
+    });
+    settled?;
+    Ok((usage.blocks, usage.peak, outbox().since(before).fetched))
+}
+
+fn backlogged(dir: &Path) -> Result<bool, Failed> {
+    let (small, large) = (backlog(dir, 25_000)?, backlog(dir, 250_000)?);
+    let mut held = super::flat(
+        "backlog",
+        "unsynced inserts resident",
+        "bytes held",
+        25_000,
+        small.resident,
+        large.resident,
+    );
+    held &= super::flat(
+        "backlog",
+        "unsynced insert peak",
+        "peak bytes",
+        25_000,
+        small.peak,
+        large.peak,
+    );
+    held &= super::flat(
+        "backlog",
+        "unsynced inserts folds held",
+        "folds",
+        25_000,
+        small.folds,
+        large.folds,
+    );
+    held &= super::flat(
+        "backlog",
+        "unsynced insert",
+        "allocations",
+        25_000,
+        small.inserted,
+        large.inserted,
+    );
+    held &= super::flat(
+        "backlog",
+        "unsynced update",
+        "allocations",
+        25_000,
+        small.updated,
+        large.updated,
+    );
+    held &= super::flat(
+        "backlog",
+        "unsynced update reads",
+        "file reads",
+        25_000,
+        small.reads,
+        large.reads,
+    );
+    let (before, after) = (answered(dir, 25_000)?, answered(dir, 250_000)?);
+    held &= super::linear(
+        "backlog",
+        "unsynced answered",
+        "allocations",
+        25_000,
+        before.0,
+        after.0,
+    );
+    held &= super::linear(
+        "backlog",
+        "unsynced answered peak",
+        "peak bytes",
+        25_000,
+        before.1,
+        after.1,
+    );
+    held &= super::linear(
+        "backlog",
+        "unsynced answered outbox reads",
+        "bytes read",
+        25_000,
+        before.2,
+        after.2,
+    );
+    Ok(held)
 }
 
 fn tallied(device: &Device) -> Result<u64, Failed> {
@@ -1083,31 +1208,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         written(dir, 200)?,
     );
     held &= appends(dir)?;
-    let (small, large) = (backlog(dir, 25_000)?, backlog(dir, 250_000)?);
-    held &= super::flat(
-        "backlog",
-        "unsynced inserts resident",
-        "bytes held",
-        25_000,
-        small.0,
-        large.0,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced insert peak",
-        "peak bytes",
-        25_000,
-        small.1,
-        large.1,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced inserts folds held",
-        "folds",
-        25_000,
-        small.2,
-        large.2,
-    );
+    held &= backlogged(dir)?;
     held &= keystrokes(dir)?;
     held &= edits(dir)?;
     Ok(held)

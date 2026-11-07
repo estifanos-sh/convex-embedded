@@ -366,7 +366,7 @@ impl Play {
 
     fn due(&mut self, identity: &str) {
         for _ in 0..64 {
-            if self.driver.ended() || self.driver.outbox_read(&mut Outbox::due) {
+            if self.driver.ended() || self.driver.outbox_read(&mut |outbox| outbox.due()) {
                 return;
             }
             let Some(id) = self.call(identity, ARGS) else {
@@ -690,7 +690,7 @@ fn verify(
         file.write(0, image).map_err(engine)?;
         files.push(file);
     }
-    let outbox = Outbox::open(Driver::four(files)?)?;
+    let mut outbox = Outbox::open(Driver::four(files)?)?;
     let (mut kept, mut restored, mut shelved, mut bound) = (
         FxHashSet::default(),
         FxHashSet::default(),
@@ -723,9 +723,12 @@ fn verify(
     }
     tally.calls += called
         .iter()
-        .filter(|id| !settling.contains(*id) && !outbox.holds(id))
+        .filter(|id| !settling.contains(*id) && !outbox.holds(id).unwrap_or(false))
         .count() as u64;
-    tally.refused += refused.iter().filter(|id| outbox.holds(id)).count() as u64;
+    tally.refused += refused
+        .iter()
+        .filter(|id| outbox.holds(id).unwrap_or(false))
+        .count() as u64;
     let mut named = FxHashSet::default();
     for identity in ["a", "b", "d", "e"] {
         let Some(mut items) = outbox.items(identity) else {

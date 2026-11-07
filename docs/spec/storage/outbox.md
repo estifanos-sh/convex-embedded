@@ -100,8 +100,25 @@ collaborative values.
 
 ## Base
 
-An image of a row with no base in its partition is first written whole as the base, then sets and
-removes nothing, so a write costs what it changed.
+An image of a row with no base in its partition, or whose base no place finds (Placed), is first
+written whole as the base, then sets and removes nothing, so a write costs what it changed.
+
+## Index
+
+Memory holds no per-row state of the outbox: its byte counts, its renames and its kept index stand
+alone, and each live call and base is read from the current file when something asks for them. An
+open's reading stays for the carry after it, a carry holds what it reads until its end (Reconcile)
+and a compaction reads what it lays, so unsynced rows hold nothing resident and only an open, a
+carry or a compaction costs what the file holds.
+
+## Placed
+
+The store holds where each row's newest base lies: the epoch, offset and length of its frame,
+written in the commit that writes the base, and forgotten by the first commit after a compaction
+moved the bases. A place is a hint the outbox reads nothing else for: an append believes one only
+if it names the current epoch, lies inside the frames, and its frame reads whole as a base of that
+partition, table and row; any other writes a new base. A base is only ever written with no place
+believed, so a place believed is the row's newest base, whatever a power cut left of the store.
 
 ## Renames
 
@@ -152,7 +169,7 @@ A holding header of another version, or a holding frame of another kind, refuses
 ## Append
 
 A commit appends its frames forward, O(1) a call, never rewriting the file, so k writes of one d-byte
-row hold k·Δ + d. Every argument is copied from where it lies through one buffer of at most a piece
+row hold k·Δ + d, and d again the first write after a compaction moved its base (Placed). Every argument is copied from where it lies through one buffer of at most a piece
 (64 KiB), written whenever full, and a frame's checksum is taken over it there, so an append holds no
 copy of it and a commit shorter than a piece is one write; a write torn across pieces fails its
 frame's checksum (Tail).
@@ -164,7 +181,10 @@ Once dead bytes of the current file of calls (settled calls, unused bases, older
 reserve's worth, the next append, or a restore once its index lands, first writes the live calls,
 each after its bases, renames applied, and the kept index, as the other file's region under the next
 epoch, a piece at a time, header last, then its own frames after them: at most about twice the live
-calls and the reserve, each byte copied a constant number of times. A compaction that fails leaves
+calls and the reserve, each byte copied a constant number of times. Without the rows (Index) a
+settled call counts as its share of the live bytes, each call a mean's worth, and the first step of
+a compaction reads the file for the exact bytes; one that finds none due waits until the file grew
+by what it found live, so a count that reads wrong costs no more than the bytes written since. A compaction that fails leaves
 the other file empty, synced, since a write that failed may have landed whole. Once dead bytes of the
 kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, each
 partition's together, to the other kept file, which the index it then writes names. A copy overwrites

@@ -7,7 +7,7 @@ use crate::guarded::Guarded;
 use crate::keyspace::bootstrap::{carried_key, Synced, OUTBOX_KEY};
 use crate::keyspace::names::Names;
 use crate::keyspace::{engine, Keys};
-use crate::outbox::{Frame, Outbox, Restored, Restoring, RESERVE};
+use crate::outbox::{Frame, Outbox, Placing, Restored, Restoring, Unplaced, RESERVE};
 use crate::types::OriginKind;
 
 #[cfg(feature = "bench")]
@@ -538,7 +538,7 @@ impl Driver {
         if (Synced { epoch, end }) >= recorded {
             return Ok(());
         }
-        let calls = self.outbox.lock().calls();
+        let calls = self.outbox.lock().calls()?;
         let settled = self.keys(&mut |keys| {
             let mut settled = Vec::new();
             for (id, identity) in &calls {
@@ -555,7 +555,7 @@ impl Driver {
             Ok(settled)
         })?;
         if !settled.is_empty() {
-            self.outbox_write(&[Frame::Settled(settled)], false)?;
+            self.outbox_write(&[Frame::Settled(settled)], false, &mut Unplaced)?;
         }
         self.fence(false)
     }
@@ -746,7 +746,7 @@ impl Driver {
                 .iter()
                 .any(|frame| matches!(frame, Frame::Settled(_)));
         let wrote = staged.staged() || settles;
-        let at = match self.outbox_write(&frames, wrote) {
+        let at = match self.outbox_commit(&mut staged, &frames, wrote) {
             Ok(at) => at,
             Err(error) => {
                 self.names.lock().rollback();
@@ -797,7 +797,7 @@ impl Driver {
         if open.txn.is_none() {
             drop(open);
             return self
-                .outbox_write(std::slice::from_ref(&frame), false)
+                .outbox_write(std::slice::from_ref(&frame), false, &mut Unplaced)
                 .map(|_| ());
         }
         match (open.frames.last_mut(), frame) {
@@ -838,7 +838,7 @@ impl Driver {
                 Ok(kept)
             });
         if kept.is_err() && self.outbox.lock().unkeep() {
-            self.outbox_write(&[], false).ok();
+            self.outbox_write(&[], false, &mut Unplaced).ok();
         }
         kept
     }
@@ -877,7 +877,7 @@ impl Driver {
             return Ok(());
         }
         self.outbox.lock().shelve(identity, restored);
-        self.outbox_write(&[], false)?;
+        self.outbox_write(&[], false, &mut Unplaced)?;
         self.outbox
             .lock()
             .tidy()
@@ -887,25 +887,55 @@ impl Driver {
     /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn outbox_land(&self) -> Result<(), StorageError> {
         if self.outbox.lock().naming() {
-            self.outbox_write(&[], false)?;
+            self.outbox_write(&[], false, &mut Unplaced)?;
         }
         Ok(())
     }
 
     /// Runs `work` on the outbox as it stands.
-    pub(crate) fn outbox_read<T>(&self, work: &mut dyn FnMut(&Outbox) -> T) -> T {
-        work(&self.outbox.lock())
+    pub(crate) fn outbox_read<T>(&self, work: &mut dyn FnMut(&mut Outbox) -> T) -> T {
+        work(&mut self.outbox.lock())
+    }
+
+    fn outbox_commit(
+        &self,
+        staged: &mut lsm::Transaction,
+        frames: &[Frame],
+        logged: bool,
+    ) -> Result<u64, StorageError> {
+        if !frames
+            .iter()
+            .any(|frame| matches!(frame, Frame::Call { .. }))
+        {
+            return self.outbox_write(frames, logged, &mut Unplaced);
+        }
+        let spare = std::mem::take(&mut *self.spare.lock());
+        let mut keys = Keys::new(
+            staged,
+            &self.names,
+            self.generation(),
+            self.writable(),
+            spare,
+        );
+        let at = self.outbox_write(frames, logged, &mut keys);
+        *self.spare.lock() = keys.spare();
+        at
     }
 
     /// Appends `frames`, made durable in a FULL store: only ordered when `logged`, a commit
     /// whose log frame's sync follows and makes them durable with it. Answers where they begin.
-    fn outbox_write(&self, frames: &[Frame], logged: bool) -> Result<u64, StorageError> {
+    fn outbox_write(
+        &self,
+        frames: &[Frame],
+        logged: bool,
+        placing: &mut dyn Placing,
+    ) -> Result<u64, StorageError> {
         #[cfg(feature = "bench")]
         self.ahead();
         let mut outbox = self.outbox.lock();
         let naming = outbox.naming();
         let at = outbox
-            .append(frames)
+            .append(frames, placing)
             .map_err(|error| self.outbox_failed(error))?;
         if !naming && (frames.is_empty() || !self.durable()) {
             return Ok(at);
@@ -1228,8 +1258,12 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     }
     let ended = driver.ended();
     drop(driver);
-    let outbox = Outbox::open(files()?)?;
-    Ok((ids.iter().filter(|id| outbox.holds(id)).count(), ended))
+    let mut outbox = Outbox::open(files()?)?;
+    let live = ids
+        .iter()
+        .filter(|id| outbox.holds(id).unwrap_or(false))
+        .count();
+    Ok((live, ended))
 }
 
 #[cfg(feature = "bench")]
@@ -1313,7 +1347,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     driver.begin()?;
     let (mut lost, mut doubled, mut split) = (0, 0, 0);
     for (id, code) in &answers {
-        let live = driver.outbox_read(&mut |outbox| outbox.holds(id));
+        let live = driver.outbox_read(&mut |outbox| outbox.holds(id))?;
         let held = match driver.open.lock().txn.as_ref() {
             Some(txn) => txn.read(id.as_bytes()).map_err(engine)?.is_some(),
             None => false,

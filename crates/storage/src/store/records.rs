@@ -1135,6 +1135,15 @@ impl Samples {
             for mark in marks() {
                 keys.mark_write(mark, IDENTITY, 300)?;
             }
+            crate::outbox::Placing::place(
+                keys,
+                &(IDENTITY.to_owned(), TABLE.to_owned(), "row".to_owned()),
+                crate::outbox::Placed {
+                    epoch: 1,
+                    at: 16420,
+                    length: 64,
+                },
+            );
             Ok(())
         })?;
         driver.keys(&mut |keys| keys.entries())
