@@ -39,7 +39,7 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
-import type { Collected, Delta, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Collected, Delta, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
@@ -156,7 +156,10 @@ export class Push {
     });
   }
 
-  /** {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed}, {@link Delta} */
+  /**
+   * {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed}, {@link Delta},
+   * {@link Born}
+   */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { manifest } = this.installation;
     if (
@@ -182,6 +185,8 @@ export class Push {
     const written = new Map<string, { table: string; rowId: string }>();
     const tails = new Map<string, Handed>();
     const woken = new Set<string>();
+    const born = new Map<string, unknown>();
+    let folds: Partial<Usage> = {};
     const result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
     const answer = (held: RecordAnswer): void => {
       const bytes = DocumentSize.value(held);
@@ -233,7 +238,11 @@ export class Push {
         cut = true;
         break;
       }
-      const reserve = at === 0 ? Meter.SETTLE : Push.#LATER;
+      const rows = Meter.born(
+        pushed.fields.length,
+        pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
+      );
+      const reserve = Meter.plus(Meter.plus(at === 0 ? Meter.SETTLE : Push.#LATER, folds), rows);
       const need = Meter.plus(reserve, Meter.record(pushed.fields.length));
       const limits = await meter.within(need, reserve);
       if (typeof limits === "string") {
@@ -299,6 +308,7 @@ export class Push {
           written: wrote,
           tails: read,
           woken: moved,
+          born: started,
           named: known,
           numbers,
           unmetered: snapshot,
@@ -312,6 +322,9 @@ export class Push {
           if (!named.has(field)) unnamed.add(field);
         }
         for (const field of moved) woken.add(field);
+        for (const { field, kind } of started) born.set(field, kind);
+        if ([...named, ...started.map(({ field }) => field)].some((field) => born.has(field)))
+          folds = Meter.plus(folds, rows);
         answer(replied);
       } catch (error) {
         const limit = await Push.#limit(meter, error);
@@ -323,10 +336,33 @@ export class Push {
         await this.#gone(ctx, fields);
       }
     }
+    if (born.size > 0) {
+      if (ran !== undefined) most = Meter.most(most, ran, await meter.used());
+      ran = undefined;
+      most = Meter.plus(most, Meter.times(folds, 1 / answers.length));
+      await this.#born(ctx, meter, born);
+    }
     return {
       answers,
       room: cut ? 0 : await Push.#room(meter, most, ran, fieldsMost, result),
     };
+  }
+
+  /** {@link Born} */
+  async #born(ctx: Ctx, meter: Meter, born: ReadonlyMap<string, unknown>): Promise<void> {
+    const { fields } = this.installation.component;
+    const all = [...born].map(([field, kind]) => ({ field, kind }));
+    try {
+      for (let at = 0; at < all.length; at += LIMITS.arrayItems)
+        for (const field of await ctx.runMutation(
+          fields.born,
+          { fields: all.slice(at, at + LIMITS.arrayItems) },
+          { transactionLimits: await meter.residual(Meter.SETTLE) },
+        ))
+          await Settle.wake(ctx, field);
+    } catch (error) {
+      throw (await meter.refuse(error)) ?? error;
+    }
   }
 
   /** {@link Carried}, {@link Snapshot} */

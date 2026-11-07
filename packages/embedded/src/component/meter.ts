@@ -15,7 +15,7 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import type { Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -118,6 +118,17 @@ export class Meter {
    */
   static record(this: void, fields: number): Partial<Usage> {
     return { databaseQueries: 3 * LIMITS.callIndexRanges + fields * LIMITS.fieldIndexRanges };
+  }
+
+  /** {@link Born}: what a push holds back to fold `rows` rows of `bytes` bytes. */
+  static born(this: void, rows: number, bytes: number): Partial<Usage> {
+    return {
+      databaseQueries: rows * LIMITS.fieldIndexRanges,
+      documentsRead: rows * LIMITS.fieldDocumentsRead,
+      bytesRead: bytes + rows * LIMITS.fieldBytesRead,
+      documentsWritten: rows * LIMITS.fieldDocumentsWritten,
+      bytesWritten: 2 * bytes + rows * LIMITS.fieldBytesWritten,
+    };
   }
 
   /**

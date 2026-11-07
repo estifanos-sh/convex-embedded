@@ -206,6 +206,46 @@ Started:
     and no read answers a silent `null`.
   from: [Control]
 
+Born:
+  rule: >-
+    A field a rendering record starts holds only rows of that record's call, and no other transaction
+    can read one before the call commits: nothing the call wrote is visible until it does, a
+    concurrent start, push or open that reads the field meets the control document's unique read and
+    runs again past the commit, a feed answers only committed rows, and a row the call inserted has
+    an id only the call holds. So the call folds those rows itself, the fold a settle runs (Root), once
+    after its last record, and wakes no settle for them. The fold reads the field's rows unbounded, for
+    no bound at its snapshot reads its own transaction (Snapshot), and it is one slice, so it takes
+    what a record rendered and stops before the first row not shown (Slice): it raises nothing shown,
+    moves no value and reads no other writer's row, and a deferred or refused row after it, or the
+    rest of a slice cut, wakes a settle at the call's end. A deferred record that starts a field folds
+    nothing, for its row is not yet in the application's row, and a field an adoption started has its
+    settle. The cursor and a list's stored rows take the placeholder of the transaction's commit
+    timestamp, which is what the rows themselves hold and which a later read in the transaction reads
+    back unusable, so the fold runs last and once. It moves no list seed (Listed). A record that
+    inserts its row names on its log row the digest of the hosted value that row holds, so no later
+    record, settle or push adopts it (Adopted); the fold renders that value because a merge is Faithful
+    and a Head compiled to it. Before each record the call holds back what folding the rows it names
+    spends: a query budget, a few documents, the rows' bytes read and twice them written, each field's
+    as the device predicts (runtime/limits/transactions.yaml, Predicted), so a record past that is cut
+    or refused `limitExceeded` as any past the line is (runtime/limits/transactions.yaml, Line). A fold
+    that passes what was held back, or a row the fold cannot place, which a merge's view already
+    placed, so only a forged row, fails the call with its typed error and each of its records goes
+    alone (sync/push.yaml, Untyped): nothing is lost and no row waits on a settle that was never woken.
+  from:
+    [
+      Started,
+      Rendered,
+      Root,
+      Slice,
+      Snapshot,
+      Deferred,
+      Faithful,
+      Listed,
+      sync/push.Untyped,
+      runtime/limits/transactions.Line,
+      principles.Cost,
+    ]
+
 State:
   rule: >-
     The state a fold keeps past its slice is what a later view needs of the rows it folded: a text its
@@ -275,10 +315,11 @@ Unplaced:
     last one wrote, and its write is a Head compiled at that same view, diffed and placed there, so
     a shown row the frontier does not name stands beside it untouched, a refused run costs the rows
     built on it their merge and not their text, and a later row built on a Head's ids is unplaced in
-    turn; at a fold, through Settled. A frontier below the floor, or one naming a row its own view
-    cannot place, reads and compiles at what is shown (Dead): the record is a Head, never refused
-    for a row another write left unplaced. A list's seed is no floor (Listed): a write behind it
-    compiles at its frontier from the slot's first stored row.
+    turn; at a fold, through Settled, and at a call's own fold, by failing the call (Born). A
+    frontier below the floor, or one naming a row its own view cannot place, reads and compiles at
+    what is shown (Dead): the record is a Head, never refused for a row another write left unplaced.
+    A list's seed is no floor (Listed): a write behind it compiles at its frontier from the slot's
+    first stored row.
   from: [Stated, Forced, Dead, fields/merge.Head, principles.Convex]
 
 Once:
@@ -375,7 +416,8 @@ Control:
     a fold's read set. The root and the rendered document are read in the transaction and a push
     writes neither. The application's row is read on the snapshot, and in the transaction only by a
     fold that renders (Unmoved), so a push or a plain mutation that writes the row conflicts that
-    fold, as two plain mutations of one document conflict, and no other. Every push that inserts log rows schedules a settle. A
+    fold, as two plain mutations of one document conflict, and no other. Every push that inserts log
+    rows its call does not fold (Born) schedules a settle. A
     settle that finds a live owner on its snapshot, a stale query reading its transaction's own,
     exits writing nothing else; one that finds a failed owner takes over. A fold that folds a row,
     buries pages or adopts hands a successor, so only a fold that found nothing commits without one,
@@ -441,8 +483,8 @@ Exit:
 
 Woken:
   rule: >-
-    A push wakes each field it logs rows to once a call, however many of its records wrote it, and a
-    run no device made wakes each field it wrote: the job names the field's ref alone, and the
+    A push wakes each field it logs rows to once a call, however many of its records wrote it, a
+    field it folds whole (Born) not at all, and a run no device made wakes each field it wrote: the job names the field's ref alone, and the
     control document, which names the row and field its value renders into from the field's start,
     gives the settle the rest. A wake is never skipped, for only a read in the push's own read set
     could order it against a settle's idle commit, and that read is a push-side conflict (Idle).
@@ -524,7 +566,9 @@ Listed:
   rule: >-
     A list's fold loads from a seed of its slot, the fold of a prefix of the slot's logged rows,
     chunked, and folds only the rows past it, so what a list read or write reads follows the list
-    and the rows not every writer has seen, never its history. A settle that folds a list moves
+    and the rows not every writer has seen, never its history. A call's own fold stores its rows past
+    the seed and moves none (Born), so what Root says of a seed holds: it takes a row only in a settle
+    past that row's commit. A settle that folds a list moves
     the seed to the longest prefix of the rows past it that the floor's meet covers and whose last
     counters every later row names, its own writer's entry excepted, and raises the root's `seeded`
     to them. A meet knows only the writers that logged, and a device that held the row while one

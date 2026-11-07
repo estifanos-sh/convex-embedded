@@ -11,10 +11,12 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Born } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
+const get = makeFunctionReference<"query">("papers:get");
 const outline = makeFunctionReference<"query">("papers:outline");
 const type = makeFunctionReference<"mutation">("papers:type");
 const plainCreate = makeFunctionReference<"mutation">("plain:create");
@@ -22,6 +24,10 @@ const plainInsert = makeFunctionReference<"mutation">("plain:insert");
 
 /** The ratio of a per-insert cost at 10N over N past which inserting is not linear. */
 const LINEAR = 1.5;
+/** The settle jobs per insert past which a born field woke one: a call's own wake is far below it. */
+const BORN = 1;
+/** The settle function, as the deployment's log names it. */
+const SETTLE = "/_embedded/transport/_settle:run";
 /** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */
 const SILENCE = 60_000;
 /** Deployments a device never reaches: a port refusing its dial, and an address never answering it. */
@@ -34,7 +40,10 @@ interface Measured {
   readonly records: number;
   readonly storeJobs: number;
   readonly ticks: number;
-  readonly calls: Record<string, { count: number; read: number; written: number; ms: number }>;
+  readonly calls: Record<
+    string,
+    { count: number; read: number; written: number; ms: number; adopts: number }
+  >;
   readonly hosted: Measured["calls"];
   readonly plain: { readonly ms: number; readonly calls: Measured["calls"] };
   readonly outcomes: Record<string, number>;
@@ -45,6 +54,10 @@ interface Measured {
     read: number;
     written: number;
     ms: number;
+    settleRead: number;
+    jobs: number;
+    adopts: number;
+    plainRead: number;
   };
   /** The push's documents read and execution for each record it was sent ({@link Ahead}). */
   readonly perRecord: { pushMs: number; pushRead: number };
@@ -57,8 +70,11 @@ interface Measured {
  * per insert, the push's documents read per record, and the documents per pull
  * at 10N stay within {@link LINEAR} of N's (the
  * push's execution per record reported beside them), beside plain Convex inserting as many blocks
- * (`linear/convex/plain.ts`). Then a device holding the outline, reopened against a deployment it
- * cannot reach, inserts offline: each insert resolves on the device.
+ * (`linear/convex/plain.ts`), and no field a push started pays a settle ({@link Born}): at N and
+ * 10N the settle's jobs per insert stay below {@link BORN}, and 10N adopts no more than N, the
+ * adoptions of the body the deployment created. Then a device
+ * holding the outline, reopened against a deployment it cannot reach, inserts offline: each insert
+ * resolves on the device.
  */
 export class InsertsCheck {
   constructor(private readonly setting: Setting) {}
@@ -118,9 +134,13 @@ export class InsertsCheck {
       await at.open(true);
       await bounded("the device to come online", at.idle());
       const stop = at.watch(outline, { paper }, () => {});
+      const held = at.watch(get, { paper }, () => {});
       await bounded(
         "the outline to load",
-        at.until(outline, { paper }, () => true),
+        Promise.all([
+          at.until(outline, { paper }, () => true),
+          at.until(get, { paper }, () => true),
+        ]),
       );
       const since = Date.now() / 1000;
       const split = new Map(at.split);
@@ -134,10 +154,11 @@ export class InsertsCheck {
       stage = `online ${inserts}: idle`;
       await bounded(`${inserts} inserts to settle`, at.idle(), () => at.settled.length);
       const ms = performance.now() - started;
-      const held: string[] = await hosted.query(outline, { paper });
-      if (held.length !== inserts)
-        failures.push(`${stage}: the deployment holds ${held.length} of ${inserts} blocks`);
+      const blocks: string[] = await hosted.query(outline, { paper });
+      if (blocks.length !== inserts)
+        failures.push(`${stage}: the deployment holds ${blocks.length} of ${inserts} blocks`);
       stop();
+      held();
       const outcomes: Record<string, number> = {};
       for (const settled of at.settled.slice(settledFrom)) {
         const key = `${String(settled.outcome)}${settled.code === undefined ? "" : ` ${String(settled.code)}: ${String(settled.cause).slice(0, 160)}`}`;
@@ -148,7 +169,7 @@ export class InsertsCheck {
           failures.push(`${stage}: ${count} inserts settled ${outcome}`);
       const delta = (key: string) => (at.split.get(key) ?? 0) - (split.get(key) ?? 0);
       const probed = Date.now() / 1000;
-      await hosted.mutation(insert, { paper, after: held.at(-1) ?? null, text: "hosted" });
+      await hosted.mutation(insert, { paper, after: blocks.at(-1) ?? null, text: "hosted" });
       await hosted.query(outline, { paper });
       const controlled = Date.now() / 1000;
       const control = String(await hosted.mutation(plainCreate, { run: `${run}:${inserts}` }));
@@ -166,7 +187,8 @@ export class InsertsCheck {
       const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
       const pushes = calls["/embedded:push"]?.count ?? 0;
       const records = delta("remote.tick.push.attempted");
-      const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0 };
+      const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0, adopts: 0 };
+      const adopts = Object.values(calls).reduce((total, call) => total + call.adopts, 0);
       const storeJobs = delta("remote.tick.store.jobs");
       measured.push({
         inserts,
@@ -186,9 +208,15 @@ export class InsertsCheck {
           read: read / inserts,
           written: written / inserts,
           ms: ms / inserts,
+          settleRead: (calls[SETTLE]?.read ?? 0) / inserts,
+          jobs: (calls[SETTLE]?.count ?? 0) / inserts,
+          adopts: adopts / inserts,
+          plainRead: (plain.calls["/plain:insert"]?.read ?? 0) / inserts,
         },
         perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
       });
+      if ((calls[SETTLE]?.count ?? 0) >= BORN * inserts)
+        failures.push(`${stage}: ${calls[SETTLE]?.count} settle jobs for ${inserts} inserts`);
       await at.destroy();
     }
 
@@ -208,7 +236,10 @@ export class InsertsCheck {
       await bounded("the device to come online", holder.idle());
       await bounded(
         "the outline to load",
-        holder.hold(outline, { paper }, () => true),
+        Promise.all([
+          holder.hold(outline, { paper }, () => true),
+          holder.hold(get, { paper }, () => true),
+        ]),
       );
       await holder.close();
       const cut = new Replica(path, away);
@@ -256,6 +287,10 @@ export class InsertsCheck {
       writtenPerInsert: large.perInsert.written / small.perInsert.written,
       pushReadPerRecord: large.perRecord.pushRead / small.perRecord.pushRead,
     };
+    const adopted = ({ calls }: Measured) =>
+      Object.values(calls).reduce((total, call) => total + call.adopts, 0);
+    if (adopted(large) > adopted(small))
+      failures.push(`10N adopted ${adopted(large)} times to N's ${adopted(small)}`);
     const timed = { pushMsPerRecord: large.perRecord.pushMs / small.perRecord.pushMs };
     for (const [name, ratio] of Object.entries(ratios))
       if (!(ratio <= LINEAR))
@@ -308,11 +343,15 @@ export class InsertsCheck {
       if (at < since || at >= until || event.identifier === "sequencer:mark") continue;
       const usage = record(event.usageStats) ?? {};
       const name = `${text(event.componentPath) ?? ""}/${text(event.identifier) ?? ""}`;
-      const held = calls[name] ?? { count: 0, read: 0, written: 0, ms: 0 };
+      const held = calls[name] ?? { count: 0, read: 0, written: 0, ms: 0, adopts: 0 };
       held.count += 1;
       held.read += Number(usage.databaseReadDocuments ?? 0);
       held.written += Number(usage.databaseWriteDocuments ?? 0);
       held.ms += Number(event.executionTime ?? 0) * 1000;
+      held.adopts += (Array.isArray(event.logLines) ? event.logLines : []).filter((line) => {
+        const logged = JSON.stringify(line);
+        return logged.includes("embedded-bench-call") && logged.includes("fields/adopt");
+      }).length;
       calls[name] = held;
     }
     return calls;

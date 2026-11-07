@@ -52,6 +52,7 @@ import { Transport } from "./transport";
 import { type Verdict, Writes } from "./writes";
 import type {
   Adopted,
+  Born,
   Deferred,
   Delta,
   Fence,
@@ -231,7 +232,7 @@ export class Mutation {
     }
   }
 
-  /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence} */
+  /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence}, {@link Born} */
   async replay(
     ctx: Ctx,
     functionName: string,
@@ -285,7 +286,7 @@ export class Mutation {
       : written.length > 0
         ? "merge"
         : "none";
-    const { rendered, unlogged, tails, ...answered } = await ctx.runMutation(
+    const { rendered, unlogged, tails, born, ...answered } = await ctx.runMutation(
       component.fields.push,
       {
         writer,
@@ -341,7 +342,8 @@ export class Mutation {
         [...verdicts, ...(run.source?.adopted ?? [])].map((held) => [held.ref, held]),
       ).values(),
     ].filter(({ ref }) => !woken.has(ref));
-    for (const { ref } of fresh) await Settle.wake(ctx, ref);
+    const births = new Set(born);
+    for (const { ref } of fresh) if (!births.has(ref)) await Settle.wake(ctx, ref);
     return {
       ...answered,
       rows: rendering ? await capture.changes() : [],
@@ -353,6 +355,7 @@ export class Mutation {
         return { field, tail: digest === undefined ? tail : { ...tail, digest } };
       }),
       woken: fresh.map(({ ref }) => ref),
+      born: verdicts.flatMap(({ ref, kind }) => (births.has(ref) ? [{ field: ref, kind }] : [])),
       named: capture.lineages.known(),
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
@@ -434,6 +437,9 @@ export class Mutation {
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
       ...(rendered === undefined ? {} : { rendered }),
+      ...(verdict.verdict !== "refused" && verdict.inserted
+        ? { digest: hashValue(Domain.PLAIN, verdict.value ?? null) }
+        : {}),
     };
     switch (verdict.verdict) {
       case "refused":

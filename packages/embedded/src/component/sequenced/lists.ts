@@ -8,7 +8,7 @@ import { Fold } from "../../sequence/fold/field";
 import { type Frontier, type Op, Row } from "../../sequence/fold/row";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
-import type { Logged } from "./log";
+import { Log, type Logged } from "./log";
 import type { Listed as Carried } from "./tail";
 import { Routes } from "./route";
 import { View } from "./view";
@@ -174,13 +174,16 @@ export class Lists {
     const held = carried?.get(slot);
     if (held !== undefined) return { bytes, parts, tail: held };
     const tail: Carried[] = [];
-    for await (const { row, ts, seq } of db.query("fieldLists").withIndex("by_cursor", (q) =>
+    for await (const listed of db.query("fieldLists").withIndex("by_cursor", (q) =>
       q
         .eq("field", field)
         .eq("slot", slot)
         .gte("ts", first?.ts ?? 0n),
-    ))
-      if (first === undefined || ts > first.ts || seq > first.seq) tail.push({ row, ts, seq });
+    )) {
+      const { ts, seq } = Log.past(listed);
+      if (first === undefined || ts > first.ts || seq > first.seq)
+        tail.push({ row: listed.row, ts, seq });
+    }
     carried?.set(slot, tail);
     return { bytes, parts, tail };
   }
@@ -193,10 +196,10 @@ export class Lists {
     slot: string,
   ): Promise<Stored> {
     const tail: Carried[] = [];
-    for await (const { row, ts, seq } of db
+    for await (const listed of db
       .query("fieldLists")
       .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot)))
-      tail.push({ row, ts, seq });
+      tail.push({ row: listed.row, ...Log.past(listed) });
     return { bytes: undefined, parts: [], tail };
   }
 
@@ -345,7 +348,7 @@ export class Lists {
     await db.insert("fieldLists", {
       field,
       slot: Routes.slot(path),
-      ts,
+      ts: Log.stamped(db, ts),
       seq,
       row: held.encode().slice().buffer,
     });

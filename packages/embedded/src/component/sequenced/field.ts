@@ -20,6 +20,7 @@ import { Tail } from "./tail";
 import { View } from "./view";
 import type {
   Adopted,
+  Born,
   Containers,
   Control,
   Dead,
@@ -116,7 +117,7 @@ export class Field {
         field.state,
         View.decode(rendered.shown),
         typeof at === "bigint" ? at : undefined,
-        async () => await Log.shown(db, ref, root.upTo, snapshot),
+        async () => await Log.shown(db, ref, Log.past(root.upTo), snapshot),
       );
     }
     return field;
@@ -128,12 +129,12 @@ export class Field {
     db: MutationCtx["db"],
     ref: string,
     { table, rowId, name }: Owner,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const control = await db
       .query("fieldControl")
       .withIndex("by_field", (q) => q.eq("field", ref))
       .unique();
-    if (control !== null) return;
+    if (control !== null) return false;
     const empty = new View().bytes;
     await db.insert("fieldControl", { field: ref, table, rowId, name, term: 0 });
     await db.insert("fieldRoots", {
@@ -145,6 +146,7 @@ export class Field {
       containers: [],
     });
     await db.insert("fieldRendered", { field: ref, shown: empty });
+    return true;
   }
 
   get state(): View {
@@ -164,7 +166,7 @@ export class Field {
   }
 
   get past(): Past {
-    return this.root?.upTo ?? ORIGIN;
+    return this.root === null ? ORIGIN : Log.past(this.root.upTo);
   }
 
   /** {@link State} */
@@ -596,7 +598,7 @@ export class Field {
       .sort((a, b) => Log.order(a, b));
   }
 
-  /** {@link RootLaw}, {@link Shown} */
+  /** {@link RootLaw}, {@link Shown}, {@link Born} */
   async fold(
     db: MutationCtx["db"],
     slice: readonly Logged[],
@@ -691,7 +693,7 @@ export class Field {
     const last = slice.at(-1);
     this.#folded = [...containers.values()];
     await db.patch("fieldRoots", root._id, {
-      upTo: last === undefined ? root.upTo : { ts: last.ts, seq: last.seq },
+      upTo: last === undefined ? root.upTo : { ts: Log.stamped(db, last.ts), seq: last.seq },
       state: keep.bytes,
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),

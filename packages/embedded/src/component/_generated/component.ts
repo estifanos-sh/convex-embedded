@@ -87,6 +87,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      born: FunctionReference<
+        "mutation",
+        "internal",
+        { fields: Array<{ field: string; kind: any }> },
+        Array<string>,
+        Name
+      >;
       caps: FunctionReference<
         "query",
         "internal",
@@ -303,6 +310,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             at?: number;
             cap?: string;
             compile?: { head?: any; written?: any };
+            digest?: string;
             field: string;
             kind: any;
             owner: { name: string; rowId: string; table: string };
@@ -371,6 +379,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writer: ArrayBuffer;
         },
         {
+          born: Array<string>;
           clock?: number;
           effects?: {
             inserts: Array<{ id: string; ordinal: number; table: string }>;

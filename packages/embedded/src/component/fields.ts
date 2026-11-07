@@ -36,6 +36,7 @@ import { stamp, Writing } from "./sequenced/writing";
 import type {
   Adopted,
   Answered,
+  Born,
   Collected,
   Control,
   Dead,
@@ -74,6 +75,7 @@ const writeValidator = v.object({
   cap: v.optional(v.string()),
   upTo: v.optional(v.int64()),
   rendered: v.optional(v.array(cutValidator)),
+  digest: v.optional(v.string()),
 });
 
 /** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta} */
@@ -187,6 +189,7 @@ export const push = mutation({
     ),
     unlogged: v.array(v.string()),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
+    born: v.array(v.string()),
   }),
   handler: async (ctx, args) => {
     const replicas = await Replicas.open(ctx, args);
@@ -244,7 +247,16 @@ export const push = mutation({
     };
     for (const row of args.fence) await writing.fence(row);
     for (const row of args.bump) await writing.bump(row);
-    for (const { compile, at, refused, cap, upTo, rendered: cuts, ...named } of args.fields) {
+    for (const {
+      compile,
+      at,
+      refused,
+      cap,
+      upTo,
+      rendered: cuts,
+      digest,
+      ...named
+    } of args.fields) {
       if (compile !== undefined) {
         const { row, cuts, log } = await writing.head(
           named,
@@ -254,6 +266,7 @@ export const push = mutation({
           args.seq,
           tailed(named.field),
           at === undefined ? undefined : await closed(at, named.field),
+          digest,
         );
         if (args.rendering) rendered.push({ field: named.field, cuts, log });
         await tainted(named, row, at, cap, upTo);
@@ -278,7 +291,7 @@ export const push = mutation({
             message: "a rendering record's write names no rendered view",
           });
         else {
-          const log = await writing.render(named, row, args.seq, tail);
+          const log = await writing.render(named, row, args.seq, tail, digest);
           rendered.push({ field: named.field, cuts, log });
         }
         if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
@@ -307,7 +320,25 @@ export const push = mutation({
       rendered,
       unlogged,
       tails: [...tails].map(([field, tail]) => ({ field, tail: tail.delta })),
+      born: [...writing.born],
     };
+  },
+});
+
+/** {@link Born} */
+export const born = mutation({
+  args: { fields: v.array(v.object({ field: v.string(), kind: v.any() })) },
+  returns: v.array(v.string()),
+  handler: async (ctx, { fields }) => {
+    const snapshot = ctx.meta.getSnapshotTs();
+    const left: string[] = [];
+    for (const { field, kind } of fields) {
+      const { slice, shown, more } = await Log.born(ctx.db, field);
+      const tail = new Tail(new View(), new View(), [], shown, undefined, [], true);
+      await (await Field.open(ctx.db, field, kind, snapshot, tail)).fold(ctx.db, slice, false);
+      if (more) left.push(field);
+    }
+    return left;
   },
 });
 

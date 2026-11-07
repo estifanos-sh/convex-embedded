@@ -24,7 +24,8 @@ Carried:
   rule: >-
     After its first, a call carries at most as many records as the last call answered and its room:
     how many more records, each spending what the costliest of that call spent of every Convex
-    limit and answering as many bytes as its largest answer, its transaction would still have run
+    limit, with its share of what the call held back to fold (fields/log.yaml, Born), and answering
+    as many bytes as its largest answer, its transaction would still have run
     whole, a call its transaction cut answering the records it ran and no room. A call stops before
     a record whose answer, that large, would pass Convex's limit on a function's result, which no
     transaction metric counts. A device authoring faster than the deployment places sends each

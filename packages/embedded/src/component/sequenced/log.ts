@@ -5,6 +5,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { View } from "./view";
 import type {
+  Born,
   Cursor,
   Dead,
   Feed,
@@ -140,11 +141,36 @@ export class Log {
     shown: View,
     limit = Number.POSITIVE_INFINITY,
   ): Promise<Logged[]> {
+    return await Log.#cut(Log.#past(db, field, past, snapshot), shown, limit);
+  }
+
+  static async *#past(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+    snapshot: bigint,
+  ): AsyncGenerator<Doc<"fieldLog">> {
+    yield* db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq));
+    yield* db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot));
+  }
+
+  /** {@link Slice} */
+  static async #cut(
+    this: void,
+    docs: AsyncIterable<Doc<"fieldLog">> | Iterable<Doc<"fieldLog">>,
+    shown: View,
+    limit = Number.POSITIVE_INFINITY,
+  ): Promise<Logged[]> {
     const out: Logged[] = [];
     let bytes = 0;
     let ops = 0;
     let moves = false;
-    const take = (doc: Doc<"fieldLog">): boolean => {
+    for await (const doc of docs) {
       const logged = Log.decode(doc);
       bytes += doc.row.byteLength;
       ops += logged.row.ops.length;
@@ -153,20 +179,34 @@ export class Log {
         out.length > 0 &&
         (bytes > SLICE_BYTES || ops > SLICE_OPS || out.length >= limit || (unshown && !moves))
       )
-        return false;
+        return out;
       moves ||= unshown;
       out.push(logged);
-      return true;
-    };
-    for await (const doc of db
-      .query("fieldLog")
-      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq)))
-      if (!take(doc)) return out;
-    for await (const doc of db
-      .query("fieldLog")
-      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot)))
-      if (!take(doc)) return out;
+    }
     return out;
+  }
+
+  /** {@link Born}: every row of a field its transaction started, which no bound at a snapshot reads. */
+  static async born(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+  ): Promise<{ slice: Logged[]; shown: View; more: boolean }> {
+    const docs = await db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field))
+      .collect();
+    docs.sort((a, b) => a.seq - b.seq);
+    const shown = new View();
+    for (const { rendered, writer, counter } of docs)
+      if (rendered === true) shown.raise(writer, counter);
+    const slice = await Log.#cut(docs, shown);
+    return { slice, shown, more: slice.length < docs.length };
+  }
+
+  /** {@link Born}: a row its own transaction logged stands at that transaction's commit. */
+  static stamped(this: void, db: MutationCtx["db"], ts: bigint): Doc<"fieldLog">["ts"] {
+    return ts === OWN ? db.vars.commitTs : ts;
   }
 
   /** {@link Settled} */
@@ -400,8 +440,8 @@ export class Log {
     return { carried, spent };
   }
 
-  static past(this: void, doc: Doc<"fieldLog">): Past {
-    return { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
+  static past(this: void, { ts, seq }: { ts: Doc<"fieldLog">["ts"]; seq: number }): Past {
+    return { ts: typeof ts === "bigint" ? ts : OWN, seq };
   }
 
   static async #docs(

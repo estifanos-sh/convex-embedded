@@ -49,7 +49,7 @@ export default defineSchema({
     .index("by_rendered", ["field", "rendered", "ts", "seq"]),
   fieldRoots: defineTable({
     field: v.string(),
-    upTo: v.object({ ts: v.int64(), seq: v.number() }),
+    upTo: v.object({ ts: v.commitTs(), seq: v.number() }),
     state: v.bytes(),
     clocks: v.bytes(),
     counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
@@ -111,7 +111,7 @@ export default defineSchema({
   fieldLists: defineTable({
     field: v.string(),
     slot: v.string(),
-    ts: v.int64(),
+    ts: v.commitTs(),
     seq: v.number(),
     row: v.bytes(),
   }).index("by_cursor", ["field", "slot", "ts", "seq"]),
