@@ -31,8 +31,11 @@ Rendered:
 Deferred:
   rule: >-
     A record whose sole effect is collaborative fields of one row (no plain write, insert, delete,
-    other row, schedule, upload, revision, nested call or write at head) inserts log rows alone, and
-    one settle renders them; any other record renders into its rows in its own transaction.
+    other row, schedule, upload, revision, nested call or write at head), and whose run reached that
+    row by no query, inserts log rows alone, and one settle renders them; any other record renders
+    into its rows in its own transaction. A query's range stands in its transaction's read set,
+    which the settle's render of the row conflicts, so such a record gains nothing by leaving the
+    row to a settle, and rendering it itself meets only another writer of the row.
   from: [principles.Cost]
 
 Fence:
@@ -73,7 +76,8 @@ Reads:
 
 Snapshot:
   rule: >-
-    A push reads root, rendered and pages on its snapshot, which conflict with no later commit
+    A push and a nested call's run read root, rendered and pages on their snapshot, which conflict
+    with no later commit
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
     in memory: a record the call ran before hands its rows, closed as logged, what it showed and the
     digest it rendered to the next in the call's tail (Tail). A rendering record joins the
@@ -82,7 +86,9 @@ Snapshot:
     row read on the snapshot is the row its transaction reads, which `again` adds to its read set,
     and a field view always answers the transaction's own snapshot. Nothing reads its own
     transaction through a bound at its snapshot, and a nested write, an adopt among them, hands its
-    rows, what it showed and its digest up. Convex counts a read on the snapshot against that query
+    rows, what it showed and its digest up. What an answer carries (fields/merge.yaml, Carried) is
+    measured from the state on the snapshot too, for a state a fold raised after it names only rows
+    the device is then handed again and holds by their dots. Convex counts a read on the snapshot against that query
     alone, never its transaction, so a push's room counts only what its transaction read, and a
     run's `getTransactionMetrics` adds the documents and ranges each read there spent before it in
     its push, its nested calls' among them, as the reads they stand for; a view read again in the
@@ -275,7 +281,8 @@ Refused:
 Whole:
   rule: >-
     A write at head takes the row's whole value and compiles the ops that reach `written` from what
-    the row renders, a record's `head`: it reads the whole text it diffs, in the transaction.
+    the row renders, a record's `head`: it reads the whole text it diffs, in the transaction, or on
+    its snapshot for a run no device made (Hosted).
   from: [Written, fields/kinds.Diff]
 
 Written:
@@ -312,7 +319,7 @@ Adopted:
     under the deployment's writer taking what the fold renders to what the row holds, so the fold
     follows the row as it does a hosted write, and a device's next feed carries it. A plain mutation
     can bypass the fence, never the fold; the event is the next push, settle or hosted run on that field, for
-    Convex gives no trigger on a plain write. A hosted run adopts first, naming the value its row held before the handler wrote, so its own row compiles from what the field renders and every device converges on the value the handler wrote, the plain write's included. A settle that compiles such a row hands a successor,
+    Convex gives no trigger on a plain write. A hosted run adopts first, on its snapshot and in its transaction (Hosted), naming the value its row held before the handler wrote, so its own row compiles from what the field renders and every device converges on the value the handler wrote, the plain write's included. An adopt that authors no ops shows the digest at its snapshot, so a row its own commit logs still names the digest it rendered. A settle that compiles such a row hands a successor,
     for the row's commit timestamp places it in no read of its own transaction.
   from: [Hosted, Whole, Rendered, Shown]
 
@@ -374,11 +381,23 @@ Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the
     deployment's writer at head compiled from what the row rendered, counter one past what is
-    shown, its dot read in the transaction so two compiled at one count conflict; its fence moves as any plain write's does. An insert starts no field and writes no component
-    document, and a patch of a field not started stores the row alone: Seeded starts it from the row
-    when a holder first opens it. A row logged stores the view through it, as a rendering record's
-    does, so the items it placed stand stamped in the transaction that placed them: a later run reads
-    their ids and re-places none, and the settle finds the row already there and leaves it.
+    shown, compiled on its snapshot as a push reads (Snapshot), so a fold it overlaps conflicts it
+    only by the row (Control). What an adopt needs is compiled there first, at the count before it,
+    and the run's transaction logs both rows, or with no ops shows the digest alone (Adopted). Its
+    transaction reads only what its row depends on: its dot, so two compiled at one count conflict;
+    the log past its snapshot, so it commits over no row it did not compile from; the bound at or
+    past its stamp, as every row logged does (Stamped); and the root only for a ranged row, for only
+    a range can tell what its author saw (Listed, Dead). Its stamp is its snapshot's, so a row
+    stamped past it was pushed past that snapshot, and a seed takes that row only in a settle past
+    its commit, whose bound stands over the stamp: the row commits before this one and meets the
+    log read, or the settle does and meets the bound read, or this row is logged first and the
+    prefix stops at it. So no seed stands at or past its stamp, which a fold refuses
+    (fields/merge.yaml, Seed), and a seed that took a row at or below that snapshot is one its row
+    is folded as naming (Listed). Its fence moves as any plain write's does. An insert starts no field and writes no component document, and a
+    patch of a field not started stores the row alone: Seeded starts it from the row when a holder
+    first opens it. A row logged stores the view through it, as a rendering record's does, so the
+    items it placed stand stamped in the transaction that placed them: a later run reads their ids
+    and re-places none, and the settle finds the row already there and leaves it.
   from: [Whole, Cursor, Fence]
 
 Dot:

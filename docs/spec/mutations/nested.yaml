@@ -14,13 +14,11 @@ Join:
     the run's transaction holds, ended before it commits so no outside call joins it: the run flushes
     what it wrote before each nested call, the call reads only what it reads and flushes its writes as
     it returns, so a nested call costs what it reads and writes, and the run settles every write as
-    the caller's. Each flush hands the join every `B` its run holds that the join does not, read
-    ahead or from the component, and a run reads a field's `B` from its join before the component,
-    so a record's `B` is read from the component once however many nested calls read it, and a
-    nested call carries none of it. The run that compiles the record keeps each `B` it read whole
-    and hands only what a read renders of it (its value and whether its field started), never the
-    pages its compile reads, which the component holds; a nested call hands the `B` it read
-    whole, which only the join carries to that compile.
+    the caller's. A nested call carries what its caller's views of the record's fields answered,
+    what a view moves a row's value by and whether its field started, so a record's field is viewed
+    once however many nested calls read it, and it applies those to the row it reads; a field its
+    caller has not viewed it views itself, on its snapshot (fields/log.yaml, Snapshot). The pages a
+    compile reads never cross it.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
 

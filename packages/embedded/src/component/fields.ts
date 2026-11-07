@@ -4,8 +4,8 @@ import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
-import type { Kind } from "../sequence/schema";
-import { type Doc, mutation, query } from "./server";
+import { type Doc, internalQuery, mutation, query } from "./server";
+import { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Stamp } from "./stamp";
 import {
@@ -63,6 +63,8 @@ const NOTHING = hashValue(Domain.PLAIN, null);
 const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 
 const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.string() });
+
+const stepValidator = v.object({ digest: v.string(), row: v.optional(v.bytes()) });
 
 const writeValidator = v.object({
   field: v.string(),
@@ -226,7 +228,7 @@ export const push = mutation({
       return Log.closed(row, await Log.prior(ctx.db, field, row, tailed(field).rows));
     };
     const tainted = async (
-      { field, kind }: { field: string; kind: Kind },
+      { field }: { field: string },
       row: Row,
       at: number | undefined,
       cap: string | undefined,
@@ -235,7 +237,9 @@ export const push = mutation({
       committed.push({ field, row: Bytes.buffer(row.encode()) });
       if (upTo === undefined || capabilities.refusal(args.identity, field, upTo, cap) !== undefined)
         return;
-      const { state } = await Field.open(ctx.db, field, kind, snapshot, tailed(field));
+      const state = View.decode(
+        await ctx.runQuery(internal.fields.state, { field }, { useStaleSnapshot: true }),
+      );
       const held = at === undefined ? state : state.union(View.of(admitted(at).frontier));
       carried.set(field, await Log.carried(ctx.db, field, row, held, upTo));
     };
@@ -319,6 +323,19 @@ export const push = mutation({
   },
 });
 
+/** {@link Snapshot} */
+export const state = internalQuery({
+  args: { field: v.string() },
+  returns: v.bytes(),
+  handler: async (ctx, { field }) => {
+    const root = await ctx.db
+      .query("fieldRoots")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .unique();
+    return root?.state ?? new View().bytes;
+  },
+});
+
 /** {@link Born} */
 export const born = mutation({
   args: { fields: v.array(v.object({ field: v.string(), kind: v.any() })) },
@@ -336,13 +353,12 @@ export const born = mutation({
   },
 });
 
-/** {@link Hosted} */
-export const hosted = mutation({
+/** {@link Hosted}, {@link Snapshot} */
+export const compile = query({
   args: {
     writes: v.array(
       v.object({
         field: v.string(),
-        owner: ownerValidator,
         kind: v.any(),
         head: v.optional(v.any()),
         headDigest: v.optional(v.string()),
@@ -350,21 +366,58 @@ export const hosted = mutation({
         digest: v.string(),
       }),
     ),
+  },
+  returns: v.array(
+    v.object({
+      field: v.string(),
+      adopted: v.optional(stepValidator),
+      written: v.optional(stepValidator),
+      cuts: v.array(cutValidator),
+    }),
+  ),
+  handler: async (ctx, { writes }) => {
+    const snapshot = ctx.meta.getSnapshotTs();
+    const out = [];
+    for (const write of writes) {
+      const compiled = await Writing.compile(ctx.db, snapshot, write);
+      if (compiled !== undefined) out.push({ field: write.field, ...compiled });
+    }
+    return out;
+  },
+});
+
+/** {@link Hosted} */
+export const hosted = mutation({
+  args: {
+    writes: v.array(
+      v.object({
+        field: v.string(),
+        adopted: v.optional(stepValidator),
+        written: v.optional(stepValidator),
+      }),
+    ),
     bump: v.array(rowValidator),
   },
-  returns: v.array(v.object({ field: v.string(), cuts: v.array(cutValidator), log: v.string() })),
+  returns: v.array(v.object({ field: v.string(), log: v.string() })),
   handler: async (ctx, { writes, bump }) => {
     await Stamp.admit(ctx);
     await Secret.open(ctx.db);
-    const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
+    const snapshot = ctx.meta.getSnapshotTs();
+    const writing = new Writing(ctx.db, snapshot);
     for (const row of bump) await writing.bump(row);
-    const rendered: { field: string; cuts: Cut[]; log: string }[] = [];
-    for (const { field, owner, kind, head, headDigest, written, digest } of writes) {
-      const named = { field, owner, kind, started: false };
-      const moved = await writing.hosted(named, head, headDigest, written, digest);
-      if (moved !== undefined) rendered.push({ field, ...moved });
+    const logged: { field: string; log: string }[] = [];
+    for (const { field, adopted, written } of writes) {
+      if (adopted?.row !== undefined)
+        await writing.hosted(field, Row.decode(Bytes.of(adopted.row)), adopted.digest);
+      else if (adopted !== undefined) await writing.shown(field, adopted.digest, snapshot);
+      if (written?.row !== undefined)
+        logged.push({
+          field,
+          log: await writing.hosted(field, Row.decode(Bytes.of(written.row)), written.digest),
+        });
+      else if (written !== undefined) await writing.shown(field, written.digest);
     }
-    return rendered;
+    return logged;
   },
 });
 

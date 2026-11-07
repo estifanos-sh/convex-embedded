@@ -22,6 +22,7 @@ import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
+import type { Viewed } from "./batch";
 import { Settle } from "./settle";
 import type {
   Adopted,
@@ -34,6 +35,7 @@ import type {
   Tail as TailLaw,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
@@ -72,8 +74,8 @@ export class Bases {
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   readonly #tails: Map<string, Handed>;
   readonly #fresh = new Map<string, Handed>();
+  readonly #viewed: Map<string, Viewed>;
   #entered: boolean;
-  readonly #joined: boolean;
   #unmetered = Meter.UNREAD;
 
   constructor(
@@ -90,9 +92,10 @@ export class Bases {
     ) => Promise<Value>,
     entered: boolean,
     tails: readonly { field: string; tail: Tailed }[],
+    viewed: readonly Viewed[] = [],
   ) {
     this.#entered = entered;
-    this.#joined = entered;
+    this.#viewed = new Map(viewed.map((held) => [held.field, held]));
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
@@ -139,6 +142,11 @@ export class Bases {
   /** {@link TailLaw} */
   get tails(): { field: string; tail: Tailed }[] {
     return [...this.#tails].map(([field, tail]) => ({ field, tail: tail.wire }));
+  }
+
+  /** {@link Join} */
+  get viewed(): Viewed[] {
+    return [...this.#viewed.values()];
   }
 
   /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
@@ -226,9 +234,7 @@ export class Bases {
   /** {@link Snapshot} */
   async #read(args: Omit<FunctionArgs<Installation["component"]["fields"]["view"]>, "entered">) {
     const { view } = this.installation.component.fields;
-    return this.#joined
-      ? await this.ctx.runQuery(view, { ...args, entered: true })
-      : await this.ctx.runQuery(view, { ...args, entered: false }, { useStaleSnapshot: true });
+    return await this.ctx.runQuery(view, { ...args, entered: false }, { useStaleSnapshot: true });
   }
 
   /** {@link Snapshot} */
@@ -279,6 +285,8 @@ export class Bases {
   /** {@link Stated}, {@link Adopted}, {@link Unplaced} */
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
     const { table, rowId, field, ref, after, row, ranged } = named;
+    const seen = this.#viewed.get(ref);
+    if (seen !== undefined) return await this.#moved(named, value, seen);
     const kind = this.installation.kinds.get(table)?.get(field);
     const tail = this.#tails.get(ref)?.wire;
     const args = {
@@ -290,7 +298,7 @@ export class Bases {
     };
     const { component } = this.installation;
     let view = await this.#read(args);
-    if ((view.unstated || view.lagged) && !this.#joined)
+    if (view.unstated || view.lagged)
       view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
     else this.#kept(view);
     if (view.unstated)
@@ -316,16 +324,30 @@ export class Bases {
     }
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
-    const moved = Cuts.apply(value, view.cuts);
-    if (view.below) {
-      const held = moved === undefined ? undefined : await this.hosting(table, field, moved);
-      return { started: true, value: held, through: moved, below: true };
-    }
-    const through = view.through === undefined ? moved : Cuts.apply(value, view.through);
+    const { started, cuts, through, below } = view;
+    const answered = {
+      field: ref,
+      started,
+      cuts,
+      below,
+      ...(through === undefined ? {} : { through }),
+    };
+    this.#viewed.set(ref, answered);
+    return await this.#moved(named, value, answered);
+  }
+
+  async #moved(
+    { table, field }: RecordField,
+    value: Value | undefined,
+    { started, cuts, through, below }: Viewed,
+  ): Promise<Based> {
+    const moved = Cuts.apply(value, cuts);
+    const held = moved === undefined ? undefined : await this.hosting(table, field, moved);
+    if (below) return { started: true, value: held, through: moved, below: true };
     return {
-      started: view.started || value !== undefined,
-      value: moved === undefined ? undefined : await this.hosting(table, field, moved),
-      through,
+      started: started || value !== undefined,
+      value: held,
+      through: through === undefined ? moved : Cuts.apply(value, through),
     };
   }
 }

@@ -30,6 +30,7 @@ import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import type {
   Collected,
+  Deferred,
   Faithful,
   Fence,
   Inserted,
@@ -63,6 +64,8 @@ export class Capture implements HostedWriter {
   readonly #handed = new Set<string>();
   /** Every row `captured` and `nested` hold, in the order the query first read it. */
   readonly #members: string[] = [];
+  /** {@link Deferred} */
+  readonly #queried = new Set<string>();
   /** The rows a mutation's handler read, by row ({@link Written}). */
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
@@ -140,7 +143,7 @@ export class Capture implements HostedWriter {
     const [table, id] = address.length === 2 ? address : this.address(address[0]);
     if (table === undefined || id === undefined) return null;
     assertReplicatedTable(this.installation.tableNames, table);
-    return this.project(table, await this.row(table, id));
+    return await this.#held(table, await this.row(table, id));
   }
 
   query(table: string): ProjectedQuery {
@@ -291,6 +294,11 @@ export class Capture implements HostedWriter {
     return this.#handed.has(memberKey(table, rowId));
   }
 
+  /** {@link Deferred} */
+  queried(table: string, rowId: string): boolean {
+    return this.#queried.has(memberKey(table, rowId));
+  }
+
   fenced(): { table: string; rowId: string }[] {
     return [...this.ledger.rows()].flatMap(({ table, id, plain, inserted }) =>
       plain && !inserted && this.installation.mergeFields.has(table) ? [{ table, rowId: id }] : [],
@@ -344,7 +352,7 @@ export class Capture implements HostedWriter {
 
   /** `known`, projected as the function sees it. */
   async visible(table: string, id: string): Promise<GenericDocument | null> {
-    return this.project(table, await this.known(table, id));
+    return await this.#held(table, await this.known(table, id));
   }
 
   /** The row as the deployment holds it, read once per transaction until this capture writes it. */
@@ -360,12 +368,22 @@ export class Capture implements HostedWriter {
     return current === null ? null : Value.clone(current);
   }
 
+  async #held(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
+    return row === null ? null : ((await this.#projected(table, [row]))[0] ?? null);
+  }
+
+  /** A row a query reached. */
   async project(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
-    if (row === null) return null;
-    return (await this.projectRows(table, [row]))[0] ?? null;
+    return row === null ? null : ((await this.projectRows(table, [row]))[0] ?? null);
   }
 
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
+    for (const { _id } of values)
+      if (typeof _id === "string") this.#queried.add(memberKey(table, _id));
+    return await this.#projected(table, values);
+  }
+
+  async #projected(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return values;

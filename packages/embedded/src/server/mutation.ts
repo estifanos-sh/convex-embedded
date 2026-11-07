@@ -174,38 +174,52 @@ export class Mutation {
       await run.close();
       const bump = run.capture.fenced();
       const logged = writes.filter(({ inserted }) => !inserted);
-      const rendered =
+      const compiled =
+        logged.length === 0
+          ? []
+          : await ctx.runQuery(
+              component.fields.compile,
+              {
+                writes: await Promise.all(
+                  logged.map(async (write) => {
+                    const held = await author.head(write);
+                    return {
+                      field: write.ref,
+                      kind: write.kind,
+                      ...(held === undefined ? {} : { head: held.value, headDigest: held.digest }),
+                      ...(write.written === undefined ? {} : { written: write.written }),
+                      digest: hashValue(Domain.PLAIN, write.value ?? null),
+                    };
+                  }),
+                ),
+              },
+              { useStaleSnapshot: true },
+            );
+      const appended =
         logged.length === 0 && bump.length === 0
           ? []
           : await ctx.runMutation(component.fields.hosted, {
-              writes: await Promise.all(
-                logged.map(async (write) => {
-                  const held = await author.head(write);
-                  return {
-                    field: write.ref,
-                    owner: { table: write.table, rowId: write.rowId, name: write.field },
-                    kind: write.kind,
-                    ...(held === undefined ? {} : { head: held.value, headDigest: held.digest }),
-                    ...(write.written === undefined ? {} : { written: write.written }),
-                    digest: hashValue(Domain.PLAIN, write.value ?? null),
-                  };
-                }),
-              ),
+              writes: compiled.map(({ field, adopted, written }) => ({
+                field,
+                ...(adopted === undefined ? {} : { adopted }),
+                ...(written === undefined ? {} : { written }),
+              })),
               bump,
             });
-      const held = new Map(rendered.map((entry) => [entry.field, entry]));
+      const logs = new Map(appended.map(({ field, log }) => [field, log]));
+      const cuts = new Map(compiled.map((entry) => [entry.field, entry.cuts]));
       const stamped: { log: string; digest: string }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
-        const entry = held.get(ref);
+        const log = logs.get(ref);
         const row = await run.capture.base(table, rowId);
         const stored =
-          entry === undefined || row === null
+          log === undefined || row === null
             ? value
-            : await this.#rendered(run.capture, row, table, field, entry.cuts);
+            : await this.#rendered(run.capture, row, table, field, cuts.get(ref) ?? []);
         await run.capture.store(table, rowId, field, stored);
         const digest = hashValue(Domain.PLAIN, stored ?? null);
-        if (entry !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null))
-          stamped.push({ log: entry.log, digest });
+        if (log !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null))
+          stamped.push({ log, digest });
         await Settle.wake(ctx, ref);
       }
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
@@ -415,7 +429,9 @@ export class Mutation {
       rows.size === 1 &&
       verdicts.every(({ verdict }) => verdict !== "head") &&
       touched.length <= 1 &&
-      touched.every(({ plain, inserted }) => !plain && !inserted) &&
+      touched.every(
+        ({ table, id, plain, inserted }) => !plain && !inserted && !capture.queried(table, id),
+      ) &&
       !joined &&
       run.schedules.count === 0 &&
       run.uploads.count === 0 &&

@@ -6,7 +6,7 @@ import { LIMITS } from "../../lib/limits";
 import { Ops, Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Kind } from "../../sequence/schema";
-import type { Id, MutationCtx } from "../server";
+import type { Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
 import { type Cut, Cuts } from "./cut";
@@ -50,6 +50,27 @@ export interface Named {
   readonly kind: Kind;
   readonly started: boolean;
   readonly owner: Owner;
+}
+
+export interface Hosting {
+  readonly field: string;
+  readonly kind: Kind;
+  readonly head?: Value | undefined;
+  readonly headDigest?: string | undefined;
+  readonly written?: Value | undefined;
+  readonly digest: string;
+}
+
+/** {@link Hosted} */
+export interface Step {
+  readonly digest: string;
+  readonly row?: ArrayBuffer;
+}
+
+export interface Compiled {
+  readonly adopted?: Step;
+  readonly written?: Step;
+  readonly cuts: Cut[];
 }
 
 /** {@link Stamped} */
@@ -254,40 +275,75 @@ export class Writing {
     return { row, cuts, log };
   }
 
-  /** {@link Hosted}, {@link Adopted} */
-  async hosted(
-    named: Named,
-    head: Value | undefined,
-    headDigest: string | undefined,
-    written: Value | undefined,
-    digest: string,
-  ): Promise<{ cuts: Cut[]; log: Id<"fieldLog"> } | undefined> {
+  /** {@link Hosted}, {@link Snapshot}, {@link Adopted} */
+  static async compile(
+    this: void,
+    db: QueryCtx["db"],
+    snapshot: bigint,
+    { field: ref, kind, head, headDigest, written, digest }: Hosting,
+  ): Promise<Compiled | undefined> {
     const tail = new Tail();
-    let field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    if (field.root === null) return undefined;
-    if (
-      head !== undefined &&
-      headDigest !== undefined &&
-      headDigest !== (field.digest ?? NOTHING)
-    ) {
-      await this.adopt(named, head, headDigest, tail);
-      field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    }
+    const opened = await Field.open(db, ref, kind, snapshot, tail, false);
+    if (opened.root === null) return undefined;
+    const now = stamp(snapshot);
+    const adopted =
+      head !== undefined && headDigest !== undefined && headDigest !== (opened.digest ?? NOTHING)
+        ? await Writing.#adopted(opened, head, headDigest, now)
+        : undefined;
+    const field =
+      adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, false);
+    const stepped = adopted === undefined ? {} : { adopted };
     const writer = Writer.deployment();
-    const counter = await this.#counter(field);
-    const row = await Compile.row(field, head, written, [writer, counter], this.now);
+    const counter = field.shown.get(writer.hex) + 1;
+    const row = await Compile.row(field, head, written, [writer, counter], now);
     if (row.ops.length === 0) {
-      if ((field.digest ?? NOTHING) !== digest) await this.shown(named.field, digest);
-      return undefined;
+      if ((field.digest ?? NOTHING) !== digest)
+        return { ...stepped, written: { digest }, cuts: [] };
+      return adopted === undefined ? undefined : { adopted, cuts: [] };
     }
     const after = field.shown;
     after.raise(writer.hex, counter);
-    const cuts = await field.view(after, row);
-    const seq = HOSTED_SEQ + counter;
     return {
-      cuts,
-      log: await Log.append(this.db, named.field, row, seq, { rendered: true, digest }),
+      ...stepped,
+      written: { digest, row: Bytes.buffer(row.encode()) },
+      cuts: await field.view(after, row),
     };
+  }
+
+  /** {@link Adopted}, {@link Snapshot} */
+  static async #adopted(
+    this: void,
+    field: Field,
+    value: Value,
+    digest: string,
+    now: number,
+  ): Promise<Step> {
+    const writer = Writer.deployment();
+    const counter = field.shown.get(writer.hex) + 1;
+    const row = await Compile.row(field, await Render.value(field), value, [writer, counter], now);
+    field.tail.rendered(digest);
+    if (row.ops.length === 0) return { digest };
+    field.tail.logged(row, HOSTED_SEQ + counter, false, true);
+    return { digest, row: Bytes.buffer(row.encode()) };
+  }
+
+  /** {@link Hosted}, {@link Root} */
+  async hosted(ref: string, row: Row, digest: string): Promise<Id<"fieldLog">> {
+    const { hex } = row.writer;
+    await Log.has(this.db, ref, hex, row.counter);
+    await this.db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", ref).gt("ts", this.snapshot))
+      .first();
+    if (Log.ranged(row))
+      await this.db
+        .query("fieldRoots")
+        .withIndex("by_field", (q) => q.eq("field", ref))
+        .unique();
+    return await Log.append(this.db, ref, row, HOSTED_SEQ + row.counter, {
+      rendered: true,
+      digest,
+    });
   }
 
   /** {@link Fence} */

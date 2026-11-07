@@ -3,6 +3,7 @@ import { type Infer, v } from "convex/values";
 import { checkpointValidator, countersValidator } from "../component/joins";
 import { answerValidator, epochValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
+import { cutValidator } from "../component/sequenced/cut";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
@@ -12,6 +13,7 @@ import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -138,6 +140,16 @@ export const replayValidator = v.object({
 });
 export type Replay = Infer<typeof replayValidator>;
 
+/** {@link JoinLaw} */
+export const viewedValidator = v.object({
+  field: v.string(),
+  started: v.boolean(),
+  cuts: v.array(cutValidator),
+  through: v.optional(v.array(cutValidator)),
+  below: v.boolean(),
+});
+export type Viewed = Infer<typeof viewedValidator>;
+
 /**
  * What a replicated mutation's nested call of another carries to the callee's transport: the
  * join its caller's transaction holds (`component/joins.ts`), and the state the nested call's
@@ -147,6 +159,7 @@ export const joinValidator = v.object({
   id: v.string(),
   entropy: v.optional(v.number()),
   unmetered: readValidator,
+  viewed: v.array(viewedValidator),
 });
 export type Join = Infer<typeof joinValidator>;
 

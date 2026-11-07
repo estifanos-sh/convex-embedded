@@ -7,6 +7,8 @@ import { ConvexError, type GenericId, type Value } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
 import { canonicalJson } from "../src/lib/hash";
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
@@ -174,9 +176,20 @@ export class RemovedCheck {
     clearTimeout(guard);
     await a.destroy();
     await b.destroy();
+    const verdictRow: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "removed",
+      phase: "once",
+      ops: 0,
+      ms: performance.now() - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
     const report = {
       browser: "node",
-      rows: [],
+      rows: [verdictRow],
       timed: [
         (performance.timeOrigin + started) / 1000,
         (performance.timeOrigin + performance.now()) / 1000,
@@ -192,6 +205,7 @@ export class RemovedCheck {
         devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
       },
     };
+    console.info(`check removed: ${JSON.stringify(report.check)}`);
     for (const failure of failures) console.error(`removed: ${failure}`);
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.removed.json`;

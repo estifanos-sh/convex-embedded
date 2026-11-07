@@ -110,6 +110,7 @@ export class Run {
               (joining?.replay?.fields ?? []).flatMap(({ ref, tail }) =>
                 tail === undefined ? [] : [{ field: ref, tail }],
               ),
+            joining?.viewed,
           )
         : undefined;
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
@@ -411,6 +412,7 @@ export class Run {
               id: this.#join,
               ...(entropy === undefined ? {} : { entropy }),
               unmetered: Meter.more(this.#before, this.unmetered),
+              viewed: this.source?.viewed ?? [],
             },
           },
         },
