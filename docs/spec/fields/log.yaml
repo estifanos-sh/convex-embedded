@@ -54,21 +54,23 @@ Shown:
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A fold that
     writes `fieldRendered` names on it the root's cursor it commits, `upTo`; one that writes the
     root alone raises nothing shown, so the rendered document and the flagged rows past its `upTo`
-    read what is shown without the root. A rendering record,
+    read what is shown without the root. The digest and the snapshot `at` it stands at are the
+    root's, which no feed reads, so `fieldRendered` changes only when what is shown does. A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
-    on and writes the digest through `fields.shown`, the one push path to `fieldRendered`, stamped
+    on and writes the digest through `fields.shown`, the one push path to the root, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. A rendering record that
-    leaves its row's value as it found it stamps `fieldRendered` the same way and raises `shown` to
+    leaves its row's value as it found it stamps the root the same way and raises `fieldRendered.shown` to
     its own row: Convex takes a patch that changes nothing for no write, so only this conflicts with
     a fold on a snapshot under the record, which would render the writer's deferred rows the
     record's own view already passed, and its own row, which no earlier write shows, keeps the stamp
     a write when the digest and the snapshot it stamps are the ones the last fold committed. The newest digest is the last flagged row's past the cursor
-    that names one, else `fieldRendered.digest`. A fold's digest goes through `fields.shown`
+    that names one, else the root's. A fold's digest goes through `fields.shown`
     and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
-    for a fold can render with flagged rows past its slice. A fold that passes flagged rows raises
-    `fieldRendered` to them with the last digest they name, for past the cursor no row names it. A
+    for a fold can render with flagged rows past its slice. A fold that passes flagged rows names on
+    the root the last digest they name, for past the cursor no row names it, and writes
+    `fieldRendered` only when they show a row it did not yet show. A
     push reads the flagged rows once, on its first view of the field, and its tail carries them,
     what they show and their digest (Tail), the rows a writer's counters reach contiguously from the
     state being covered, so a view reads none of them again.
@@ -219,7 +221,7 @@ Root:
     each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
     What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
     reads it on its snapshot and, moving its row, writes no component document (Shown), and a fold writes `fieldRendered` only
-    when it shows a row not yet shown or passes a flagged row, so a fold of rows already shown, the
+    when it shows a row not yet shown, so a fold of rows already shown, the
     root, pages and seeds it moves, changes no value a push renders and meets none. A rendering record reads in its transaction, only for a writer not
     yet shown, a floor stamped past its snapshot, the `floored` only a bury that raises the floor writes, so no other write of the root meets it: a floor meets every shown writer's latest row and the log closes a
     writer's next row over its last (fields/merge.yaml, Frontier), so no floor a fold raises after
@@ -483,7 +485,7 @@ Reread:
     answers `shown`, the highest counter the field shows of the writer that replica hashes to
     (fields/ids.yaml, Owner), on the rendered document and the rows flagged past the cursor it
     names (Shown), never the root, as every feed read of what is shown reads it: a fold that writes
-    the root alone reruns no feed, and a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
+    the root alone, a digest it passes included, reruns no feed, and a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
     clamped to it: a count of the caller's own rows discloses no value, and a clamp would hide the
     very rows this rule exists to reach. The log names writers, never replicas, so no caller names
     another's. Once an answer brings the feed to its bound, the cursor standing at the last row

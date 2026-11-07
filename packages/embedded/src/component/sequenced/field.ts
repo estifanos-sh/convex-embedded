@@ -115,7 +115,7 @@ export class Field {
     ]);
     const field = new Field(db, ref, kind, root, rendered, tail, entered);
     if (root !== null && rendered !== null) {
-      const { at } = rendered;
+      const { at } = root;
       await tail.open(
         field.state,
         View.decode(rendered.shown),
@@ -179,7 +179,7 @@ export class Field {
 
   /** {@link Adopted} */
   get digest(): string | undefined {
-    return this.tail.digest ?? this.rendered?.digest;
+    return this.tail.digest ?? this.root?.digest;
   }
 
   get past(): Past {
@@ -803,6 +803,8 @@ export class Field {
     const last = slice.at(-1);
     this.#folded = [...containers.values()];
     const upTo = last === undefined ? root.upTo : { ts: Log.stamped(db, last.ts), seq: last.seq };
+    const at = typeof root.at === "bigint" ? root.at : undefined;
+    const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;
     await db.patch("fieldRoots", root._id, {
       upTo,
       state: keep.bytes,
@@ -811,16 +813,10 @@ export class Field {
       containers: this.#folded,
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
       ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
+      ...(digest === undefined ? {} : { digest }),
     });
-    const at = typeof rendered.at === "bigint" ? rendered.at : undefined;
-    const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;
     const shows = !after.same(before);
-    if (shows || digest !== undefined)
-      await db.patch("fieldRendered", rendered._id, {
-        shown: after.bytes,
-        upTo,
-        ...(digest === undefined ? {} : { digest }),
-      });
+    if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes, upTo });
     return { cuts, shows };
   }
 

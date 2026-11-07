@@ -222,15 +222,12 @@ export class Writing {
 
   /** {@link Adopted}, {@link Shown} */
   async shown(ref: string, digest: string, at?: bigint): Promise<void> {
-    const rendered = await this.db
-      .query("fieldRendered")
+    const root = await this.db
+      .query("fieldRoots")
       .withIndex("by_field", (q) => q.eq("field", ref))
       .unique();
-    if (rendered !== null)
-      await this.db.patch("fieldRendered", rendered._id, {
-        digest,
-        at: at ?? this.db.vars.commitTs,
-      });
+    if (root !== null)
+      await this.db.patch("fieldRoots", root._id, { digest, at: at ?? this.db.vars.commitTs });
   }
 
   /** {@link Shown} */
@@ -244,11 +241,8 @@ export class Writing {
     if (rendered === null) return;
     const shown = View.decode(rendered.shown);
     shown.raise(logged.writer, logged.counter);
-    await this.db.patch("fieldRendered", rendered._id, {
-      digest,
-      at: this.snapshot,
-      shown: shown.bytes,
-    });
+    await this.db.patch("fieldRendered", rendered._id, { shown: shown.bytes });
+    await this.shown(logged.field, digest, this.snapshot);
   }
 
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
@@ -266,7 +260,7 @@ export class Writing {
     if (await this.#started(named)) this.born.add(named.field);
     const [writer, counter] = dot;
     const { hex: deployment } = Writer.deployment();
-    const at = typeof opened.rendered?.at === "bigint" ? opened.rendered.at : undefined;
+    const at = typeof opened.root?.at === "bigint" ? opened.root.at : undefined;
     for (const logged of await Log.dots(this.db, named.field, [
       [writer.hex, tail.shown.get(writer.hex), counter - 1],
       [deployment, tail.shown.get(deployment), Number.MAX_SAFE_INTEGER],
