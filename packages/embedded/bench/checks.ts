@@ -992,7 +992,8 @@ async function device(index: number): Promise<void> {
     if (tabs === undefined) throw new Error(`${workload} runs on browser devices`);
     return tabs;
   };
-  const send = (report: Report) => process.send!(report);
+  const send = (report: Report, sent?: () => void) =>
+    process.send!(report, undefined, undefined, sent);
   const me = new Device(replica, settleMs);
   me.watch();
   const seen = new Map<number, number>();
@@ -1353,8 +1354,7 @@ async function device(index: number): Promise<void> {
         clearInterval(reporting);
         await show();
         await replica.destroy();
-        send({ done: "closed", calls: wire.calls });
-        process.exit(0);
+        send({ done: "closed", calls: wire.calls }, () => process.exit(0));
       }
     })();
   });
