@@ -291,8 +291,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   answers the store; the calls a device makes while its reset reopens its store all answer and
  *   land; a push sent again from an earlier epoch is refused and its write lands once
  *   (`epochs.ts`).
- * - `diverged`: a reader reopened on its deployment restored and written past it empties its store
- *   on its kept mark, keeping its device-only row (`diverged.ts`).
+ * - `diverged`: a device reopened on its deployment restored past what it wrote and written on
+ *   empties its store, keeping its device-only row, and another's unsent write lands (`diverged.ts`).
  * - `foreign`: a store synced with one deployment opened against another empties and replays its
  *   outbox there, each write landing once, with no reconnect loop, as does one that read a fresh
  *   deployment before its own write stamped it (`foreign.ts`).

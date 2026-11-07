@@ -11,7 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Kept } from "../../../docs/spec/storage/outbox.md";
-import type { Marked } from "../../../docs/spec/sync/drift.yaml";
+import type { Diverged } from "../../../docs/spec/sync/drift.yaml";
 
 const seed = makeFunctionReference<"mutation">("resets:seed");
 const edit = makeFunctionReference<"mutation">("resets:edit");
@@ -24,7 +24,7 @@ const AFTER = ["a", "b", "c", "d", "e"];
 
 type Kinds = { run: string; text: string };
 
-/** The `diverged` product check: {@link Marked}, {@link Kept} (`bench/SPEC.md`). */
+/** The `diverged` product check: {@link Diverged}, {@link Kept} (`bench/SPEC.md`). */
 export class DivergedCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -86,6 +86,16 @@ export class DivergedCheck {
       "the seeded text to reach the device",
       device.until(rows, { run }, (answer) => text(answer) === "v").then(() => true),
     );
+    const unsent = `${run}:unsent`;
+    const unsentPath = join(stores, `diverged-${run}`, "unsent.db");
+    await hosted.mutation(seed, { run: unsent, n: 0, text: "v" });
+    let writer = new Replica(unsentPath, url);
+    await writer.open(true);
+    writer.watch(rows, { run: unsent }, () => {});
+    await bounded(
+      "the seeded text to reach the writing device",
+      writer.until(rows, { run: unsent }, (answer) => text(answer) === "v").then(() => true),
+    );
 
     stage = "export";
     mkdirSync(dirname(snapshot), { recursive: true });
@@ -93,7 +103,7 @@ export class DivergedCheck {
     await cli(["export", "--path", snapshot]);
 
     stage = "before";
-    for (const suffix of BEFORE) await hosted.mutation(edit, { run, suffix });
+    for (const suffix of BEFORE) await device.mutation(edit, { run, suffix });
     const held = `v${BEFORE.join("")}`;
     const undone = `${run}:undone`;
     await hosted.mutation(seed, { run: undone, n: 0, text: "undone" });
@@ -110,6 +120,15 @@ export class DivergedCheck {
       device.idle().then(() => true),
     );
     await device.close();
+    await writer.mutation(edit, { run: unsent, suffix: "1" });
+    await bounded(
+      "the writing device to settle before the restore",
+      writer.idle().then(() => true),
+    );
+    await writer.online(false);
+    await writer.replication((state) => state.status !== "online");
+    await writer.mutation(edit, { run: unsent, suffix: "2" });
+    await writer.close();
 
     stage = "restore";
     await cli(["import", snapshot, "--replace-all", "-y"]);
@@ -148,6 +167,21 @@ export class DivergedCheck {
     await device.online(false);
     const left = text(await device.query(rows, { run: undone }));
     await device.destroy();
+
+    stage = "unsent";
+    writer = new Replica(unsentPath, url);
+    await writer.open(true);
+    writer.watch(rows, { run: unsent }, () => {});
+    await bounded(
+      "the unsent write to land on the restored deployment",
+      writer.until(rows, { run: unsent }, (answer) => text(answer) === "v2").then(() => true),
+    );
+    await bounded(
+      "the writing device to settle after the restore",
+      writer.idle().then(() => true),
+    );
+    await writer.destroy();
+    const replayed = text(await hosted.query(rows, { run: unsent }));
     rmSync(snapshot, { force: true });
     clearTimeout(guard);
 
@@ -169,6 +203,8 @@ export class DivergedCheck {
         `reopen: the store still answers ${JSON.stringify(left)} offline: it met no epoch on \`diverged\``,
       );
     if (!kept) failures.push("reopen: the emptying lost the store's device-only row");
+    if (replayed !== "v2")
+      failures.push(`unsent: the deployment reads ${JSON.stringify(replayed)}, not "v2"`);
     if (shown.some((now) => now !== held && now !== expected))
       failures.push(`reopen: the watch showed ${JSON.stringify(shown)}, a text of neither history`);
     if (connects > 2)
@@ -193,6 +229,7 @@ export class DivergedCheck {
       texts: { held, restored, deployment, final, shown },
       kept,
       left,
+      replayed,
       connects,
       check: { pass: failures.length === 0, failures },
     };

@@ -723,7 +723,15 @@ fn decode_answer(value: Value) -> RemoteResult<(Tail, Vec<storage::RemoteIdMappi
     let Some(tail) = answer.array("tails")?.into_iter().next() else {
         return Err(RemoteError::protocol("a feed answer holds no tail"));
     };
-    let mut tail = Fields::exact(tail, "feed tail", &["rows", "cursor", "more", "named"])?;
+    let mut tail = Fields::exact(
+        tail,
+        "feed tail",
+        &["rows", "cursor", "more", "named", "diverged"],
+    )?;
+    // docs/spec/sync/drift.yaml, Diverged
+    if tail.optional_boolean("diverged")?.unwrap_or(false) {
+        return Err(RemoteError::Epoch);
+    }
     let rows = tail
         .array("rows")?
         .into_iter()

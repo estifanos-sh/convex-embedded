@@ -607,9 +607,10 @@ Unshown:
 Collected:
   rule: >-
     Deleting a row with collaborative fields, through a replicated function, starts a component pass
-    that deletes each field's log, pages, nodes, ids, keys, lists, seeds, rendered, root and control
+    that deletes each field's rendered, log, pages, nodes, ids, keys, lists, seeds, root and control
     documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
-    concurrent wake finds it. A row deleted by a plain mutation has no event of its own: a device's
+    concurrent wake finds it, rendered first so no feed reads a log the pass has begun as one a
+    restore moved back (sync/drift.yaml, Diverged). A row deleted by a plain mutation has no event of its own: a device's
     refused write to it, or the next settle of one of its fields, finds the row gone and starts the
     pass, and until one of those comes its documents stay.
   from: [Settled, principles.Cost]

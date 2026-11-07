@@ -821,10 +821,14 @@ impl Session {
         if let Some(watched) = self.ops.unwatch() {
             self.base.unsubscribe(watched);
         }
+        let answered = self.store.read(|store| {
+            let fields = store.fields();
+            Ok(fields.writer()?.zip(fields.acked()?))
+        })?;
         self.query(
             waiter,
             protocol::pull_function()?,
-            protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
+            protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID], answered),
         )?;
         Ok(())
     }
@@ -854,6 +858,10 @@ impl Session {
         };
         if value.get("contractId").and_then(Value::as_str) != Some(CURRENT_WIRE_CONTRACT_ID) {
             return Ok(false);
+        }
+        // docs/spec/sync/drift.yaml, Diverged
+        if value.get("diverged") == Some(&Value::Boolean(true)) {
+            return Ok(true);
         }
         let (named, first) = match value.get("epoch") {
             Some(Value::Null) => (Epoch::Before, false),

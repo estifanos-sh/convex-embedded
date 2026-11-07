@@ -95,7 +95,9 @@ reruns as that job's state moves (Identity).
 
 Until the reset ends, every component call on that state (a hosted read or write, a page read, a
 push, a feed or snapshot, an upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract,
-writing nothing; a refused query reads the stamp, so its next run is the reset's end.
+writing nothing; a refused query reads the stamp, so its next run is the reset's end. A hosted read
+of a replicated query reads the stamp before its handler, though the rows it reads stand (Kept), so
+every caller of the function meets the reset alike.
 
 ## Loading
 

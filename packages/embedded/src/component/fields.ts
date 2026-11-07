@@ -760,7 +760,7 @@ export const feed = query({
     return await Promise.all(
       fields.map(async ({ field, cursor, cap, upTo }) => {
         const bound = capabilities.check(identity, field, upTo, cap);
-        const { rows, past, more, values } = await Log.feed(
+        const { rows, past, more, values, diverged } = await Log.feed(
           ctx.db,
           field,
           cursor,
@@ -773,6 +773,7 @@ export const feed = query({
           cursor: past,
           more,
           named: await lineage.pairs(values),
+          ...(diverged === undefined ? {} : { diverged }),
         };
       }),
     );

@@ -79,6 +79,7 @@ export class Collect {
     >
   > {
     const { db } = this;
+    yield* db.query("fieldRendered").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldLog").withIndex("by_cursor", (q) => q.eq("field", field));
     yield* db.query("fieldLists").withIndex("by_cursor", (q) => q.eq("field", field));
     yield* db.query("fieldSeeded").withIndex("by_slot", (q) => q.eq("field", field));
@@ -88,7 +89,6 @@ export class Collect {
     yield* db.query("fieldIds").withIndex("by_lo", (q) => q.eq("field", field));
     yield* db.query("fieldPages").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldNodes").withIndex("by_field", (q) => q.eq("field", field));
-    yield* db.query("fieldRendered").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldRoots").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldControl").withIndex("by_field", (q) => q.eq("field", field));
   }

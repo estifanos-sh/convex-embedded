@@ -12,6 +12,7 @@ import {
   EMBEDDED_PROTOCOL_MISMATCH,
   currentRuntime,
   selectWireContractId,
+  stateRefused,
 } from "../contract/wire";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
@@ -25,6 +26,7 @@ import {
   rowsRequestValidator,
 } from "./page";
 import type { Feed } from "../../../../docs/spec/fields/log.yaml";
+import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type {
@@ -33,11 +35,12 @@ import type {
   Identity as ResetIdentity,
 } from "../../../../docs/spec/sync/reset.md";
 
-/** {@link Feed}, {@link Watch}, {@link Split} */
+/** {@link Feed}, {@link Watch}, {@link Split}, {@link Diverged} */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
     contractIds: v.array(v.string()),
+    answered: v.optional(v.object({ writer: v.bytes(), through: v.number() })),
   }),
   v.object({
     kind: v.literal("feed"),
@@ -75,6 +78,7 @@ const pullReturnsValidator = v.union(
      * and while a reset runs.
      */
     epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
+    diverged: v.optional(v.literal(true)),
     deployment: v.object({
       name: v.string(),
       region: v.union(v.string(), v.null()),
@@ -128,22 +132,22 @@ export class Pull {
       // waits on and send it to begin the reset again.
       const epoch =
         standing === "current" ? await ctx.runQuery(component.contracts.epoch, {}) : null;
+      const diverged =
+        standing === "current" &&
+        args.answered !== undefined &&
+        (await ctx.runQuery(component.receipts.through, { writer: args.answered.writer })) <
+          args.answered.through;
       return {
         identity,
         ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
         contractId,
         ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
         epoch,
+        ...(diverged ? { diverged } : {}),
         deployment: { name, region, class: deploymentClass },
       };
     }
-    if ((await ctx.runQuery(component.contracts.read, {})) !== "current") {
-      throw new ConvexError({
-        code: EMBEDDED_PROTOCOL_MISMATCH,
-        expected: [CURRENT_WIRE_CONTRACT_ID],
-        message: `The deployment's embedded state is written under another wire contract than ${CURRENT_WIRE_CONTRACT_ID}, or being reset to it.`,
-      });
-    }
+    if ((await ctx.runQuery(component.contracts.read, {})) !== "current") throw stateRefused();
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);

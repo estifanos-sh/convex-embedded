@@ -45,26 +45,46 @@ Audited:
     unrepaired, never cut short.
   from: [principles.Deterministic, principles.NoLoss]
 
-Marked:
+Diverged:
   rule: >-
-    Each placement that moves a field draws a random 16-byte mark, written on the field's head and
-    on its log page, which also carries the mark of the seq before its first (none past seq 0). A
-    feed answer names the mark of the seq it reaches and a snapshot's open the mark of its seq; the
-    device keeps the mark of the seq it holds a field at and its feed names it. A feed answers
-    `diverged` for a field whose head is below that seq, or whose mark there (its head's, or the
-    first log page's the feed reads) is not the one named: the deployment's state moved back under
-    the device, by a restore (`convex import --replace-all` of an earlier export) or an edit of the
-    component's tables, which no answer of a Quiet feed would show. Both are read with what the feed
-    already reads, after the capability it names is found the caller's, so `diverged` discloses
-    nothing to another identity, and before the log's floor is, so a restore is never read as a
-    collection. A log collected past the device's seq holds no mark there, and answers the device
-    nothing it can continue: it installs the field's snapshot, which
-    replaces its copy whole and names the mark of its own seq. The device meets `diverged` as
-    another epoch (sync/reset.md, Epoch): it empties its store and replays its outbox, each write
-    decided by the deployment's run. The store keeps the mark with the seq, written in the
-    transaction that moves the seq, so a store reopened names it as the one that took it did. A
-    field the device holds no mark of (at seq 0) is checked by its head alone.
-  from: [principles.Deterministic, principles.NoLoss]
+    A device learns the deployment's state moved back under it, by a restore (`convex import
+    --replace-all` of an earlier export) or an edit of the component's tables, from what only that
+    history holds: a restored state keeps the epoch it was exported under, for an import brings the
+    `epochs` table back with the rest, and a mark drawn into the state would come back with it, so
+    the only marks are what the device itself read and wrote there. What it read is a feed's cursor
+    `(ts, seq)`: a commit timestamp no later commit repeats, for Convex's clock moves on across a
+    restore, a flip rewrites a row in place, and a row leaves the log only with its whole field. A
+    feed answers `diverged` for a field whose log holds no row at the cursor it names and whose
+    rendered document stands; a collection takes the rendered document first (fields/log.yaml,
+    Collected), so a field being collected answers nothing (mutations/delete.yaml, Gone), and a
+    field the restore took whole answers nothing the same way, for nothing the deployment holds
+    tells the two apart. What it wrote is the newest counter whose answer it holds: an identity read
+    names it with the store's writer and answers `diverged` when that writer's admission
+    (mutations/admission.yaml, Counter) stands below it, one read a connection, which catches a
+    device whose cursor never passed its own rows, and (sync/reset.md, Forgotten) stays what a
+    device that was connected across the restore meets at its next push. Both are read after what
+    refuses a caller: the feed's capability, the identity read's standing, so `diverged` discloses
+    nothing to another identity. A restore at or past both leaves them, and the device goes on: what
+    it holds is a prefix of what the deployment holds. The device meets `diverged` as another epoch
+    (sync/reset.md, Epoch), keeping what only its store holds, emptying it and replaying its outbox,
+    each write decided by the deployment's run; a write the deployment answered and the restore
+    took is gone with that history, as in Convex. A store emptied this way holds no cursor and no
+    writer, so it meets this once. A device that read and wrote nothing a restore took holds no
+    history of it: a row the restore took or moved is a row its pages read as the deployment's copy
+    once watched, and a page not watched stands as the store holds it, as after any write it has not
+    read (sync/pages.yaml, CatchUp), so a restore empties such a store only when an operator rotates
+    the epoch (Rotated).
+  from:
+    [
+      fields/log.Cursor,
+      fields/log.Feed,
+      fields/log.Collected,
+      mutations/admission.Counter,
+      mutations/delete.Gone,
+      sync/pages.CatchUp,
+      principles.Deterministic,
+      principles.NoLoss,
+    ]
   checked: [diverged]
 
 Rotated:
@@ -74,4 +94,4 @@ Rotated:
     secret, clearing nothing: every device meets another epoch at its next identity read (sync/reset.md,
     Epoch), and a deployment cloned by import stops sharing the original's epoch and secret, so no
     capability or handle one minted is the other's.
-  from: [Marked, principles.Authorization]
+  from: [Diverged, principles.Authorization]

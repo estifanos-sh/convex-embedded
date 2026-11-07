@@ -58,7 +58,7 @@ const LISTED_PAGE = 8;
 /** The searched rows behind the page a device opens mid-reset, written `TAILED_WRITES` at a time. */
 const TAILED = 768;
 const TAILED_WRITES = 64;
-/** What the deployment's bulk texts weigh together: past what one slice reads (16 MiB). */
+/** What the bulk rows' logs weigh together, as a device writes them: past what a slice reads (16 MiB). */
 const BULK_BYTES = 24 << 20;
 const WORD = "zebra";
 /** The items the long list holds: past what one record's commands place, and past 2,000. */
@@ -270,7 +270,8 @@ export class ResetCheck {
     await writer.idle();
     const size = Math.min(1 << 20, Math.ceil(BULK_BYTES / scale));
     for (let n = 0; n < scale; n += 1)
-      await hosted.mutation(seed, { run: `${run}:bulk`, n, text: "x".repeat(size) });
+      await writer.mutation(seed, { run: `${run}:bulk`, n, text: "x".repeat(size) });
+    await writer.idle();
     const long = `${run}:long`;
     await hosted.mutation(seed, { run: long, n: 0, text: "long", items: LONG });
     for (let from = 0; from < 2 * BLOCKS; from += BLOCKS)

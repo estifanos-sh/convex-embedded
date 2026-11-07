@@ -202,6 +202,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Array<{
           cursor: { seq: number; ts: bigint } | null;
+          diverged?: true;
           more: boolean;
           named: Array<{ id: string; lineage: string; table: string }>;
           rows: Array<{ refused?: true; row: ArrayBuffer }>;

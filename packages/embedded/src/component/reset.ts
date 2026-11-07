@@ -18,7 +18,7 @@ export class Reset {
     for (const table of CLEARED)
       for await (const doc of ctx.db.query(table)) {
         await ctx.db.delete(doc._id);
-        if ((await meter.shortfall(Meter.STEP)) !== undefined) {
+        if ((await meter.shortfall(Meter.plus(Meter.STEP, Meter.LINE))) !== undefined) {
           await Stamp.start(ctx);
           return;
         }

@@ -19,6 +19,7 @@ const edit = makeFunctionReference<"mutation">("notes:edit");
 const flag = makeFunctionReference<"mutation">("notes:flag");
 const remove = makeFunctionReference<"mutation">("notes:remove");
 const get = makeFunctionReference<"query">("history:get");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kept = makeFunctionReference<"query">("sequencer:kept");
 
@@ -112,6 +113,7 @@ export class GoneCheck {
           if (answer !== null) resolve();
         });
       });
+      await device.hold(whole, { id }, (answer: unknown) => answer !== null);
       if (name !== "unfollowed") {
         await device.mutation(edit, { id, pos: 0, remove: 0, text: "online " });
         await device.idle();
@@ -146,8 +148,10 @@ export class GoneCheck {
       }
       const from = performance.now();
       back = true;
-      if (name === "restored") await device.open(true);
-      else await device.online(true);
+      if (name === "restored") {
+        await device.open(true);
+        stop = device.watch(whole, { id }, () => {});
+      } else await device.online(true);
       const idle = await settles(device);
       const ms = performance.now() - from;
       if (!idle)

@@ -34,4 +34,17 @@ export function selectWireContractId(
 }
 
 export const EMBEDDED_PROTOCOL_MISMATCH = WIRE_ERROR_PROTOCOL_MISMATCH;
+
+/** A call on a component state of another contract, or being reset to this one. */
+export function stateRefused(): ConvexError<{
+  code: string;
+  expected: string[];
+  message: string;
+}> {
+  return new ConvexError({
+    code: EMBEDDED_PROTOCOL_MISMATCH,
+    expected: [CURRENT_WIRE_CONTRACT_ID],
+    message: `The deployment's embedded state is written under another wire contract than ${CURRENT_WIRE_CONTRACT_ID}, or being reset to it.`,
+  });
+}
 export const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY = "unauthenticated";

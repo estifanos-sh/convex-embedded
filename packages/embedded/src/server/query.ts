@@ -45,6 +45,7 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
+import { stateRefused } from "../contract/wire";
 import type {
   Fingerprint,
   Lean,
@@ -53,6 +54,7 @@ import type {
   Unreturned,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Current, Refused } from "../../../../docs/spec/sync/reset.md";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -328,8 +330,14 @@ class QueryRun {
     private readonly handler: QueryHandler,
   ) {}
 
-  hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
-    return this.#run(ctx, authored, undefined, []);
+  /** {@link Refused}, {@link Current} */
+  async hosted(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    authored: Record<string, unknown>,
+  ): Promise<Ran> {
+    const standing = await ctx.runQuery(this.installation.component.contracts.read, {});
+    if (standing !== "current" && standing !== "unsealed") throw stateRefused();
+    return await this.#run(ctx, authored, undefined, []);
   }
 
   carried(

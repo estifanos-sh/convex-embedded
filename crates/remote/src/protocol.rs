@@ -14,8 +14,13 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
 }
 
-pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
-    let request = ::value::Object::from([
+/// `answered`, the store's writer and the newest counter whose answer it holds
+/// (docs/spec/sync/drift.yaml, Diverged).
+pub(crate) fn identity_args(
+    contract_ids: &[&str],
+    answered: Option<(sequence::Writer, u64)>,
+) -> ConvexArgs {
+    let mut request = ::value::Object::from([
         ("kind".to_owned(), Value::String("identity".to_owned())),
         (
             "contractIds".to_owned(),
@@ -27,6 +32,15 @@ pub(crate) fn identity_args(contract_ids: &[&str]) -> ConvexArgs {
             ),
         ),
     ]);
+    if let Some((writer, through)) = answered {
+        request.insert(
+            "answered".to_owned(),
+            crate::codec::Object::default()
+                .value("writer", Value::Bytes(writer.0.to_vec()))
+                .value("through", crate::push::count(through))
+                .finish(),
+        );
+    }
     ::value::Object::from([("request".to_owned(), Value::Object(request))])
 }
 

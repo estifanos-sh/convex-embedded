@@ -1,6 +1,10 @@
 import { ConvexError } from "convex/values";
 
-import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  EMBEDDED_PROTOCOL_MISMATCH,
+  stateRefused,
+} from "../contract/wire";
 import { internal } from "./_generated/api";
 import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -66,14 +70,14 @@ export class Stamp {
 
   /** Refuses a call unless the state is current: nothing is read across contracts. */
   async ensure(): Promise<void> {
-    if ((await this.read()) !== "current") throw Stamp.#refused();
+    if ((await this.read()) !== "current") throw stateRefused();
   }
 
   /** A mutation's {@link ensure}, which stamps a component holding no state current. */
   static async admit(this: void, ctx: MutationCtx): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row?.resetting !== true && row?.wire === CURRENT_WIRE_CONTRACT_ID) return;
-    if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw Stamp.#refused();
+    if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
   }
 
@@ -188,14 +192,6 @@ export class Stamp {
       expected: [CURRENT_WIRE_CONTRACT_ID],
       message:
         "The deployment holds no secret to seal a page's span under until a device's reset makes it.",
-    });
-  }
-
-  static #refused(this: void): ConvexError<{ code: string; expected: string[]; message: string }> {
-    return new ConvexError({
-      code: EMBEDDED_PROTOCOL_MISMATCH,
-      expected: [CURRENT_WIRE_CONTRACT_ID],
-      message: `The deployment's embedded state is written under another wire contract than ${CURRENT_WIRE_CONTRACT_ID}, or being reset to it.`,
     });
   }
 }

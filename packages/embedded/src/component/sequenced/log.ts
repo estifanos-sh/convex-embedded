@@ -17,6 +17,7 @@ import type {
   Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Carried, Frontier } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** {@link Slice} */
 const SLICE_BYTES = 2_097_152;
@@ -268,7 +269,7 @@ export class Log {
     return same !== null || later !== null;
   }
 
-  /** {@link Feed}, {@link Unshown} */
+  /** {@link Feed}, {@link Unshown}, {@link Diverged} */
   static async feed(
     this: void,
     db: QueryCtx["db"],
@@ -281,6 +282,7 @@ export class Log {
     past: Past | null;
     more: boolean;
     values: unknown[];
+    diverged?: true;
   }> {
     const rows: { row: ArrayBuffer; refused?: true }[] = [];
     const values: unknown[] = [];
@@ -303,6 +305,8 @@ export class Log {
         else if ("values" in form) values.push(...form.values);
       return true;
     };
+    if (cursor !== null && (await Log.#moved(db, field, cursor)))
+      return { rows, past, more: false, values, diverged: true };
     const after = cursor ?? { ts: 0n, seq: 0 };
     if (after.ts <= upTo)
       for await (const doc of db
@@ -316,6 +320,20 @@ export class Log {
       .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.ts).lte("ts", upTo)))
       if (!(await read(doc))) return { rows, past, more: holding, values };
     return { rows, past, more: false, values };
+  }
+
+  /** {@link Diverged} */
+  static async #moved(this: void, db: QueryCtx["db"], field: string, at: Past): Promise<boolean> {
+    const row = await db
+      .query("fieldLog")
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", at.ts).eq("seq", at.seq))
+      .first();
+    if (row !== null) return false;
+    const rendered = await db
+      .query("fieldRendered")
+      .withIndex("by_field", (q) => q.eq("field", field))
+      .first();
+    return rendered !== null;
   }
 
   /** {@link Seeded} */
