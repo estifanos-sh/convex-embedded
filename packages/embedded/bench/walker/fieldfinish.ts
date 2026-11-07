@@ -208,7 +208,7 @@ export class FieldFinish {
           first?.row === undefined ? undefined : Row.decode(new Uint8Array(first.row));
         gate.check(
           standing?.frontier.get(b.writer) === 3 &&
-            rows.map(({ frontier }) => frontier.get(b.writer)).join(",") === "0,2",
+            rows.map(({ frontier }) => frontier.get(b.writer)).join(",") === "1,2",
           `the carried rows are closed under their frontiers: ${rows.map(({ frontier }) => names(frontier)).join(" | ")}`,
         );
         FieldLog.print(`  the Head's frontier ${names(standing?.frontier ?? new Frontier())}`);

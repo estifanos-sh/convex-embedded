@@ -26,7 +26,9 @@ Carried:
     how many more records, each spending what the costliest of that call spent of every Convex
     limit, with its share of what the call held back to fold (fields/log.yaml, Born), and answering
     as many bytes as its largest answer, its transaction would still have run
-    whole, a call its transaction cut answering the records it ran and no room. A call stops before
+    whole past everything the line holds back before a record, the folds its records held back, not
+    what they then spent, among it, a call its transaction cut answering the records it ran and no
+    room. A call stops before
     a record whose answer, that large, would pass Convex's limit on a function's result, which no
     transaction metric counts. A device authoring faster than the deployment places sends each
     record once while a record's cost holds, whichever limit binds, and one call's room is no more

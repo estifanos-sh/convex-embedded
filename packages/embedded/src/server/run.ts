@@ -213,6 +213,7 @@ export class Run {
 
   /** Ends the run's join, which no nested call may join once the run's handler has returned. */
   async close(): Promise<void> {
+    await this.capture.seat();
     await this.#collect();
     if (!this.#owns || this.#join === undefined) return;
     await this.ctx.runMutation(this.installation.component.protocol.leave, { id: this.#join });

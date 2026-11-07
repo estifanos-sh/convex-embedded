@@ -234,6 +234,15 @@ export default defineEmbeddedSchema({
       }),
     ),
   }).index("by_run", ["run"]),
+  /** The `inserted` and `born` gates' rows (`linear/convex/borns.ts`): every field may be absent. */
+  borns: replicatedTable({
+    run: v.string(),
+    tag: v.string().optional(),
+    text: v.optional(e.text()),
+    doc: v.optional(e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) }))),
+    count: v.optional(e.count()),
+  }).index("by_run", ["run"]),
+  spend: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
   /**
    * The `spread` check's rows (`linear/convex/spreads.ts`): a block as the notes demo shapes one,
    * whose document fields a write spreads back as it read them.

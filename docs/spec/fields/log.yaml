@@ -228,9 +228,10 @@ Born:
     spends: a query budget, a few documents, the rows' bytes read and twice them written, each field's
     as the device predicts (runtime/limits/transactions.yaml, Predicted), so a record past that is cut
     or refused `limitExceeded` as any past the line is (runtime/limits/transactions.yaml, Line). A fold
-    that passes what was held back, or a row the fold cannot place, which a merge's view already
-    placed, so only a forged row, fails the call with its typed error and each of its records goes
-    alone (sync/push.yaml, Untyped): nothing is lost and no row waits on a settle that was never woken.
+    past what the transaction has left, what was held back and what its records did not spend, fails
+    the call with its typed error and each of its records goes alone (sync/push.yaml, Untyped):
+    nothing is lost and no row waits on a settle that was never woken. A row no view places, forged or
+    not, never reaches the fold: Faithful fails and the record is a Head (Dead).
   from:
     [
       Started,
@@ -240,6 +241,7 @@ Born:
       Snapshot,
       Deferred,
       Faithful,
+      Dead,
       Listed,
       sync/push.Untyped,
       runtime/limits/transactions.Line,
@@ -327,6 +329,18 @@ Once:
     A mutation writes a field's last value once: each patch, replace or insert of it replaces what the
     run holds, and later reads in the run return it.
   from: [principles.Convex]
+
+Inserted:
+  rule: >-
+    A row a run inserted ends at the last value the run or a nested call joined to it wrote to each
+    field (Once, mutations/nested.yaml, Join), as Convex's row does. An insert stores what it names; a
+    patch or replace after it holds its value in the run alone, or keeps what is stored, and nothing
+    later renders into such a row: a Hosted run logs no row of it, and a record's fold takes the row
+    as holding the record's value (Born). So the run stores each value the row does not hold as it
+    closes, before anything is logged or answered, and a digest hashes what the row then holds, or a
+    later adoption would revert the log to the insert's value (Adopted). A value the insert stored
+    and nothing replaced is not stored twice.
+  from: [Once, Hosted, Born, Adopted, mutations/nested.Join, principles.Convex, principles.NoLoss]
 
 Hosted:
   rule: >-

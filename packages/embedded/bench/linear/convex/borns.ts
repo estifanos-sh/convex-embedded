@@ -1,0 +1,99 @@
+import { makeFunctionReference } from "convex/server";
+import { type GenericId, v } from "convex/values";
+
+import { replicated } from "./_embedded/borns";
+
+const VALUES = { text: "seed", doc: { items: [{ n: 0 }] }, count: 1 };
+
+const seeded = (run: string, how: string, field: keyof typeof VALUES): Record<string, unknown> =>
+  how === "replace"
+    ? { run, ...VALUES }
+    : how === "omitted"
+      ? { run }
+      : { run, [field]: VALUES[field] };
+
+const fieldValidator = v.union(v.literal("text"), v.literal("doc"), v.literal("count"));
+
+const inserted = makeFunctionReference<"mutation", { row: unknown }, GenericId<"borns">>(
+  "borns:born",
+);
+const written = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"borns">; field: string; value: unknown }
+>("borns:write");
+
+export const born = replicated.internalMutation({
+  args: { row: v.any() },
+  handler: async (ctx, { row }) => await ctx.db.insert("borns", row),
+});
+
+export const write = replicated.internalMutation({
+  args: { id: v.id("borns"), field: v.string(), value: v.any() },
+  handler: async (ctx, { id, field, value }) => {
+    await ctx.db.patch(id, { [field]: value } as never);
+  },
+});
+
+export const insert = replicated.mutation({
+  args: { run: v.string(), how: v.string(), field: fieldValidator, last: v.any() },
+  handler: async (ctx, { run, how, field, last }) => {
+    const row = seeded(run, how, field);
+    if (how === "alone") return await ctx.db.insert("borns", { ...row, [field]: last } as never);
+    const id =
+      how === "joined"
+        ? await ctx.runMutation(inserted, { row })
+        : await ctx.db.insert("borns", row as never);
+    if (how === "replace") await ctx.db.replace(id, { ...row, [field]: last } as never);
+    else if (how === "nested") await ctx.runMutation(written, { id, field, value: last });
+    else
+      await ctx.db.patch(id, { ...(how === "mixed" ? { tag: how } : {}), [field]: last } as never);
+    return id;
+  },
+});
+
+export const put = replicated.mutation({
+  args: { id: v.id("borns"), field: v.string(), value: v.any() },
+  handler: async (ctx, { id, field, value }) => {
+    await ctx.db.patch(id, { [field]: value } as never);
+    return null;
+  },
+});
+
+export const row = replicated.query({
+  args: { id: v.id("borns") },
+  handler: (ctx, { id }) => ctx.db.get(id),
+});
+
+export const rows = replicated.query({
+  args: { run: v.string() },
+  handler: (ctx, { run }) =>
+    ctx.db
+      .query("borns")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
+export const pad = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    for (let n = 0; n < count; n += 1) await ctx.db.insert("spend", { run });
+    return null;
+  },
+});
+
+export const spend = replicated.mutation({
+  args: { run: v.string(), field: fieldValidator, last: v.any(), left: v.number() },
+  handler: async (ctx, { run, field, last, left }) => {
+    const id = await ctx.db.insert("borns", { ...seeded(run, "", field), [field]: last } as never);
+    for (let reads = 0; reads < 64; reads += 1) {
+      const { documentsRead } = await ctx.meta.getTransactionMetrics();
+      const take = Math.min(1024, documentsRead.remaining - left);
+      if (take <= 0) break;
+      await ctx.db
+        .query("spend")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .take(take);
+    }
+    return id;
+  },
+});

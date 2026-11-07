@@ -22,6 +22,7 @@ import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
 import { FieldAuth } from "./fieldauth";
+import { FieldBorn } from "./fieldborn";
 import { FieldFinish } from "./fieldfinish";
 import { FieldGates } from "./fieldgates";
 import { FieldHeads } from "./fieldheads";
@@ -416,6 +417,7 @@ export class FieldLog {
       ...FieldReview.sections(gate),
       ...FieldGates.sections(gate),
       ...FieldHeads.sections(gate),
+      ...FieldBorn.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
         continue;

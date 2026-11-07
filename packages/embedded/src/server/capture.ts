@@ -28,7 +28,13 @@ import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import type { Collected, Faithful, Fence, Rendered } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Collected,
+  Faithful,
+  Fence,
+  Inserted,
+  Rendered,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 
@@ -263,6 +269,12 @@ export class Capture implements HostedWriter {
     const top = root(field);
     await this.writer().patch(table, id, { [top]: stored[top] });
     this.#wrote(table, id, stored);
+  }
+
+  /** {@link Inserted} */
+  async seat(): Promise<void> {
+    for (const { table, id, field, value } of this.ledger.unseated())
+      await this.store(table, id, field, value);
   }
 
   async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
@@ -587,7 +599,7 @@ export class Capture implements HostedWriter {
     if (!declared) return;
     for (const field of declared.keys()) {
       const seeded = fieldValue(value, field);
-      if (seeded !== undefined) this.ledger.write(table, id, field, seeded);
+      if (seeded !== undefined) this.ledger.seed(table, id, field, seeded);
     }
   }
 }

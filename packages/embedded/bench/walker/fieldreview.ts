@@ -1069,7 +1069,7 @@ export class FieldReview {
       const changes = (
         answer as {
           pages: {
-            changes?: { rowId: string; fields: Record<string, unknown>; lazy?: unknown }[];
+            changes?: { rowId: string; fields?: Record<string, unknown>; lazy?: unknown }[];
             result?: unknown;
           }[];
         }
@@ -1077,9 +1077,9 @@ export class FieldReview {
       print(`  ${name} as bob, who gets null or a refusal: ${changes.length} rows`);
       for (const { fields, lazy } of changes)
         print(
-          `    fields ${canonicalJson(fields as Value)} lazy ${canonicalJson((lazy ?? null) as Value)}`,
+          `    fields ${canonicalJson((fields ?? null) as Value)} lazy ${canonicalJson((lazy ?? null) as Value)}`,
         );
-      if (changes.some(({ fields }) => fields.run === run.run))
+      if (changes.some(({ fields }) => fields?.run === run.run))
         print(`    remaining: ${name} gave bob the column it read to refuse him`);
     }
     const { gate } = this;
@@ -1098,13 +1098,15 @@ export class FieldReview {
     });
     const held = (
       page as {
-        pages: { changes?: { rowId: string; fields: Record<string, unknown>; lazy?: unknown }[] }[];
+        pages: {
+          changes?: { rowId: string; fields?: Record<string, unknown>; lazy?: unknown }[];
+        }[];
       }
     ).pages.flatMap(({ changes }) => changes ?? []);
     for (const { rowId, fields, lazy } of held)
       if (rowId === id)
         print(
-          `  notes:ids, whose handler returns only _id, hands: ${canonicalJson(fields as Value)} lazy ${canonicalJson((lazy ?? null) as Value)}`,
+          `  notes:ids, whose handler returns only _id, hands: ${canonicalJson((fields ?? null) as Value)} lazy ${canonicalJson((lazy ?? null) as Value)}`,
         );
   }
 

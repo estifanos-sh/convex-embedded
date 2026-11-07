@@ -1,4 +1,5 @@
 import type { JoinHead, JoinRow, JoinValue } from "../component/joins";
+import type { Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** A row a run wrote, by table and id. */
@@ -16,6 +17,8 @@ interface Entry {
   value: unknown;
   order: number;
   stamp?: number;
+  /** Whether the row holds this value: its insert wrote it, and nothing since replaced it. */
+  seeded?: true;
 }
 
 /** The values a run holds of one row, by field. */
@@ -86,6 +89,13 @@ export class Ledger {
     const { fields } = this.#written(table, id);
     fields.set(field, { value, order: fields.get(field)?.order ?? this.#order++ });
     this.#unflushed.set(`${key(table, id)}\u0000${field}`, { table, id, field });
+  }
+
+  /** The value an insert of row `id` wrote: the row holds it, until `write` replaces it. */
+  seed(table: string, id: string, field: string, value: unknown): void {
+    this.write(table, id, field, value);
+    const entry = this.#written(table, id).fields.get(field);
+    if (entry !== undefined) entry.seeded = true;
   }
 
   /** Row `id` was deleted: the values the run wrote to it are gone with it, as Convex's are. */
@@ -160,6 +170,17 @@ export class Ledger {
       field,
       value,
     }));
+  }
+
+  /** {@link Inserted}: each value of a row the run inserted that the row does not hold. */
+  unseated(): Array<{ table: string; id: string; field: string; value: unknown }> {
+    return [...this.#values].flatMap(([row, { table, id, fields }]) =>
+      this.#rows.get(row)?.inserted === true
+        ? [...fields].flatMap(([field, { value, seeded }]) =>
+            seeded === true ? [] : [{ table, id, field, value }],
+          )
+        : [],
+    );
   }
 
   /** Each collaborative field of a row the run did not insert that it wrote, with its last value. */

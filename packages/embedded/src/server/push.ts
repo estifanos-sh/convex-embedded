@@ -176,7 +176,7 @@ export class Push {
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return {
         answers: request.records.map(() => Push.#unbound()),
-        room: await Push.#room(meter, {}, undefined, 0, { bytes: 0, largest: 0 }),
+        room: await Push.#room(meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
     const lineages = new Lineages(ctx, this.installation);
     const answers: RecordAnswer[] = [];
@@ -187,6 +187,7 @@ export class Push {
     const woken = new Set<string>();
     const born = new Map<string, unknown>();
     let folds: Partial<Usage> = {};
+    let hold: Partial<Usage> = {};
     const result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
     const answer = (held: RecordAnswer): void => {
       const bytes = DocumentSize.value(held);
@@ -242,6 +243,7 @@ export class Push {
         pushed.fields.length,
         pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
       );
+      hold = Meter.max(hold, rows);
       const reserve = Meter.plus(Meter.plus(at === 0 ? Meter.SETTLE : Push.#LATER, folds), rows);
       const need = Meter.plus(reserve, Meter.record(pushed.fields.length));
       const limits = await meter.within(need, reserve);
@@ -340,12 +342,12 @@ export class Push {
       if (ran !== undefined) most = Meter.most(most, ran, await meter.used());
       ran = undefined;
       most = Meter.plus(most, Meter.times(folds, 1 / answers.length));
-      await this.#born(ctx, meter, born);
     }
-    return {
-      answers,
-      room: cut ? 0 : await Push.#room(meter, most, ran, fieldsMost, result),
-    };
+    const room = cut
+      ? 0
+      : await Push.#room(meter, most, ran, Meter.plus(folds, hold), fieldsMost, result);
+    if (born.size > 0) await this.#born(ctx, meter, born);
+    return { answers, room };
   }
 
   /** {@link Born} */
@@ -370,15 +372,14 @@ export class Push {
     meter: Meter,
     most: Partial<Usage>,
     ran: Usage | undefined,
+    held: Partial<Usage>,
     fields: number,
     result: { readonly bytes: number; readonly largest: number },
   ): Promise<number> {
     const metrics = await meter.metrics();
     const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
-    const need = Meter.max(
-      Meter.plus(Push.#LATER, Meter.record(fields)),
-      Meter.plus(Push.#LATER, each),
-    );
+    const line = Meter.plus(Push.#LATER, held);
+    const need = Meter.max(Meter.plus(line, Meter.record(fields)), Meter.plus(line, each));
     if (Meter.short(metrics, need) !== undefined) return 0;
     const answered =
       result.largest === 0
