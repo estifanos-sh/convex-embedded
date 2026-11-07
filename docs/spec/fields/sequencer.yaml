@@ -11,8 +11,12 @@ Lag:
   rule: >-
     A deferred record's rows are in the row after the push that inserted them commits and its settle
     runs, so between them every client reading the row, a hosted Convex client's query included, reads
-    it without them; a device that pushed the record reads idle once the row it holds renders them, and
-    until then shows its own write, never the field without it. A push does not render into the row,
+    it without them; a device that pushed the record reads `queued` until the feed brings the record's
+    row, which needs the bound of a page the row's change reruns, and until then shows its own write,
+    never the field without it. A row no watched page lists has no such page coming, nor have rows of
+    the device that leave the value as the rows below them hold it, for a fold of them writes no row
+    (fields/log.yaml, Unmoved) and Convex reruns no query on a patch that changes nothing, so neither
+    holds `idle`. A push does not render into the row,
     which every push of the field would contend for, and its snapshot precedes its own commit (fields/log.yaml, Exit). A
     wake folds rather than an action since a fold in a mutation is one transaction with its row.
   from: [fields/log.Exit, fields/log.Deferred, fields/log.Settled, sync/push.Settles]

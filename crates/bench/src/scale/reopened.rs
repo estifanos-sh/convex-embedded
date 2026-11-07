@@ -36,6 +36,13 @@ enum Answers {
     Refused,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pushes {
+    Empty,
+    Unanswered,
+    Merged,
+}
+
 #[derive(Clone, Copy)]
 struct Setup {
     answers: Answers,
@@ -43,7 +50,7 @@ struct Setup {
     count: usize,
     optional: bool,
     pages: u64,
-    again: bool,
+    pushes: Pushes,
 }
 
 impl Default for Setup {
@@ -54,7 +61,7 @@ impl Default for Setup {
             count: 1,
             optional: false,
             pages: 0,
-            again: false,
+            pushes: Pushes::Empty,
         }
     }
 }
@@ -84,11 +91,14 @@ struct Played {
     seeds: usize,
     reads: usize,
     granted: BTreeSet<String>,
-    again: bool,
+    pushes: Pushes,
+    seeding: bool,
     pushed: usize,
     log: Vec<String>,
     asked: BTreeMap<u64, usize>,
     calls: Option<Calls>,
+    bound: u64,
+    settlements: usize,
 }
 
 #[derive(Default)]
@@ -133,7 +143,8 @@ impl Played {
                     )
                 } else {
                     format!(
-                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":"{body}"}},"caps":[{{"field":"body","cap":"{CAP}","upTo":0}}]}}"#
+                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":"{body}"}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
+                        self.bound
                     )
                 }
             })
@@ -185,6 +196,9 @@ impl Played {
                         self.ended = Some(ended.map_err(|exit| exit.message));
                     }
                     Effect::Tick(tick) => {
+                        if let Some(pending) = &tick.pending {
+                            self.settlements = pending.settlements;
+                        }
                         self.rows
                             .extend(tick.events.into_iter().filter_map(|event| match event {
                                 TickEvent::Row(row) => Some(row),
@@ -339,13 +353,17 @@ impl Played {
                         return Ok(());
                     }
                 }
-                if request["kind"] == "batch" && self.again {
+                if request["kind"] == "batch" && self.pushes == Pushes::Unanswered {
                     self.pushed += 1;
                     return Ok(());
                 }
+                if request["kind"] == "batch" {
+                    self.pushed += 1;
+                }
                 let result = match request["kind"].as_str() {
-                    Some("open") => self.seeded(request),
+                    Some("open") => self.seeded(request)?,
                     Some("batch") if self.calls.is_some() => self.batch(request)?,
+                    Some("batch") if self.pushes == Pushes::Merged => self.merge(request)?,
                     Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
                     _ => "{}".to_owned(),
                 };
@@ -567,8 +585,30 @@ impl Played {
         self.drain()
     }
 
+    fn merge(&mut self, request: &serde_json::Value) -> Result<String, String> {
+        let mut answers = Vec::new();
+        for record in request["records"].as_array().into_iter().flatten() {
+            for field in record["fields"].as_array().into_iter().flatten() {
+                let bytes = super::driver::unbase64(field["row"]["$bytes"].as_str().unwrap_or(""));
+                let mut row = Row::decode(&bytes).map_err(|error| error.to_string())?;
+                row.stamp = 2;
+                self.log.push(super::driver::base64(&row.encode()));
+            }
+            answers.push(
+                r#"{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
+            );
+        }
+        Ok(format!(
+            r#"{{"answers":[{}],"room":8192}}"#,
+            answers.join(",")
+        ))
+    }
+
     /// docs/spec/fields/log.yaml, Seeded: a started field's `open` keeps naming its bound.
-    fn seeded(&mut self, request: &serde_json::Value) -> String {
+    fn seeded(&mut self, request: &serde_json::Value) -> Result<String, String> {
+        if std::mem::take(&mut self.seeding) {
+            self.log.push(seed()?);
+        }
         let granted = request["fields"]
             .as_array()
             .into_iter()
@@ -580,16 +620,17 @@ impl Played {
                     field["field"].as_str().unwrap_or(""),
                 );
                 let up_to = Self::integer(&field["upTo"]);
-                (self.granted.insert(name.clone()) || self.again)
+                (self.granted.insert(name.clone()) || self.pushes == Pushes::Unanswered)
                     .then(|| format!(r#"{{"field":"{name}","cap":"{CAP}","upTo":{up_to}}}"#))
             })
             .collect::<Vec<_>>()
             .join(",");
-        format!(r#"{{"fields":[{granted}]}}"#)
+        Ok(format!(r#"{{"fields":[{granted}]}}"#))
     }
 
     fn release(&mut self) -> Result<(), String> {
         self.answers = Answers::Now;
+        self.sealing = false;
         let updates = std::mem::take(&mut self.withheld)
             .into_iter()
             .map(|query| self.tail(query))
@@ -597,11 +638,37 @@ impl Played {
         if !updates.is_empty() {
             self.transition(&updates);
         }
+        for frame in std::mem::take(&mut self.sealed) {
+            self.answer(&frame)?;
+        }
         self.drain()
     }
 
     fn followed(&self) -> usize {
         self.feeds.len()
+    }
+
+    fn bounded(&mut self) -> Result<(), String> {
+        self.bound += 1;
+        let page = serde_json::from_str::<serde_json::Value>(&self.page("notes:get"))
+            .map_err(|error| error.to_string())?;
+        let mut updates = Vec::new();
+        for (query, moved) in self.served.moved()? {
+            let mut moved = serde_json::from_str::<serde_json::Value>(&moved)
+                .map_err(|error| error.to_string())?;
+            moved["pages"] = serde_json::Value::Array(vec![page.clone()]);
+            for span in moved["spans"].as_array_mut().into_iter().flatten() {
+                if let Some(span) = span.as_object_mut() {
+                    span.remove("moved");
+                }
+            }
+            self.served.keep(&moved.to_string());
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{moved},"logLines":[]}}"#
+            ));
+        }
+        self.transition(&updates);
+        self.drain()
     }
 
     fn moves(&mut self) -> (usize, usize) {
@@ -677,10 +744,13 @@ impl Played {
             seeds: 0,
             reads: 0,
             granted: BTreeSet::new(),
-            again: setup.again,
+            pushes: setup.pushes,
+            seeding: setup.sealing,
             pushed: 0,
             log: rows(setup.pages)?,
             asked: BTreeMap::new(),
+            bound: 0,
+            settlements: 0,
             calls: None,
         };
         played.drain()?;
@@ -692,6 +762,28 @@ impl Played {
         self.call(call + 1, pull());
         self.drain()
     }
+}
+
+fn seed() -> Result<String, String> {
+    let writer = Writer::deployment();
+    let mut log = Fold::new(Kind::Text, Fold::TOP);
+    let frontier = log.frontier();
+    let ops = log
+        .write(
+            None,
+            (&writer, 1),
+            (&writer, 1),
+            &Value::String(BODY.to_owned()),
+        )
+        .map_err(|error| error.to_string())?;
+    let row = Row {
+        writer,
+        counter: 1,
+        stamp: 1,
+        frontier,
+        ops,
+    };
+    Ok(super::driver::base64(&row.encode()))
 }
 
 fn rows(count: u64) -> Result<Vec<String>, String> {
@@ -813,6 +905,54 @@ fn started(dir: &Path) -> Result<(usize, usize), String> {
     Ok(played.moves())
 }
 
+/// docs/spec/fields/sequencer.yaml, Lag
+fn lagged(dir: &Path) -> Result<[usize; 3], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "lagged", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    let (pushed, answered) = (played.pushed, played.settlements);
+    played.bounded()?;
+    Ok([pushed, answered, played.settlements])
+}
+
+/// docs/spec/fields/sequencer.yaml, Lag
+fn undone(dir: &Path) -> Result<[usize; 2], String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "undone", setup, &["notes:get"])?;
+    let value = played.body();
+    written(&mut played, &reader, "m1", &format!("{value}y"))?;
+    written(&mut played, &reader, "m2", &value)?;
+    Ok([played.pushed, played.settlements])
+}
+
+/// docs/spec/fields/log.yaml, Seeded
+/// docs/spec/sync/pages.yaml, Closing
+fn sealed(dir: &Path) -> Result<[usize; 6], String> {
+    let setup = Setup {
+        sealing: true,
+        pushes: Pushes::Merged,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "sealed", setup, &["notes:get"])?;
+    written(&mut played, &reader, "m1", "hellox")?;
+    let (asked, waiting) = (played.sealed.len(), played.pushed);
+    played.scoped(5, leave("notes:get"))?;
+    let lingering = played.followed();
+    played.release()?;
+    let (pushed, left) = (played.pushed, played.followed());
+    played.scoped(7, scope(&["notes:get"], &[]))?;
+    Ok([asked, waiting, lingering, pushed, left, played.followed()])
+}
+
 fn landed(dir: &Path, count: usize, optional: bool) -> Result<[(u64, usize); 2], String> {
     let setup = Setup {
         count,
@@ -878,7 +1018,7 @@ fn paged(
             Answers::Now
         },
         pages,
-        again: true,
+        pushes: Pushes::Unanswered,
         ..Setup::default()
     };
     let (mut played, reader) =
@@ -976,7 +1116,7 @@ fn paged_gate(dir: &Path) -> Result<bool, String> {
 /// docs/spec/fields/log.yaml, Seeded.
 fn opens(dir: &Path) -> Result<(usize, usize, u64, usize), String> {
     let setup = Setup {
-        again: true,
+        pushes: Pushes::Unanswered,
         ..Setup::default()
     };
     let (mut played, reader) = Played::open(dir, "opens", setup, &["notes:get"])?;
@@ -1438,13 +1578,13 @@ fn starts(dir: &Path, reopened: usize) -> Result<bool, String> {
         )
     );
     let (moved, by_field) = started(dir)?;
-    println!("H5 started field: sealed, {moved} whole, {by_field} by the field");
+    println!("H5 started field: {moved} whole, {by_field} by the field");
     let pass = moved >= 1;
     println!(
         "{}",
         super::gate(
             "H5",
-            "started field: sealed, row moved whole",
+            "started field: row moved whole",
             "rows moved whole",
             (1, 1),
             (moved, moved),
@@ -1453,6 +1593,92 @@ fn starts(dir: &Path, reopened: usize) -> Result<bool, String> {
         )
     );
     held &= pass;
+    held &= lagged_gate(dir)?;
+    held &= sealed_gate(dir)?;
+    Ok(held)
+}
+
+fn lagged_gate(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    let [undone_pushed, undone] = undone(dir)?;
+    let [pushed, answered, landed] = lagged(dir)?;
+    println!(
+        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; undone: {undone_pushed} pushed, {undone} owed"
+    );
+    for (name, shown, expected) in [
+        ("lagged: the record goes", pushed, 1),
+        ("lagged: answered, its row unrendered: owed", answered, 1),
+        ("lagged: its row brought: idle", landed, 0),
+        ("undone: both records go", undone_pushed, 2),
+        ("undone: no row will change: idle", undone, 0),
+    ] {
+        let pass = shown == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H7",
+                name,
+                "records",
+                (1, 1),
+                (shown, shown),
+                &format!("= {expected}"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
+fn sealed_gate(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    let [asked, waiting, lingering, pushed, left, woken] = sealed(dir)?;
+    println!(
+        "H5 sealed open: {asked} on the wire, {waiting} pushed under it, {lingering} reads left under it; released: {pushed} pushed, {left} reads, held again {woken}"
+    );
+    for (name, unit, shown, expected) in [
+        (
+            "sealed: the write asks one open",
+            "opens on the wire",
+            asked,
+            1,
+        ),
+        ("sealed: the record waits under it", "pushes", waiting, 0),
+        (
+            "sealed: left, its read stays through the wait",
+            "feed reads on the wire",
+            lingering,
+            1,
+        ),
+        ("released: the record goes", "pushes", pushed, 1),
+        (
+            "released and answered: asleep, its read gone",
+            "feed reads on the wire",
+            left,
+            0,
+        ),
+        (
+            "held again: followed anew",
+            "feed reads on the wire",
+            woken,
+            1,
+        ),
+    ] {
+        let pass = shown == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H5",
+                name,
+                unit,
+                (1, 1),
+                (shown, shown),
+                &format!("= {expected}"),
+                pass
+            )
+        );
+        held &= pass;
+    }
     Ok(held)
 }
 

@@ -60,6 +60,8 @@ pub(crate) struct Feeds {
     asleep: BTreeSet<String>,
     lingering: BTreeSet<String>,
     lingered: BTreeSet<String>,
+    /// docs/spec/fields/sequencer.yaml, Lag
+    landing: BTreeSet<String>,
 }
 
 impl Feeds {
@@ -81,16 +83,19 @@ impl Feeds {
             let mut followed = Vec::new();
             for follow in fields.followed()? {
                 let pages = fields.disclosers(&follow.table, &follow.row)?;
-                let left = !pages.is_empty()
-                    && !pages.iter().any(|page| awake(page))
-                    && !fields.unanswered(&place(&follow))?;
-                followed.push((follow, left));
+                let stays = pages.iter().any(|page| awake(page));
+                let left = !pages.is_empty() && !stays && !fields.unanswered(&place(&follow))?;
+                let owed = stays && fields.owed(&place(&follow))?;
+                followed.push((follow, left, owed));
             }
             Ok(followed)
         })?;
-        for (follow, left) in followed {
+        for (follow, left, owed) in followed {
             let name = follow.name.clone();
             self.track(follow);
+            if owed {
+                self.landing.insert(name.clone());
+            }
             if left {
                 self.asleep.insert(name);
             }
@@ -116,6 +121,13 @@ impl Feeds {
             .read(|store| Ok(store.fields().disclosed(subscription)?))?;
         for name in names {
             if self.asleep.remove(&name) {
+                let owed = self.held.get(&name).map_or(Ok(false), |held| {
+                    let place = place(&held.follow);
+                    session.store.read(|store| Ok(store.fields().owed(&place)?))
+                })?;
+                if owed {
+                    self.landing.insert(name.clone());
+                }
                 self.moved.insert(name);
             }
         }
@@ -139,9 +151,10 @@ impl Feeds {
         for name in gone {
             self.gone(session, &name);
         }
-        for name in answered {
-            self.ended(&name);
+        for name in &answered {
+            self.ended(name);
         }
+        self.land(session, answered, awake)?;
         let ended = std::mem::take(&mut self.lingered);
         if (pages.is_empty() && ended.is_empty()) || self.held.is_empty() {
             return Ok(());
@@ -175,12 +188,53 @@ impl Feeds {
         for (name, (stays, owed)) in found {
             if stays {
                 self.lingering.remove(&name);
-            } else if owed || self.waits(session, &name) {
+                continue;
+            }
+            self.landing.remove(&name);
+            if owed || self.waits(session, &name) {
                 self.lingering.insert(name);
             } else {
                 self.lingering.remove(&name);
                 self.moved.insert(name.clone());
                 self.asleep.insert(name);
+            }
+        }
+        Ok(())
+    }
+
+    fn land(
+        &mut self,
+        session: &Session,
+        names: Vec<String>,
+        awake: &dyn Fn(&str) -> bool,
+    ) -> RemoteResult<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let found = session.store.read(|store| {
+            let fields = store.fields();
+            let mut found = Vec::with_capacity(names.len());
+            for name in names {
+                let owed = match self.held.get(&name) {
+                    Some(held) if !self.asleep.contains(&name) => {
+                        let follow = &held.follow;
+                        fields
+                            .disclosers(&follow.table, &follow.row)?
+                            .iter()
+                            .any(|page| awake(page))
+                            && fields.owed(&place(follow))?
+                    }
+                    _ => false,
+                };
+                found.push((name, owed));
+            }
+            Ok(found)
+        })?;
+        for (name, owed) in found {
+            if owed {
+                self.landing.insert(name);
+            } else {
+                self.landing.remove(&name);
             }
         }
         Ok(())
@@ -213,6 +267,7 @@ impl Feeds {
         self.asleep.remove(name);
         self.lingering.remove(name);
         self.lingered.remove(name);
+        self.landing.remove(name);
     }
 
     fn track(&mut self, follow: Follow) {
@@ -260,6 +315,7 @@ impl Feeds {
         self.asleep.clear();
         self.lingering.clear();
         self.lingered.clear();
+        self.landing.clear();
         self.restored = false;
     }
 
@@ -314,6 +370,10 @@ impl Feeds {
     /// How many answers the host still owes a followed field.
     pub(crate) fn owing(&self) -> usize {
         self.opens.len()
+    }
+
+    pub(crate) fn landing(&self) -> usize {
+        self.landing.len()
     }
 
     /// Whether a field the store follows waits on a feed answer with no read on the wire.
@@ -473,6 +533,7 @@ impl Feeds {
         held.follow.up_to = None;
         held.opened = true;
         held.reading = false;
+        self.landing.remove(name);
         self.ended(name);
         session
             .store

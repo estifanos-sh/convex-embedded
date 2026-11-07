@@ -1590,7 +1590,7 @@ impl RemoteDriver {
                 + usize::from(retiring)
                 + self.pulls.writes.pending.len()
                 + self.rows.owing(&self.session),
-            settlements: durable.settlements,
+            settlements: self.pulls.feeds.landing(),
             uploads: durable.uploads,
         })
     }

@@ -966,10 +966,19 @@ impl Txn<'_> {
         })?;
         self.store().fields.lock().leave(&key);
         self.fields_forget_local(&local_place(place))?;
+        self.fields_heard(place);
         self.store()
             .let_go
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
+    }
+
+    fn fields_heard(&self, place: &FieldPlace) {
+        self.store()
+            .fields
+            .lock()
+            .answered
+            .insert(super::reference(&place.0, &place.1, &place.2));
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: no frontier under the bound renders what the writes
@@ -1558,6 +1567,32 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag
+    pub(crate) fn fields_owed(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        let Some(writer) = self.fields_replica()?.writer else {
+            return Ok(false);
+        };
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let first = self
+            .driver
+            .keys(&mut |keys| keys.field_own_after(at, &writer, 0, 1))?
+            .first()
+            .map(|(counter, _)| *counter);
+        let Some(first) = first else {
+            return Ok(false);
+        };
+        let kind = self.fields_kind(&place.0, &place.2)?;
+        self.fields_rendering();
+        self.fields_fold(place, &kind, &mut |fold| {
+            let mut before = fold.frontier().entries().to_vec();
+            before.retain(|(held, _)| *held != writer);
+            before.push((writer, first - 1));
+            let before = fold.value(Some(&Frontier::new(before))).map_err(engine)?;
+            Ok(before != fold.value(None).map_err(engine)?)
+        })
+    }
+
     pub(crate) fn fields_ended(&self) -> Result<(Vec<String>, Vec<String>), StorageError> {
         let (answered, left) = {
             let mut residents = self.store().fields.lock();
@@ -1918,6 +1953,7 @@ impl Txn<'_> {
         };
         let (writer, counter) = (row.writer, row.counter);
         let (mut listed, mut flipped) = (None, Vec::new());
+        self.fields_heard(place);
         if refused {
             if let Some(deferred) = deferred {
                 listed = self.fields_flip_archive(
@@ -2493,11 +2529,7 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             let resident = self.fields_resident(at)?;
             let reference = super::reference(&place.0, &place.1, &place.2);
-            self.store()
-                .fields
-                .lock()
-                .answered
-                .insert(reference.clone());
+            self.fields_heard(&place);
             let named = match resolved {
                 SettledRows::Stamped { named, .. } => {
                     let answer = named.iter().find(|answer| answer.field == reference);
@@ -2933,6 +2965,9 @@ impl Txn<'_> {
             })?;
         }
         if standing {
+            for def in &runtime.def.merge_fields {
+                self.fields_heard(&(table.to_owned(), row.to_owned(), def.field.clone()));
+            }
             return Ok(());
         }
         for def in &runtime.def.merge_fields {

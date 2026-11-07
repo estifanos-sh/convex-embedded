@@ -777,7 +777,6 @@ impl Served {
         self.standing.push((query, answer.to_owned()));
     }
 
-    #[cfg(feature = "device")]
     pub(super) fn moved(&mut self) -> Result<Vec<(u64, String)>, String> {
         rerun_moved(std::mem::take(&mut self.standing))
     }

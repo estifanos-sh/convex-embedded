@@ -83,6 +83,10 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_unanswered(place))
     }
 
+    pub fn owed(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.fields_owed(place))
+    }
+
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
