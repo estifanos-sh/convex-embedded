@@ -13,7 +13,11 @@ export const { replicated, revisions } = new Module({
     ceilings: {
       ends: "mutation",
       fill: "mutation",
+      keeps: "mutation",
+      mixed: "mutation",
+      mixes: "mutation",
       saves: "mutation",
+      sorts: "mutation",
       texts: "mutation",
       trio: "mutation",
       write: "mutation",

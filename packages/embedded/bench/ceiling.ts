@@ -20,6 +20,10 @@ const fill = makeFunctionReference<"mutation">("ceilings:fill");
 const saves = makeFunctionReference<"mutation">("ceilings:saves");
 const ends = makeFunctionReference<"mutation">("ceilings:ends");
 const trio = makeFunctionReference<"mutation">("ceilings:trio");
+const sorts = makeFunctionReference<"mutation">("ceilings:sorts");
+const mixes = makeFunctionReference<"mutation">("ceilings:mixes");
+const keeps = makeFunctionReference<"mutation">("ceilings:keeps");
+const listed = makeFunctionReference<"query">("kinds:listed");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
 const list = makeFunctionReference<"query">("nests:list");
@@ -31,6 +35,8 @@ const SEEDED = 20;
 const PAGE = 2;
 const PLAIN = 4200;
 const PLAIN_SEEDED = 500;
+const KINDS = ["rich", "count", "set", "map", "nested", "page"];
+const MIXED = 4;
 
 /** What a run of `ceilings:saves` had spent at its handler's end, and what was held past it. */
 type Spent = { queries: number; predicted: number };
@@ -258,7 +264,7 @@ export class CeilingCheck {
       calls: number,
       checkpoints: boolean,
       dry: boolean,
-      callee: "plain" | "controls" | "reused" = "plain",
+      callee: "plain" | "controls" | "reused" | "heavy" = "plain",
     ) => {
       try {
         const replay: Spent = await hosted.mutation(plainNests, {
@@ -283,7 +289,7 @@ export class CeilingCheck {
     };
     for (const checkpoints of [false, true])
       for (const calls of [4, admitted]) spends.push(await controlled(calls, checkpoints, false));
-    for (const callee of ["controls", "reused"] as const)
+    for (const callee of ["controls", "reused", "heavy"] as const)
       for (const calls of [4, admitted]) spends.push(await controlled(calls, false, false, callee));
     const ceilings: Record<string, unknown> = {};
     for (const checkpoints of [false, true]) {
@@ -369,6 +375,33 @@ export class CeilingCheck {
     stage = "texts";
     await sent(trio, { calls: 4, fields: 3 });
     for (const fields of [1, 3]) spends.push(await sent(trio, { calls: 4, fields }));
+
+    stage = "kinds";
+    const sorted = `kinds-${crypto.randomUUID().slice(0, 8)}`;
+    await sent(sorts, { run: sorted, rows: MIXED });
+    let unlist = () => {};
+    await new Promise<void>((resolve) => {
+      unlist = device.watch(listed, { run: sorted }, (rows) => {
+        if (Array.isArray(rows) && rows.length === MIXED) resolve();
+      });
+    });
+    await device.idle();
+    for (const fields of [["text"], ...KINDS.map((kind) => [kind]), ["text", ...KINDS]])
+      spends.push(await sent(mixes, { kinds: sorted, calls: MIXED, fields }));
+    unlist();
+
+    stage = "keeps";
+    for (const calls of [1, MIXED]) {
+      const created = await sent(keeps, { calls, mode: "create", revIds: [] });
+      const revIds = Revised.decode(created.predicted) ?? [];
+      spends.push(created);
+      spends.push(await sent(keeps, { calls, mode: "restore", revIds }));
+      spends.push(await sent(keeps, { calls, mode: "inserted", revIds: [] }));
+    }
+    for (const spend of spends) {
+      const short = Undercount.of(spend);
+      if (short !== undefined) failures.push(short);
+    }
     unwatch();
     await device.destroy();
     const ended = performance.now();
@@ -412,5 +445,43 @@ export class CeilingCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+}
+
+/** The revision ids a `keeps` run answered, read from what the device returned. */
+class Revised {
+  static decode(this: void, answered: unknown): string[] | undefined {
+    if (typeof answered !== "object" || answered === null) return undefined;
+    const ids: unknown = Reflect.get(answered, "revIds");
+    if (!Array.isArray(ids)) return undefined;
+    return ids.filter((id): id is string => typeof id === "string");
+  }
+}
+
+/**
+ * {@link Undercounted} for one push: the device's run, its handler's spend and what it held past
+ * it, at least the replay's at the same line and the load its next call holds back
+ * ({@link Guarded}), else the shortfall it names.
+ */
+class Undercount {
+  static #spent(this: void, held: unknown): number | undefined {
+    if (typeof held !== "object" || held === null) return undefined;
+    const queries: unknown = Reflect.get(held, "queries");
+    const predicted: unknown = Reflect.get(held, "predicted");
+    return typeof queries === "number" && typeof predicted === "number"
+      ? queries + predicted
+      : undefined;
+  }
+
+  static of(this: void, spend: Record<string, unknown>): string | undefined {
+    const device = Undercount.#spent(spend.predicted);
+    const replay = Undercount.#spent(spend.replay);
+    if (device === undefined || replay === undefined) return undefined;
+    const need = replay + LIMITS.callIndexRanges;
+    if (device >= need) return undefined;
+    const named = Object.fromEntries(
+      Object.entries(spend).filter(([key]) => key !== "predicted" && key !== "replay"),
+    );
+    return `undercount: ${JSON.stringify(named)} the device held ${device}, the replay ${replay} and a call's ${LIMITS.callIndexRanges}`;
   }
 }

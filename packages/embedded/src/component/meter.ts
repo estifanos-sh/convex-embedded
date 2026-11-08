@@ -134,10 +134,15 @@ export class Meter {
     return { databaseQueries: 3 * LIMITS.callIndexRanges + fields * LIMITS.fieldIndexRanges };
   }
 
-  /** {@link Born}: what a push holds back to fold `rows` rows of `bytes` bytes. */
-  static born(this: void, rows: number, bytes: number): Partial<Usage> {
+  /** {@link Born}: what a push holds back to fold `rows` rows of `bytes` bytes, their kinds declaring `containers` lists and trees. */
+  static born(this: void, rows: number, containers: number, bytes: number): Partial<Usage> {
     return {
-      databaseQueries: rows * LIMITS.fieldIndexRanges,
+      databaseQueries:
+        rows === 0
+          ? 0
+          : LIMITS.foldIndexRanges +
+            rows * LIMITS.bornIndexRanges +
+            containers * LIMITS.bornContainerIndexRanges,
       documentsRead: rows * LIMITS.fieldDocumentsRead,
       bytesRead: bytes + rows * LIMITS.fieldBytesRead,
       documentsWritten: rows * LIMITS.fieldDocumentsWritten,

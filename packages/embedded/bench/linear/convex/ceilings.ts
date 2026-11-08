@@ -125,3 +125,121 @@ export const trio = replicated.mutation({
     return spent;
   },
 });
+
+/** `rows` rows of the run holding every kind, each field's first record the insert's own. */
+export const sorts = replicated.mutation({
+  args: { run: v.string(), rows: v.number() },
+  handler: async (ctx, { run, rows }) => {
+    for (let n = 0; n < rows; n++)
+      await ctx.db.insert("kinds", {
+        run,
+        text: "t",
+        rich: { text: "r", marks: [] },
+        count: 1,
+        set: [n],
+        map: { a: n, tags: [n] },
+        nested: { list: [{ n, v: n }], cell: "c", title: "t", tally: 1 },
+        page: { title: { text: "p", marks: [] } },
+      });
+    return null;
+  },
+});
+
+const mixing = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"kinds">; fields: string[]; salt: number }
+>("ceilings:mixed");
+
+/** The row's `fields` each written as its kind writes: `mixes`' nested call. */
+export const mixed = replicated.internalMutation({
+  args: { id: v.id("kinds"), fields: v.array(v.string()), salt: v.number() },
+  handler: async (ctx, { id, fields, salt }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new ConvexError(`no kinds row ${id}`);
+    const has = (field: string) => fields.includes(field);
+    await ctx.db.patch(id, {
+      ...(has("text") ? { text: `${row.text}!` } : {}),
+      ...(has("rich") ? { rich: { text: `${row.rich.text}!`, marks: [] } } : {}),
+      ...(has("count") ? { count: row.count + 1 } : {}),
+      ...(has("set") ? { set: [...row.set, 1000 + salt] } : {}),
+      ...(has("map") ? { map: { ...row.map, b: salt, score: salt } } : {}),
+      ...(has("nested")
+        ? {
+            nested: {
+              ...row.nested,
+              list: [...(row.nested.list ?? []), { n: salt, v: salt }],
+              cell: `c${salt}`,
+            },
+          }
+        : {}),
+      ...(has("page")
+        ? { page: { ...row.page, title: { text: `${row.page.title?.text ?? ""}!`, marks: [] } } }
+        : {}),
+    });
+  },
+});
+
+/**
+ * The first `calls` rows of the `kinds` run, each a nested call writing `fields` of them; what the
+ * run spent written to the `run` of `nests`' first row.
+ */
+export const mixes = replicated.mutation({
+  args: { run: v.string(), kinds: v.string(), calls: v.number(), fields: v.array(v.string()) },
+  handler: async (ctx, { run, kinds, calls, fields }) => {
+    const rows = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", kinds))
+      .take(calls);
+    for (const [salt, row] of rows.entries())
+      await ctx.runMutation(mixing, { id: row._id, fields, salt });
+    const spent = await spending(ctx);
+    const first = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (first !== null) await ctx.db.patch(first._id, { spent });
+    return spent;
+  },
+});
+
+/**
+ * `calls` checkpoints, each after a nested call wrote its row: of rows the record inserts
+ * (`inserted`), of the run's rows (`create`, answering each revision's id), or each the run's row
+ * restored to `revIds`' revision of it (`restore`), which retains the row it displaces.
+ */
+export const keeps = replicated.mutation({
+  args: {
+    run: v.string(),
+    calls: v.number(),
+    mode: v.union(v.literal("inserted"), v.literal("create"), v.literal("restore")),
+    revIds: v.array(v.string()),
+  },
+  handler: async (ctx, { run, calls, mode, revIds }) => {
+    const made: string[] = [];
+    if (mode === "inserted")
+      for (let n = 0; n < calls; n++) {
+        const id = await ctx.db.insert("nests", { run: `${run}-kept`, n, body: "k" });
+        await ctx.runMutation(written, { id, body: "k!" });
+        await history.create(ctx, id);
+      }
+    else {
+      const rows = await ctx.db
+        .query("nests")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .take(calls);
+      for (const [at, row] of rows.entries()) {
+        await ctx.runMutation(written, { id: row._id, body: `${row.body}?` });
+        const revId = revIds[at];
+        if (mode === "restore" && revId !== undefined) await history.restore(ctx, row._id, revId);
+        else made.push((await history.create(ctx, row._id)).revId);
+      }
+    }
+    const spent = await spending(ctx);
+    const first = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (first !== null) await ctx.db.patch(first._id, { spent });
+    return { ...spent, revIds: made };
+  },
+});

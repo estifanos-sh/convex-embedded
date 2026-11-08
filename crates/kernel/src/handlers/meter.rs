@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::push::Checkpoint;
-use storage::{ColValue, StorageError};
+use storage::{ColValue, RunMerged, StorageError};
 use value::{Limits, Minted, Value};
 
 /// A metric Convex limits one transaction by, in the order it checks them.
@@ -314,11 +314,11 @@ fn parts(bytes: usize) -> usize {
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
 /// each stored row a write reads again; each
-/// collaborative field written, the sequencer's wake at the first; each row with collaborative
-/// fields read or deleted, and each field of a deleted one detached; and each nested call, its
-/// function's load once, and a mutation's `flush`, `heads`, `values`, `drain` and `leave` of the
-/// run's join (docs/spec/mutations/nested.yaml, Join), a nested call's value read once more and
-/// its view of each field past its first, and each revision call's take from the join. None
+/// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
+/// with collaborative fields read or deleted, and each field of a deleted one detached; and each
+/// nested call, its function's load once, a call of the component's, and a mutation's `flush`,
+/// `heads`, `values`, `drain` and `leave` of the run's join (docs/spec/mutations/nested.yaml,
+/// Join), a nested call's value read once more, and each revision call's take from the join. None
 /// of it is rolled back with a nested call's writes, but for what a call carries
 /// (docs/spec/runtime/limits/transactions.yaml, Carried).
 #[derive(Default)]
@@ -328,11 +328,13 @@ struct Replay {
     handed: bool,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
-    /// How many fields `fields` holds.
+    /// How many fields `fields` holds, and what the push holds back to fold them.
     placed: usize,
+    born: usize,
     /// What the run made since its join last took it up: rows, effects, and values by field.
     rows: usize,
     effects: usize,
+    flushes: bool,
     values: Held,
     held: Held,
     carried: Option<(usize, String)>,
@@ -503,7 +505,7 @@ impl Meter {
         table: &str,
         id: &str,
         read: usize,
-        merged: &[(Arc<str>, usize)],
+        merged: &[RunMerged],
     ) -> Result<(), StorageError> {
         if self.replay.is_none() {
             return Ok(());
@@ -514,16 +516,22 @@ impl Meter {
     }
 
     /// The collaborative fields of `merged` set, each to a value of its JSON's length: its record
-    /// and queue rows, its `B` and its `joinFields` row once a record, and the value a join's next
-    /// flush carries. A record of more fields than a push starts one of (`server/push.ts`, its
-    /// reserve and `Meter.record`) is refused.
+    /// and queue rows, its `B` and its view and its `joinFields` row once a record, what the push
+    /// holds back to fold it, each by the lists and trees its kind declares, and the value a join's
+    /// next flush carries. A record of more fields than a push
+    /// starts one of (`server/push.ts`, its reserve and `Meter.record`) is refused.
     pub(crate) fn merged(
         &mut self,
         table: &str,
         id: &str,
-        merged: &[(Arc<str>, usize)],
+        merged: &[RunMerged],
     ) -> Result<(), StorageError> {
-        for (field, json) in merged {
+        for RunMerged {
+            field,
+            json,
+            containers,
+        } in merged
+        {
             let Some(replay) = &mut self.replay else {
                 return Ok(());
             };
@@ -541,10 +549,14 @@ impl Meter {
             seen.insert(Arc::clone(field));
             replay.placed += 1;
             let fields = replay.placed;
+            let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
+            replay.born += born;
             let start = Limits::SETTLE_INDEX_RANGES
                 + Limits::REPLAY_INDEX_RANGES
                 + 3 * Limits::CALL_INDEX_RANGES
-                + 2 * fields * Limits::FIELD_INDEX_RANGES;
+                + Limits::FOLD_INDEX_RANGES
+                + fields * Limits::FIELD_INDEX_RANGES
+                + replay.born;
             if start > Limits::INDEX_RANGES {
                 let metric = Metric::DatabaseQueries;
                 return Err(refuse(metric, metric.limit()));
@@ -553,7 +565,13 @@ impl Meter {
             self.predict(&[
                 (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ),
                 (Metric::BytesRead, Limits::FIELD_BYTES_READ),
-                (Metric::DatabaseQueries, Limits::FIELD_INDEX_RANGES),
+                (
+                    Metric::DatabaseQueries,
+                    usize::from(fields == 1) * Limits::FOLD_INDEX_RANGES
+                        + born
+                        + Limits::VIEW_INDEX_RANGES
+                        + containers * Limits::VIEW_CONTAINER_INDEX_RANGES,
+                ),
                 (Metric::DocumentsWritten, Limits::FIELD_DOCUMENTS_WRITTEN),
                 (Metric::BytesWritten, Limits::FIELD_BYTES_WRITTEN),
                 (Metric::FunctionsScheduled, usize::from(fields == 1)),
@@ -664,9 +682,10 @@ impl Meter {
 
     /// A nested call of `name`: the `takes` checkpoints it takes from the join once the run handed
     /// it, the modules it loads, once a function, since a call's reads of them merge with the
-    /// last's; for a mutation, its join's reads and writes, or the component's call in their
+    /// last's; for a query of the component's, the call; for a mutation, its join's reads and writes, or the component's call in their
     /// place, the join's opening besides at the first, and the flush of what the calling run made
-    /// since the last, a call itself when `nested`; and for one of the component's, the revision
+    /// since the last, a component call of its own once the join is open, its values' JSON when
+    /// `nested`; and for one of the component's, the revision
     /// it names.
     pub(crate) fn called(
         &mut self,
@@ -705,15 +724,24 @@ impl Meter {
         };
         replay.handed |= mutation && !component;
         if !mutation {
-            return self.predict(&[(Metric::DatabaseQueries, load)]);
+            let call = usize::from(component) * Limits::COMPONENT_INDEX_RANGES;
+            return self.predict(&[(Metric::DatabaseQueries, load + call)]);
         }
         let opens = !replay.joined;
         replay.joined = true;
         let joins = if opens { 2 } else { 1 };
+        let pending =
+            replay.flushes || replay.rows > 0 || replay.effects > 0 || !replay.values.is_empty();
+        replay.flushes = if component {
+            replay.flushes || !nested
+        } else {
+            false
+        };
         let ranges = if component {
             Limits::COMPONENT_INDEX_RANGES
         } else {
             Limits::JOIN_INDEX_RANGES
+                + usize::from(!opens && pending) * Limits::COMPONENT_INDEX_RANGES
         };
         let component = usize::from(component);
         replay.effects += component;
@@ -782,17 +810,6 @@ impl Meter {
         add(Metric::DocumentsWritten, rows + effects);
         add(Metric::BytesWritten, (rows + effects) * row);
         let value = Limits::JOIN_VALUE_BYTES;
-        let further = replay
-            .values
-            .values()
-            .flat_map(FxHashMap::values)
-            .map(FxHashMap::len)
-            .sum::<usize>()
-            .saturating_sub(1);
-        add(
-            Metric::DatabaseQueries,
-            usize::from(nested) * further * Limits::VIEW_INDEX_RANGES,
-        );
         for (table, rows) in std::mem::take(&mut replay.values) {
             let held_rows = replay.held.entry(table).or_default();
             for (id, fields) in rows {

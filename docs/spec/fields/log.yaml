@@ -309,8 +309,9 @@ Born:
     inserts its row names on its log row the digest of the hosted value that row holds, so no later
     record, settle or push adopts it (Adopted); the fold renders that value because a merge is Faithful
     and a Head compiled to it. Before each record the call holds back what folding the rows it names
-    spends: a query budget, a few documents, the rows' bytes read and twice them written, each field's
-    as the device predicts (runtime/limits/transactions.yaml, Predicted), so a record past that is cut
+    spends: the fold's call once, each field's reads, and each list or tree its kind declares, a few
+    documents, the rows' bytes read and twice them written, each field's as the device predicts
+    (runtime/limits/transactions.yaml, Predicted), so a record past that is cut
     or refused `limitExceeded` as any past the line is (runtime/limits/transactions.yaml, Line). A fold
     past what the transaction has left, what was held back and what its records did not spend, fails
     the call with its typed error and each of its records goes alone (sync/push.yaml, Untyped):

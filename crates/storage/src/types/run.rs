@@ -92,7 +92,16 @@ pub struct RunRoom {
 pub struct RunWritten {
     pub read: usize,
     pub written: usize,
-    pub merged: Vec<(Arc<str>, usize)>,
+    pub merged: Vec<RunMerged>,
+}
+
+/// A collaborative field a write sets: its value's JSON length and the lists and trees its kind
+/// declares.
+#[derive(Debug, Clone)]
+pub struct RunMerged {
+    pub field: Arc<str>,
+    pub json: usize,
+    pub containers: usize,
 }
 
 /// What a run's handler deferred to its commit beside its rows.

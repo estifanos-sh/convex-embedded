@@ -76,7 +76,8 @@ Guarded:
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
     `B` changes no outcome the handler sees; a call the deployment makes of its component counts it
     as Convex does. A replay's last call is the deployment's after the handler, so the device holds
-    the load back through its whole run of a record, a dry run's too.
+    the load back through its whole run of a record, a dry run's too; a run with no record, a job a
+    device that does not replicate runs (mutations/scheduler.yaml, Unreplicated), holds none.
   from: [Convex, Predicted, principles.Deterministic]
   checked: [ceiling]
 

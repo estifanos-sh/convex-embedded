@@ -77,6 +77,14 @@ export class Schema {
     return kind.kind === "map" ? kind.fields.find(([name]) => name === key)?.[1] : undefined;
   }
 
+  /** The lists and trees `kind` declares, those its items declare among them. */
+  static containers(kind: Kind): number {
+    if (kind.kind === "list" || kind.kind === "tree") return 1 + Schema.containers(kind.item);
+    if (kind.kind === "map")
+      return kind.fields.reduce((sum, [, nested]) => sum + Schema.containers(nested), 0);
+    return 0;
+  }
+
   /** An item's or node's kind. */
   static item(kind: Kind): Kind | undefined {
     return kind.kind === "list" || kind.kind === "tree" ? kind.item : undefined;

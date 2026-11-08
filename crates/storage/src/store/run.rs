@@ -19,7 +19,7 @@ use crate::data::Data;
 use crate::query::FieldPath;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
-    RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    RunFinish, RunFinished, RunMerged, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
 };
 
 /// One staged row: its plain fields and each collaborative field the run wrote to it, as the
@@ -733,7 +733,7 @@ impl Txn<'_> {
         let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
-        let merged = sized(&written, &fields);
+        let merged = sized(target.runtime, &written, &fields);
         let (fields, size) = stage_check(target.runtime, fields, target.hosted, &self.numbers())?;
         if size > target.room.written {
             return Ok(RunWritten {
@@ -818,7 +818,7 @@ impl Txn<'_> {
         }
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
-        let set = sized(&written, &partial);
+        let set = sized(target.runtime, &written, &partial);
         let def = &target.runtime.def;
         let before = if def.placement != TablePlacement::Device && stored {
             Some(Columns::of(def, &keys, &current))
@@ -895,7 +895,7 @@ impl Txn<'_> {
         }
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
-        let merged = sized(&written, &replaced);
+        let merged = sized(target.runtime, &written, &replaced);
         if run.touched(table, id).is_some_and(|row| row.fresh) {
             cleared.clear();
         }
@@ -1283,12 +1283,23 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
 
 /// Each of `fields` with the length of the Convex JSON of the value `values` sets it to, `null`'s
 /// when it unsets it: what a replay's join stores of it at most (`server/run.ts`).
-fn sized(fields: &[Arc<str>], values: &Object) -> Vec<(Arc<str>, usize)> {
+fn sized(runtime: &TableRuntime, fields: &[Arc<str>], values: &Object) -> Vec<RunMerged> {
     fields
         .iter()
         .map(|field| {
             let value = values.get(field).unwrap_or(&Value::Null);
-            (Arc::clone(field), sequence::Fits::json(value))
+            let containers = runtime
+                .def
+                .merge_fields
+                .iter()
+                .position(|held| *held.field == **field)
+                .and_then(|at| runtime.kinds.get(at))
+                .map_or(0, sequence::Kind::containers);
+            RunMerged {
+                field: Arc::clone(field),
+                json: sequence::Fits::json(value),
+                containers,
+            }
         })
         .collect()
 }

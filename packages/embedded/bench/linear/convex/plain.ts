@@ -64,6 +64,9 @@ const setting = makeFunctionReference<"mutation", { id: GenericId<"controlRows">
 const reusing = makeFunctionReference<"mutation", { id: GenericId<"controlRows">; body: string }>(
   "reused:set",
 );
+const loading = makeFunctionReference<"mutation", { id: GenericId<"controlRows">; body: string }>(
+  "heavy:set",
+);
 const keeping = makeFunctionReference<"mutation", { id: GenericId<"controlRows"> }>("plain:keep");
 
 export const written = internalMutationGeneric({
@@ -87,7 +90,12 @@ export const nests = mutationGeneric({
     run: v.string(),
     calls: v.number(),
     checkpoints: v.boolean(),
-    callee: v.union(v.literal("plain"), v.literal("controls"), v.literal("reused")),
+    callee: v.union(
+      v.literal("plain"),
+      v.literal("controls"),
+      v.literal("reused"),
+      v.literal("heavy"),
+    ),
     dry: v.boolean(),
   },
   handler: async (ctx, { run, calls, checkpoints, callee, dry }) => {
@@ -95,7 +103,7 @@ export const nests = mutationGeneric({
       .query("controlRows")
       .withIndex("by_run", (q) => q.eq("run", run))
       .take(calls);
-    const write = { plain: writing, controls: setting, reused: reusing }[callee];
+    const write = { plain: writing, controls: setting, reused: reusing, heavy: loading }[callee];
     for (const row of rows) await ctx.runMutation(write, { id: row._id, body: `${row.body}!` });
     if (checkpoints) for (const row of rows) await ctx.runMutation(keeping, { id: row._id });
     const { used } = (await ctx.meta.getTransactionMetrics()).databaseQueries;

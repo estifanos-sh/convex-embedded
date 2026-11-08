@@ -2,12 +2,14 @@ import type { Document } from "../../../../docs/spec/runtime/limits/documents.ya
 import type { Predicted, Query } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Born } from "../../../../docs/spec/fields/log.yaml";
 /**
  * Every bound the device and the deployment both enforce: the one declaration of them.
  * `tools/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
  * and generates `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`)
  * from it, so neither language holds a copy of its own: the document bounds ({@link Document}), a
- * replicated query's page reads ({@link Query}) and a replay's spend ({@link Predicted}).
+ * replicated query's page reads ({@link Query}), a replay's spend ({@link Predicted}) and what a
+ * push holds back to fold ({@link Born}).
  * `recordCommands` holds {@link Commands}, and the `sequencer*` bounds.
  */
 export const LIMITS_DECLARATION = {
@@ -99,18 +101,24 @@ export const LIMITS_DECLARATION = {
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
    * with collaborative fields the run reads or deletes; `join*`, each nested mutation call (its
    * join's rows, values and counters, and twice at the first, which opens the join; an application
-   * call's `joinIndexRanges`, with its flush, its row's read and its field's, comes to the 69 a call
-   * the local backend's replay spends and holds for a nested call writing a text), and
+   * call's `joinIndexRanges`, with its flush and its row's read, and its field's view, fold and
+   * hold, comes to the 42 a call the local backend's replay spends and holds for a nested call
+   * writing a text), and
    * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
-   * value itself; `componentIndexRanges`, each call of the component's own mutations in their
-   * place, which with the run's reads of the row it names comes to the 24–25 the local backend
+   * value itself; `componentIndexRanges`, each call of the component's own functions, a
+   * mutation's in the join's place, which with the run's reads of the row it names comes to the 24–25 the local backend
    * counts for a `rev.create` (its heads with their values, lineages and revision).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
    * application installs it (bundled from its source tree, every call reads 33 more);
+   * `foldIndexRanges`, `bornIndexRanges` and `bornContainerIndexRanges`, what a push holds back to
+   * fold the fields a record names (`fields/born`): the fold's call once a record, and
+   * each field's reads in it, its log, root and rendered (3 to 5 on the local backend by kind), and
+   * what settling each list or tree its kind declares reads (9);
    * `takeIndexRanges` and `takeDocumentsRead`, each checkpoint a revision call takes from the run's
-   * join once the run handed it its record (`replays.take`); `viewIndexRanges`, each collaborative
-   * field a nested call writes past its first, its `B` view and logged rows. `mintPage`: the ids one `mints` page
+   * join once the run handed it its record (`replays.take`); `viewIndexRanges` and
+   * `viewContainerIndexRanges`, each collaborative field a record writes, its `B` view and logged
+   * rows, and each list or tree its kind declares. `mintPage`: the ids one `mints` page
    * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
    * component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
    * key at most; `detach*`, each collaborative field of a row a record deletes
@@ -132,16 +140,20 @@ export const LIMITS_DECLARATION = {
   lineageBytesRead: 512,
   joinDocumentsRead: 16,
   joinBytesRead: 4096,
-  joinIndexRanges: 30,
+  joinIndexRanges: 17,
   joinDocumentsWritten: 4,
   joinBytesWritten: 1024,
   joinRowBytes: 256,
   joinValueBytes: 128,
   componentIndexRanges: 11,
   loadIndexRanges: 7,
+  foldIndexRanges: 12,
+  bornIndexRanges: 5,
+  bornContainerIndexRanges: 9,
   takeIndexRanges: 5,
   takeDocumentsRead: 3,
   viewIndexRanges: 13,
+  viewContainerIndexRanges: 3,
   mintPage: 32,
   stepArgumentBytes: 256,
   detachDocumentsRead: 4,

@@ -21,6 +21,7 @@ import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { Writer } from "../sequence/id";
+import { Schema } from "../sequence/schema";
 import {
   type Batch,
   type BatchAnswer,
@@ -241,6 +242,10 @@ export class Push {
       }
       const rows = Meter.born(
         pushed.fields.length,
+        pushed.fields.reduce((sum, { table, field }) => {
+          const kind = this.installation.kinds.get(table)?.get(field);
+          return sum + (kind === undefined ? 0 : Schema.containers(kind));
+        }, 0),
         pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
       );
       hold = Meter.max(hold, rows);

@@ -28,6 +28,16 @@ pub enum Kind {
 static PRESENCE: Kind = Kind::Cell;
 
 impl Kind {
+    /// The lists and trees the kind declares, those its items declare among them.
+    #[must_use]
+    pub fn containers(&self) -> usize {
+        match self {
+            Self::List(item) | Self::Tree(item) => 1 + item.containers(),
+            Self::Map(fields) => fields.iter().map(|(_, kind)| kind.containers()).sum(),
+            _ => 0,
+        }
+    }
+
     #[must_use]
     pub const fn tag(&self) -> u8 {
         match self {
