@@ -42,3 +42,35 @@ export const revised = replicated.mutation({
     return null;
   },
 });
+
+/** A revision of the row with `spent` written to `value`: its `revId`. */
+export const saved = replicated.mutation({
+  args: { id: v.id("nests"), value: v.any() },
+  handler: async (ctx, { id, value }) => {
+    await ctx.db.patch(id, { spent: value });
+    return (await history.create(ctx, id)).revId;
+  },
+});
+
+/** `spent` written to `value`, then the revision `revId` restored over it, which retains it. */
+export const swapped = replicated.mutation({
+  args: { id: v.id("nests"), value: v.any(), revId: v.string() },
+  handler: async (ctx, { id, value, revId }) => {
+    await ctx.db.patch(id, { spent: value });
+    await history.restore(ctx, id, revId);
+    return null;
+  },
+});
+
+/** The row's revisions as the deployment holds them: each one's value as its JSON's length. */
+export const held = replicated.query({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => {
+    const { page } = await history.list(ctx, id, { numItems: 10, cursor: null });
+    return page.map(({ origin, status, value }) => ({
+      origin,
+      status,
+      bytes: JSON.stringify(value).length,
+    }));
+  },
+});

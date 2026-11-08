@@ -189,9 +189,14 @@ impl Txn<'_> {
         }
         let rev_id = super::snapshot::refused_rev_id(mutation_id, table, local_id);
         let id = self.rev_local_id(&rev_id)?;
-        Ok(self
-            .doc_before(REVISIONS, &id)?
-            .and_then(|row| row.get("value").cloned()))
+        self.doc_before(REVISIONS, &id)?
+            .and_then(|row| match row.get("value") {
+                Some(value::Value::Bytes(bytes)) => {
+                    Some(value::Value::decode(bytes).map_err(crate::data::refused))
+                }
+                _ => None,
+            })
+            .transpose()
     }
 
     /// docs/spec/mutations/revisions.yaml, Kept
@@ -627,7 +632,7 @@ impl Txn<'_> {
                     }
                 }
             }
-            row.insert("value".to_owned(), value);
+            row.insert("value".to_owned(), value::Value::Bytes(value.encode()));
         }
         Ok(row)
     }

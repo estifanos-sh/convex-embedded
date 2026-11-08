@@ -10,7 +10,14 @@ export const { replicated, revisions } = new Module({
   component: components.embedded,
   schema,
   manifest: {
-    joined: { got: "mutation", revised: "mutation", unread: "mutation" },
+    joined: {
+      got: "mutation",
+      held: "query",
+      revised: "mutation",
+      saved: "mutation",
+      swapped: "mutation",
+      unread: "mutation",
+    },
     nests: { write: "mutation" },
   },
 });

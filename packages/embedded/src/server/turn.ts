@@ -14,7 +14,7 @@ export class Turn {
     this.#queued += 1;
     return new Promise<T>((resolve, reject) => {
       this.#last = this.#last.then(() => {
-        const begun = begin();
+        const begun = new Promise<T>((started) => started(begin()));
         begun.then(resolve, reject);
         return begun.then(this.#settled, this.#settled);
       });

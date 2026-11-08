@@ -311,7 +311,7 @@ export default defineSchema({
     origin: revisionOriginValidator,
     status: revisionStatusValidator,
     parentRevId: v.string().optional(),
-    value: v.any().optional(),
+    value: v.bytes().optional(),
     deleted: v.boolean(),
     createdAt: v.number(),
     code: revisionCodeValidator.optional(),

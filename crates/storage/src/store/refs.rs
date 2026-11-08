@@ -64,7 +64,18 @@ impl Txn<'_> {
         let mut held = Vec::new();
         for write in &mut batch.doc_writes {
             let mut renamed = FxHashMap::default();
-            for (table, id) in self.minted_in(&write.data)? {
+            let mut found = self.minted_in(&write.data)?;
+            if write.table == super::revision::REVISIONS {
+                if let Some(Value::Bytes(bytes)) = Value::decode(&write.data)
+                    .map_err(crate::data::refused)?
+                    .get("value")
+                {
+                    found.extend(self.minted_in(bytes)?);
+                    found.sort_unstable();
+                    found.dedup();
+                }
+            }
+            for (table, id) in found {
                 if let Some(hosted) = self.lineage_read(&table, &id)? {
                     renamed.insert(id, hosted);
                 } else {
@@ -73,7 +84,9 @@ impl Txn<'_> {
             }
             if !renamed.is_empty() {
                 let mut value = Value::decode(&write.data).map_err(crate::data::refused)?;
-                value.rename(&|text| renamed.get(text).cloned());
+                held_renamed(&write.table, &mut value, &|value| {
+                    value.rename(&|text| renamed.get(text).cloned())
+                })?;
                 write.data = std::borrow::Cow::Owned(value.encode());
             }
         }
@@ -348,7 +361,7 @@ impl Txn<'_> {
         moved: bool,
     ) -> Result<(), StorageError> {
         let mut fields = Value::Object(runtime.layout.data.decode(doc.data())?);
-        let data = if rename(&mut fields) {
+        let data = if held_renamed(&runtime.def.name, &mut fields, rename)? {
             runtime
                 .layout
                 .data
@@ -395,4 +408,24 @@ impl Txn<'_> {
         let to = origin_key(&[row.table.as_bytes(), row.hosted.as_bytes()]);
         self.origin_record_put(&to, &origin)
     }
+}
+
+/// `rename` over a row's fields and, in a revision, over the value it holds as its own encoding
+/// (docs/spec/mutations/revisions.yaml, Stored); whether either changed.
+fn held_renamed(
+    table: &str,
+    fields: &mut Value,
+    rename: &dyn Fn(&mut Value) -> bool,
+) -> Result<bool, StorageError> {
+    let mut changed = rename(fields);
+    if table == super::revision::REVISIONS {
+        if let Some(Value::Bytes(bytes)) = fields.get_mut("value") {
+            let mut held = Value::decode(bytes).map_err(crate::data::refused)?;
+            if rename(&mut held) {
+                *bytes = held.encode();
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
 }

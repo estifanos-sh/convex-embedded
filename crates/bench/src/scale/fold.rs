@@ -578,10 +578,14 @@ impl Device {
             bits,
         }
         .text();
-        Ok(match self.store.doc().image(REVISIONS, &id)? {
-            Some(Value::Object(row)) => Some(row),
-            _ => None,
-        })
+        let Some(Value::Object(mut row)) = self.store.doc().image(REVISIONS, &id)? else {
+            return Ok(None);
+        };
+        if let Some(Value::Bytes(bytes)) = row.get("value") {
+            let value = Value::decode(bytes).map_err(|refusal| invariant(refusal.to_string()))?;
+            row.insert("value".to_owned(), value);
+        }
+        Ok(Some(row))
     }
 
     pub(super) fn value(&self) -> Result<Option<Value>, Failed> {

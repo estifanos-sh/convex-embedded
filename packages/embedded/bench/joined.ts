@@ -5,6 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { type FunctionReference, makeFunctionReference } from "convex/server";
 import type { GenericId, Value } from "convex/values";
 
+import { LIMITS } from "../src/lib/limits";
 import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
 import { Footprint } from "./linear/footprint";
@@ -15,15 +16,28 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Snapshot } from "../../../docs/spec/fields/log.yaml";
 import type { Serial } from "../../../docs/spec/mutations/nested.yaml";
+import type { Stored } from "../../../docs/spec/mutations/revisions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const list = makeFunctionReference<"query">("nests:list");
 const got = makeFunctionReference<"mutation">("joined:got");
 const unread = makeFunctionReference<"mutation">("joined:unread");
 const revised = makeFunctionReference<"mutation">("joined:revised");
+const saved = makeFunctionReference<"mutation">("joined:saved");
+const swapped = makeFunctionReference<"mutation">("joined:swapped");
+const held = makeFunctionReference<"query">("joined:held");
+/** The bytes of the `depth` stage's binary row, whose JSON would pass a document's bytes. */
+const BYTES = 800_000;
 const PUSHED = "_reference/childComponent/embedded/fields/push";
 
 type Nest = { _id: GenericId<"nests">; n: number; body: string };
+
+/** An object nested `levels` levels deep, `tag` at its bottom. */
+function nest(levels: number, tag: string): Value {
+  let value: Value = { tag };
+  for (let level = 1; level < levels; level++) value = { a: value };
+  return value;
+}
 
 /**
  * The `joined` product check, against the private backend `run.ts --venue backend` deployed the
@@ -34,6 +48,10 @@ type Nest = { _id: GenericId<"nests">; n: number; body: string };
  *    with no read ({@link Snapshot}), reported.
  * 2. `revised`: a revision checkpoint taken while a nested call writing its row is pending is
  *    taken after that call on the deployment as on the device, so the record lands ({@link Serial}).
+ * 3. `depth`: a row nested 16 levels and one holding `BYTES` bytes, legal in plain Convex, keep
+ *    their history: `saved` creates a revision of each, `swapped` restores it over another value,
+ *    retaining that one, and every record applies; a revision of a row within its keys of a document's bytes is refused
+ *    `EMBEDDED_INADMISSIBLE` `limitExceeded` with nothing written ({@link Stored}).
  *
  * It writes `PREFIX.backend.SCALE.joined.json` and exits 1 when red.
  */
@@ -55,9 +73,9 @@ export class JoinedCheck {
       Promise.race([wait, new Promise<undefined>((resolve) => setTimeout(resolve, settleMs))]);
 
     const run = `joined-${crypto.randomUUID().slice(0, 8)}`;
-    await hosted.mutation(seed, { run, from: 0, count: 3, body: "a" });
+    await hosted.mutation(seed, { run, from: 0, count: 6, body: "a" });
     const rows =
-      (await bounded(device.hold<Nest[]>(list, { run }, (held) => held.length === 3))) ?? [];
+      (await bounded(device.hold<Nest[]>(list, { run }, (held) => held.length === 6))) ?? [];
     await bounded(device.idle());
 
     /** The documents the push of `fixture` from `since` had read once its `fields/push` returned. */
@@ -89,9 +107,16 @@ export class JoinedCheck {
       return await read(since, fixture);
     };
 
-    const [first, second, third] = rows;
-    if (first === undefined || second === undefined || third === undefined)
-      verdict.fail(`the device holds ${rows.length} of the run's 3 rows`);
+    const [first, second, third, fourth, fifth, sixth] = rows;
+    if (
+      first === undefined ||
+      second === undefined ||
+      third === undefined ||
+      fourth === undefined ||
+      fifth === undefined ||
+      sixth === undefined
+    )
+      verdict.fail(`the device holds ${rows.length} of the run's 6 rows`);
     const snapshot = {
       got: await spent("joined:got", got, { id: first._id }),
       unread: await spent("joined:unread", unread, { id: second._id, body: "a!" }),
@@ -118,6 +143,78 @@ export class JoinedCheck {
         `revised: the deployment holds ${ordered.body} and the record was refused ${ordered.refusal}`,
       );
 
+    const near = LIMITS.documentBytes - 256;
+    const depth: Record<string, unknown> = {};
+    for (const [name, row, value] of [
+      ["nested", fourth, (tag: string) => ({ spent: nest(LIMITS.documentNesting - 1, tag) })],
+      ["large", fifth, (tag: string) => ({ spent: `${tag}${"x".repeat(near)}` })],
+      [
+        "bytes",
+        sixth,
+        (tag: string) => ({ spent: new TextEncoder().encode(tag.repeat(BYTES)).buffer }),
+      ],
+    ] as const) {
+      const outcomes: Array<{
+        fixture: string;
+        thrown?: string;
+        outcome?: string;
+        code?: string;
+        refusal?: string;
+      }> = [];
+      const settledBefore = device.settled.length;
+      const attempt = async (fixture: string, call: () => Promise<unknown>) => {
+        try {
+          const answer = await call();
+          outcomes.push({ fixture });
+          return answer;
+        } catch (error) {
+          const thrown = record(error);
+          const { code, refusal } = record(thrown?.data) ?? thrown ?? {};
+          outcomes.push({
+            fixture,
+            thrown: String(error).slice(0, 200),
+            ...(typeof code === "string" ? { code } : {}),
+            ...(typeof refusal === "string" ? { refusal } : {}),
+          });
+          return undefined;
+        }
+      };
+      const revId = await attempt("saved", () =>
+        device.mutation(saved, { id: row._id, value: value("a").spent }),
+      );
+      if (typeof revId === "string")
+        await attempt("swapped", () =>
+          device.mutation(swapped, { id: row._id, value: value("b").spent, revId }),
+        );
+      await bounded(device.idle());
+      for (const event of device.settled.slice(settledBefore)) {
+        const fixture = String(event.function).split(":").at(-1) ?? "";
+        const at = outcomes.find((outcome) => outcome.fixture === fixture && !outcome.outcome);
+        if (at !== undefined) {
+          at.outcome = String(event.outcome);
+          if (event.code !== undefined) at.code = String(event.code);
+        }
+      }
+      const stored: unknown = await hosted.query(held, { id: row._id });
+      const refusals = outcomes.filter(
+        (outcome) => outcome.thrown !== undefined || outcome.outcome !== "applied",
+      );
+      depth[name] = { outcomes, refusals: refusals.length, stored };
+      const kept =
+        name !== "large"
+          ? refusals.length === 0 &&
+            outcomes.length === 2 &&
+            Array.isArray(stored) &&
+            stored.length >= 2
+          : refusals.length === 1 &&
+            refusals[0]?.code === "EMBEDDED_INADMISSIBLE" &&
+            refusals[0].refusal === "limitExceeded" &&
+            Array.isArray(stored) &&
+            stored.length === 0;
+      if (!kept) failures.push(`depth: ${name} ${JSON.stringify({ outcomes, stored })}`);
+    }
+    console.log(`joined: depth ${JSON.stringify(depth)}`);
+
     await device.destroy();
     const ended = performance.now();
     clearTimeout(guard);
@@ -127,7 +224,7 @@ export class JoinedCheck {
       subject: "embedded",
       workload: "joined",
       phase: "once",
-      ops: 3,
+      ops: 7,
       ms: ended - started,
       io: undefined,
       memory: { process: Footprint.read() },
@@ -146,7 +243,7 @@ export class JoinedCheck {
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
       },
-      stats: { snapshot, ordered },
+      stats: { snapshot, ordered, depth },
     };
     for (const failure of failures) console.error(`joined: ${failure}`);
     const path = `${out}.backend.${scale}.joined.json`;

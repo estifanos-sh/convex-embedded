@@ -1,11 +1,16 @@
 import type { PaginationOptions } from "convex/server";
 
-import { EmbeddedError, hostedError, hostedFailure } from "../lib/error";
+import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { Answer } from "../lib/answer";
 import { Cursor } from "../lib/cursor";
+import { LIMITS } from "../lib/limits";
+import { Reader } from "../lib/reader";
+import { DocumentSize } from "../lib/size";
+import { Writer } from "../lib/writer";
 import { Scan } from "../client/scan";
 import { read as readTime } from "./time";
+import type { Stored } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Revision = Doc<"revisions">;
 type Origin = Revision["origin"];
@@ -61,17 +66,19 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       );
     const existing = await this.#read(args.table, args.rowId, revId);
     if (existing) return Revisions.#value(existing);
-    await this.ctx.db.insert("revisions", {
+    const revision = {
       revId,
       mutationId: args.replay?.mutationId ?? crypto.randomUUID(),
       table: args.table,
       rowId: args.rowId,
       origin: args.origin,
-      status: "retained",
-      ...(args.value === undefined ? {} : { value: args.value }),
+      status: "retained" as const,
+      ...(args.value === undefined ? {} : { value: Revisions.#encoded(args.value) }),
       deleted: args.deleted,
       createdAt: args.replay?.createdAt ?? readTime(),
-    });
+    };
+    await this.#fits(revision);
+    await this.ctx.db.insert("revisions", revision);
     const row = await this.#read(args.table, args.rowId, revId);
     if (!row) throw hostedError("EMBEDDED_INVARIANT", "Created revision was not readable.");
     return Revisions.#value(row);
@@ -122,6 +129,21 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return null;
   }
 
+  /**
+   * {@link Stored}: measured with the `_id` of the table's first row only when the bound depends
+   * on its length, as a hosted insert reads it.
+   */
+  async #fits(revision: Record<string, unknown>): Promise<void> {
+    const longest = DocumentSize.refusal(DocumentSize.measure(revision, LIMITS.longestId));
+    if (longest === undefined) return;
+    const shortest = DocumentSize.refusal(DocumentSize.measure(revision, LIMITS.shortestId));
+    const first = shortest === undefined ? await this.ctx.db.query("revisions").first() : null;
+    const crossed =
+      shortest ??
+      DocumentSize.refusal(DocumentSize.measure(revision, first?._id.length ?? LIMITS.shortestId));
+    if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
+  }
+
   async #read(table: string, rowId: string, revId: string): Promise<Revision | null> {
     return await this.ctx.db
       .query("revisions")
@@ -145,10 +167,22 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       parentRevId: row.parentRevId,
       createdAt: row.createdAt,
       deleted: row.deleted,
-      value: row.value,
+      value: row.value === undefined ? undefined : Revisions.#decoded(row.value),
       code: row.code,
       data: row.data,
     };
+  }
+
+  /** {@link Stored} */
+  static #encoded(value: unknown): ArrayBuffer {
+    return Writer.encode((out) => out.value(value)).slice().buffer;
+  }
+
+  static #decoded(bytes: ArrayBuffer) {
+    const reader = new Reader(new Uint8Array(bytes));
+    const value = reader.value();
+    reader.finish();
+    return value;
   }
 
   static #older(a: Revision, b: Pick<Revision, "createdAt" | "revId">): boolean {
