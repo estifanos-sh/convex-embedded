@@ -835,7 +835,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       heads: FunctionReference<
         "query",
         "internal",
-        { id: string; rows: Array<{ rowId: string; table: string }> },
+        {
+          id: string;
+          rows: Array<{
+            held: Array<{ field: string; stamp?: number }>;
+            rowId: string;
+            table: string;
+          }>;
+        },
         Array<{
           field: string;
           id: string;
@@ -843,6 +850,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rowId: string;
           stamp: number;
           table: string;
+          value?: any;
         }>,
         Name
       >;

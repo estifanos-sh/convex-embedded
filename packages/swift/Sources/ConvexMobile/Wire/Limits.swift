@@ -52,7 +52,7 @@ extension Wire {
     static let joinBytesWritten: Int = 1024
     static let joinRowBytes: Int = 256
     static let joinValueBytes: Int = 128
-    static let componentIndexRanges: Int = 17
+    static let componentIndexRanges: Int = 11
     static let loadIndexRanges: Int = 7
     static let takeIndexRanges: Int = 5
     static let takeDocumentsRead: Int = 3

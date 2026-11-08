@@ -23,10 +23,14 @@ const trio = makeFunctionReference<"mutation">("ceilings:trio");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
 const list = makeFunctionReference<"query">("nests:list");
+const plainSeed = makeFunctionReference<"mutation">("controls:seed");
+const plainNests = makeFunctionReference<"mutation">("plain:nests");
 
 const NESTED = 160;
 const SEEDED = 20;
 const PAGE = 2;
+const PLAIN = 4200;
+const PLAIN_SEEDED = 500;
 
 /** What a run of `ceilings:saves` had spent at its handler's end, and what was held past it. */
 type Spent = { queries: number; predicted: number };
@@ -83,6 +87,8 @@ type Verdicts = {
  *
  * The `ends` stage holds it for `ceilings:ends`, whose last call is a `rev.create` taking its
  * checkpoint from the join: pushed at the device's ceiling, it must be applied.
+ *
+ * The `plain` stage runs the same shape as plain Convex (`plain:nests`): its spend and most calls.
  *
  * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.ceiling.json`
  * and exits 1 when red.
@@ -242,7 +248,59 @@ export class CeilingCheck {
     stage = "nested spend";
     const spends: Record<string, unknown>[] = [below, at];
     for (const checkpoints of [false, true])
-      for (const calls of [4, 40]) spends.push(await saved(calls, checkpoints));
+      for (const calls of [4, admitted]) spends.push(await saved(calls, checkpoints));
+
+    stage = "plain";
+    const control = `plain-${crypto.randomUUID().slice(0, 8)}`;
+    for (let from = 0; from < PLAIN; from += PLAIN_SEEDED)
+      await hosted.mutation(plainSeed, { run: control, from, count: PLAIN_SEEDED });
+    const controlled = async (
+      calls: number,
+      checkpoints: boolean,
+      dry: boolean,
+      callee: "plain" | "controls" | "reused" = "plain",
+    ) => {
+      try {
+        const replay: Spent = await hosted.mutation(plainNests, {
+          run: control,
+          calls,
+          checkpoints,
+          callee,
+          dry,
+        });
+        return { plain: true, calls, checkpoints, callee, outcome: "applied", replay };
+      } catch (error) {
+        const text = String(error);
+        const [, read, json] = /fits (\d+) (\{[^}]*\})/.exec(text) ?? [];
+        if (read !== undefined && json !== undefined) {
+          const replay: Spent = JSON.parse(json);
+          const outcome = Number(read) === calls ? "fits" : `read ${read}`;
+          return { plain: true, calls, checkpoints, callee, outcome, replay };
+        }
+        const outcome = /Too many/.test(text) ? "limit" : text.slice(0, 300);
+        return { plain: true, calls, checkpoints, callee, outcome, replay: undefined };
+      }
+    };
+    for (const checkpoints of [false, true])
+      for (const calls of [4, admitted]) spends.push(await controlled(calls, checkpoints, false));
+    for (const callee of ["controls", "reused"] as const)
+      for (const calls of [4, admitted]) spends.push(await controlled(calls, false, false, callee));
+    const ceilings: Record<string, unknown> = {};
+    for (const checkpoints of [false, true]) {
+      let [fits, past] = [0, PLAIN];
+      const top = await controlled(PLAIN, checkpoints, true);
+      if (top.outcome === "fits") fits = past;
+      while (past - fits > 1) {
+        const middle = Math.floor((fits + past) / 2);
+        const tried = await controlled(middle, checkpoints, true);
+        if (tried.outcome === "fits") fits = middle;
+        else past = middle;
+        if (tried.outcome !== "fits" && tried.outcome !== "limit")
+          ceilings[`${checkpoints ? "saves" : "fan"} ${middle}`] = tried.outcome;
+      }
+      ceilings[checkpoints ? "saves" : "fan"] = fits;
+      spends.push(await controlled(fits, checkpoints, true));
+    }
 
     stage = "ends device";
     const sent = async (reference: typeof ends, args: Record<string, unknown>) => {
@@ -341,11 +399,12 @@ export class CeilingCheck {
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
       },
-      stats: { verdicts, spends },
+      stats: { verdicts, spends, plain: ceilings },
     };
     for (const [name, held] of Object.entries(verdicts))
       console.log(`ceiling: ${name} ${JSON.stringify(held)}`);
     for (const spend of spends) console.log(`ceiling: nested spend ${JSON.stringify(spend)}`);
+    console.log(`ceiling: plain ceilings ${JSON.stringify(ceilings)}`);
     for (const failure of failures) console.error(`ceiling: ${failure}`);
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.ceiling.json`;

@@ -1,4 +1,4 @@
-import type { JoinHead, JoinRow, JoinValue } from "../component/joins";
+import type { JoinHead, JoinHolding, JoinRow, JoinValue } from "../component/joins";
 import type { Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -29,12 +29,12 @@ interface Written {
   readonly fields: Map<string, Entry>;
 }
 
-/** A join's head of a value, as the run names it back. */
-export type Head = Omit<JoinHead, "id"> & { readonly id: string };
+/** A join's head of a value, as the run names it back, with the value when the join carried it. */
+export type Head = Omit<JoinHead, "id"> & { readonly id: string; readonly value?: unknown };
 
 /** What a run's join answers of the values it holds. */
 export interface Held {
-  heads(rows: readonly { table: string; rowId: string }[]): Promise<readonly Head[]>;
+  heads(rows: readonly JoinHolding[]): Promise<readonly Head[]>;
   values(heads: readonly Head[]): Promise<readonly unknown[]>;
 }
 
@@ -138,7 +138,17 @@ export class Ledger {
     const held = this.#held;
     if (held === undefined) return;
     const rows = rowIds.flatMap((rowId) =>
-      this.#checked.has(key(table, rowId)) ? [] : [{ table, rowId }],
+      this.#checked.has(key(table, rowId))
+        ? []
+        : [
+            {
+              table,
+              rowId,
+              held: [...(this.#values.get(key(table, rowId))?.fields ?? [])].map(
+                ([field, { stamp }]) => (stamp === undefined ? { field } : { field, stamp }),
+              ),
+            },
+          ],
     );
     if (rows.length === 0) return;
     for (const { rowId } of rows) this.#checked.add(key(table, rowId));
@@ -156,10 +166,14 @@ export class Ledger {
       entry.order = Math.min(entry.order, order);
       return entry.stamp !== undefined && entry.stamp !== stamp;
     });
-    const values = await held.values(wanted);
-    wanted.forEach(({ table, rowId, field, order, stamp }, at) =>
-      this.#written(table, rowId).fields.set(field, { value: values[at], order, stamp }),
-    );
+    const read = await held.values(wanted.filter(({ value }) => value === undefined));
+    let at = 0;
+    for (const { table, rowId, field, order, stamp, value } of wanted)
+      this.#written(table, rowId).fields.set(field, {
+        value: value === undefined ? read[at++] : value,
+        order,
+        stamp,
+      });
   }
 
   /** Each collaborative value the run and its nested calls wrote last to the row. */

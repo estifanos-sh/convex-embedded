@@ -314,6 +314,8 @@ export default defineEmbeddedSchema({
     "run",
     "n",
   ]),
+  /** The `ceiling` check's plain Convex control (`linear/convex/plain.ts`): a row's saved copy. */
+  plainSaves: defineTable({ row: v.id("controlRows"), value: v.any() }),
   controlShapes: defineTable({ run: v.string(), n: v.number(), fields: v.any() }).index("by_run", [
     "run",
     "n",

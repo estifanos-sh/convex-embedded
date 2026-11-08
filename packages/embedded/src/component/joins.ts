@@ -50,6 +50,20 @@ export const joinHeadValidator = v.object({
 });
 export type JoinHead = Infer<typeof joinHeadValidator>;
 
+/** A head, and its value when the run that asked does not hold it as the join does. */
+export const joinHeldValidator = v.object({
+  ...joinHeadValidator.fields,
+  value: v.optional(v.any()),
+});
+
+/** A row whose heads a run asks for, and the stamp of each of its values the run holds, if flushed. */
+export const joinHoldingValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  held: v.array(v.object({ field: v.string(), stamp: v.optional(v.number()) })),
+});
+export type JoinHolding = Infer<typeof joinHoldingValidator>;
+
 /** A scheduled function's id, an upload URL, or a revision named for a checkpoint, by ordinal. */
 export const joinEffectValidator = v.object({
   kind: v.union(v.literal("schedule"), v.literal("upload"), v.literal("named")),
@@ -86,23 +100,38 @@ type Writer = MutationCtx["db"];
 export class Joins {
   constructor(private readonly db: Writer) {}
 
-  /** Where the join holds the values written to `rows`' collaborative fields. */
+  /** {@link Join}: `rows`' heads, with each value the run does not hold that fits ({@link Whole}). */
   static async heads(
     this: void,
     db: Reader,
     join: Id<"joins">,
-    rows: readonly { table: string; rowId: string }[],
-  ): Promise<JoinHead[]> {
+    rows: readonly JoinHolding[],
+  ): Promise<Array<JoinHead & { value?: unknown }>> {
     await Joins.live(db, join);
-    const out: JoinHead[] = [];
-    for (const { table, rowId } of rows)
+    const out: Array<JoinHead & { value?: unknown }> = [];
+    const wanted: Array<JoinHead & { value?: unknown }> = [];
+    for (const { table, rowId, held } of rows) {
+      const stamps = new Map(held.map(({ field, stamp }) => [field, stamp]));
       for (const head of await db
         .query("joinValues")
         .withIndex("by_join_and_field", (q) =>
           q.eq("join", join).eq("table", table).eq("rowId", rowId),
         )
-        .collect())
-        out.push(Joins.#head(head));
+        .collect()) {
+        const named: JoinHead & { value?: unknown } = Joins.#head(head);
+        out.push(named);
+        const stamp = stamps.get(head.field);
+        if (!stamps.has(head.field) || (stamp !== undefined && stamp !== head.stamp))
+          wanted.push(named);
+      }
+    }
+    let bytes = DocumentSize.value(out);
+    for (const head of wanted) {
+      const value = await Joins.#read(db, join, head.id);
+      bytes += DocumentSize.value({ value });
+      if (bytes > LIMITS.functionResultBytes) break;
+      head.value = value;
+    }
     return out;
   }
 

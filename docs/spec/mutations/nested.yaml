@@ -37,8 +37,10 @@ Join:
     reads nothing of what it replaces; a flush writes only what the run wrote since the last, each
     write of which Convex would charge as the run's. A call's answer names the rows it and its own
     calls wrote plainly, inserted or deleted, and the caller forgets only those of the rows its
-    transaction already read, so a row read before a nested call is not read again after it.
-    The pages a compile reads never cross it.
+    transaction already read, so a row read before a nested call is not read again after it. A read
+    after a nested call asks the join once for the heads of the rows it reaches, each carrying its
+    value where the run does not hold it as that flush wrote it while the answer fits a function's
+    result, and reads only the rest by their heads. The pages a compile reads never cross it.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
 

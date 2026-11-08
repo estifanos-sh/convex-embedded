@@ -1,5 +1,5 @@
-import { makeFunctionReference, mutationGeneric } from "convex/server";
-import { ConvexError, v } from "convex/values";
+import { internalMutationGeneric, makeFunctionReference, mutationGeneric } from "convex/server";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 /** A plain Convex paper of `run`, the `inserts` check's control for `papers:create`. */
 export const create = mutationGeneric({
@@ -52,5 +52,55 @@ export const insert = mutationGeneric({
     blocks.splice(after === null ? 0 : blocks.indexOf(after) + 1, 0, id);
     await ctx.db.patch(paper, { blocks });
     return id;
+  },
+});
+
+const writing = makeFunctionReference<"mutation", { id: GenericId<"controlRows">; body: string }>(
+  "plain:written",
+);
+const setting = makeFunctionReference<"mutation", { id: GenericId<"controlRows">; body: string }>(
+  "controls:set",
+);
+const reusing = makeFunctionReference<"mutation", { id: GenericId<"controlRows">; body: string }>(
+  "reused:set",
+);
+const keeping = makeFunctionReference<"mutation", { id: GenericId<"controlRows"> }>("plain:keep");
+
+export const written = internalMutationGeneric({
+  args: { id: v.id("controlRows"), body: v.string() },
+  handler: async (ctx, { id, body }) => {
+    await ctx.db.patch(id, { body });
+  },
+});
+
+export const keep = internalMutationGeneric({
+  args: { id: v.id("controlRows") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row !== null) await ctx.db.insert("plainSaves", { row: id, value: row });
+  },
+});
+
+/** The `ceiling` check's plain Convex control for `ceilings:saves`, each write `callee`'s. */
+export const nests = mutationGeneric({
+  args: {
+    run: v.string(),
+    calls: v.number(),
+    checkpoints: v.boolean(),
+    callee: v.union(v.literal("plain"), v.literal("controls"), v.literal("reused")),
+    dry: v.boolean(),
+  },
+  handler: async (ctx, { run, calls, checkpoints, callee, dry }) => {
+    const rows = await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(calls);
+    const write = { plain: writing, controls: setting, reused: reusing }[callee];
+    for (const row of rows) await ctx.runMutation(write, { id: row._id, body: `${row.body}!` });
+    if (checkpoints) for (const row of rows) await ctx.runMutation(keeping, { id: row._id });
+    const { used } = (await ctx.meta.getTransactionMetrics()).databaseQueries;
+    const spent = { queries: used, predicted: 0 };
+    if (dry) throw new ConvexError(`fits ${rows.length} ${JSON.stringify(spent)}`);
+    return spent;
   },
 });

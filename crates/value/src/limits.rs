@@ -55,7 +55,7 @@ impl Limits {
     pub const JOIN_BYTES_WRITTEN: usize = 1_024;
     pub const JOIN_ROW_BYTES: usize = 256;
     pub const JOIN_VALUE_BYTES: usize = 128;
-    pub const COMPONENT_INDEX_RANGES: usize = 17;
+    pub const COMPONENT_INDEX_RANGES: usize = 11;
     pub const LOAD_INDEX_RANGES: usize = 7;
     pub const TAKE_INDEX_RANGES: usize = 5;
     pub const TAKE_DOCUMENTS_READ: usize = 3;

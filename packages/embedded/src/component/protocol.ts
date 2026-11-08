@@ -1,6 +1,12 @@
 import { v } from "convex/values";
 
-import { Joins, joinDrainValidator, joinFlushValidator, joinHeadValidator } from "./joins";
+import {
+  Joins,
+  joinDrainValidator,
+  joinFlushValidator,
+  joinHeldValidator,
+  joinHoldingValidator,
+} from "./joins";
 import { Pass } from "./pass";
 import { epochValidator } from "./sequenced/answers";
 import {
@@ -83,10 +89,10 @@ export const flush = mutation({
   },
 });
 
-/** Where a joined run's join holds the values written to `rows`' collaborative fields. */
+/** Where a joined run's join holds `rows`' collaborative values, with those the run does not hold. */
 export const heads = query({
-  args: { id: v.id("joins"), rows: v.array(v.object({ table: v.string(), rowId: v.string() })) },
-  returns: v.array(joinHeadValidator),
+  args: { id: v.id("joins"), rows: v.array(joinHoldingValidator) },
+  returns: v.array(joinHeldValidator),
   handler: (ctx, { id, rows }) => Joins.heads(ctx.db, id, rows),
 });
 

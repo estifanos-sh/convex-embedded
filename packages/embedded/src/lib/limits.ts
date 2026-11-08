@@ -51,7 +51,7 @@ export const LIMITS = {
   joinBytesWritten: 1024,
   joinRowBytes: 256,
   joinValueBytes: 128,
-  componentIndexRanges: 17,
+  componentIndexRanges: 11,
   loadIndexRanges: 7,
   takeIndexRanges: 5,
   takeDocumentsRead: 3,
