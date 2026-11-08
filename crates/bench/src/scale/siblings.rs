@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use binding::CallKind;
+use binding::{CallKind, CoreInput};
 use value::{Object, Value};
 
 use super::device::Driven;
@@ -11,6 +11,8 @@ const TOGETHER: &str = "nests:together";
 const DRAWN: &str = "nests:drawn";
 const PENDING: &str = "nests:pending";
 const OVERFLOW: &str = "nests:overflow";
+const DANGLING: &str = "nests:dangling";
+const OVERLAPPED: &str = "nests:overlapped";
 
 fn answer(driven: &mut Driven, name: &str, args: Object) -> Result<Value, String> {
     driven
@@ -204,6 +206,108 @@ fn wrong(pack: &str, dir: &Path, calls: u32) -> Result<[u64; 3], String> {
     Ok([validators, rollbacks, marks].map(|count| count as u64))
 }
 
+fn args(pairs: &[(&str, Value)]) -> Value {
+    let mut args = Object::new();
+    for (key, value) in pairs {
+        args.insert(*key, value.clone());
+    }
+    Value::Object(args)
+}
+
+/// docs/spec/mutations/nested.yaml, Dangling; offline (docs/spec/mutations/online.yaml, Deployment).
+fn dangling(pack: &str, dir: &Path, runs: u32) -> Result<[u64; 2], String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("dangling-{runs}")))?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    let (mut unsettled, mut differs) = (0, 0);
+    for n in 0..runs {
+        let run = format!("dangling {n}");
+        let called = driven.call(
+            CallKind::Mutation,
+            DANGLING,
+            &args(&[
+                ("run", Value::String(run.clone())),
+                ("n", Value::Float64(f64::from(n))),
+                (
+                    "mode",
+                    Value::String(["before", "after", "caught"][n as usize % 3].to_owned()),
+                ),
+            ]),
+        );
+        let failed = match called {
+            Ok(None) => {
+                unsettled += 1;
+                continue;
+            }
+            Ok(Some(_)) => false,
+            Err(error) if error.starts_with(DANGLING) => error.contains(&format!("thrown {n}")),
+            Err(error) => return Err(error),
+        };
+        let kept = driven
+            .call(
+                CallKind::Query,
+                "nests:list",
+                &args(&[("run", Value::String(run))]),
+            )?
+            .map_or(0, |rows| rows.as_array().map_or(0, <[Value]>::len));
+        if !failed || kept > 0 {
+            println!("siblings: dangling run {n} failed {failed}, kept {kept} rows");
+            differs += 1;
+        }
+    }
+    Ok([unsettled, differs])
+}
+
+/// docs/spec/mutations/nested.yaml, Random
+fn overlapped(pack: &str, dir: &Path, runs: u32) -> Result<u64, String> {
+    let mut wrong = 0;
+    for n in 0..runs {
+        let draws = [true, false].map(|overlap| {
+            let mut driven =
+                Driven::open(pack, &dir.join(format!("overlapped-{runs}-{n}-{overlap}")))?;
+            let mut args = Object::new();
+            args.insert("overlap", Value::Boolean(overlap));
+            answer(&mut driven, OVERLAPPED, args)
+        });
+        let [Ok(overlap), Ok(after)] = draws else {
+            return Err(format!("{OVERLAPPED} did not answer: {draws:?}"));
+        };
+        wrong += ["nested", "caller"]
+            .into_iter()
+            .filter(|key| overlap.get(key) != after.get(key))
+            .count() as u64;
+    }
+    Ok(wrong)
+}
+
+/// docs/spec/mutations/nested.yaml, Serial
+fn framed(pack: &str, dir: &Path, runs: u32) -> Result<[u64; 4], String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("framed-{runs}")))?;
+    let mut wrong = [0; 4];
+    for n in 0..runs {
+        let names = driven
+            .call(CallKind::Mutation, "nests:metadata", &args(&[]))?
+            .ok_or("nests:metadata did not settle")?;
+        let names = names.as_array().unwrap_or_default();
+        if names.is_empty() || names.first() != names.get(1) {
+            wrong[0] += 1;
+        }
+        let run = || args(&[("run", Value::String(format!("framed {runs} {n}")))]);
+        if driven.call(CallKind::Mutation, "nests:stale", &run())? != Some(Value::Float64(1.0)) {
+            wrong[1] += 1;
+        }
+        let run = || args(&[("run", Value::String(format!("fifo {runs} {n}")))]);
+        if driven.call(CallKind::Mutation, "nests:fifo", &run())? != Some(Value::Float64(0.0)) {
+            wrong[2] += 1;
+        }
+        let run = || args(&[("run", Value::String(format!("scoped {runs} {n}")))]);
+        let scoped = driven.call(CallKind::Mutation, "nests:scoped", &run());
+        if !matches!(scoped, Ok(Some(Value::Boolean(true)))) {
+            wrong[3] += 1;
+        }
+    }
+    Ok(wrong)
+}
+
 pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     let calls = 3;
     let [small, large] = [wrong(pack, dir, calls)?, wrong(pack, dir, 10 * calls)?];
@@ -252,6 +356,53 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
             u64::from(calls),
             small[at],
             large[at],
+        );
+    }
+    let [small_dangling, large_dangling] = [
+        dangling(pack, dir, calls)?,
+        dangling(pack, dir, 10 * calls)?,
+    ];
+    for (at, unit) in [
+        "runs a dangling throwing call left unsettled",
+        "runs a dangling throwing call settled unlike Convex",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pass &= super::none(
+            "D20",
+            "sibling nested calls",
+            unit,
+            u64::from(calls),
+            small_dangling[at],
+            large_dangling[at],
+        );
+    }
+    pass &= super::none(
+        "D20",
+        "sibling nested calls",
+        "draws unlike the caller drawing after its call returned",
+        u64::from(calls),
+        overlapped(pack, dir, calls)?,
+        overlapped(pack, dir, 10 * calls)?,
+    );
+    let [small_framed, large_framed] = [framed(pack, dir, calls)?, framed(pack, dir, 10 * calls)?];
+    for (at, unit) in [
+        "function names read while a call ran that are not the caller's",
+        "own inserts a read missed while a stale call ran",
+        "calls that saw a write made after them",
+        "own ids normalized as an embedded call's table",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pass &= super::none(
+            "D20",
+            "sibling nested calls",
+            unit,
+            u64::from(calls),
+            small_framed[at],
+            large_framed[at],
         );
     }
     Ok(pass)

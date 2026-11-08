@@ -353,11 +353,39 @@ impl<'a, 'e> Session<'a, 'e> {
             .is_none_or(|minted| minted == table || minted == def.name)
     }
 
+    /// docs/spec/mutations/nested.yaml, Serial
+    fn framed(&self, argument: &Value) -> Option<(Scope, bool)> {
+        let at = count(argument.get("frame"))?;
+        let frames = &self.state.frames;
+        let caller = frames.get(at).filter(|_| at + 1 < frames.len())?;
+        let mutation = frames[at + 1..]
+            .iter()
+            .find_map(|frame| frame.stale.as_ref().map(|(mutation, _)| *mutation))
+            .unwrap_or(self.state.mutation);
+        Some((caller.scope, mutation))
+    }
+
     fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, Fault> {
-        let embedded = self
-            .state
-            .top()
-            .is_some_and(|frame| frame.scope == Scope::Embedded);
+        let Some((scope, mutation)) = self.framed(argument) else {
+            let embedded = self
+                .state
+                .top()
+                .is_some_and(|frame| frame.scope == Scope::Embedded);
+            return self.scoped(op, argument, document, embedded);
+        };
+        let running = std::mem::replace(&mut self.state.mutation, mutation);
+        let reply = self.scoped(op, argument, document, scope == Scope::Embedded);
+        self.state.mutation = running;
+        reply
+    }
+
+    fn scoped(
+        &mut self,
+        op: u32,
+        argument: &Value,
+        document: &[u8],
+        embedded: bool,
+    ) -> Result<Reply, Fault> {
         let scoped;
         let argument = if embedded {
             scoped = Self::prefixed(op, argument);

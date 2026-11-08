@@ -1,27 +1,25 @@
 import type { Port } from "./port";
-import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Dangling, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 
-const settled = (): undefined => undefined;
-
-/** The port as one `ctx` reaches it, and that `ctx`'s nested calls ({@link Serial}). */
+/** The port as one `ctx` at frame `depth` reaches it ({@link Serial}, {@link Dangling}). */
 export class Turn implements Port {
   private last: Promise<unknown> = Promise.resolve();
-  private running: Promise<unknown> | undefined;
+  private queued = 0;
 
-  constructor(private readonly port: Port) {}
+  constructor(
+    private readonly port: Port,
+    readonly depth: number,
+  ) {}
 
   queue<T>(begin: () => Promise<T>): Promise<T> {
-    const call = this.last.then(() => {
-      const begun = begin();
-      const running = begun.then(settled, settled);
-      this.running = running;
-      void running.then(() => {
-        if (this.running === running) this.running = undefined;
+    this.queued += 1;
+    return new Promise<T>((resolve, reject) => {
+      this.last = this.last.then(() => {
+        const begun = begin();
+        begun.then(resolve, reject);
+        return begun.then(this.settled, this.settled);
       });
-      return begun;
     });
-    this.last = call.then(settled, settled);
-    return call;
   }
 
   read(op: number, argument: unknown): Promise<unknown> {
@@ -33,15 +31,19 @@ export class Turn implements Port {
   }
 
   sync(op: number, argument: unknown): unknown {
-    return this.port.sync(op, argument);
+    return this.port.sync(op, Object.assign({ frame: this.depth }, argument));
   }
 
   effect(op: number, argument: unknown): Promise<unknown> {
     return this.after(() => this.port.effect(op, argument));
   }
 
+  private readonly settled = (): undefined => {
+    this.queued -= 1;
+    return undefined;
+  };
+
   private after<T>(work: () => Promise<T>): Promise<T> {
-    const running = this.running;
-    return running === undefined ? work() : running.then(async () => await this.after(work));
+    return this.queued === 0 ? work() : this.last.then(work);
   }
 }

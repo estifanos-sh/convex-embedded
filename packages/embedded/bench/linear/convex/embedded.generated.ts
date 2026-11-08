@@ -171,6 +171,7 @@ export const embeddedManifest = {
     carry: { kind: "mutation", placement: "replicated", visibility: "internal" },
     chained: { kind: "mutation", placement: "replicated", visibility: "public" },
     counted: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    dangling: { kind: "mutation", placement: "replicated", visibility: "public" },
     draw: { kind: "mutation", placement: "replicated", visibility: "internal" },
     drawn: { kind: "mutation", placement: "replicated", visibility: "public" },
     fan: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -179,18 +180,23 @@ export const embeddedManifest = {
     get: { kind: "query", placement: "replicated", visibility: "public" },
     heavy: { kind: "mutation", placement: "replicated", visibility: "internal" },
     large: { kind: "mutation", placement: "replicated", visibility: "public" },
+    late: { kind: "mutation", placement: "replicated", visibility: "internal" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
+    metadata: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "mutation", placement: "replicated", visibility: "internal" },
     overflow: { kind: "mutation", placement: "replicated", visibility: "public" },
+    overlapped: { kind: "mutation", placement: "replicated", visibility: "public" },
     pending: { kind: "mutation", placement: "replicated", visibility: "public" },
     poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
     refuse: { kind: "mutation", placement: "replicated", visibility: "internal" },
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
+    scoped: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     sibling: { kind: "mutation", placement: "replicated", visibility: "internal" },
     siblings: { kind: "mutation", placement: "replicated", visibility: "public" },
     size: { kind: "mutation", placement: "replicated", visibility: "public" },
     spread: { kind: "mutation", placement: "replicated", visibility: "public" },
+    stale: { kind: "mutation", placement: "replicated", visibility: "public" },
     stamp: { kind: "mutation", placement: "replicated", visibility: "internal" },
     thrown: { kind: "mutation", placement: "replicated", visibility: "internal" },
     together: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -434,7 +440,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "6d3aa846b76d7a9626ff0dd73894d813db218a2a1cfff74bb15709c289b96e38";
+export const moduleGraphHash = "85f8b07e2ba83d42ab42e53df56a2097808afb6fead6be2be7e9b9ffb5a46d4c";
 
 export const schemaHash = "b885d6878529f3b1d6ebd917b775065e641ad577b68cf4925bdc798c5eac5a44";
 

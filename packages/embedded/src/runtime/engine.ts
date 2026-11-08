@@ -33,12 +33,9 @@ export interface NativeClock {
 export interface NativeRandom {
   bytes(count: number): ArrayBuffer;
   uuid(): string;
-  /**
-   * Seeds a nested call's generator with `seed`, the word its caller drew at the call, answering
-   * the caller's state, which `leave` restores.
-   */
-  enter(seed: number): number;
-  leave(state: number): void;
+  /** Holds a nested call's generator for its continuations, answering the caller's slot for `leave`. */
+  enter(seed: number): unknown;
+  leave(caller: unknown): void;
 }
 
 /** `__native.run`: the run whose JavaScript is on the stack. */

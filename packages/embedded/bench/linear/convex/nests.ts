@@ -3,6 +3,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/nests";
 import type {
+  Dangling,
   Join,
   Random,
   Rollback,
@@ -357,10 +358,10 @@ export const pending = replicated.mutation({
   args: { run: v.string(), calls: v.number() },
   handler: async (ctx, { run, calls }) => {
     for (let n = 0; n < calls; n++) {
-      const call = ctx.runMutation(shaped[1], { run, n });
+      const call = ctx.runMutation(shaped[1], { run, n }).catch(() => null);
       await Promise.resolve();
       await ctx.db.insert("nests", { run, n: calls + n, body: "caller" });
-      await call.catch(() => null);
+      await call;
     }
     const rows = await ctx.db
       .query("nests")
@@ -414,5 +415,83 @@ export const poisoned = replicated.mutation({
       () => null,
       (error: unknown) => String(error),
     );
+  },
+});
+
+/** A throwing nested call left unhandled past a checkpoint ({@link Dangling}). */
+export const dangling = replicated.mutation({
+  args: { run: v.string(), n: v.number(), mode: v.string() },
+  handler: async (ctx, { run, n, mode }) => {
+    await ctx.db.insert("nests", { run, n, body: "caller" });
+    const call = ctx.runMutation(shaped[1], { run, n });
+    if (mode === "after") return null;
+    await ctx.runQuery(listed, { run });
+    if (mode === "caught") await call.catch(() => null);
+    return null;
+  },
+});
+
+const reading = makeFunctionReference<"mutation", Record<string, never>, number>("nests:late");
+
+export const late = replicated.internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    await ctx.db.query("nests").first();
+    return Math.random();
+  },
+});
+
+/** {@link Random} */
+export const overlapped = replicated.mutation({
+  args: { overlap: v.boolean() },
+  handler: async (ctx, { overlap }) => {
+    const call = ctx.runMutation(reading, {});
+    if (overlap) for (let n = 0; n < 3; n++) await Promise.resolve();
+    else await call;
+    const caller = Math.random();
+    return { nested: await call, caller };
+  },
+});
+
+/** {@link Serial} */
+export const metadata = replicated.mutation({
+  args: {},
+  handler: async (ctx) => {
+    const before = await ctx.meta.getFunctionMetadata();
+    const call = ctx.runMutation(reading, {});
+    for (let n = 0; n < 3; n++) await Promise.resolve();
+    const during = await ctx.meta.getFunctionMetadata();
+    await call;
+    return [before.name, during.name];
+  },
+});
+
+/** {@link Serial} */
+export const stale = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    await ctx.db.insert("nests", { run, n: 0, body: "caller" });
+    const call = ctx.runQuery(listed, { run }, { useStaleSnapshot: true });
+    for (let n = 0; n < 3; n++) await Promise.resolve();
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    await call;
+    return rows.length;
+  },
+});
+
+/** {@link Serial} */
+export const scoped = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const id = await ctx.db.insert("nests", { run, n: 0, body: "caller" });
+    const listing = revisions("nests").list(ctx, id, { numItems: 1, cursor: null });
+    for (let n = 0; n < 3; n++) await Promise.resolve();
+    const normalized = ctx.db.normalizeId("nests", id);
+    await listing;
+    return normalized === id;
   },
 });

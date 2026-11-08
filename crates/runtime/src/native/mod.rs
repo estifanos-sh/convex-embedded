@@ -122,7 +122,7 @@ pub(crate) struct Module {
 }
 
 mod clock;
-mod context;
+pub(crate) mod context;
 mod crypto;
 mod intl;
 mod module;

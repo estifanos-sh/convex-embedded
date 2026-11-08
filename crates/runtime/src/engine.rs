@@ -180,6 +180,8 @@ pub(crate) struct Segment {
     pub(crate) exceeded: bool,
     /// What ended the run past every catch (`run.fail`, a failure of the device).
     pub(crate) failed: Option<Ending>,
+    /// docs/spec/mutations/nested.yaml, Dangling
+    rejection: Option<JSValue>,
     /// Whether a module's top level is on the stack: Convex's import phase, where an action's
     /// async operations are refused (`require_executing`).
     pub(crate) importing: bool,
@@ -188,7 +190,7 @@ pub(crate) struct Segment {
 impl Segment {
     /// Whether the run has ended past every catch: its budget spent, or a developer error.
     pub(crate) fn ended(&self) -> bool {
-        self.exceeded || self.failed.is_some()
+        self.exceeded || self.failed.is_some() || self.rejection.is_some()
     }
 
     /// Interrupt handler calls the run has spent.
@@ -283,6 +285,7 @@ impl State {
             start,
             exceeded: false,
             failed: None,
+            rejection: None,
             importing: true,
         };
         let unseen = self.segment.unseen(ctx);
@@ -407,6 +410,7 @@ impl Engine {
                 start: 0,
                 exceeded: false,
                 failed: None,
+                rejection: None,
                 importing: false,
             },
             builder: Builder::default(),
@@ -613,17 +617,25 @@ impl Engine {
         // starts with no continuation data, as each Convex function starts with an empty
         // async context.
         unsafe { sys::JS_SetContinuationData(ctx, JSValue::UNDEFINED) };
-        state(ctx).segment = Segment {
-            run,
-            kind,
-            base,
-            budget,
-            calls: 0,
-            start,
-            exceeded: false,
-            failed: None,
-            importing: false,
-        };
+        let ended = std::mem::replace(
+            &mut state(ctx).segment,
+            Segment {
+                run,
+                kind,
+                base,
+                budget,
+                calls: 0,
+                start,
+                exceeded: false,
+                failed: None,
+                rejection: None,
+                importing: false,
+            },
+        );
+        if let Some(reason) = ended.rejection {
+            // SAFETY: the reason is a reference the tracker took, which the segment held.
+            unsafe { sys::JS_FreeValue(ctx, reason) };
+        }
     }
 
     /// Runs `run`'s handler until it settles or awaits an effect, draining every job it queued.
@@ -804,6 +816,7 @@ impl Engine {
             // SAFETY: the runtime is live.
             match unsafe { sys::JS_ExecutePendingJob(self.rt(), &raw mut job) } {
                 0 => {
+                    self.checkpoint();
                     if state(ctx).deferred.is_empty() {
                         return Ok(());
                     }
@@ -893,9 +906,7 @@ impl Engine {
         self.settle(run, result);
     }
 
-    /// Hands `result`, a settled promise or a value, to the port as the run's outcome: what it
-    /// returned, unless a promise it rejected was left unhandled, which fails the run with its
-    /// reason, as Convex fails it.
+    /// Hands `result`, a settled promise or a value, to the port as the run's outcome.
     fn settle(&mut self, run: RunId, result: JSValue) {
         let ctx = self.ctx();
         // SAFETY: `result` is a live value owned here.
@@ -913,12 +924,6 @@ impl Engine {
         if !fulfilled {
             self.forget_rejections(run);
             self.threw(run, value);
-            return;
-        }
-        if let Some(reason) = self.take_rejection(run) {
-            // SAFETY: `value` is owned here.
-            unsafe { sys::JS_FreeValue(ctx, value) };
-            self.threw(run, reason);
             return;
         }
         self.returned(run, value);
@@ -975,6 +980,11 @@ impl Engine {
     /// Finishes a run that ended past every catch: its budget spent, or Convex's uncatchable
     /// developer error, whose text is its failure's whole message.
     fn exceeded(&mut self, run: RunId) {
+        if let Some(reason) = state(self.ctx()).segment.rejection.take() {
+            self.forget_rejections(run);
+            self.threw(run, reason);
+            return;
+        }
         self.forget_rejections(run);
         let failed = state(self.ctx()).segment.failed.take();
         if let Some(port) = self.port() {
@@ -1155,6 +1165,25 @@ impl Engine {
         if let Some(encoder) = data {
             state(ctx).encoder = encoder;
         }
+    }
+
+    /// docs/spec/mutations/nested.yaml, Dangling
+    fn checkpoint(&mut self) {
+        let ctx = self.ctx();
+        let held = state(ctx);
+        let run = held.segment.run;
+        if run == RunId(0) || held.segment.importing || held.segment.ended() {
+            return;
+        }
+        if !held
+            .rejected
+            .iter()
+            .any(|held| held.run == run && !held.importing)
+        {
+            return;
+        }
+        let reason = self.take_rejection(run);
+        state(ctx).segment.rejection = reason;
     }
 
     /// Marks `promise` handled: a run's own promise, which the engine reads.
@@ -1497,7 +1526,7 @@ unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_in
     // SAFETY: the opaque is the engine's state, live as long as its runtime.
     let segment = unsafe { &mut (*opaque.cast::<State>()).segment };
     segment.calls += 1;
-    if segment.failed.is_some() {
+    if segment.failed.is_some() || segment.rejection.is_some() {
         return 1;
     }
     if segment.exceeded
@@ -1783,7 +1812,38 @@ unsafe extern "C" fn random(
     _argc: c_int,
     _argv: *mut JSValue,
 ) -> JSValue {
-    JSValue::number(state(ctx).random.unit())
+    let mut unit = 0.0;
+    draw(ctx, &mut |random| unit = random.unit());
+    JSValue::number(unit)
+}
+
+/// docs/spec/mutations/nested.yaml, Random
+pub(crate) fn draw(ctx: *mut JSContext, work: &mut dyn FnMut(&mut Random)) {
+    let held = state(ctx);
+    if held.segment.importing {
+        return work(&mut held.random);
+    }
+    let generator = native::context::part(ctx, 1);
+    let mut size = 0;
+    // SAFETY: `generator` is a live value; an `ArrayBuffer`'s bytes stay at the pointer while no
+    // JavaScript runs, which a draw does not, and the slot keeps the buffer alive past the free.
+    unsafe {
+        let bytes = if sys::JS_IsArrayBuffer(generator) {
+            sys::JS_GetArrayBuffer(ctx, &raw mut size, generator)
+        } else {
+            ptr::null_mut()
+        };
+        sys::JS_FreeValue(ctx, generator);
+        if bytes.is_null() || size != 4 {
+            return work(&mut held.random);
+        }
+        let kept = std::slice::from_raw_parts_mut(bytes, 4);
+        let mut random = Random {
+            state: u32::from_le_bytes([kept[0], kept[1], kept[2], kept[3]]),
+        };
+        work(&mut random);
+        kept.copy_from_slice(&random.state.to_le_bytes());
+    }
 }
 
 /// `Date.now()`: the run's wall clock.

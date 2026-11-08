@@ -53,10 +53,12 @@ Serial:
     it fails the run as Convex fails a function on an unhandled rejection, and the record is
     refused `EMBEDDED_REJECTED` with nothing written. On the device a run's nested queries and mutations alike wait their
     turn the same way, so each call's result is checked against its own return validator, and its
-    rollback and meter mark are its own; and a database, storage or scheduler call a run makes
-    while one of its own nested calls runs is made once that call settled, as the deployment's run
-    makes none while Convex runs a nested call, so it lands in the run's own frame and no rollback
-    but the run's takes it back.
+    rollback and meter mark are its own; and a database, storage, scheduler or `ctx.meta` call a
+    run makes after one of its own nested calls was made is made once that call settled, in the
+    order Convex's FIFO of syscalls gives, so it lands in the run's own frame and no rollback but
+    the run's takes it back; a synchronous one (`normalizeId`, a query's open, `getSnapshotTs`),
+    which cannot wait, names the run's frame and is answered as that frame, its tables and its
+    kind.
   from: [Join, principles.Convex, principles.NoLoss, principles.Events, principles.Typed]
   checked: [nested]
   source:
@@ -93,6 +95,20 @@ Rollback:
     join's flush crosses.
   from: [principles.Convex]
 
+Dangling:
+  rule: >-
+    A nested call's rejection that nothing handled by the next microtask checkpoint fails its run
+    with that rejection, before or after the handler returned, and the run keeps none of its
+    writes; the run settles once its last call has, so it waits on no call that cannot end.
+  from: [Rollback, principles.Convex, principles.Events]
+  source:
+    - name: Convex isolate
+      what: >-
+        after each microtask checkpoint the run loop fails the function with
+        `UnhandledPromiseRejection` for any rejection still unhandled, and keeps popping pending
+        syscalls once the handler's promise fulfilled (`udf/mod.rs` 1094-1118)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
+
 Returned:
   rule: >-
     A nested call whose return value its validator refuses has returned: its writes and join rows
@@ -102,9 +118,10 @@ Returned:
 Random:
   rule: >-
     A nested call of an application function runs on a generator seeded by the draw its caller
-    makes as it calls it (convex-backend `start_nested_udf`), on the device and the replay alike,
-    before it waits its turn, so later draws agree whatever it drew or threw and however the caller
-    drew between calls started together; a call of the embedded component draws nothing.
+    makes as it calls it, on the device and the replay alike, before it waits its turn, so later
+    draws agree whatever it drew or threw and however the caller drew between calls started
+    together; a call of the embedded component draws nothing. The generator follows the call's
+    continuations, so a draw the caller makes while the call runs is the caller's own.
   from: [principles.Convex, principles.Deterministic]
 
 Placements:

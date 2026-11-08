@@ -63,7 +63,6 @@ export class Context {
    * mutation's those a page stripped.
    */
   disclosing: Disclosing | undefined;
-  private readonly metas = new Map<string, () => Record<string, unknown>>();
   private readonly disclosed = (): Disclosing | undefined => this.disclosing;
 
   constructor(
@@ -108,24 +107,24 @@ export class Context {
     this.disclosing = new Disclosing(this.port, this.declared, registered.kind === "mutation");
   }
 
-  for(registered: Registered): object {
+  for(registered: Registered, depth = 0): object {
     const { kind, internal } = registered;
     const parts = this.parts;
-    const meta = this.meta(kind, internal ? "internal" : "public");
+    const visibility = internal ? "internal" : "public";
     const auth = { getUserIdentity: parts.getUserIdentity };
     if (kind === "action") {
       return {
         auth,
         storage: parts.actionStorage.surface(),
         scheduler: parts.actionScheduler.surface(),
-        meta,
+        meta: meta(this.port, kind, visibility),
         runQuery: parts.actionQuery,
         runMutation: parts.actionMutation,
         runAction: parts.actionAction,
         vectorSearch: parts.vectorSearch,
       };
     }
-    const turn = new Turn(this.port);
+    const turn = new Turn(this.port, depth);
     const runQuery: Call = (reference, args, options) =>
       this.nested(turn, "query", reference, args, options);
     if (kind === "query") {
@@ -133,7 +132,7 @@ export class Context {
         db: new Database(turn, false, this.disclosed).surface(),
         auth,
         storage: new Storage(turn).surface(),
-        meta,
+        meta: meta(turn, kind, visibility),
         runQuery: (reference: unknown, args?: unknown, options?: NestedOptions) => {
           if (options?.useStaleSnapshot === true) {
             throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
@@ -147,50 +146,11 @@ export class Context {
       auth: { getUserIdentity: parts.getUserIdentity, signJwt: parts.signJwt },
       storage: new StorageWriter(turn).surface(),
       scheduler: new Scheduler(turn, false).surface(),
-      meta,
+      meta: meta(turn, kind, visibility),
       runQuery,
       runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
         this.nested(turn, "mutation", reference, args, options),
     };
-  }
-
-  /** `ctx.meta` of a kind and visibility: a new object a run, its functions made once. */
-  private meta(kind: Kind, visibility: Visibility): Record<string, unknown> {
-    const key = `${kind} ${visibility}`;
-    let make = this.metas.get(key);
-    if (make === undefined) {
-      const port = this.port;
-      const getFunctionMetadata = async () => {
-        const found = await port.read(Op.functionMetadata, {});
-        const fields = typeof found === "object" && found !== null ? found : {};
-        const name: unknown = Reflect.get(fields, "name");
-        const componentPath: unknown = Reflect.get(fields, "componentPath");
-        return { name, componentPath, type: kind, visibility };
-      };
-      const getDeploymentMetadata = async () => await port.read(Op.deploymentMetadata, {});
-      const getRequestMetadata = async () => await port.read(Op.requestMetadata, {});
-      const getTransactionMetrics = async () => await port.read(Op.transactionMetrics, {});
-      const getSnapshotTs = () => port.sync(Op.snapshot, {});
-      make =
-        kind === "action"
-          ? () => ({ getFunctionMetadata, getDeploymentMetadata, getRequestMetadata })
-          : kind === "query"
-            ? () => ({
-                getFunctionMetadata,
-                getTransactionMetrics,
-                getDeploymentMetadata,
-                getSnapshotTs,
-              })
-            : () => ({
-                getFunctionMetadata,
-                getTransactionMetrics,
-                getDeploymentMetadata,
-                getRequestMetadata,
-                getSnapshotTs,
-              });
-      this.metas.set(key, make);
-    }
-    return make();
   }
 
   /**
@@ -216,20 +176,23 @@ export class Context {
     }
     const seed =
       "name" in where ? new DataView(this.random.bytes(4)).getUint32(0, true) : undefined;
-    return turn.queue(async () => await this.begun(kind, where, checked, options, seed));
+    const depth = turn.depth + 1;
+    return turn.queue(async () => await this.begun(kind, where, checked, options, seed, depth));
   }
 
-  private async begun(
+  /** {@link Random} */
+  private begun(
     kind: Kind,
     where: Record<string, unknown>,
     args: unknown,
     options: NestedOptions | undefined,
     seed: number | undefined,
+    depth: number,
   ): Promise<unknown> {
-    if (seed === undefined) return await this.call(kind, where, args, options);
+    if (seed === undefined) return this.call(kind, where, args, options, depth);
     const caller = this.random.enter(seed);
     try {
-      return await this.call(kind, where, args, options);
+      return this.call(kind, where, args, options, depth);
     } finally {
       this.random.leave(caller);
     }
@@ -240,6 +203,7 @@ export class Context {
     where: Record<string, unknown>,
     args: unknown,
     options: NestedOptions | undefined,
+    depth: number,
   ): Promise<unknown> {
     const started = this.port.sync(Op.nest, {
       kind,
@@ -258,8 +222,8 @@ export class Context {
     try {
       const registered = this.registry.resolve(name);
       const restoring = Reflect.get(fields, "restore") === true;
-      if (restoring) await this.displace(checked);
-      result = await registered.handler(this.for(registered), checked);
+      if (restoring) await this.displace(checked, depth + 1);
+      result = await registered.handler(this.for(registered, depth), checked);
       if (restoring && Reflect.get(Object(result), "origin") === "rejected")
         result = this.port.sync(Op.revision, { step: "refused", revision: result });
     } catch (error) {
@@ -273,14 +237,45 @@ export class Context {
    * Every restore keeps the row it overwrites when the two differ, a refused write's included, so
    * a restore is undone by restoring that copy.
    */
-  private async displace(restore: unknown): Promise<void> {
-    const held = await this.call("query", { reference: `${EMBEDDED}/get` }, restore, undefined);
+  private async displace(restore: unknown, depth: number): Promise<void> {
+    const held = await this.call(
+      "query",
+      { reference: `${EMBEDDED}/get` },
+      restore,
+      undefined,
+      depth,
+    );
     const table: unknown = Reflect.get(Object(restore), "table");
     const rowId: unknown = Reflect.get(Object(restore), "rowId");
     const retain = this.port.sync(Op.revision, { step: "held", table, rowId, held });
     if (retain !== null)
-      await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, undefined);
+      await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, undefined, depth);
   }
+}
+
+/** {@link Serial} */
+function meta(port: Port, kind: Kind, visibility: Visibility): Record<string, unknown> {
+  const getFunctionMetadata = async () => {
+    const found = await port.read(Op.functionMetadata, {});
+    const fields = typeof found === "object" && found !== null ? found : {};
+    const name: unknown = Reflect.get(fields, "name");
+    const componentPath: unknown = Reflect.get(fields, "componentPath");
+    return { name, componentPath, type: kind, visibility };
+  };
+  const getDeploymentMetadata = async () => await port.read(Op.deploymentMetadata, {});
+  const getRequestMetadata = async () => await port.read(Op.requestMetadata, {});
+  if (kind === "action") return { getFunctionMetadata, getDeploymentMetadata, getRequestMetadata };
+  const getTransactionMetrics = async () => await port.read(Op.transactionMetrics, {});
+  const getSnapshotTs = () => port.sync(Op.snapshot, {});
+  return kind === "query"
+    ? { getFunctionMetadata, getTransactionMetrics, getDeploymentMetadata, getSnapshotTs }
+    : {
+        getFunctionMetadata,
+        getTransactionMetrics,
+        getDeploymentMetadata,
+        getRequestMetadata,
+        getSnapshotTs,
+      };
 }
 
 /** The path Convex's component reference proxy gives the embedded component's `rev` module. */

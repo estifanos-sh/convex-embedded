@@ -2,8 +2,9 @@
 //! `Math.random` is: Convex draws them from its per-run seeded generator, so a query's answer
 //! stays a function of its inputs.
 
-use crate::native::{entry, Call, Entry, Fault};
-use crate::sys::JSValue;
+use crate::engine::draw;
+use crate::native::{context, entry, Call, Entry, Fault};
+use crate::sys::{self, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"bytes", 1, bytes),
@@ -33,7 +34,7 @@ fn bytes(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         )));
     }
     let mut out = vec![0u8; count];
-    call.state().random.fill(&mut out);
+    draw(call.ctx, &mut |random| random.fill(&mut out));
     Ok(call.buffer(&out))
 }
 
@@ -44,7 +45,7 @@ fn bytes(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 )]
 fn uuid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let mut raw = [0u8; 16];
-    call.state().random.fill(&mut raw);
+    draw(call.ctx, &mut |random| random.fill(&mut raw));
     raw[6] = (raw[6] & 0x0f) | 0x40;
     raw[8] = (raw[8] & 0x3f) | 0x80;
     let mut text = String::with_capacity(36);
@@ -58,21 +59,30 @@ fn uuid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(&text))
 }
 
-/// `enter(seed)`: a nested call's generator, seeded by the word its caller drew at the call as
-/// Convex seeds a nested function's (`start_nested_udf`); answers the caller's state, which `leave`
-/// restores. The caller's generator moved that one draw whatever the call does, so a replay's caller
-/// draws the same after a nested call however many draws it made and whether it threw.
+/// docs/spec/mutations/nested.yaml, Random
 fn enter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let seed = state(call)?;
-    let random = &mut call.state().random;
-    let caller = random.state;
-    random.state = seed;
-    Ok(JSValue::number(f64::from(caller)))
+    let ctx = call.ctx;
+    let generator = call.buffer(&seed.to_le_bytes());
+    let stores = context::part(ctx, 0);
+    // SAFETY: the context is live; the caller's slot is a new reference the call answers, and the
+    // generator and stores new references freed once the slot holds its own.
+    unsafe {
+        let caller = sys::JS_GetContinuationData(ctx);
+        context::hold(ctx, stores, generator);
+        sys::JS_FreeValue(ctx, stores);
+        sys::JS_FreeValue(ctx, generator);
+        Ok(caller)
+    }
 }
 
-/// `leave(state)`: the caller's generator again, as `enter` answered it.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a native has the table's signature, which answers a fault"
+)]
 fn leave(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    call.state().random.state = state(call)?;
+    // SAFETY: the context is live; the slot takes its own reference to the argument.
+    unsafe { sys::JS_SetContinuationData(call.ctx, call.arg(0)) };
     Ok(JSValue::UNDEFINED)
 }
 
