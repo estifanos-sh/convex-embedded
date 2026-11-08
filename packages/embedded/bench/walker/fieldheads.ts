@@ -94,6 +94,7 @@ export class FieldHeads {
       ["heads unmoved: a rendering record its row stands past a fold", () => heads.unmoved()],
       ["heads stamped: an unmoved record on the snapshot a fold stamped", () => heads.stamped()],
       ["heads keyed: a Head reading rows a fold passed, before two records", () => heads.keyed()],
+      ["heads handed: a Head over a deferred row, then a nested call", () => heads.handed()],
     ];
   }
 
@@ -227,6 +228,58 @@ export class FieldHeads {
       fresh.text === held?.plain,
       `keyed: the log renders ${fresh.text}, the row ${held?.plain}`,
     );
+  }
+
+  /** {@link Tail}: a Head re-reading its push's deferred row, then a joined run handed the tail. */
+  async handed(): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds("handed", "text");
+    const a = await make();
+    await a.send([a.put("hello")]);
+    await gate.idle();
+    await a.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    const deferred = a.put("hello there");
+    const head = FieldHeads.#differing(a, "hello where");
+    const nested = a.record(
+      "kinds:nestedAppend",
+      () => ({ id, suffix: "!" }),
+      (frontier, counter, clock) =>
+        a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "hello where!"),
+      "a run the replay does not repeat",
+    );
+    let answers: Answered[];
+    try {
+      answers = await a.send([deferred, head, nested]);
+    } catch (error) {
+      return gate.fail(`handed: ${String(error).slice(0, 300)}`);
+    }
+    await gate.hosted.mutation(release, {
+      job,
+      table: "kinds",
+      rowId: id,
+      field: "text",
+      ref: a.ref,
+    });
+    await gate.idle();
+    await a.catchUp();
+    const fresh = await make();
+    const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
+    const outcomes = answers.map(({ outcome }) => outcome).join(", ");
+    print(
+      `  ${outcomes}: the row ${canonicalJson(held?.text ?? null)}, a fresh feed ${canonicalJson(fresh.fold.value(undefined) ?? null)}, a ${canonicalJson(a.fold.value(undefined) ?? null)}`,
+    );
+    gate.check(
+      typeof held?.text === "string" && held.text.endsWith("!"),
+      `handed: the row holds ${canonicalJson(held?.text ?? null)}`,
+    );
+    gate.check(
+      fresh.fold.value(undefined) === held?.text,
+      "handed: the row and a fresh feed differ",
+    );
+    gate.check(a.fold.value(undefined) === held?.text, "handed: the row and a differ");
+    const dots = fresh.dots.filter((dot, at) => fresh.dots.indexOf(dot) !== at);
+    gate.check(dots.length === 0, `handed: two rows under one dot: ${dots.join(", ")}`);
   }
 
   /** {@link Unplaced}, {@link Dead} */

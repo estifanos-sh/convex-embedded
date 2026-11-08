@@ -551,7 +551,7 @@ export const rendered = mutation({
       const id = ctx.db.normalizeId("fieldLog", log);
       if (id === null) continue;
       await ctx.db.patch("fieldLog", id, { digest });
-      if (!moved) await writing.unmoved(id, digest);
+      if (!moved) await writing.unmoved(id);
     }
     return null;
   },

@@ -61,11 +61,12 @@ Shown:
     on and writes the digest through `fields.shown`, the one push path to the root, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. A rendering record that
-    leaves its row's value as it found it stamps the root the same way and raises `fieldRendered.shown` to
-    its own row: Convex takes a patch that changes nothing for no write, so only this conflicts with
-    a fold on a snapshot under the record, which would render the writer's deferred rows the
-    record's own view already passed, and its own row, which no earlier write shows, keeps the stamp
-    a write when the digest and the snapshot it stamps are the ones the last fold committed. The newest digest is the last flagged row's past the cursor
+    leaves its row's value as it found it raises `fieldRendered.shown` to its own row, its digest
+    named on that row as any rendering record's is: Convex takes a patch that changes nothing for
+    no write, so only this conflicts with a fold on a snapshot under the record, which would render
+    the writer's deferred rows the record's own view already passed and so writes `fieldRendered`,
+    and its own row, which no earlier write shows, keeps the raise a write. It writes no root, which
+    every fold writes, so a quiet fold meets it only by the `fieldRendered` the fold reads. The newest digest is the last flagged row's past the cursor
     that names one, else the root's. A fold's digest goes through `fields.shown`
     and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows names on
@@ -118,7 +119,9 @@ Tail:
     the rows the push logged, are the push's tail: `fields.view` returns what it read and
     `fields.push` what it logged, each row keyed by its cursor (Cursor): a row the push logged by
     its transaction's commit, and a row it read, its head write's among them, by the one it was
-    committed at, for a `seq` alone repeats across pushes and a key holds one row; the push hands each record the tails of the fields it names and of
+    committed at, for a `seq` alone repeats across pushes and a key holds one row, and a row the
+    push logged keeps its own key when a later record reads it back, so a row holds one key and
+    a joined run is handed every row its caller logged; the push hands each record the tails of the fields it names and of
     every field a record before it wrote without naming it, and a joined run takes the rows its
     caller logged and answers it what it added, its views and adopts among them (Delta), so a
     caller never adopts again under a dot its nested call spent. A view reads from the log only the dots the tail lacks: off the
@@ -139,7 +142,10 @@ Tail:
     deployment's past what its tail shows by their dots, in the transaction, for only its own replica and
     an earlier record's adopt log them, and every row the push renders raises what the tail shows, so
     a head write reads each row its push deferred or refused once, at the first head write after it. The tail
-    holds what Shown reads and crosses with it the mark that it did, so a push
+    holds what Shown reads, raised by the root's state, for a fold shows every row it folds, so what
+    the tail shows is what the field shows, a quiet fold's rows past `fieldRendered.upTo` among
+    them, and neither a head write nor a rendering record's floor read reads again a row a fold
+    passed. It crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
   from: [Cursor, Snapshot, Shown, Unshown, Forced, Listed, Carrying, principles.Cost]
 

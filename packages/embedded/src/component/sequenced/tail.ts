@@ -91,9 +91,11 @@ export class Tail {
     }
   }
 
-  #hold(logged: Logged): void {
-    const writer = logged.row.writer.hex;
+  #hold(read: Logged): void {
+    const writer = read.row.writer.hex;
     const held = this.#rows.get(writer) ?? new Map<number, Logged>();
+    const own = held.get(read.row.counter);
+    const logged = read.ts !== Log.OWN && own?.ts === Log.OWN && own.seq === read.seq ? own : read;
     held.set(logged.row.counter, logged);
     this.#rows.set(writer, held);
     const id = `${writer}:${logged.row.counter}`;
@@ -257,7 +259,7 @@ export class Tail {
       this.#covered.raise(hex, counter);
       this.#fixed.raise(hex, counter);
     }
-    for (const [writer, counter] of fold.held) this.#shown.raise(writer, counter);
+    for (const [writer, counter] of state.union(fold).held) this.#shown.raise(writer, counter);
     this.#digest ??= digest;
   }
 

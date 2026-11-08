@@ -231,7 +231,7 @@ export class Writing {
   }
 
   /** {@link Shown} */
-  async unmoved(log: Id<"fieldLog">, digest: string): Promise<void> {
+  async unmoved(log: Id<"fieldLog">): Promise<void> {
     const logged = await this.db.get("fieldLog", log);
     if (logged === null) return;
     const rendered = await this.db
@@ -242,7 +242,6 @@ export class Writing {
     const shown = View.decode(rendered.shown);
     shown.raise(logged.writer, logged.counter);
     await this.db.patch("fieldRendered", rendered._id, { shown: shown.bytes });
-    await this.shown(logged.field, digest, this.snapshot);
   }
 
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
