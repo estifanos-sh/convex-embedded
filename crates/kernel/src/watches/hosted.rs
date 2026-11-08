@@ -542,9 +542,15 @@ impl Watches {
     }
 
     /// docs/spec/queries/pagination.yaml, Reached
-    pub(super) fn bound(&self, watch: Watch, pages: &[Paged], set: &mut ReadSet, kept: bool) {
+    pub(super) fn bound(
+        &self,
+        watch: Watch,
+        pages: &[Paged],
+        set: &mut ReadSet,
+        kept: bool,
+    ) -> Result<(), StorageError> {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
-            return;
+            return Ok(());
         };
         let mut unread = Vec::new();
         for read in pages.iter().filter(|read| !read.pinned) {
@@ -569,14 +575,12 @@ impl Watches {
             else {
                 continue;
             };
-            let Ok(key) = stood(key, &read.fields, &mut |id| {
+            let key = stood(key, &read.fields, &mut |id| {
                 self.image(table, id).map(|row| match row {
                     Some(Value::Object(row)) => Some(row),
                     _ => None,
                 })
-            }) else {
-                continue;
-            };
+            })?;
             let Some(window) = set.windows.get_mut(at) else {
                 continue;
             };
@@ -596,6 +600,7 @@ impl Watches {
                 set.windows.remove(at);
             }
         }
+        Ok(())
     }
 
     /// docs/spec/queries/watches.yaml, Paged

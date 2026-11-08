@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use binding::{CallRequest, CoreInput, WatchChange, WatchedDoc};
 use remote::{ChangedRow, RemoteTick, TickEvent};
-use storage::EmbeddedStore;
+use storage::{EmbeddedStore, StorageError};
 use value::Value;
 
 use crate::handlers::{Done, Pins, ReadSet, Reads};
@@ -309,9 +309,13 @@ impl Watches {
                     }),
                     _ => None,
                 };
-                let shown = self.evaluated(watch, Some((done, value, &reads)), lens);
+                let mut shown = self.evaluated(watch, Some((done, value, &reads)), lens);
                 let mut set = reads.set;
-                self.bound(watch, &reads.pages, &mut set, replayed);
+                if let Err(error) = self.bound(watch, &reads.pages, &mut set, replayed) {
+                    shown = hosted::Shown::Error(binding::CoreAnswer::Failed {
+                        failure: binding::Failure::from(error),
+                    });
+                }
                 (shown, set, kept)
             }
             None => (self.evaluated(watch, None, lens), ReadSet::empty(), None),
@@ -467,12 +471,12 @@ impl Watches {
     }
 
     /// The row as the store holds it, or `Err` when it cannot be read.
-    fn image(&self, table: &str, id: &str) -> Result<Option<Value>, ()> {
-        let mut image = Err(());
+    fn image(&self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
+        let mut image = Err(StorageError::Ended);
         let ran = self.store.job(&mut |store| {
-            image = store.doc().image(table, id).map_err(drop);
+            image = store.doc().image(table, id);
         });
-        ran.map_err(drop).and(image)
+        ran.and(image)
     }
 }
 

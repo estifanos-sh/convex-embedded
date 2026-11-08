@@ -463,11 +463,8 @@ impl Deployment {
                     .map(|record| {
                         let counter = record["counter"].as_i64().unwrap_or(-1);
                         let Some(at) = self.inserts.pop_front() else {
-                            if let Some((at, body)) = self.patches.pop_front() {
-                                let (id, n) = (Self::id(at), self.n(at));
-                                return format!(
-                                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}},"plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
-                                );
+                            if let Some(answer) = self.patched(record, counter) {
+                                return answer;
                             }
                             return format!(
                                 r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
@@ -487,6 +484,19 @@ impl Deployment {
             }
             _ => Ok(None),
         }
+    }
+
+    fn patched(&mut self, record: &serde_json::Value, counter: i64) -> Option<String> {
+        let at = record["args"]["n"].as_f64().and_then(|n| {
+            self.patches
+                .iter()
+                .position(|(at, _)| f64::from(*at).to_bits() == n.to_bits())
+        })?;
+        let (at, body) = self.patches.remove(at)?;
+        let (id, n) = (Self::id(at), self.n(at));
+        Some(format!(
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}},"plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        ))
     }
 
     fn ends(&self) -> Vec<u32> {
@@ -1147,7 +1157,16 @@ struct Loads {
     stale: u64,
     showing: u64,
     answered: u64,
+    between: u64,
+    refusing: u64,
     published: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Push {
+    Answered,
+    Refused,
+    Offline,
 }
 
 /// The visible row a device edits once the list is loaded.
@@ -1167,6 +1186,10 @@ impl Edit {
         }
     }
 
+    const fn answered(self) -> (Self, Push) {
+        (self, Push::Answered)
+    }
+
     fn row(self, count: u32) -> u32 {
         let visible = |at: &u32| !hidden(*at);
         match self {
@@ -1178,9 +1201,28 @@ impl Edit {
     }
 }
 
+/// `loads` at `n` and at `10 * n` rows, their stores `label` with `-n` and `-10n` in `dir`.
+fn pair(
+    (pack, dir, label): (&str, &Path, &str),
+    n: u32,
+    at: (Edit, Push),
+    ends: usize,
+) -> Result<(Loads, Loads), String> {
+    Ok((
+        loads(pack, &dir.join(format!("{label}-n")), n, at, ends)?,
+        loads(pack, &dir.join(format!("{label}-10n")), 10 * n, at, ends)?,
+    ))
+}
+
 /// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on `ends` withheld
 /// rows takes, those a next page's end owed the page before it, and what shows a device edit.
-fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<Loads, String> {
+fn loads(
+    pack: &str,
+    dir: &Path,
+    count: u32,
+    (edit, push): (Edit, Push),
+    ends: usize,
+) -> Result<Loads, String> {
     let (mut driven, mut deployment, _) = identified(pack, dir, count, ends > 0)?;
     deployment.ends = ends;
     let first = watched(&mut driven, &mut deployment, 1, Value::Null)?;
@@ -1239,22 +1281,16 @@ fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<
                 })
                 .count();
             let edit_runs = driven.core.watch_runs() - before;
-            let mut answered = 0;
-            if ends > 0 {
-                deployment.patches.push_back((row, "bumped".to_owned()));
-                deployment.answer(&mut driven)?;
-                if !deployment.patches.is_empty() {
-                    return Err("the device sent no push of its edit".to_owned());
-                }
-                let updates = deployment.edit(row, "bumped");
-                deployment.transition(&mut driven, &updates)?;
-                answered = shown
-                    .iter()
-                    .filter(|page| shows(&driven, **page, row).as_deref() != Some("bumped"))
-                    .count();
-            }
+            let (between, refusing, forever) = pushed(
+                &mut driven,
+                &mut deployment,
+                (&shown, row),
+                (push, ends > 0),
+            )?;
             return Ok(Loads {
-                answered: u64::try_from(answered).unwrap_or(u64::MAX),
+                answered: u64::try_from(forever).unwrap_or(u64::MAX),
+                between: u64::try_from(between).unwrap_or(u64::MAX),
+                refusing: u64::try_from(refusing).unwrap_or(u64::MAX),
                 published: u64::try_from(published).unwrap_or(u64::MAX),
                 stale: u64::try_from(stale).unwrap_or(u64::MAX),
                 showing: u64::try_from(showing).unwrap_or(u64::MAX),
@@ -1271,6 +1307,55 @@ fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<
             return Err("the list never ended".to_owned());
         }
     }
+}
+
+/// What shows a device edit of `row` while its push is `push`: the pages still on its old content
+/// between the push answer and the copy, those refused offline, and those that never lift.
+fn pushed(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    (shown, row): (&[u32], u32),
+    (push, held): (Push, bool),
+) -> Result<(usize, usize, usize), String> {
+    let (mut between, mut refusing, mut forever) = (0, 0, 0);
+    if !held {
+        return Ok((between, refusing, forever));
+    }
+    let left = |driven: &Driven, body: &str| {
+        shown
+            .iter()
+            .filter(|page| shows(driven, **page, row).as_deref() != Some(body))
+            .count()
+    };
+    match push {
+        Push::Answered | Push::Offline => {
+            if push == Push::Offline {
+                driven.drive(vec![CoreInput::Network { online: false }])?;
+                driven.wire.clear();
+                refusing = shown
+                    .iter()
+                    .filter(|page| shows(driven, **page, row).is_none())
+                    .count();
+                driven.drive(vec![CoreInput::Network { online: true }])?;
+            }
+            deployment.patches.push_back((row, "bumped".to_owned()));
+            deployment.answer(driven)?;
+            if !deployment.patches.is_empty() {
+                return Err("the device sent no push of its edit".to_owned());
+            }
+            between = left(driven, "bumped");
+            let updates = deployment.edit(row, "bumped");
+            deployment.transition(driven, &updates)?;
+            forever = left(driven, "bumped");
+        }
+        Push::Refused => {
+            deployment.answer(driven)?;
+            let updates = deployment.edit(row, "other");
+            deployment.transition(driven, &updates)?;
+            forever = left(driven, "other");
+        }
+    }
+    Ok((between, refusing, forever))
 }
 
 fn shows(driven: &Driven, watch: u32, at: u32) -> Option<String> {
@@ -2350,17 +2435,8 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut edits = Vec::new();
     for edit in [Edit::First, Edit::Middle, Edit::Last] {
         let name = edit.name();
-        edits.push((
-            edit,
-            loads(pack, &dir.join(format!("loads-{name}-n")), n, edit, 0)?,
-            loads(
-                pack,
-                &dir.join(format!("loads-{name}-10n")),
-                10 * n,
-                edit,
-                0,
-            )?,
-        ));
+        let (few, many) = pair((pack, dir, &format!("loads-{name}")), n, edit.answered(), 0)?;
+        edits.push((edit, few, many));
     }
     let Some((_, few, many)) = edits.last() else {
         return Err("no list was loaded".to_owned());
@@ -2430,16 +2506,12 @@ fn bumped(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
     for edit in [Edit::First, Edit::Middle, Edit::Last] {
         let name = edit.name();
-        let (few, many) = (
-            loads(pack, &dir.join(format!("withheld-{name}-n")), n, edit, 1)?,
-            loads(
-                pack,
-                &dir.join(format!("withheld-{name}-10n")),
-                10 * n,
-                edit,
-                1,
-            )?,
-        );
+        let (few, many) = pair(
+            (pack, dir, &format!("withheld-{name}")),
+            n,
+            edit.answered(),
+            1,
+        )?;
         println!(
             "stand {n} and {} rows: after the loads, a device edit of the {name} row took {} and {} watch runs, shown by {} and {} pages, {} and {} of them holding its old content and {} and {} publications of them until its push is answered, a list whose pages end on a withheld row",
             10 * n,
@@ -2455,6 +2527,38 @@ fn bumped(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         pass &= super::none(
             "Unreturned",
             &format!("pages not showing a row this device edited, the {name} row of a list whose pages end on a withheld row, once its push is answered"),
+            "pages",
+            u64::from(n),
+            few.answered,
+            many.answered,
+        );
+        println!(
+            "stand {n} and {} rows: between its push answer and the copy of the edit, {} and {} pages show the {name} row's old content",
+            10 * n,
+            few.between,
+            many.between
+        );
+    }
+    let edit = Edit::Middle;
+    for (push, ending) in [
+        (Push::Refused, "its push is refused, then another device's copy of the row lands"),
+        (Push::Offline, "the device goes offline while its push is unanswered, then online with the push answered and the copy landed"),
+    ] {
+        let name = format!("{}-{}", edit.name(), if push == Push::Refused { "refused" } else { "offline" });
+        let (few, many) = pair((pack, dir, &format!("withheld-{name}")), n, (edit, push), 1)?;
+        if push == Push::Offline {
+            println!(
+                "stand {n} and {} rows: offline with the edit unanswered, {} and {} of the {} and {} pages showing the row are refused",
+                10 * n,
+                few.refusing,
+                many.refusing,
+                few.showing,
+                many.showing
+            );
+        }
+        pass &= super::none(
+            "Unreturned",
+            &format!("pages still holding the middle row's old content, a list whose pages end on a withheld row, {ending}"),
             "pages",
             u64::from(n),
             few.answered,

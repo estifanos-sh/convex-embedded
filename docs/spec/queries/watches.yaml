@@ -190,12 +190,13 @@ OwnWrites:
   rule: >-
     A device's own write reads back at once, online and offline, before the deployment's copy lands,
     as a Convex optimistic update does, but online in a page whose end has not pinned, which loads
-    until the deployment's copy of it lands (queries/pagination.yaml, Unpinned), its watch keeping
-    its last answer meanwhile (Holds); once the write settles the deployment's copy holds it, and a
+    until the deployment's copy of it lands (queries/pagination.yaml, Unpinned), or whose list holds
+    a withheld member (Unreturned), which holds its last answer until the copy at or after the write
+    lands, its watch keeping its last answer meanwhile (Holds); once the write settles the deployment's copy holds it, and a
     write the deployment applied reads back only over the copy a watch holds, until its rows are
     released (sync/pages.yaml, Applied): a watch holding none loads until the copy lands, since the
     store has released part of the rows.
-  from: [principles.Convex, principles.Deterministic]
+  from: [Unreturned, principles.Convex, principles.Deterministic]
   checked: [reads]
 
 Pending:
