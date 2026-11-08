@@ -16,6 +16,8 @@ export const { replicated, revisions } = new Module({
       large: "mutation",
       list: "query",
       seed: "mutation",
+      sibling: "mutation",
+      siblings: "mutation",
       write: "mutation",
     },
   },

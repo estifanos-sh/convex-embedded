@@ -78,6 +78,44 @@ export const large = replicated.mutation({
   },
 });
 
+const born = makeFunctionReference<
+  "mutation",
+  { run: string; n: number; id: GenericId<"nests">; write: boolean }
+>("nests:sibling");
+
+/** Row `n` of the run inserted and row `id`'s body written, when `write`: each call of `siblings`. */
+export const sibling = replicated.internalMutation({
+  args: { run: v.string(), n: v.number(), id: v.id("nests"), write: v.boolean() },
+  handler: async (ctx, { run, n, id, write }) => {
+    if (!write) return null;
+    await ctx.db.insert("nests", { run, n, body: "born" });
+    await ctx.db.patch(id, { body: "a!" });
+    return null;
+  },
+});
+
+/** One nested call for each of the run's rows, all started before any returns. */
+export const siblings = replicated.mutation({
+  args: { run: v.string(), writes: v.array(v.boolean()) },
+  handler: async (ctx, { run, writes }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    await Promise.all(
+      rows.map((row, at) =>
+        ctx.runMutation(born, {
+          run,
+          n: rows.length + at,
+          id: row._id,
+          write: writes[at] === true,
+        }),
+      ),
+    );
+    return null;
+  },
+});
+
 /** The run's rows. */
 export const list = replicated.query({
   args: { run: v.string() },

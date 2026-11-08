@@ -25,7 +25,7 @@ import { Transport } from "./transport";
 import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Join as JoinLaw, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Join as JoinLaw, Serial, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -60,6 +60,7 @@ export class Run {
   /** {@link Snapshot} */
   readonly #before: Read;
   #joins: Read = Meter.UNREAD;
+  #nesting: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly ctx: Ctx,
@@ -374,12 +375,25 @@ export class Run {
   /**
    * A nested call of an application mutation, which the manifest places as replicated: Convex runs
    * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
-   * device runs it ({@link JoinLaw}).
+   * device runs it ({@link JoinLaw}), once the run's call before it returned ({@link Serial}).
    */
   async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
     assertReplicated(this.installation.manifest, reference, "mutation");
     this.#joined = true;
+    const turn = this.#nesting.then(async () => await this.#call(reference, args, entropy));
+    this.#nesting = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return await turn;
+  }
+
+  async #call(
+    reference: MutationRef,
+    args: Record<string, unknown>,
+    entropy: number | undefined,
+  ): Promise<unknown> {
     await this.#flush();
     const counters = this.counters;
     const replay = (this.#replay ??= this.#snapshot());

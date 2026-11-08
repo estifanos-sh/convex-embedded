@@ -27,6 +27,21 @@ Join:
   from: [Staged, principles.Cost]
   checked: [nested, batched]
 
+Serial:
+  rule: >-
+    A run's nested mutations run one at a time in the order its handler called them: calls started
+    together each begin once the one before returned, their arguments built then, so every call
+    carries the run's one join and no call's join replaces another's.
+  from: [Join, principles.Convex, principles.NoLoss]
+  checked: [nested]
+  source:
+    - name: Convex isolate
+      what: >-
+        `runMutation` captures its arguments when called and queues one `1.0/runUdf` syscall; the
+        isolate pops pending syscalls in FIFO order and runs `runUdf` unbatched, the nested
+        function's subtransaction whole before the next syscall
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
+
 Unheld:
   rule: >-
     A run reads its join's values only once a flush handed the join one: a nested call starting
