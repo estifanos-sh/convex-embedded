@@ -449,8 +449,8 @@ applies as plain Convex does and the fold adopts it, so a device's next edit sta
 wrote; `convex import --append` of a note holding one is imported; and a device's offline write to a
 note an internal mutation deletes, on a field it never followed or followed: the device reaches
 `idle`, its write ends archived `rejected` as it showed it, the note leaves the device, and every
-field of it is collected, docs/spec/sync/drift.yaml, Raw and Elsewhere, `bench/raw.ts`), `nested` (a mutation whose nested calls each write a row whose field's log stands, at 4 and 40 calls, and one that makes a
-revision checkpoint of each row after its calls: what the deployment's run spends, as Convex counts it, and the bytes its nested
+field of it is collected, docs/spec/sync/drift.yaml, Raw and Elsewhere, `bench/raw.ts`), `nested` (online, a device watch of 4 rows answers them whole: held, the store holds all 4 and a replicated mutation run on the next event reads all 4 by its index and the first by `get`; dropped, the rows leave and a run that refuses a row its `get` misses is decided by the deployment, which writes it, docs/spec/queries/watches.yaml, Online and docs/spec/mutations/online.yaml, Deployment, `bench/shown.ts`; a mutation whose nested calls each write a row whose field's log stands, at 4 and 40 calls, over rows a held watch shows, and one that makes a
+revision checkpoint of each row after its calls, the checkpoints the device's record hands its join counted: what the deployment's run spends, as Convex counts it, and the bytes its nested
 calls carry and answer, as the function log counts them, each grow at most 20x; two sibling calls and a call chained off an
 un-awaited one land every write or refuse the record `EMBEDDED_UNSUPPORTED`; a run whose texts pass 16 MiB of reads is refused
 in Convex's text at the handler's own read that crosses its handed limit, and the same run over texts plain Convex holds under it

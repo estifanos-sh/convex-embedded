@@ -32,6 +32,7 @@ const $transports = Transport.of($app, "nests", [
   "saves",
   "scoped",
   "seed",
+  "seen",
   "sibling",
   "siblings",
   "size",
@@ -40,6 +41,7 @@ const $transports = Transport.of($app, "nests", [
   "stamp",
   "thrown",
   "together",
+  "touch",
   "wide",
   "write",
 ]);
@@ -71,6 +73,7 @@ export const {
   saves,
   scoped,
   seed,
+  seen,
   sibling,
   siblings,
   size,
@@ -79,6 +82,7 @@ export const {
   stamp,
   thrown,
   together,
+  touch,
   wide,
   write,
 } = $transports;

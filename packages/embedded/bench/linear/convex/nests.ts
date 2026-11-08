@@ -334,6 +334,28 @@ export const wide = replicated.mutation({
   },
 });
 
+/** What a device run started once the run's rows showed reads of them: its index and one id. */
+export const seen = replicated.mutation({
+  args: { run: v.string(), id: v.id("nests") },
+  handler: async (ctx, { run, id }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return { rows: rows.length, got: (await ctx.db.get(id)) !== null };
+  },
+});
+
+/** A shown row's body written, refused as an application refuses a row it cannot find. */
+export const touch = replicated.mutation({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => {
+    if ((await ctx.db.get(id)) === null) throw new ConvexError("not found");
+    await ctx.db.patch(id, { body: "touched" });
+    return null;
+  },
+});
+
 /** The run's rows. */
 export const list = replicated.query({
   args: { run: v.string() },

@@ -18,6 +18,8 @@ export class Calls {
   static readonly COMPONENT = "_reference/childComponent/";
   static readonly RUN = "embedded-bench-run";
   static readonly SHOWN = "embedded-bench-shown";
+  /** A join handed a device record's revision checkpoints, and how many. */
+  static readonly HANDED = "embedded-bench-handed";
 
   static mark(this: void, target: string): string {
     return target.startsWith(Calls.COMPONENT) ? Calls.MARK : Calls.RUN;
@@ -154,6 +156,8 @@ export class Calls {
             Calls.#tails(result),
             ...(await Calls.#spent(raw, syscalls)),
           );
+          if (target.endsWith("replays/hand"))
+            console.log(Calls.HANDED, arg.match(/ordinal\\*"\s*:/g)?.length ?? 0);
           if (target.startsWith(Calls.COMPONENT))
             console.log(
               Calls.SHOWN,

@@ -199,6 +199,7 @@ export const embeddedManifest = {
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
     scoped: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    seen: { kind: "mutation", placement: "replicated", visibility: "public" },
     sibling: { kind: "mutation", placement: "replicated", visibility: "internal" },
     siblings: { kind: "mutation", placement: "replicated", visibility: "public" },
     size: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -207,6 +208,7 @@ export const embeddedManifest = {
     stamp: { kind: "mutation", placement: "replicated", visibility: "internal" },
     thrown: { kind: "mutation", placement: "replicated", visibility: "internal" },
     together: { kind: "mutation", placement: "replicated", visibility: "public" },
+    touch: { kind: "mutation", placement: "replicated", visibility: "public" },
     wide: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
@@ -447,7 +449,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "624c860d5b4863fb557d8cfd78d3bb145ea34e4ba26a64cefda3e0e2244cc4ec";
+export const moduleGraphHash = "f17eb5eadfdd518a86d088044203dde06f6d4d83232b2730acaa909df3aac977";
 
 export const schemaHash = "d239628324accbe8559b529e66a5b4e50e86dc5574deeb1dfe2e4959228e9cbe";
 
@@ -459,6 +461,7 @@ export const localModules = {
   "local/jobs": "../local/jobs.js",
   "local/lates": "../local/lates.js",
   "local/linear": "../local/linear.js",
+  "local/nests": "../local/nests.js",
   "local/shapes": "../local/shapes.js",
   "local/spreads": "../local/spreads.js",
 };
