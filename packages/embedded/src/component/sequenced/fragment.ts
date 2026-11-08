@@ -287,6 +287,17 @@ export class Fragment {
   }
 
   /** {@link Runs} */
+  static cut(this: void, run: Run, views: readonly Known[]): Run[] {
+    const cuts = new Set([0, run.len]);
+    for (const { writer, counter, rise } of [run, ...run.deleters])
+      for (const view of views)
+        for (const at of known(writer, counter, rise, run.len, view)) cuts.add(at);
+    const points = [...cuts].sort((a, b) => a - b);
+    if (points.length === 2) return [run];
+    return points.slice(1).map((hi, at) => Fragment.#slice(run, points[at] ?? 0, hi));
+  }
+
+  /** {@link Runs} */
   static kept(this: void, run: Run, keep: Known): Run | undefined {
     const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, keep);
     if (lo === hi) return undefined;

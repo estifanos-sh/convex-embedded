@@ -1,7 +1,8 @@
 import type { Id } from "../../sequence/id";
-import type { Op, Row } from "../../sequence/fold/row";
+import { hostedError } from "../../lib/error";
+import { type Op, Row } from "../../sequence/fold/row";
 import type { MutationCtx } from "../server";
-import type { Absorbed, Seated } from "./absorbed";
+import { Absorbed, type Seated } from "./absorbed";
 import type { Cut } from "./cut";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import { Ids } from "./ids";
@@ -19,6 +20,8 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
 
+const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
+
 const EMPTY_PAGE = '{"w":[],"r":[]}';
 const RUNS = 128;
 const TEXT = 16_384;
@@ -27,6 +30,14 @@ export interface Unit {
   readonly op: Op;
   readonly row: Row;
   readonly index: number;
+  readonly at: Past;
+}
+
+interface Source {
+  readonly first: Id;
+  readonly len: number;
+  readonly left: Id | undefined;
+  readonly right: Id | undefined;
   readonly at: Past;
 }
 
@@ -196,6 +207,89 @@ export class Placing {
     );
     placing.#place();
     return placing;
+  }
+
+  /** {@link AbsorbedLaw}: what this placing's own rows in `after` and `through` placed. */
+  absorbed(slot: string, after: View, through: View, state: View): Absorbed {
+    const { holds } = new Absorbed(slot, after, through, [], [], state);
+    const low: Known = (writer, counter) =>
+      counter <= Math.max(after.get(writer), state.get(writer));
+    const high: Known = (writer, counter) => counter <= through.get(writer);
+    const sources = new Map<string, Source[]>();
+    const source = (held: Source): void => {
+      const { hex } = held.first.writer;
+      const listed = sources.get(hex);
+      if (listed === undefined) sources.set(hex, [held]);
+      else listed.push(held);
+    };
+    for (const item of this.items)
+      if (item.seated !== undefined) {
+        const { run, left, right, at } = item.seated;
+        source({ first: run.first, len: run.len, left, right, at });
+      } else if (holds(item.unit.row.writer.hex, item.unit.row.counter)) {
+        const { form } = item.unit.op;
+        if (form.kind === "insert")
+          source({
+            first: form.first,
+            len: width(item.unit.op),
+            left: form.left,
+            right: form.right,
+            at: item.unit.at,
+          });
+      }
+    for (const listed of sources.values()) listed.sort((a, b) => a.first.clock - b.first.clock);
+    const runs: Seated[] = [];
+    const ranged = new Set<string>();
+    for (const { fragment } of this.groups)
+      for (const whole of fragment.runs)
+        for (const run of Fragment.cut(whole, [low, high])) {
+          const deleters = run.deleters.filter(({ writer, counter }) => holds(writer, counter));
+          const marks = run.marks.filter(({ writer, counter }) => holds(writer, counter));
+          if (!holds(run.writer, run.counter)) {
+            for (const { writer, counter, rise } of deleters)
+              for (let at = 0; at < (rise === 0 ? 1 : run.len); at++)
+                ranged.add(`${writer}:${counter + rise * at}`);
+            for (const { writer, counter } of marks) ranged.add(`${writer}:${counter}`);
+            continue;
+          }
+          const held = Placing.#source(sources.get(run.first.writer.hex) ?? [], run.first);
+          if (held === undefined) throw broken("an absorbed scalar no row or run inserted");
+          const [left, right] = run.first.equals(held.first)
+            ? [held.left, held.right]
+            : run.side === "right"
+              ? [run.anchor, held.right]
+              : [held.left, run.anchor];
+          runs.push({ run: { ...run, deleters, marks }, left, right, at: held.at });
+        }
+    runs.sort((a, b) => Log.order(a.at, b.at) || a.run.first.clock - b.run.first.clock);
+    const units = this.items.flatMap(({ unit }) =>
+      unit !== undefined &&
+      unit.op.form.kind !== "insert" &&
+      holds(unit.row.writer.hex, unit.row.counter) &&
+      ranged.has(`${unit.row.writer.hex}:${unit.row.counter}`)
+        ? [
+            {
+              ...unit,
+              row: new Row(unit.row.writer, unit.row.counter, unit.row.stamp, unit.row.frontier, [
+                unit.op,
+              ]),
+            },
+          ]
+        : [],
+    );
+    return new Absorbed(slot, after, through, runs, units, state);
+  }
+
+  static #source(this: void, sources: readonly Source[], id: Id): Source | undefined {
+    let [low, high] = [0, sources.length];
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const held = sources[middle];
+      if (held === undefined || held.first.clock + held.len > id.clock) high = middle;
+      else low = middle + 1;
+    }
+    const held = sources[low];
+    return held !== undefined && held.first.clock <= id.clock ? held : undefined;
   }
 
   get fragment(): Fragment | undefined {

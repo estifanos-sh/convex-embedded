@@ -19,6 +19,7 @@ import { type Container, Tree } from "./tree";
 import { Tail } from "./tail";
 import { View } from "./view";
 import type {
+  Absorbed as AbsorbedLaw,
   Adopted,
   Born,
   Containers,
@@ -324,6 +325,10 @@ export class Field {
         if (route !== undefined) routed(route);
       }
     if (moving && this.#paged) routed({ kind: "text", path: [], rich: this.kind.kind === "rich" });
+    for (const slot of this.tail.absorbed.keys()) {
+      const route = Routes.text(this.kind, slot);
+      if (route !== undefined) routed(route);
+    }
     return routes;
   }
 
@@ -355,6 +360,8 @@ export class Field {
           );
           Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
+          const bounds = this.#absorbing(slot, before.union(after));
+          if (bounds !== undefined) this.tail.absorb(placing.absorbed(slot, ...bounds, this.state));
           break;
         }
         case "count":
@@ -413,6 +420,39 @@ export class Field {
       ...(await this.#omitted(routes.values(), differing, writes, after)),
       ...(await this.#presence(differing, writes, after)),
     ];
+  }
+
+  /** {@link AbsorbedLaw}: each own writer's rows a view of `named` absorbs, past what `slot` holds. */
+  #absorbing(slot: string, named: View): readonly [View, View] | undefined {
+    const held = this.tail.absorbed.get(slot);
+    const own = new Map<string, Map<number, Logged>>();
+    for (const logged of this.tail.own) {
+      const { hex } = logged.row.writer;
+      const rows = own.get(hex) ?? new Map<number, Logged>();
+      rows.set(logged.row.counter, logged);
+      own.set(hex, rows);
+    }
+    const after = held?.after.copy ?? new View();
+    const through = held?.through.copy ?? new View();
+    let moved = false;
+    for (const [writer, rows] of own) {
+      const counters = [...rows.keys()];
+      if (after.get(writer) === 0) after.raise(writer, Math.min(...counters) - 1);
+      const cap = Math.min(Math.max(...counters) - 2, named.get(writer));
+      let to = Math.max(after.get(writer), through.get(writer));
+      for (; to < cap; to++) {
+        const next = rows.get(to + 1);
+        if (
+          next === undefined ||
+          !next.row.ops.every((op) => Routes.of(this.kind, op)?.kind === "text")
+        )
+          break;
+      }
+      if (to <= through.get(writer)) continue;
+      through.raise(writer, to);
+      moved = true;
+    }
+    return moved ? [after, through] : undefined;
   }
 
   static #plainly(this: void, writes: readonly Write[]): Write[] {

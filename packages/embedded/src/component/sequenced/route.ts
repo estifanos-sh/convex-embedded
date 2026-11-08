@@ -44,6 +44,14 @@ export class Routes {
     return Routes.#slots(keys);
   }
 
+  static text(this: void, kind: Kind, slot: string): Route | undefined {
+    const path = Routes.keys(slot).map((key) => ({ key }));
+    let at: Kind | undefined = kind;
+    for (const { key } of path) at = at === undefined ? undefined : Schema.field(at, key);
+    if (at?.kind !== "text" && at?.kind !== "rich") return undefined;
+    return { kind: "text", path, rich: at.kind === "rich" };
+  }
+
   static keys(this: void, slot: string): string[] {
     const keys: unknown = JSON.parse(slot);
     return Array.isArray(keys) ? keys.filter((key) => typeof key === "string") : [];

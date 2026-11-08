@@ -239,16 +239,8 @@ export class Tail {
     };
   }
 
-  get own(): Tailed {
-    return new Tail(
-      new View(),
-      new View(),
-      this.#all.filter(({ ts }) => ts === Log.OWN),
-      this.#shown,
-      this.#digest,
-      [],
-      this.#opened,
-    ).wire;
+  get own(): Logged[] {
+    return this.#all.filter(({ ts }) => ts === Log.OWN);
   }
 
   get rows(): Row[] {
