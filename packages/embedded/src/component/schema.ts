@@ -93,7 +93,9 @@ export default defineSchema({
     lo: v.number(),
     hi: v.number(),
     k: v.string(),
-  }).index("by_lo", ["field", "writer", "lo"]),
+  })
+    .index("by_lo", ["field", "writer", "lo"])
+    .index("by_k", ["field", "k"]),
   fieldKeys: defineTable({
     field: v.string(),
     slot: v.string(),

@@ -345,6 +345,7 @@ export class Placing {
         const encoded = chunks.map((chunk) => Fragment.encode(chunk, keep, floor));
         if (encoded.length === 1 && encoded[0]?.body === hit.body) continue;
         const entries: Entry[] = [];
+        const moved = new Map<string, (readonly [number, number, string])[]>();
         for (const [part, { body, n, vis, live }] of encoded.entries()) {
           const k = keys[part] ?? hit.k;
           const id = await db.insert("fieldPages", { field, body });
@@ -353,9 +354,15 @@ export class Placing {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;
             if (run.placed) await Ids.add(db, field, hex, span, k);
-            else if (part > 0) await Ids.move(db, field, hex, span, k);
+            else if (part > 0) {
+              const spans = moved.get(hex) ?? [];
+              spans.push([...span, k]);
+              moved.set(hex, spans);
+            }
           }
         }
+        for (const spans of moved.values()) spans.sort(([a], [b]) => a - b);
+        await Ids.move(db, field, hit.k, moved);
         if (hit.id !== undefined) garbage.push(hit.id);
         hit.replace = entries;
       }

@@ -1,6 +1,6 @@
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Id } from "../../sequence/id";
-import type { Highest } from "../../../../../docs/spec/fields/log.yaml";
+import type { Highest, Split } from "../../../../../docs/spec/fields/log.yaml";
 
 const REPLICA = 0x01;
 
@@ -51,32 +51,63 @@ export class Ids {
     await db.insert("fieldIds", { field, writer, lo, hi, k });
   }
 
+  /** {@link Split}: `moved` holds each writer's moved spans, ascending, with their new page's key. */
   static async move(
     this: void,
     db: MutationCtx["db"],
     field: string,
-    writer: string,
-    [lo, hi]: readonly [number, number],
-    k: string,
+    from: string,
+    moved: ReadonlyMap<string, readonly (readonly [number, number, string])[]>,
   ): Promise<void> {
-    const rows: Doc<"fieldIds">[] = [];
-    for await (const row of db
+    if (moved.size === 0) return;
+    const writers = new Map<string, Doc<"fieldIds">[]>();
+    for (const row of await db
       .query("fieldIds")
-      .withIndex("by_lo", (q) => q.eq("field", field).eq("writer", writer).lte("lo", hi))
-      .order("desc")) {
-      if (row.hi < lo) break;
-      rows.push(row);
+      .withIndex("by_k", (q) => q.eq("field", field).eq("k", from))
+      .collect()) {
+      const held = writers.get(row.writer) ?? [];
+      held.push(row);
+      writers.set(row.writer, held);
     }
-    for (const row of rows) {
-      const [a, b] = [Math.max(row.lo, lo), Math.min(row.hi, hi)];
-      if (row.lo === a && row.hi === b) {
-        await db.patch("fieldIds", row._id, { k });
-        continue;
+    for (const [writer, rows] of writers) {
+      rows.sort((a, b) => a.lo - b.lo);
+      const pieces = Ids.#pieces(rows, moved.get(writer) ?? []);
+      for (const [at, [lo, hi, k]] of pieces.entries()) {
+        const row = rows[at];
+        if (row === undefined) await db.insert("fieldIds", { field, writer, lo, hi, k });
+        else if (row.lo !== lo || row.hi !== hi || row.k !== k)
+          await db.patch("fieldIds", row._id, { lo, hi, k });
       }
-      await db.patch("fieldIds", row._id, row.lo < a ? { hi: a - 1 } : { lo: b + 1 });
-      if (row.lo < a && row.hi > b)
-        await db.insert("fieldIds", { field, writer, lo: b + 1, hi: row.hi, k: row.k });
-      await db.insert("fieldIds", { field, writer, lo: a, hi: b, k });
+      for (const row of rows.slice(pieces.length)) await db.delete("fieldIds", row._id);
     }
+  }
+
+  static #pieces(
+    this: void,
+    rows: readonly Doc<"fieldIds">[],
+    spans: readonly (readonly [number, number, string])[],
+  ): [number, number, string][] {
+    const out: [number, number, string][] = [];
+    const put = (a: number, b: number, key: string): void => {
+      const last = out.at(-1);
+      if (last !== undefined && last[2] === key && last[1] + 1 === a) last[1] = b;
+      else out.push([a, b, key]);
+    };
+    let next = 0;
+    for (const { lo, hi, k } of rows) {
+      while ((spans[next]?.[1] ?? Infinity) < lo) next++;
+      let at = lo;
+      for (let span = spans[next], held = next; span !== undefined && span[0] <= hi;) {
+        const [a, b] = [Math.max(span[0], at), Math.min(span[1], hi)];
+        if (a > at) put(at, a - 1, k);
+        put(a, b, span[2]);
+        at = b + 1;
+        if (span[1] > hi) break;
+        held++;
+        span = spans[held];
+      }
+      if (at <= hi) put(at, hi, k);
+    }
+    return out;
   }
 }

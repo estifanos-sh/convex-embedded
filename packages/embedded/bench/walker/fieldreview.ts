@@ -33,6 +33,15 @@ const kept = makeFunctionReference<"query">("sequencer:kept");
 const TABLE = "notes";
 const FIELD = "plain";
 
+const lines = (event: Record<string, unknown>): string[][] =>
+  (Array.isArray(event.logLines) ? event.logLines : []).map((line: unknown) => {
+    const messages: unknown =
+      typeof line === "object" && line !== null ? Reflect.get(line, "messages") : undefined;
+    return Array.isArray(messages)
+      ? messages.map((part) => String(part).replace(/^'|'$/g, ""))
+      : [];
+  });
+
 const print = (line: string): void => {
   process.stdout.write(`${line}\n`);
 };
@@ -867,37 +876,73 @@ export class FieldReview {
       const read = spent.get("sequencer:kept");
       return { bytes: read?.bytes ?? 0, docs: read?.documents ?? 0 };
     };
+    const spread = async (): Promise<{ outcome?: string } | undefined> => {
+      const length = a.text.length;
+      const other = new Author(gate, a.id, a.cap, a.table, a.field);
+      other.fold = Fold.decode(a.kind, Fold.TOP, a.fold.encode());
+      const edits = Array.from({ length: SPREAD }, (_, at): Edit => ({
+        path: [],
+        change: { kind: "insert", rank: Math.floor((at * length) / SPREAD) + at, text: "w" },
+      }));
+      const [answer] = await other.send([other.edits(edits)]);
+      return answer;
+    };
+    const fold = async (): Promise<{ queries: number; documents: number; folds: number }> => {
+      const out = { queries: 0, documents: 0, folds: 0 };
+      for (const event of await gate.traced(async () => {
+        await spread();
+      })) {
+        let [queries, documents] = [0, 0];
+        for (const messages of lines(event)) {
+          const at = messages.findIndex((part) => /^embedded-bench-(call|run)$/.test(part));
+          if (at < 0) continue;
+          const [spent, read] = [Number(messages[at + 7]) || 0, Number(messages[at + 8]) || 0];
+          if (messages[at + 2]?.endsWith("fields/fold") === true) {
+            out.folds += 1;
+            out.queries = Math.max(out.queries, spent - queries);
+            out.documents = Math.max(out.documents, read - documents);
+          }
+          [queries, documents] = [spent, read];
+        }
+      }
+      return out;
+    };
     const measured = new Map<number, { bytes: number; docs: number }>();
+    const folds = new Map<number, { queries: number; documents: number; folds: number }>();
     let refused = 0;
     for (let writers = 0; writers < 1000; writers += GROUP) {
-      const length = a.text.length;
-      const answers = await Promise.all(
-        Array.from({ length: GROUP }, async () => {
-          const other = new Author(gate, a.id, a.cap, a.table, a.field);
-          other.fold = Fold.decode(a.kind, Fold.TOP, a.fold.encode());
-          const edits = Array.from({ length: SPREAD }, (_, at): Edit => ({
-            path: [],
-            change: { kind: "insert", rank: Math.floor((at * length) / SPREAD) + at, text: "w" },
-          }));
-          const [answer] = await other.send([other.edits(edits)]);
-          return answer;
-        }),
-      );
+      const answers = await Promise.all(Array.from({ length: GROUP }, spread));
       refused += answers.filter((answer) => answer?.outcome !== "merge").length;
       await a.catchUp();
       const reached = writers + GROUP;
       if (reached % 100 === 0) await gate.idle();
-      if (reached === 100 || reached === 1000) measured.set(reached, await root());
+      if (reached === 100 || reached === 1000) {
+        measured.set(reached, await root());
+        folds.set(reached, await fold());
+        await a.catchUp();
+      }
     }
     const small = measured.get(100);
     const large = measured.get(1000);
-    if (small === undefined || large === undefined) throw new Error("lifetime: no measurement");
+    const [few, many] = [folds.get(100), folds.get(1000)];
+    if (small === undefined || large === undefined || few === undefined || many === undefined)
+      throw new Error("lifetime: no measurement");
+    const flipped = a.flipped.size;
     const perWriter = (large.bytes - small.bytes) / 900;
     const views = FRONTIER_VIEWS * 22;
+    const factor = Math.log2(1000) / Math.log2(100);
     print(
-      `  root, rendered and control: ${small.bytes} bytes (${small.docs} docs) at 100 writers, ${large.bytes} (${large.docs}) at 1,000 (${(large.bytes / Math.max(1, small.bytes)).toFixed(2)}x); ${perWriter.toFixed(1)} bytes per writer against the frontier views' ${views}; ${refused} records not merged`,
+      `  root, rendered and control: ${small.bytes} bytes (${small.docs} docs) at 100 writers, ${large.bytes} (${large.docs}) at 1,000 (${(large.bytes / Math.max(1, small.bytes)).toFixed(2)}x); ${perWriter.toFixed(1)} bytes per writer against the frontier views' ${views}; ${refused} records not merged; ${flipped} rows flipped`,
+    );
+    print(
+      `  a 1-row slice's fold: ${few.queries} queries, ${few.documents} documents (${few.folds} folds) at 100 writers, ${many.queries} queries, ${many.documents} documents (${many.folds} folds) at 1,000 (${(many.queries / Math.max(1, few.queries)).toFixed(2)}x, log factor ${factor.toFixed(2)})`,
     );
     gate.check(refused === 0, `lifetime: ${refused} of 1,000 writers' records not merged`);
+    gate.check(flipped === 0, `lifetime: ${flipped} of 1,000 writers' rows flipped`);
+    gate.check(
+      few.folds > 0 && many.queries <= few.queries * factor,
+      `lifetime: a 1-row slice's fold makes ${many.queries} queries at 1,000 writers, past ${few.queries} at 100 times the log factor ${factor.toFixed(2)}`,
+    );
     gate.check(
       perWriter <= views + 8,
       `lifetime: the root grows ${perWriter.toFixed(1)} bytes per lifetime writer, past the frontier views' ${views}`,

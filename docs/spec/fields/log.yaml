@@ -208,6 +208,15 @@ Paged:
     costs what its runs hold.
   from: [principles.Cost]
 
+Split:
+  rule: >-
+    A page split as it grows keeps its key for its first part, and the ids filed at it are
+    rewritten from one ranged read of them, each moved run's to its part and spans that continue
+    each other at one key joined, so a fold's id work is the pages it splits, never a query per
+    moved run, the ids a split reads are those filed since the page last split besides one per run,
+    and a row whose ops reach every page, each as full as the rest, splits them all in one fold.
+  from: [Paged, Highest, principles.Cost]
+
 Runs:
   rule: >-
     A run is one writer's scalars at consecutive clocks, whose inserting counter and each of its
