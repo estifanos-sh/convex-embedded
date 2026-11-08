@@ -152,7 +152,7 @@ Tail:
     transaction and once in it, and each id its rows name once (Highest). A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
-    read (Listed), as the push first read them, and the rows at or below the state a view moves back over (Reads), for no fold rewrites
+    read (Listed), as the push first read them, and the rows at or below the state a view of a field other than a text moves back over (Reads, Moved), for no fold rewrites
     those and each record of a push behind them names the same ones (Carrying): a push never
     writes these, so it reads them once, and a call reads a slot's seed once however many times
     it opens the field. The tail also carries the ids its views resolved. The tail is dropped when
@@ -165,7 +165,7 @@ Tail:
     the tail shows is what the field shows, the rows a quiet fold passed among them, and neither a head write nor a rendering record's floor read reads again a row a fold
     passed. It crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
-  from: [Cursor, Snapshot, Shown, Unshown, Forced, Listed, Carrying, principles.Cost]
+  from: [Cursor, Snapshot, Shown, Unshown, Forced, Listed, Carrying, Moved, principles.Cost]
 
 Carrying:
   rule: >-
@@ -221,6 +221,16 @@ Runs:
     - name: Run-length encoding
       what: a sequence stored as runs of a value and its count, here of a clock and its counters' steps
       url: https://en.wikipedia.org/wiki/Run-length_encoding
+
+Moved:
+  rule: >-
+    Each entry of a text's page tree names, for each writer, the newest counter whose insert, delete
+    or mark its pages hold, so a view moving a text field back to a frontier reads the pages holding
+    a counter that frontier lacks and no row of the log: a record costs the pages its frontier's lag
+    touched, never the rows behind it, however often it is sent again while other writers move the
+    field. A field of any other kind reads the rows it moves back over, for its slots and registers
+    are found by them.
+  from: [Paged, Runs, Reads, principles.Cost]
 
 Containers:
   rule: >-
@@ -500,9 +510,12 @@ Feed:
     at or below that bound the row renders at or past its cursor, so its frontier never passes the
     row's save for its own rows, and every anchor it reads is held; the cursor stops before the
     first row the row does not yet render, so a later read may name the rows after it again, and
-    `shown` comes only once a row is read. A later bound comes from the page a row's change reruns,
-    from a page read again for it (Reread), or from Seeded.
-  from: [Cursor, Rendered, fields/disclosure.Capability]
+    `shown` comes only once a row is read. A page stops before a row past a slice's bytes, or past
+    the documents or index ranges a page may read counting the lookups of what is shown
+    (runtime/limits/transactions.yaml, Query), so a device catching up a long log reads it in pages
+    that each cost what a page may, never one read that grows with the log. A later bound comes
+    from the page a row's change reruns, from a page read again for it (Reread), or from Seeded.
+  from: [Cursor, Rendered, Shown, fields/disclosure.Capability, runtime/limits/transactions.Query]
 
 Reread:
   rule: >-

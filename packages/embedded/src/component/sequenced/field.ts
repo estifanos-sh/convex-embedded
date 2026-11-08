@@ -1,7 +1,7 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { Writer } from "../../sequence/id";
-import { type Op, Row } from "../../sequence/fold/row";
+import { Row } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
@@ -28,6 +28,7 @@ import type {
   Forced,
   Highest,
   Listed,
+  Moved,
   Removed,
   Rendered as RenderedLaw,
   Bounded,
@@ -61,7 +62,6 @@ const BURY_PAGES = 64;
 interface Routed {
   readonly route: Route;
   readonly units: Unit[];
-  readonly regions: Op[];
 }
 
 /** {@link RootLaw}, {@link Containers} */
@@ -150,6 +150,11 @@ export class Field {
     await db.insert("fieldRendered", { field: ref, shown: empty });
     await db.insert("fieldLive", { field: ref });
     return true;
+  }
+
+  /** {@link Moved} */
+  get #paged(): boolean {
+    return this.kind.kind === "text" || this.kind.kind === "rich";
   }
 
   get state(): View {
@@ -298,13 +303,13 @@ export class Field {
     return new Tree(this.db, this.ref, container);
   }
 
-  #routes(rows: readonly Logged[], regions: readonly Row[]): Map<string, Routed> {
+  #routes(rows: readonly Logged[], regions: readonly Row[], moving = false): Map<string, Routed> {
     const routes = new Map<string, Routed>();
     const routed = (route: Route): Routed => {
       const key = Routes.slot(route.path);
       const held = routes.get(key);
       if (held !== undefined) return held;
-      const fresh: Routed = { route, units: [], regions: [] };
+      const fresh: Routed = { route, units: [] };
       routes.set(key, fresh);
       return fresh;
     };
@@ -316,8 +321,9 @@ export class Field {
     for (const row of regions)
       for (const op of row.ops) {
         const route = Routes.of(this.kind, op);
-        if (route !== undefined) routed(route).regions.push(op);
+        if (route !== undefined) routed(route);
       }
+    if (moving && this.#paged) routed({ kind: "text", path: [], rich: this.kind.kind === "rich" });
     return routes;
   }
 
@@ -333,12 +339,17 @@ export class Field {
     const ids = (this.#viewing ??= this.#ids(this.tail.keys));
     const writes: Write[] = [];
     const differing: Write[] = [];
-    const routes = this.#routes(rows, regions);
-    for (const { route, units, regions: ops } of routes.values()) {
+    const routes = this.#routes(rows, regions, true);
+    for (const { route, units } of routes.values()) {
       switch (route.kind) {
         case "text": {
           const path = Cuts.steps(route.path);
-          const placing = await Placing.open(ids, this.#tree(Routes.slot(route.path)), units, ops);
+          const placing = await Placing.open(
+            ids,
+            this.#tree(Routes.slot(route.path)),
+            units,
+            after,
+          );
           Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
           break;
@@ -645,7 +656,7 @@ export class Field {
           ? [[writer, low, Math.min(high, before.get(writer))] as const]
           : [],
       );
-    const regions = (await this.#dots(excluded)).map(({ row }) => row);
+    const regions = this.#paged ? [] : (await this.#dots(excluded)).map(({ row }) => row);
     const stated = pending === undefined ? undefined : View.of(pending.frontier);
     const behind =
       pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));

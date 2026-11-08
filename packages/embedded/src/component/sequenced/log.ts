@@ -1,4 +1,5 @@
 import { Hex } from "../../lib/digest";
+import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
@@ -290,9 +291,17 @@ export class Log {
     let past = cursor;
     let holding = true;
     let bytes = 0;
+    let docs = 0;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
       bytes += doc.row.byteLength;
-      if ((rows.length > 0 || !holding) && bytes > SLICE_BYTES) return false;
+      docs += 1;
+      if (
+        (rows.length > 0 || !holding) &&
+        (bytes > SLICE_BYTES ||
+          docs + showing.ranges >= LIMITS.pageDocumentsRead ||
+          showing.ranges >= LIMITS.pageIndexRanges)
+      )
+        return false;
       if (!(await showing.knows(doc))) {
         holding = false;
         return true;

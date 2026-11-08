@@ -3,7 +3,8 @@ import { type Infer, v } from "convex/values";
 import { hostedError } from "../../lib/error";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Keys } from "./keys";
-import type { Dead, Paged } from "../../../../../docs/spec/fields/log.yaml";
+import { View } from "./view";
+import type { Dead, Moved, Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 const FAN = 64;
 
@@ -13,6 +14,7 @@ export const entryValidator = v.object({
   n: v.number(),
   vis: v.number(),
   live: v.optional(v.number()),
+  dots: v.bytes(),
 });
 export type Entry = Infer<typeof entryValidator>;
 
@@ -91,10 +93,11 @@ export class Tree {
     return (this.container?.entries ?? []).reduce((sum, { vis }) => sum + vis, 0);
   }
 
-  /** {@link Dead} */
+  /** {@link Dead}, {@link Moved} */
   async descend(
     want: readonly (readonly [string, string])[],
     solid: readonly (readonly [string, string])[] = want,
+    back?: View,
   ): Promise<Hit[]> {
     if (this.#top.entries.length === 0) {
       const empty: Hit = {
@@ -122,7 +125,8 @@ export class Tree {
           const hi = node.entries[at + 1]?.k ?? node.hi;
           const before = offset;
           offset += entry.vis;
-          if (!overlaps(want, lo, hi)) return;
+          const moved = back !== undefined && View.decode(entry.dots).past(back).length > 0;
+          if (!moved && !overlaps(want, lo, hi)) return;
           if (living(entry) === 0 && !overlaps(solid, lo, hi)) {
             hits.push({
               k: entry.k,
@@ -309,6 +313,7 @@ export class Tree {
         n: chunk.reduce((sum, { n }) => sum + n, 0),
         vis: chunk.reduce((sum, { vis }) => sum + vis, 0),
         live: chunk.reduce((sum, entry) => sum + living(entry), 0),
+        dots: chunk.reduce((sum, { dots }) => sum.union(View.decode(dots)), new View()).bytes,
       });
     }
     return out;

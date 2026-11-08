@@ -7,7 +7,13 @@ import { Ids } from "./ids";
 import { Keys } from "./keys";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
-import type { Dead, Forced, Intervals, Unplaced } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Dead,
+  Forced,
+  Intervals,
+  Moved,
+  Unplaced,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
 
 const EMPTY_PAGE = '{"w":[],"r":[]}';
@@ -58,13 +64,13 @@ export class Placing {
     private readonly groups: readonly Group[],
   ) {}
 
-  /** {@link Forced} */
+  /** {@link Forced}, {@link Moved} */
   static async open(
     this: void,
     ids: Ids,
     tree: Tree,
     units: readonly Unit[],
-    regions: readonly Op[] = [],
+    back?: View,
   ): Promise<Placing> {
     const minted = new Map<string, (readonly [number, number, number])[]>();
     for (const [at, { op }] of units.entries())
@@ -76,10 +82,9 @@ export class Placing {
     const minter = (id: Id): number | undefined =>
       minted.get(id.writer.hex)?.find(([lo, hi]) => id.clock >= lo && id.clock <= hi)?.[2];
     const known = new Map<string, string | undefined>();
-    const stated = [
-      ...units.flatMap(({ op }) => Placing.#ends(op)),
-      ...regions.flatMap((op) => Placing.#spans(op)),
-    ].filter((id): id is Id => id !== undefined && minter(id) === undefined);
+    const stated = units
+      .flatMap(({ op }) => Placing.#ends(op))
+      .filter((id): id is Id => id !== undefined && minter(id) === undefined);
     await Promise.all(stated.map(async (id) => known.set(id.key, await ids.key(id))));
     const done: (Interval | undefined | null)[] = units.map(() => null);
     const interval = (at: number, seen: Set<number>): Interval | undefined => {
@@ -103,15 +108,7 @@ export class Placing {
       return out;
     };
     const intervals = units.map((_, at) => interval(at, new Set()));
-    const located = regions.flatMap((op): Interval[] => {
-      const [a, b] = Placing.#spans(op);
-      const [lo, hi] = [
-        a === undefined ? undefined : known.get(a.key),
-        b === undefined ? undefined : known.get(b.key),
-      ];
-      return lo === undefined || hi === undefined ? [] : [lo <= hi ? [lo, hi] : [hi, lo]];
-    });
-    const runs = merged([...located, ...intervals.filter((held) => held !== undefined)]);
+    const runs = merged(intervals.filter((held) => held !== undefined));
     const solid = units.flatMap(({ op }, at): Interval[] => {
       const held = intervals[at];
       if (held === undefined) return [];
@@ -122,8 +119,8 @@ export class Placing {
             [held[1], held[1]],
           ];
     });
-    for (const [lo, hi] of located) solid.push([lo, lo], [hi, hi]);
-    const hits = runs.length === 0 ? [] : await tree.descend(runs, solid);
+    const hits =
+      runs.length === 0 && back === undefined ? [] : await tree.descend(runs, solid, back);
     await tree.load(hits);
     const groups: Hit[][] = [];
     for (const hit of hits) {
@@ -201,11 +198,6 @@ export class Placing {
     );
   }
 
-  static #spans(this: void, op: Op): readonly (Id | undefined)[] {
-    const { form } = op;
-    return form.kind === "insert" ? [form.first, form.first.add(width(op) - 1)] : Placing.#ends(op);
-  }
-
   #place(): void {
     for (const [at, unit] of this.units.entries()) {
       const held = this.intervals[at];
@@ -268,11 +260,11 @@ export class Placing {
     await tree.load(hits);
     for (const hit of hits) {
       const { runs } = Fragment.load([hit.body ?? EMPTY_PAGE]);
-      const { body, n, vis, live } = Fragment.encode(runs, keep, floor);
+      const { body, n, vis, live, dots } = Fragment.encode(runs, keep, floor);
       if (body === hit.body) continue;
       const id = await db.insert("fieldPages", { field, body });
       if (hit.id !== undefined) garbage.push(hit.id);
-      hit.replace = [{ k: hit.k, id, n, vis, live }];
+      hit.replace = [{ k: hit.k, id, n, vis, live, dots }];
     }
   }
 
@@ -353,10 +345,10 @@ export class Placing {
         const encoded = chunks.map((chunk) => Fragment.encode(chunk, keep, floor));
         if (encoded.length === 1 && encoded[0]?.body === hit.body) continue;
         const entries: Entry[] = [];
-        for (const [part, { body, n, vis, live }] of encoded.entries()) {
+        for (const [part, { body, n, vis, live, dots }] of encoded.entries()) {
           const k = keys[part] ?? hit.k;
           const id = await db.insert("fieldPages", { field, body });
-          entries.push({ k, id, n, vis, live });
+          entries.push({ k, id, n, vis, live, dots });
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;

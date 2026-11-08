@@ -1,9 +1,10 @@
 import type { Doc, QueryCtx } from "../server";
-import type { Reread, Shown } from "../../../../../docs/spec/fields/log.yaml";
+import type { Feed, Reread, Shown } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Shown}, {@link Reread} */
 export class Showing {
   #live: Promise<boolean> | undefined;
+  #ranges = 0;
   readonly #shown = new Map<string, number>();
   readonly #unshown = new Map<string, number>();
 
@@ -12,17 +13,25 @@ export class Showing {
     private readonly field: string,
   ) {}
 
+  /** {@link Feed} */
+  get ranges(): number {
+    return this.#ranges;
+  }
+
   async knows(doc: Doc<"fieldLog">): Promise<boolean> {
     if (!(await this.#lives())) return false;
     if (doc.rendered === true || (this.#shown.get(doc.writer) ?? 0) >= doc.counter) return true;
     if (doc.counter >= (this.#unshown.get(doc.writer) ?? Infinity)) return false;
+    this.#ranges += 1;
+    const marked = await this.db
+      .query("fieldShown")
+      .withIndex("by_writer", (q) =>
+        q.eq("field", this.field).eq("writer", doc.writer).gte("counter", doc.counter),
+      )
+      .first();
+    if (marked === null) this.#ranges += 1;
     const shown =
-      (await this.db
-        .query("fieldShown")
-        .withIndex("by_writer", (q) =>
-          q.eq("field", this.field).eq("writer", doc.writer).gte("counter", doc.counter),
-        )
-        .first()) ??
+      marked ??
       (await this.db
         .query("fieldLog")
         .withIndex("by_flagged", (q) =>
