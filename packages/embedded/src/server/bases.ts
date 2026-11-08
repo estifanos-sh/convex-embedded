@@ -198,7 +198,8 @@ export class Bases {
     this.#entered = true;
   }
 
-  #stale(table: string, rowId: string): boolean {
+  /** {@link Snapshot} */
+  stale(table: string, rowId: string): boolean {
     return !this.#entered && !this.#written.has(key(table, rowId));
   }
 
@@ -208,7 +209,7 @@ export class Bases {
 
   /** {@link Snapshot} */
   async read(table: string, rowId: string): Promise<GenericDocument | null> {
-    if (!this.#stale(table, rowId)) {
+    if (!this.stale(table, rowId)) {
       const id = this.ctx.db.normalizeId(table, rowId);
       return id === null ? null : await this.ctx.db.get(table, id);
     }

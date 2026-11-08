@@ -109,7 +109,8 @@ Snapshot:
     transaction only by the reads Root names and the rows Tail enters. Convex runs a stale query on
     a copy of its transaction's begin snapshot with the transaction's own writes dropped, so a run's
     row read on the snapshot is the row its transaction reads, which `again` adds to its read set,
-    and a field view always answers the transaction's own snapshot. Nothing reads its own
+    a row its transaction already read standing there unread again, and a field view always answers
+    the transaction's own snapshot. Nothing reads its own
     transaction through a bound at its snapshot, and a nested write, an adopt among them, hands its
     rows, what it showed and its digest up. What an answer carries (fields/merge.yaml, Carried) is
     measured from the state on the snapshot too, for a state a fold raised after it names only rows

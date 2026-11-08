@@ -152,8 +152,10 @@ export class ProjectedQuery implements HostedQuery {
     const filtered = predicates.length > 0;
     const page =
       this.capture.reads === undefined
-        ? await this.capture.paginated(() => this.inner.paginate(options))
-        : await this.sought(boundary, options);
+        ? await this.capture.turn.after(
+            async () => await this.capture.paginated(() => this.inner.paginate(options)),
+          )
+        : await this.capture.turn.after(async () => await this.sought(boundary, options));
     const measure = this.capture.measure;
     if (measure !== undefined) {
       this.capture.measure = undefined;
@@ -169,20 +171,29 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async collect(): Promise<GenericDocument[]> {
-    return this.capture.projectRows(this.table, await this.inner.collect());
+    return this.capture.projectRows(
+      this.table,
+      await this.capture.turn.after(async () => await this.inner.collect()),
+    );
   }
 
   async take(n: number): Promise<GenericDocument[]> {
-    return this.capture.projectRows(this.table, await this.inner.take(n));
+    return this.capture.projectRows(
+      this.table,
+      await this.capture.turn.after(async () => await this.inner.take(n)),
+    );
   }
 
   async first(): Promise<GenericDocument | null> {
-    return this.capture.project(this.table, await this.inner.first());
+    return this.capture.project(
+      this.table,
+      await this.capture.turn.after(async () => await this.inner.first()),
+    );
   }
 
   /** Convex's `unique`, whose error it repeats. */
   async unique(): Promise<GenericDocument | null> {
-    const rows = await this.inner.take(2);
+    const rows = await this.capture.turn.after(async () => await this.inner.take(2));
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
@@ -196,6 +207,7 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
+    await this.capture.turn.after(async () => undefined);
     for await (const row of this.inner) {
       const projected = await this.capture.project(this.table, row);
       if (projected !== null) yield projected;

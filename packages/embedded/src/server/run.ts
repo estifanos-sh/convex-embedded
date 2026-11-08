@@ -12,7 +12,7 @@ import { Meter, type Read } from "../component/meter";
 import type { Carried } from "../component/uploads";
 import { Bases } from "./bases";
 import type { Counters, Join, Joined, JoinReplay, Replay } from "./batch";
-import { Capture } from "./capture";
+import { Capture, memberKey } from "./capture";
 import type { Held } from "./ledger";
 import { applicationName, componentPath } from "./hosted";
 import type { Installation } from "./installation";
@@ -58,10 +58,10 @@ export class Run {
   /** {@link Snapshot} */
   readonly #before: Read;
   #joins: Read = Meter.UNREAD;
-  #nesting: Promise<void> = Promise.resolve();
-  #called: Promise<unknown> = Promise.resolve();
   #settling = false;
   #late: Error | undefined;
+  /** {@link JoinLaw} */
+  readonly #wrote = new Map<string, { table: string; rowId: string }>();
   #handed = false;
   #viewed = false;
 
@@ -114,14 +114,23 @@ export class Run {
     this.files = new Stored(ctx, replayed?.files ?? joining?.replay?.files ?? []);
     const clocked = pushed ?? joining?.replay;
     const carried = RevisionCapture.carried(pushed?.revisionCheckpoints ?? []);
+    const handed = joining?.replay?.checkpoints ?? 0;
     const checkpoint =
       pushed !== undefined || join === undefined
         ? async (ordinal: number) => carried.get(ordinal)
-        : async (ordinal: number) =>
-            (await ctx.runQuery(installation.component.replays.checkpoint, {
+        : async (ordinal: number) => {
+            if (ordinal >= handed) return undefined;
+            const held = await ctx.runQuery(installation.component.replays.checkpoint, {
               id: join,
               ordinal,
-            })) ?? undefined;
+            });
+            if (held === null)
+              throw hostedError(
+                "EMBEDDED_INVARIANT",
+                `The join holds no revision checkpoint ordinal ${ordinal}, below its record's ${handed}.`,
+              );
+            return held;
+          };
     const clock =
       clocked === undefined
         ? undefined
@@ -165,7 +174,7 @@ export class Run {
    * Hands the join what a nested call wrote as it returns, answering the join and how far the run
    * counted: all its caller takes up of it.
    */
-  async answer(): Promise<Pick<Joined, "id" | "embeddedJoined">> {
+  async answer(): Promise<Pick<Joined, "id" | "embeddedJoined" | "wrote">> {
     await this.#settled();
     await this.#collect();
     await this.#flush();
@@ -173,6 +182,7 @@ export class Run {
     return {
       ...(this.#join === undefined ? {} : { id: this.#join }),
       embeddedJoined: this.counters,
+      wrote: [...this.#wrote.values()],
     };
   }
 
@@ -238,6 +248,8 @@ export class Run {
    */
   async #flush(open = false): Promise<void> {
     const { rows, values, stamp } = this.capture.ledger.flush();
+    for (const { table, rowId, plain, inserted } of rows)
+      if (plain || inserted) this.#wrote.set(memberKey(table, rowId), { table, rowId });
     const effects = [
       ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
       ...this.uploads.flush().map((effect) => ({ kind: "upload" as const, ...effect })),
@@ -345,6 +357,7 @@ export class Run {
   /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */
   #context(): MutationCtx {
     const { ctx, installation } = this;
+    const { turn } = this.capture;
     const queries = replicatedRunQuery(
       installation,
       this.capture.lineages,
@@ -361,34 +374,35 @@ export class Run {
             Meter.more(this.#before, this.unmetered),
           ),
       },
-      runQuery: queryCall(async (reference, args, options) => {
+      runQuery: queryCall((reference, args, options) => {
         if (applicationName(reference) !== undefined) this.#stream?.word();
-        return await queries(reference, args, options);
+        return this.capture.turn.queue(async () => await queries(reference, args, options));
       }),
       runMutation: mutationCall((reference, args) => {
         const path = componentPath(reference);
         if (path !== undefined) return this.revisions.call(path, reference, args);
-        const called = this.#nested(reference, args);
-        this.#called = called;
-        return called;
+        return this.#nested(reference, args);
       }),
       scheduler: {
         runAfter: (delay, reference, ...args) =>
-          this.schedules.noted(ctx.scheduler.runAfter(delay, reference, ...args)),
+          this.schedules.noted(turn.after(() => ctx.scheduler.runAfter(delay, reference, ...args))),
         runAt: (at, reference, ...args) =>
-          this.schedules.noted(ctx.scheduler.runAt(at, reference, ...args)),
-        cancel: (id) => ctx.scheduler.cancel(id),
+          this.schedules.noted(turn.after(() => ctx.scheduler.runAt(at, reference, ...args))),
+        cancel: (id) => turn.after(() => ctx.scheduler.cancel(id)),
       },
       storage: {
-        generateUploadUrl: () => this.uploads.noted(ctx.storage.generateUploadUrl()),
-        getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
-        getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
-        get: (id: GenericId<"_storage">) => ctx.storage.get(id),
-        store: (blob: Blob, options?: { sha256?: string }) => this.files.store(blob, options),
-        delete: async (id: GenericId<"_storage">) => {
-          await ctx.storage.delete(id);
-          await ctx.runMutation(installation.component.protocol.forget, { storageId: id });
-        },
+        generateUploadUrl: () =>
+          this.uploads.noted(turn.after(() => ctx.storage.generateUploadUrl())),
+        getUrl: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getUrl(id)),
+        getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
+        get: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.get(id)),
+        store: (blob: Blob, options?: { sha256?: string }) =>
+          turn.after(() => this.files.store(blob, options)),
+        delete: (id: GenericId<"_storage">) =>
+          turn.after(async () => {
+            await ctx.storage.delete(id);
+            await ctx.runMutation(installation.component.protocol.forget, { storageId: id });
+          }),
       },
     };
   }
@@ -398,31 +412,30 @@ export class Run {
    * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
    * device runs it ({@link JoinLaw}), once the run's call before it returned ({@link Serial}).
    */
-  async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
+  #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     if (this.#settling)
-      throw (this.#late ??= hostedError(
-        "EMBEDDED_UNSUPPORTED",
-        `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
-      ));
+      return Promise.reject(
+        (this.#late ??= hostedError(
+          "EMBEDDED_UNSUPPORTED",
+          `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
+        )),
+      );
     const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
-    assertReplicated(this.installation.manifest, reference, "mutation");
+    try {
+      assertReplicated(this.installation.manifest, reference, "mutation");
+    } catch (error) {
+      return Promise.reject(error);
+    }
     this.#joined = true;
-    const turn = this.#nesting.then(async () => await this.#call(reference, args, entropy));
-    this.#nesting = turn.then(
-      () => undefined,
-      () => undefined,
-    );
-    return await turn;
+    return this.capture.turn.queue(async () => await this.#call(reference, args, entropy));
   }
 
   /** {@link Serial} */
   async #settled(): Promise<void> {
-    for (let called = this.#called; ; called = this.#called) {
-      await called.then(
-        () => undefined,
-        () => undefined,
-      );
-      if (called === this.#called) break;
+    const { turn } = this.capture;
+    for (let last = turn.last; ; last = turn.last) {
+      await last;
+      if (last === turn.last) break;
     }
     this.#settling = true;
   }
@@ -451,25 +464,26 @@ export class Run {
     const size = DocumentSize.value([carried]);
     if (size > LIMITS.functionArgumentBytes)
       throw inadmissible("limitExceeded", Limit.arguments(name, size));
+    let joined: Joined;
     try {
-      const { id, embeddedJoined, value, refused, unmetered }: Joined = await this.ctx.runMutation(
-        Transport.reference<"mutation">(name),
-        carried,
-      );
-      this.#join = id;
-      this.#joins = Meter.more(this.#joins, unmetered);
-      this.#hold(embeddedJoined);
-      if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
-      return value;
-    } finally {
+      joined = await this.ctx.runMutation(Transport.reference<"mutation">(name), carried);
+    } catch (error) {
       this.capture.clearMaterialized();
+      throw error;
     }
+    const { id, embeddedJoined, value, refused, unmetered, wrote } = joined;
+    this.capture.clearMaterialized(wrote);
+    for (const row of wrote) this.#wrote.set(memberKey(row.table, row.rowId), row);
+    this.#join = id;
+    this.#joins = Meter.more(this.#joins, unmetered);
+    this.#hold(embeddedJoined);
+    if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
+    return value;
   }
 
   /** {@link JoinLaw} */
   async #hand(): Promise<void> {
     const pushed = this.#handed ? undefined : this.replayed?.replay.pushed;
-    this.#handed = true;
     const views =
       pushed === undefined
         ? []
@@ -483,13 +497,14 @@ export class Run {
     const handing = views.length > 0 || checkpoints.length > 0;
     await this.#flush(handing);
     const id = this.#join;
-    if (!handing || id === undefined) return;
+    if (handing && id !== undefined)
+      await this.ctx.runMutation(this.installation.component.replays.hand, {
+        id,
+        views,
+        checkpoints,
+      });
     this.#viewed ||= views.length > 0;
-    await this.ctx.runMutation(this.installation.component.replays.hand, {
-      id,
-      views,
-      checkpoints,
-    });
+    this.#handed ||= pushed !== undefined;
   }
 
   /** {@link JoinLaw}: what a nested call reads of a device's record, beside what its join holds. */
@@ -503,6 +518,10 @@ export class Run {
       randomSeed: pushed.randomSeed,
       files: [...replayed.files],
       viewed: this.#viewed,
+      checkpoints: pushed.revisionCheckpoints.reduce(
+        (past, { ordinal }) => Math.max(past, ordinal + 1),
+        0,
+      ),
     };
   }
 }

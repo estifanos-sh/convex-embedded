@@ -165,6 +165,8 @@ export const joinReplayValidator = v.object({
   files: v.array(v.union(carriedValidator, v.null())),
   /** Whether the join holds views of the record's fields, which a nested call reads by row. */
   viewed: v.boolean(),
+  /** The ordinal past the record's last revision checkpoint: the join holds each below it. */
+  checkpoints: v.number(),
 });
 export type JoinReplay = Infer<typeof joinReplayValidator>;
 
@@ -191,6 +193,8 @@ export type Join = Infer<typeof joinValidator>;
 export const joinedValidator = v.object({
   id: v.optional(v.string()),
   embeddedJoined: countersValidator,
+  /** The rows the call and its own nested calls wrote in the transaction, plainly or by insert. */
+  wrote: v.array(v.object({ table: v.string(), rowId: v.string() })),
   unmetered: readValidator,
   value: v.any(),
   refused: v.optional(v.string()),

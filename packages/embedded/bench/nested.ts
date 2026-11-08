@@ -24,6 +24,8 @@ const large = makeFunctionReference<"mutation">("nests:large");
 const spread = makeFunctionReference<"mutation">("nests:spread");
 const saves = makeFunctionReference<"mutation">("nests:saves");
 const chained = makeFunctionReference<"mutation">("nests:chained");
+const floating = makeFunctionReference<"mutation">("nests:floating");
+const fifo = makeFunctionReference<"mutation">("nests:fifo");
 const siblings = makeFunctionReference<"mutation">("nests:siblings");
 const list = makeFunctionReference<"query">("nests:list");
 const get = makeFunctionReference<"query">("nests:get");
@@ -72,7 +74,10 @@ type Called = { target: string; args: number; result: number; bytes: number };
  *    row after its calls) at `CALLS` and ten times as many: `fan`'s spend and each one's nested
  *    argument and answer bytes grow at most `LINEAR` times.
  * 3. `chained`: a nested call chained off an un-awaited one lands, or the record is refused
- *    `EMBEDDED_UNSUPPORTED` writing neither.
+ *    `EMBEDDED_UNSUPPORTED` writing neither. `floating`: a nested call that throws, which the
+ *    handler never awaits, fails the run as Convex fails it on the unhandled rejection: the record
+ *    is refused and its caller's write never lands. `fifo`: a deployment's run of a nested query made
+ *    before its caller's insert runs it first, in Convex's syscall order, seeing none of the rows.
  * 4. `large`: `ROWS` texts of `TEXT` characters each, which a device holds and whose run reads
  *    them all, writes `WRITTEN` of them and then calls a nested mutation: the record is refused
  *    `limitExceeded`, typed, writing nothing, where Convex's own reads cross its 16 MiB, never
@@ -296,6 +301,39 @@ export class NestedCheck {
         `chained: the deployment holds ${chainedAt.deployment} of the chain's 2 writes, the device ${chainedAt.device}, refused ${String(refusal)}`,
       );
 
+    stage = "floating";
+    const floated = `floating-${crypto.randomUUID().slice(0, 8)}`;
+    await hosted.mutation(seed, { run: floated, from: 0, count: 1, body: "a" });
+    await held(list, { run: floated });
+    await device.idle();
+    const sent = device.pushes.error;
+    try {
+      await device.mutation(floating, { run: floated });
+    } catch (error) {
+      console.log(`nested: floating: the device's run threw ${String(error).slice(0, 400)}`);
+    }
+    await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
+    const [floatedRow]: Nest[] = await hosted.query(list, { run: floated });
+    const floatedAt = {
+      spent: floatedRow?.spent !== undefined,
+      body: floatedRow?.body,
+      refusal: device.pushes.error === sent ? undefined : device.pushes.error,
+    };
+    console.log(`nested: floating ${JSON.stringify(floatedAt)}`);
+    if (floatedAt.spent || floatedAt.body !== "a")
+      failures.push(
+        `floating: a nested call's unhandled rejection left the deployment holding its run's writes: ${JSON.stringify(floatedAt)}`,
+      );
+
+    stage = "fifo";
+    const ordered = `fifo-${crypto.randomUUID().slice(0, 8)}`;
+    const fifoAt = { deployment: await hosted.mutation(fifo, { run: ordered }) };
+    console.log(`nested: fifo ${JSON.stringify(fifoAt)}`);
+    if (fifoAt.deployment !== 0)
+      failures.push(
+        `fifo: the deployment's nested query saw ${String(fifoAt.deployment)} rows of an insert its caller made after calling it`,
+      );
+
     const probe = async (text: number) => {
       const run = `large-${text}-${crypto.randomUUID().slice(0, 8)}`;
       stage = `large ${text} seed`;
@@ -393,6 +431,8 @@ export class NestedCheck {
         ratios,
         siblings: reached,
         chained: chainedAt,
+        floating: floatedAt,
+        fifo: fifoAt,
         large: { ROWS, WRITTEN, TEXT, LANDING, refused, landed },
       },
     };

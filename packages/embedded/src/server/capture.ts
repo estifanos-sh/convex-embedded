@@ -28,6 +28,7 @@ import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import { Turn } from "./turn";
 import type {
   Collected,
   Deferred,
@@ -36,9 +37,11 @@ import type {
   Inserted,
   Removed,
   Rendered,
+  Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
+import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -73,6 +76,8 @@ export class Capture implements HostedWriter {
   readonly #touched = new Map<string, Set<string>>();
   #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
+  /** The rows `#rows` holds as the snapshot read them, outside the transaction's read set. */
+  readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
   /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
@@ -101,6 +106,7 @@ export class Capture implements HostedWriter {
   #paged = false;
   /** What the run's transaction has spent and may still spend. */
   readonly meter: Meter;
+  readonly turn = new Turn();
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
     private readonly installation: Installation,
@@ -144,7 +150,7 @@ export class Capture implements HostedWriter {
     const [table, id] = address.length === 2 ? address : this.address(address[0]);
     if (table === undefined || id === undefined) return null;
     assertReplicatedTable(this.installation.tableNames, table);
-    return await this.#held(table, await this.row(table, id));
+    return await this.turn.after(async () => await this.#held(table, await this.row(table, id)));
   }
 
   query(table: string): ProjectedQuery {
@@ -169,13 +175,21 @@ export class Capture implements HostedWriter {
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.installation.tableNames, table);
     bounded(value, this.idLength(table, value));
-    const id = await this.writer().insert(table, value);
+    const id = await this.turn.after(async () => await this.writer().insert(table, value));
     this.ledger.insert(table, id);
     this.recordInitialMerge(table, id, value);
     return id;
   }
 
   async patch(
+    tableOrId: string,
+    idOrValue: GenericId<string> | PatchValue<GenericDocument>,
+    maybeValue?: PatchValue<GenericDocument>,
+  ): Promise<void> {
+    await this.turn.after(async () => await this.#patch(tableOrId, idOrValue, maybeValue));
+  }
+
+  async #patch(
     tableOrId: string,
     idOrValue: GenericId<string> | PatchValue<GenericDocument>,
     maybeValue?: PatchValue<GenericDocument>,
@@ -207,8 +221,10 @@ export class Capture implements HostedWriter {
    * settlement's) reads it again; a row whose stored form is unknown is read again.
    */
   #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
-    if (row === undefined) this.#rows.delete(memberKey(table, id));
-    else this.#rows.set(memberKey(table, id), row);
+    const key = memberKey(table, id);
+    this.#snapshot.delete(key);
+    if (row === undefined) this.#rows.delete(key);
+    else this.#rows.set(key, row);
   }
 
   #keep(
@@ -226,6 +242,14 @@ export class Capture implements HostedWriter {
   }
 
   async replace(
+    tableOrId: string,
+    idOrValue: GenericId<string> | GenericDocument,
+    maybeValue?: GenericDocument,
+  ): Promise<void> {
+    await this.turn.after(async () => await this.#replace(tableOrId, idOrValue, maybeValue));
+  }
+
+  async #replace(
     tableOrId: string,
     idOrValue: GenericId<string> | GenericDocument,
     maybeValue?: GenericDocument,
@@ -249,6 +273,10 @@ export class Capture implements HostedWriter {
   }
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
+    await this.turn.after(async () => await this.#delete(tableOrId, maybeId));
+  }
+
+  async #delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
@@ -282,11 +310,15 @@ export class Capture implements HostedWriter {
       await this.store(table, id, field, value ?? undefined);
   }
 
+  /** {@link Snapshot} */
   async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
     this.source?.enter();
     for (const { table, rowId } of rows) {
+      const key = memberKey(table, rowId);
+      if (this.#rows.has(key) && !this.#snapshot.has(key)) continue;
       const id = this.real.normalizeId(table, rowId);
-      this.#rows.set(memberKey(table, rowId), id === null ? null : await this.real.get(table, id));
+      this.#rows.set(key, id === null ? null : await this.real.get(table, id));
+      this.#snapshot.delete(key);
     }
   }
 
@@ -367,8 +399,10 @@ export class Capture implements HostedWriter {
     const key = memberKey(table, id);
     const cached = this.#rows.get(key);
     if (cached !== undefined) return cached === null ? null : Value.clone(cached);
+    const named = this.source?.names(table, id) === true;
+    if (named && this.source?.stale(table, id) === true) this.#snapshot.add(key);
     const current =
-      this.source?.names(table, id) === true
+      named && this.source !== undefined
         ? await this.source.read(table, id)
         : await this.real.get(table, id);
     this.#rows.set(key, current);
@@ -414,6 +448,10 @@ export class Capture implements HostedWriter {
       }
       const key = memberKey(table, rowId);
       if (this.writes !== undefined) {
+        if (!this.#rows.has(key) || this.#snapshot.has(key)) {
+          this.#rows.set(key, Value.clone(value));
+          this.#snapshot.delete(key);
+        }
         this.#read.add(key);
         out.push(row);
         continue;
@@ -525,9 +563,17 @@ export class Capture implements HostedWriter {
     }
   }
 
-  clearMaterialized(): void {
+  /** {@link Join} */
+  clearMaterialized(rows?: readonly { table: string; rowId: string }[]): void {
     this.source?.enter();
-    this.#rows.clear();
+    if (rows === undefined) {
+      this.#rows.clear();
+      this.#snapshot.clear();
+    } else
+      for (const { table, rowId } of rows) {
+        this.#rows.delete(memberKey(table, rowId));
+        this.#snapshot.delete(memberKey(table, rowId));
+      }
     this.lineages.clear();
   }
 

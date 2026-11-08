@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+import { inadmissible } from "../lib/error";
+import { DocumentSize } from "../lib/size";
 import { Joins } from "./joins";
 import { type Id, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import {
@@ -52,9 +54,19 @@ export class Replays {
     checkpoints: readonly Checkpoint[],
   ): Promise<void> {
     await Joins.live(this.db, join);
-    for (const view of views) await this.db.insert("joinViews", { join, ...view });
+    for (const view of views)
+      await this.db.insert("joinViews", Replays.#fits(join, { join, ...view }));
     for (const checkpoint of checkpoints)
-      await this.db.insert("joinCheckpoints", { join, ordinal: checkpoint.ordinal, checkpoint });
+      await this.db.insert(
+        "joinCheckpoints",
+        Replays.#fits(join, { join, ordinal: checkpoint.ordinal, checkpoint }),
+      );
+  }
+
+  static #fits<Row extends Record<string, unknown>>(this: void, join: Id<"joins">, row: Row): Row {
+    const refused = DocumentSize.refusal(DocumentSize.measure(row, join.length));
+    if (refused !== undefined) throw inadmissible("limitExceeded", refused);
+    return row;
   }
 }
 

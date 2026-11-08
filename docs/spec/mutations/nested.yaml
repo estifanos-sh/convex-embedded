@@ -23,8 +23,15 @@ Join:
     revision checkpoints not yet taken: a nested call reads from the join the views of a row it
     reads and each checkpoint it takes, and answers none, so what crosses a call is what it reads,
     never every view or checkpoint of the record, and a record's field is viewed once however many
-    nested calls read it. A value flushed again heads parts of its own and leaves the parts it
-    replaced, unread, to the join's sweep, so a flush reads nothing of what it replaces.
+    nested calls read it. A view or checkpoint past a document's bytes refuses the record
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` as its run hands it, before Convex refuses the document
+    untyped. A hand that throws fails only the call that made it: the next call hands again, and a nested call that finds no checkpoint below the record's last ordinal is refused
+    `EMBEDDED_INVARIANT`, never run as a restore the device did not make. A value flushed again
+    heads parts of its own and leaves the parts it replaced, unread, to the join's sweep, so a flush
+    reads nothing of what it replaces; a flush writes only what the run wrote since the last, each
+    write of which Convex would charge as the run's. A call's answer names the rows it and its own
+    calls wrote plainly, inserted or deleted, and the caller forgets only those of the rows its
+    transaction already read, so a row read before a nested call is not read again after it.
     The pages a compile reads never cross it.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
@@ -38,7 +45,13 @@ Serial:
     a function returns, and so does one chained off it, which the handler starts as that call
     resolves. A nested call started once the run's calls settled, which only an event no settle
     waits for could start, is refused `EMBEDDED_UNSUPPORTED` and fails the run whole, so no write
-    lands outside its record. On the device a run's nested queries and mutations alike wait their
+    lands outside its record. Both sides run a run's calls in Convex's FIFO syscall order: nested
+    queries and mutations take their turns alike, and a database, storage or scheduler call the
+    handler makes after a nested call is made once that call settled, so a nested query made before
+    its caller's insert reads none of it. The promise a nested call answers is the handler's alone, the run
+    following the call on one of its own, so a call that rejects with no handler the handler gave
+    it fails the run as Convex fails a function on an unhandled rejection, and the record is
+    refused `EMBEDDED_REJECTED` with nothing written. On the device a run's nested queries and mutations alike wait their
     turn the same way, so each call's result is checked against its own return validator, and its
     rollback and meter mark are its own; and a database, storage or scheduler call a run makes
     while one of its own nested calls runs is made once that call settled, as the deployment's run
@@ -58,6 +71,11 @@ Serial:
         the run loop keeps popping pending syscalls once the handler's promise fulfilled, until
         none is left (`udf/mod.rs` 1094-1143), and a fulfilled function must have run every
         syscall to completion (1223-1226)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
+    - name: Convex isolate
+      what: >-
+        after each microtask checkpoint a rejected promise still unhandled terminates the function
+        (`ContextTerminationReason::UnhandledPromiseRejection`, `udf/mod.rs` 1102-1118)
       url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
 
 Unheld:

@@ -142,6 +142,44 @@ export const chained = replicated.mutation({
   },
 });
 
+const refusing = makeFunctionReference<"mutation", { id: GenericId<"nests"> }>("nests:refuse");
+
+/** A row's body written, then the call refused: the nested call of `floating`. */
+export const refuse = replicated.internalMutation({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.patch(id, { body: "a!" });
+    throw new ConvexError("refused");
+  },
+});
+
+/** The first row's plain column written, then a nested call that throws, never awaited. */
+export const floating = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const [first] = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    if (first === undefined) return null;
+    await ctx.db.patch(first._id, { spent: { floating: 1 } });
+    void ctx.runMutation(refusing, { id: first._id });
+    return null;
+  },
+});
+
+const listed = makeFunctionReference<"query", { run: string }, unknown[]>("nests:list");
+
+/** {@link Serial} */
+export const fifo = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const call = ctx.runQuery(listed, { run });
+    await ctx.db.insert("nests", { run, n: 0, body: "caller" });
+    return (await call).length;
+  },
+});
+
 const born = makeFunctionReference<
   "mutation",
   { run: string; n: number; id: GenericId<"nests">; write: boolean }
