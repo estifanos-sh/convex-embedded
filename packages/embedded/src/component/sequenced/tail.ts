@@ -95,7 +95,13 @@ export class Tail {
     const writer = read.row.writer.hex;
     const held = this.#rows.get(writer) ?? new Map<number, Logged>();
     const own = held.get(read.row.counter);
-    const logged = read.ts !== Log.OWN && own?.ts === Log.OWN && own.seq === read.seq ? own : read;
+    const logged =
+      read.ts !== Log.OWN &&
+      own?.ts === Log.OWN &&
+      own.seq === read.seq &&
+      own.refused === read.refused
+        ? own
+        : read;
     held.set(logged.row.counter, logged);
     this.#rows.set(writer, held);
     const id = `${writer}:${logged.row.counter}`;

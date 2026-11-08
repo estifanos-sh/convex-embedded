@@ -95,6 +95,7 @@ export class FieldHeads {
       ["heads stamped: an unmoved record on the snapshot a fold stamped", () => heads.stamped()],
       ["heads keyed: a Head reading rows a fold passed, before two records", () => heads.keyed()],
       ["heads handed: a Head over a deferred row, then a nested call", () => heads.handed()],
+      ["heads counted: a push over its writer's rows a quiet fold passed", () => heads.counted()],
     ];
   }
 
@@ -228,6 +229,39 @@ export class FieldHeads {
       fresh.text === held?.plain,
       `keyed: the log renders ${fresh.text}, the row ${held?.plain}`,
     );
+  }
+
+  /** {@link Tail}: the documents and queries a Head and a rendering record read past a quiet fold. */
+  async counted(): Promise<void> {
+    const { gate } = this;
+    for (const outcome of ["head", "merge"] as const) {
+      const a = await gate.note();
+      await a.send([a.whole("a", a.run)]);
+      await gate.idle();
+      await a.catchUp();
+      await a.send([a.whole("ab", a.run), a.whole("abc", a.run)]);
+      await gate.idle();
+      await a.catchUp();
+      const record =
+        outcome === "merge"
+          ? a.whole("abcd", a.run)
+          : a.record(
+              "notes:setRun",
+              () => ({ id: a.id, plain: "abcX", run: a.run }),
+              (frontier, counter, clock) =>
+                a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "abcY"),
+              "abcY",
+            );
+      let answer: Answered | undefined;
+      const spent = await gate.spent(async () => {
+        [answer] = await a.send([record]);
+      });
+      const pushed = spent.get("embedded:push");
+      print(
+        `  ${outcome}: answered ${answer?.outcome}, the push read ${pushed?.documents} documents in ${pushed?.queries} queries`,
+      );
+      gate.check(answer?.outcome === outcome, `counted: the record answered ${answer?.outcome}`);
+    }
   }
 
   /** {@link Tail}: a Head re-reading its push's deferred row, then a joined run handed the tail. */

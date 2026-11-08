@@ -11,7 +11,6 @@ export class Showing {
   constructor(
     private readonly db: QueryCtx["db"],
     private readonly field: string,
-    private readonly snapshot: bigint,
   ) {}
 
   async knows(doc: Doc<"fieldLog">): Promise<boolean> {
@@ -24,14 +23,14 @@ export class Showing {
   async get(writer: string): Promise<number> {
     const view = await this.#view();
     if (view === undefined) return 0;
-    for await (const doc of this.db
+    const last = await this.db
       .query("fieldLog")
       .withIndex("by_flagged", (q) =>
         q.eq("field", this.field).eq("rendered", true).eq("writer", writer),
       )
-      .order("desc"))
-      if (this.#visible(doc)) return Math.max(view.get(writer), doc.counter);
-    return view.get(writer);
+      .order("desc")
+      .first();
+    return Math.max(view.get(writer), last?.counter ?? 0);
   }
 
   async #view(): Promise<View | undefined> {
@@ -45,20 +44,17 @@ export class Showing {
   async #flags(writer: string, counter: number): Promise<boolean> {
     if ((this.#flagged.get(writer) ?? 0) >= counter) return true;
     if (counter >= (this.#unflagged.get(writer) ?? Infinity)) return false;
-    for await (const doc of this.db
+    const flagged = await this.db
       .query("fieldLog")
       .withIndex("by_flagged", (q) =>
         q.eq("field", this.field).eq("rendered", true).eq("writer", writer).gte("counter", counter),
-      ))
-      if (this.#visible(doc)) {
-        this.#flagged.set(writer, doc.counter);
-        return true;
-      }
-    this.#unflagged.set(writer, counter);
-    return false;
-  }
-
-  #visible(doc: Doc<"fieldLog">): boolean {
-    return typeof doc.ts === "bigint" && doc.ts <= this.snapshot;
+      )
+      .first();
+    if (flagged === null) {
+      this.#unflagged.set(writer, counter);
+      return false;
+    }
+    this.#flagged.set(writer, flagged.counter);
+    return true;
   }
 }

@@ -513,6 +513,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             field: string;
             log: string;
+            passed: boolean;
           }>;
           stamp?: number;
           tails: Array<{
@@ -543,7 +544,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       rendered: FunctionReference<
         "mutation",
         "internal",
-        { writes: Array<{ digest: string; log: string; moved: boolean }> },
+        { writes: Array<{ digest: string; log: string; raises: boolean }> },
         null,
         Name
       >;

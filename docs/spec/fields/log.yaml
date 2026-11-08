@@ -65,14 +65,18 @@ Shown:
     on and writes the digest through `fields.shown`, the one push path to the root, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. A rendering record that
-    leaves its row's value as it found it raises `fieldRendered.shown` to its own row, its digest
-    named on that row as any rendering record's is: Convex takes a patch that changes nothing for
-    no write, so only this conflicts with a fold on a snapshot under the record, which would render
-    the writer's deferred rows the record's own view already passed and so writes `fieldRendered`,
-    and its own row, which no earlier write shows, keeps the raise a write. It writes no root, which
-    every fold writes, so a quiet fold meets it only by the `fieldRendered` the fold reads. The newest digest is the last flagged row's past the cursor
-    that names one, else the root's. A fold's digest goes through `fields.shown`
-    and stands, by the `at` that write stamps at its commit, over every flagged row at or below it,
+    leaves its row's value as it found it, and whose view passed a row of its writer the field did
+    not show, raises `fieldRendered.shown` to its own row; its digest is named on that row, as any
+    rendering record's is. Convex takes a patch that changes nothing for no write, so only this
+    raise conflicts with a fold on a snapshot under the record. That fold would render the passed
+    rows again, and so writes `fieldRendered`. The record's own row, which no earlier write shows,
+    keeps the raise a write. A record whose view passed no unshown row of its writer raises
+    nothing, for its view holds only rows the field shows and a fold under it renders none of them.
+    Neither writes the root, which every fold writes, so a quiet fold meets them only by the
+    `fieldRendered` the fold reads.
+    The newest digest is the last flagged row's past the cursor that names one, else the root's.
+    A fold's digest goes through `fields.shown` and stands, by the `at` that write stamps at its
+    commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows names on
     the root the last digest they name, for past the cursor no row names it, and writes
     `fieldRendered` only when they show a row it did not yet show. A

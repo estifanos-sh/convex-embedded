@@ -194,7 +194,12 @@ export const push = mutation({
   returns: v.object({
     ...answerValidator.fields,
     rendered: v.array(
-      v.object({ field: v.string(), cuts: v.array(cutValidator), log: v.string() }),
+      v.object({
+        field: v.string(),
+        cuts: v.array(cutValidator),
+        log: v.string(),
+        passed: v.boolean(),
+      }),
     ),
     unlogged: v.array(v.string()),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
@@ -212,7 +217,7 @@ export const push = mutation({
     const writer = new Writer(Bytes.of(args.writer));
     const committed: Committed[] = [];
     const carried = new Map<string, Awaited<ReturnType<typeof Log.carried>>>();
-    const rendered: { field: string; cuts: Cut[]; log: string }[] = [];
+    const rendered: { field: string; cuts: Cut[]; log: string; passed: boolean }[] = [];
     const unlogged: string[] = [];
     const tails = new Map(args.tails.map(({ field, tail }) => [field, Tail.decode(tail)]));
     const tailed = (field: string): Tail => {
@@ -263,7 +268,7 @@ export const push = mutation({
       ...named
     } of args.fields) {
       if (compile !== undefined) {
-        const { row, cuts, log } = await writing.head(
+        const { row, cuts, log, passed } = await writing.head(
           named,
           compile,
           [writer, dot],
@@ -272,7 +277,7 @@ export const push = mutation({
           at === undefined ? undefined : await closed(at, named.field),
           digest,
         );
-        if (args.rendering) rendered.push({ field: named.field, cuts, log });
+        if (args.rendering) rendered.push({ field: named.field, cuts, log, passed });
         await tainted(named, row, at, cap, upTo);
       } else if (at === undefined)
         throw new ConvexError({
@@ -295,8 +300,8 @@ export const push = mutation({
             message: "a rendering record's write names no rendered view",
           });
         else {
-          const log = await writing.render(named, row, args.seq, tail, digest);
-          rendered.push({ field: named.field, cuts, log });
+          const { log, passed } = await writing.render(named, row, args.seq, tail, digest);
+          rendered.push({ field: named.field, cuts, log, passed });
         }
         if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
           await tainted(named, row, at, cap, upTo);
@@ -543,16 +548,16 @@ export const digest = query({
 /** {@link Adopted}, {@link Shown} */
 export const rendered = mutation({
   args: {
-    writes: v.array(v.object({ log: v.string(), digest: v.string(), moved: v.boolean() })),
+    writes: v.array(v.object({ log: v.string(), digest: v.string(), raises: v.boolean() })),
   },
   returns: v.null(),
   handler: async (ctx, { writes }) => {
     const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
-    for (const { log, digest, moved } of writes) {
+    for (const { log, digest, raises } of writes) {
       const id = ctx.db.normalizeId("fieldLog", log);
       if (id === null) continue;
       await ctx.db.patch("fieldLog", id, { digest });
-      if (!moved) await writing.unmoved(id);
+      if (raises) await writing.unmoved(id);
     }
     return null;
   },
@@ -762,7 +767,7 @@ export const feed = query({
     return await Promise.all(
       fields.map(async ({ field, cursor, cap, upTo, own }) => {
         const bound = capabilities.check(identity, field, upTo, cap);
-        const showing = new Showing(ctx.db, field, ctx.meta.getSnapshotTs());
+        const showing = new Showing(ctx.db, field);
         const { rows, past, more, values, diverged } = await Log.feed(
           ctx.db,
           field,

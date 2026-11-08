@@ -161,10 +161,11 @@ export class Writing {
     seq: number,
     tail: Tail,
     digest?: string,
-  ): Promise<Id<"fieldLog">> {
+  ): Promise<{ log: Id<"fieldLog">; passed: boolean }> {
     const born = await this.#started(named);
+    const shown = tail.shown.get(row.writer.hex);
     if (born) this.born.add(named.field);
-    else if (tail.shown.get(row.writer.hex) === 0)
+    else if (shown === 0)
       await this.db
         .query("fieldRoots")
         .withIndex("by_floored", (q) => q.eq("field", named.field).gt("floored", this.snapshot))
@@ -176,7 +177,7 @@ export class Writing {
     });
     tail.logged(row, seq, false, true);
     if (digest !== undefined) tail.rendered(digest);
-    return log;
+    return { log, passed: View.of(row.frontier).get(row.writer.hex) > shown };
   }
 
   /** {@link Hosted} */
@@ -253,17 +254,19 @@ export class Writing {
     tail: Tail,
     pushed?: Row,
     digest?: string,
-  ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog"> }> {
+  ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog">; passed: boolean }> {
     const opened = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     if (head !== undefined && opened.root === null) await this.adopt(named, head, seen, tail);
     if (await this.#started(named)) this.born.add(named.field);
     const [writer, counter] = dot;
     const { hex: deployment } = Writer.deployment();
     const at = typeof opened.root?.at === "bigint" ? opened.root.at : undefined;
+    let last = 0;
     for (const logged of await Log.dots(this.db, named.field, [
       [writer.hex, tail.shown.get(writer.hex), counter - 1],
       [deployment, tail.shown.get(deployment), Number.MAX_SAFE_INTEGER],
     ])) {
+      if (logged.row.writer.hex === writer.hex) last = Math.max(last, logged.row.counter);
       tail.read(logged, logged.rendered === true || logged.row.writer.hex === deployment);
       const shows = Log.named(logged, at);
       if (shows !== undefined) tail.rendered(shows);
@@ -272,6 +275,7 @@ export class Writing {
     if (moved.root !== null && seen !== (moved.digest ?? NOTHING))
       await this.adopt(named, head, seen, tail);
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
+    const passed = last > field.shown.get(writer.hex);
     const stated = pushed === undefined ? field.shown : View.of(pushed.frontier);
     stated.raise(writer.hex, counter - 1);
     const stood =
@@ -293,7 +297,7 @@ export class Writing {
     });
     tail.logged(row, seq, false, true);
     if (digest !== undefined) tail.rendered(digest);
-    return { row, cuts, log };
+    return { row, cuts, log, passed };
   }
 
   /** {@link Hosted}, {@link Snapshot}, {@link Adopted} */
