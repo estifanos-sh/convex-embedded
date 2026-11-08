@@ -135,8 +135,12 @@ export const embeddedManifest = {
     save: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   joined: {
+    counted: { kind: "query", placement: "replicated", visibility: "public" },
+    denied: { kind: "mutation", placement: "replicated", visibility: "public" },
     got: { kind: "mutation", placement: "replicated", visibility: "public" },
     held: { kind: "query", placement: "replicated", visibility: "public" },
+    rejoined: { kind: "mutation", placement: "replicated", visibility: "public" },
+    reversed: { kind: "mutation", placement: "replicated", visibility: "public" },
     revised: { kind: "mutation", placement: "replicated", visibility: "public" },
     saved: { kind: "mutation", placement: "replicated", visibility: "public" },
     swapped: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -454,9 +458,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "0b84d24f06e6509aac3d3aabf984be0071fee9241b8b101e70c00c150d6b4c34";
+export const moduleGraphHash = "bd2289b08ef293d1c27489b323eb58a3c84c03aaa2fdb39b32a431baef01c2fb";
 
-export const schemaHash = "4163c18c00410f8e1c8bf013fd120d838fb74137f91184e2c6eb6fd74fc0875b";
+export const schemaHash = "b8d8d9babcd0640319dbf81a90d5e7d0f81fcab25df1c75b92c36861bc664a4a";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
