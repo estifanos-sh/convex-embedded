@@ -231,6 +231,19 @@ Runs:
       what: a sequence stored as runs of a value and its count, here of a clock and its counters' steps
       url: https://en.wikipedia.org/wiki/Run-length_encoding
 
+Absorbed:
+  rule: >-
+    A push's tail may hold a text slot's absorbed runs: per writer the counter through which its own
+    rows are absorbed, the runs those rows placed, in a page's encoding with each run's first scalar
+    beside the origins it was inserted between and the cursor of the row that inserted it, and the
+    deletes and marks those rows put on scalars they did not insert, each with its row's writer,
+    counter, stamp and frontier. A view cuts the runs and ranges by what the state folds, places the
+    runs whole in cursor order among its rows, each by its first scalar (Seat), for a run's later
+    scalars name only its own earlier ones, and then the ranges as their rows would, past the
+    scalars the runs already carry; so it places what the rows placed, and each cut reads by its
+    counters as the rows' would (Runs).
+  from: [Tail, Runs, Delta, Cursor, fields/conflicts.Seat]
+
 Moved:
   rule: >-
     Each entry of a page tree stands at the commit of the fold that last rewrote it, a node's at its

@@ -278,6 +278,14 @@ export class Fragment {
       : Fragment.#slice(run, from, to);
   }
 
+  /** {@link Runs}: the part of `run` whose inserting dots `knows` lacks. */
+  static past(this: void, run: Run, knows: Known): Run | undefined {
+    const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
+    const [from, to] = run.rise >= 0 ? [hi, run.len] : [0, lo];
+    if (from === to) return undefined;
+    return from === 0 && to === run.len ? run : Fragment.#slice(run, from, to);
+  }
+
   /** {@link Runs} */
   static kept(this: void, run: Run, keep: Known): Run | undefined {
     const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, keep);
@@ -372,6 +380,31 @@ export class Fragment {
     text: string,
     dot: Dot,
   ): void {
+    this.seat(
+      {
+        first,
+        len: Scalars.count(text),
+        text,
+        anchor: Ops.anchor(side, left, right),
+        side,
+        down: false,
+        writer: dot.writer,
+        counter: dot.counter,
+        rise: 0,
+        deleters: [],
+        marks: [],
+        page: -1,
+        placed: true,
+        dead: false,
+      },
+      left,
+      right,
+    );
+  }
+
+  /** {@link SeatLaw} */
+  seat(placed: Run, left: Id | undefined, right: Id | undefined): void {
+    const { first, anchor, side } = placed;
     const from =
       left === undefined ? 0 : this.#after(left, "a left origin its fragment does not hold");
     const to = right === undefined ? this.runs.length : this.#start(right);
@@ -393,7 +426,7 @@ export class Fragment {
         );
       }
     }
-    let seat = Seat.find(between, Ops.anchor(side, left, right), side, first);
+    let seat = Seat.find(between, anchor, side, first);
     let at = from;
     while (seat > 0) {
       const run = this.runs[at];
@@ -409,20 +442,11 @@ export class Fragment {
     }
     const previous = this.runs[at - 1];
     const run: Run = {
-      first,
-      len: Scalars.count(text),
-      text,
-      anchor: Ops.anchor(side, left, right),
-      side,
-      down: false,
-      writer: dot.writer,
-      counter: dot.counter,
-      rise: 0,
-      deleters: [],
-      marks: [],
+      ...placed,
+      deleters: [...placed.deleters],
+      marks: [...placed.marks],
       page: previous === undefined ? (this.runs[at]?.page ?? -1) : previous.page,
       placed: true,
-      dead: false,
     };
     this.#add(at, run);
     this.#settle(run);

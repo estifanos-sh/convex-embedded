@@ -50,6 +50,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           kind: any;
           owner: { name: string; rowId: string; table: string };
           tail?: {
+            absorbed?: Array<{
+              after: ArrayBuffer;
+              body: string;
+              origins: Array<{
+                first: string;
+                left?: string;
+                right?: string;
+                seq: number;
+              }>;
+              slot: string;
+              through: ArrayBuffer;
+              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+            }>;
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
@@ -70,6 +83,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           value?: any;
         },
         {
+          absorbed?: Array<{
+            after: ArrayBuffer;
+            body: string;
+            origins: Array<{
+              first: string;
+              left?: string;
+              right?: string;
+              seq: number;
+            }>;
+            slot: string;
+            through: ArrayBuffer;
+            units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+          }>;
           covered: ArrayBuffer;
           digest?: string;
           fixed: ArrayBuffer;
@@ -229,6 +255,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           limit?: number;
           seen: string;
           tail?: {
+            absorbed?: Array<{
+              after: ArrayBuffer;
+              body: string;
+              origins: Array<{
+                first: string;
+                left?: string;
+                right?: string;
+                seq: number;
+              }>;
+              slot: string;
+              through: ArrayBuffer;
+              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+            }>;
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
@@ -425,6 +464,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           tails: Array<{
             field: string;
             tail: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                }>;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+              }>;
               covered: ArrayBuffer;
               digest?: string;
               fixed: ArrayBuffer;
@@ -519,6 +571,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           tails: Array<{
             field: string;
             tail: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                }>;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+              }>;
               covered: ArrayBuffer;
               digest?: string;
               fixed: ArrayBuffer;
@@ -583,6 +648,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           render?: true;
           row?: ArrayBuffer;
           tail?: {
+            absorbed?: Array<{
+              after: ArrayBuffer;
+              body: string;
+              origins: Array<{
+                first: string;
+                left?: string;
+                right?: string;
+                seq: number;
+              }>;
+              slot: string;
+              through: ArrayBuffer;
+              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+            }>;
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;
@@ -675,6 +753,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           >;
           started: boolean;
           tail: {
+            absorbed?: Array<{
+              after: ArrayBuffer;
+              body: string;
+              origins: Array<{
+                first: string;
+                left?: string;
+                right?: string;
+                seq: number;
+              }>;
+              slot: string;
+              through: ArrayBuffer;
+              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+            }>;
             covered: ArrayBuffer;
             digest?: string;
             fixed: ArrayBuffer;

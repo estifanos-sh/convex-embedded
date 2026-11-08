@@ -25,6 +25,7 @@ import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
 import type * as rows from "../rows.js";
+import type * as sequenced_absorbed from "../sequenced/absorbed.js";
 import type * as sequenced_ancestry from "../sequenced/ancestry.js";
 import type * as sequenced_answers from "../sequenced/answers.js";
 import type * as sequenced_bytes from "../sequenced/bytes.js";
@@ -87,6 +88,7 @@ const fullApi: ApiFromModules<{
   rev: typeof rev;
   revision: typeof revision;
   rows: typeof rows;
+  "sequenced/absorbed": typeof sequenced_absorbed;
   "sequenced/ancestry": typeof sequenced_ancestry;
   "sequenced/answers": typeof sequenced_answers;
   "sequenced/bytes": typeof sequenced_bytes;

@@ -7,6 +7,7 @@ export class Handed {
   readonly #rows = new Map<string, Tailed["rows"][number]>();
   readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
   readonly #ids = new Map<string, NonNullable<Tailed["ids"]>[number]>();
+  readonly #absorbed = new Map<string, NonNullable<Tailed["absorbed"]>[number]>();
   readonly #covered = new View();
   readonly #fixed = new View();
   readonly #shown = new View();
@@ -14,7 +15,9 @@ export class Handed {
   #opened = false;
 
   constructor(private readonly base?: Tailed) {
-    if (base !== undefined) this.#raise(base);
+    if (base === undefined) return;
+    this.#raise(base);
+    for (const absorbed of base.absorbed ?? []) this.#absorbed.set(absorbed.slot, absorbed);
   }
 
   #raise({ covered, fixed, shown, digest, opened }: Tailed): void {
@@ -33,6 +36,7 @@ export class Handed {
     for (const row of delta.rows) this.#rows.set(Tail.key(row), row);
     for (const listed of delta.lists ?? []) this.#lists.set(listed.slot, listed);
     for (const keyed of delta.ids ?? []) this.#ids.set(keyed.id, keyed);
+    for (const absorbed of delta.absorbed ?? []) this.#absorbed.set(absorbed.slot, absorbed);
     return this;
   }
 
@@ -46,6 +50,7 @@ export class Handed {
       rows: [...(this.base?.rows ?? []), ...this.#rows.values()],
       lists: [...(this.base?.lists ?? []), ...this.#lists.values()],
       ids: [...(this.base?.ids ?? []), ...this.#ids.values()],
+      ...(this.#absorbed.size === 0 ? {} : { absorbed: [...this.#absorbed.values()] }),
     };
   }
 }

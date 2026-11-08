@@ -26,8 +26,10 @@ export class Render {
   }
 
   #units(slot: string): Unit[] {
-    return this.tail.flatMap(({ row }) =>
-      row.ops.flatMap((op, index) => (Routes.slot(op.path) === slot ? [{ op, row, index }] : [])),
+    return this.tail.flatMap(({ row, ts, seq }) =>
+      row.ops.flatMap((op, index) =>
+        Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
+      ),
     );
   }
 
@@ -40,7 +42,12 @@ export class Render {
     switch (kind.kind) {
       case "text":
       case "rich": {
-        const placing = await Placing.whole(field.ids(), field.tree(slot), this.#units(slot));
+        const placing = await Placing.whole(
+          field.ids(),
+          field.tree(slot),
+          this.#units(slot),
+          field.tail.absorbed.get(slot)?.past(field.state),
+        );
         const [text, stretches] = placing.fragment?.render(knows) ?? ["", []];
         return kind.kind === "text"
           ? text

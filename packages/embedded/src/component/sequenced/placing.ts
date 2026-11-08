@@ -1,13 +1,16 @@
 import type { Id } from "../../sequence/id";
 import type { Op, Row } from "../../sequence/fold/row";
 import type { MutationCtx } from "../server";
+import type { Absorbed, Seated } from "./absorbed";
 import type { Cut } from "./cut";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import { Ids } from "./ids";
 import { Keys } from "./keys";
+import { Log, type Past } from "./log";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
 import type {
+  Absorbed as AbsorbedLaw,
   Dead,
   Forced,
   Intervals,
@@ -24,7 +27,12 @@ export interface Unit {
   readonly op: Op;
   readonly row: Row;
   readonly index: number;
+  readonly at: Past;
 }
+
+type Item =
+  | { readonly unit: Unit; readonly mask?: Known; readonly seated?: undefined }
+  | { readonly seated: Seated; readonly unit?: undefined };
 
 type Interval = readonly [string, string];
 
@@ -53,13 +61,19 @@ const within = (interval: Interval, group: Group): boolean =>
 
 const width = ({ form }: Op): number => (form.kind === "insert" ? Scalars.count(form.text) : 0);
 
+const minting = (item: Item): readonly [Id, number] | undefined => {
+  if (item.seated !== undefined) return [item.seated.run.first, item.seated.run.len];
+  const { form } = item.unit.op;
+  return form.kind === "insert" ? [form.first, width(item.unit.op)] : undefined;
+};
+
 /** {@link Intervals} */
 export class Placing {
   skipped = 0;
 
   private constructor(
     private readonly tree: Tree,
-    private readonly units: readonly Unit[],
+    private readonly items: readonly Item[],
     private readonly intervals: readonly (Interval | undefined)[],
     private readonly groups: readonly Group[],
   ) {}
@@ -71,30 +85,34 @@ export class Placing {
     tree: Tree,
     units: readonly Unit[],
     since?: bigint,
+    absorbed?: Absorbed,
   ): Promise<Placing> {
+    const items = Placing.#items(units, absorbed);
     const minted = new Map<string, (readonly [number, number, number])[]>();
-    for (const [at, { op }] of units.entries())
-      if (op.form.kind === "insert") {
-        const held = minted.get(op.form.first.writer.hex) ?? [];
-        held.push([op.form.first.clock, op.form.first.clock + width(op) - 1, at]);
-        minted.set(op.form.first.writer.hex, held);
-      }
+    for (const [at, item] of items.entries()) {
+      const held = minting(item);
+      if (held === undefined) continue;
+      const [first, len] = held;
+      const spans = minted.get(first.writer.hex) ?? [];
+      spans.push([first.clock, first.clock + len - 1, at]);
+      minted.set(first.writer.hex, spans);
+    }
     const minter = (id: Id): number | undefined =>
       minted.get(id.writer.hex)?.find(([lo, hi]) => id.clock >= lo && id.clock <= hi)?.[2];
     const known = new Map<string, string | undefined>();
-    const stated = units
-      .flatMap(({ op }) => Placing.#ends(op))
+    const stated = items
+      .flatMap((item) => Placing.#ends(item))
       .filter((id): id is Id => id !== undefined && minter(id) === undefined);
     await Promise.all(stated.map(async (id) => known.set(id.key, await ids.key(id))));
-    const done: (Interval | undefined | null)[] = units.map(() => null);
+    const done: (Interval | undefined | null)[] = items.map(() => null);
     const interval = (at: number, seen: Set<number>): Interval | undefined => {
       const held = done[at];
       if (held !== null && held !== undefined) return held;
       if (held === undefined || seen.has(at)) return undefined;
       seen.add(at);
-      const unit = units[at];
-      if (unit === undefined) return undefined;
-      const [first, second] = Placing.#ends(unit.op);
+      const item = items[at];
+      if (item === undefined) return undefined;
+      const [first, second] = Placing.#ends(item);
       const end = (id: Id | undefined, which: 0 | 1): string | undefined => {
         if (id === undefined) return which === 0 ? Keys.MIN : Keys.MAX;
         const by = minter(id);
@@ -107,12 +125,12 @@ export class Placing {
       done[at] = out;
       return out;
     };
-    const intervals = units.map((_, at) => interval(at, new Set()));
+    const intervals = items.map((_, at) => interval(at, new Set()));
     const runs = merged(intervals.filter((held) => held !== undefined));
-    const solid = units.flatMap(({ op }, at): Interval[] => {
+    const solid = items.flatMap((item, at): Interval[] => {
       const held = intervals[at];
       if (held === undefined) return [];
-      return op.form.kind === "insert"
+      return minting(item) !== undefined
         ? [held]
         : [
             [held[0], held[0]],
@@ -130,7 +148,7 @@ export class Placing {
     }
     const placing = new Placing(
       tree,
-      units,
+      items,
       intervals,
       groups.map((held) => ({
         hits: held,
@@ -146,9 +164,16 @@ export class Placing {
   }
 
   /** {@link Written} */
-  static async whole(this: void, ids: Ids, tree: Tree, units: readonly Unit[]): Promise<Placing> {
-    const named = units
-      .flatMap(({ op }) => Placing.#ends(op))
+  static async whole(
+    this: void,
+    ids: Ids,
+    tree: Tree,
+    units: readonly Unit[],
+    absorbed?: Absorbed,
+  ): Promise<Placing> {
+    const items = Placing.#items(units, absorbed);
+    const named = items
+      .flatMap((item) => Placing.#ends(item))
       .filter((id): id is Id => id !== undefined);
     const keys = await Promise.all(named.map((id) => ids.key(id)));
     const solid = keys.flatMap((key): Interval[] => (key === undefined ? [] : [[key, key]]));
@@ -165,8 +190,8 @@ export class Placing {
     };
     const placing = new Placing(
       tree,
-      units,
-      units.map(() => [Keys.MIN, Keys.MAX] as const),
+      items,
+      items.map(() => [Keys.MIN, Keys.MAX] as const),
       [group],
     );
     placing.#place();
@@ -177,7 +202,36 @@ export class Placing {
     return this.groups[0]?.fragment;
   }
 
-  static #ends(this: void, { form }: Op): readonly (Id | undefined)[] {
+  /** {@link AbsorbedLaw} */
+  static #items(this: void, units: readonly Unit[], absorbed: Absorbed | undefined): Item[] {
+    if (absorbed === undefined) return units.map((unit) => ({ unit }));
+    const { holds } = absorbed;
+    const held: Item[] = [
+      ...absorbed.runs.map((seated) => ({ seated })),
+      ...absorbed.units.map((unit) => ({ unit, mask: holds })),
+    ].sort((a, b) => Log.order(Placing.#at(a), Placing.#at(b)));
+    const out: Item[] = [];
+    let next = 0;
+    for (const unit of units) {
+      if (holds(unit.row.writer.hex, unit.row.counter)) continue;
+      for (; next < held.length; next++) {
+        const item = held[next];
+        if (item === undefined || Log.order(Placing.#at(item), unit.at) > 0) break;
+        out.push(item);
+      }
+      out.push({ unit });
+    }
+    out.push(...held.slice(next));
+    return out;
+  }
+
+  static #at(this: void, item: Item): Past {
+    return item.seated === undefined ? item.unit.at : item.seated.at;
+  }
+
+  static #ends(this: void, item: Item): readonly (Id | undefined)[] {
+    if (item.seated !== undefined) return [item.seated.left, item.seated.right];
+    const { form } = item.unit.op;
     switch (form.kind) {
       case "insert":
         return [form.left, form.right];
@@ -190,35 +244,48 @@ export class Placing {
   }
 
   /** {@link Unplaced}: an insert whose origin a refused row minted is not placed. */
-  static #anchored(this: void, fragment: Fragment, { form }: Op): boolean {
-    if (form.kind !== "insert" || fragment.holds(form.first)) return true;
+  static #anchored(this: void, fragment: Fragment, item: Item): boolean {
+    const held = minting(item);
+    if (held === undefined || fragment.holds(held[0])) return true;
+    const [left, right] = Placing.#ends(item);
     return (
-      (form.left === undefined || fragment.holds(form.left)) &&
-      (form.right === undefined || fragment.holds(form.right))
+      (left === undefined || fragment.holds(left)) && (right === undefined || fragment.holds(right))
     );
   }
 
   #place(): void {
-    for (const [at, unit] of this.units.entries()) {
+    for (const [at, item] of this.items.entries()) {
       const held = this.intervals[at];
+      const kind = item.unit?.op.form.kind;
       if (held === undefined) {
-        if (unit.op.form.kind === "insert" || unit.op.form.kind === "delete") this.skipped++;
+        if (item.seated !== undefined || kind === "insert" || kind === "delete") this.skipped++;
         continue;
       }
       const group = this.groups.find((candidate) => within(held, candidate));
       if (group === undefined) continue;
-      if (!Placing.#anchored(group.fragment, unit.op)) {
+      if (!Placing.#anchored(group.fragment, item)) {
         this.skipped++;
         continue;
       }
-      Placing.put(group.fragment, unit);
+      if (item.seated === undefined) Placing.put(group.fragment, item.unit, item.mask);
+      else if (!group.fragment.holds(item.seated.run.first))
+        group.fragment.seat(item.seated.run, item.seated.left, item.seated.right);
     }
   }
 
-  static put(this: void, fragment: Fragment, { op, row, index }: Unit): void {
+  static put(
+    this: void,
+    fragment: Fragment,
+    { op, row, index }: Omit<Unit, "at">,
+    mask?: Known,
+  ): void {
     const { form } = op;
     const dot = { writer: row.writer.hex, counter: row.counter };
-    const { knows } = View.authored(row);
+    const authored = View.authored(row).knows;
+    const knows: Known =
+      mask === undefined
+        ? authored
+        : (writer, counter) => authored(writer, counter) && !mask(writer, counter);
     switch (form.kind) {
       case "insert":
         if (!fragment.holds(form.first))

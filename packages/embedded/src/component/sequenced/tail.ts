@@ -3,12 +3,14 @@ import { type Infer, v } from "convex/values";
 import { Hex } from "../../lib/digest";
 import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
+import { Absorbed, absorbedValidator } from "./absorbed";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
 import { View } from "./view";
 import type { Doc } from "../server";
 import type { Stored } from "./lists";
 import type {
+  Absorbed as AbsorbedLaw,
   Adopted,
   Carrying,
   Delta,
@@ -36,6 +38,7 @@ export const tailValidator = v.object({
   ),
   lists: v.optional(v.array(v.object({ slot: v.string(), rows: v.array(listedValidator) }))),
   ids: v.optional(v.array(v.object({ id: v.string(), key: v.optional(v.string()) }))),
+  absorbed: v.optional(v.array(absorbedValidator)),
 });
 export type Tailed = Infer<typeof tailValidator>;
 
@@ -56,6 +59,8 @@ export class Tail {
   /** {@link Highest} */
   readonly keys: Map<string, string | undefined>;
   readonly #keyed: ReadonlySet<string>;
+  readonly absorbed: Map<string, Absorbed>;
+  readonly #absorbs = new Set<string>();
   readonly seeds = new Map<string, Promise<Stored>>();
   readonly marks = new Map<string, Promise<Doc<"fieldSeeded"> | null>>();
   readonly #given = new Map<string, boolean>();
@@ -75,8 +80,10 @@ export class Tail {
     lists: Iterable<readonly [string, readonly Listed[]]> = [],
     opened = false,
     keys: Iterable<readonly [string, string | undefined]> = [],
+    absorbed: Iterable<Absorbed> = [],
   ) {
     this.#opened = opened;
+    this.absorbed = new Map([...absorbed].map((held) => [held.slot, held]));
     this.lists = new Map(lists);
     this.#listed = new Set(this.lists.keys());
     this.keys = new Map(keys);
@@ -145,6 +152,7 @@ export class Tail {
       (wire.lists ?? []).map(({ slot, rows }) => [slot, rows] as const),
       wire.opened === true,
       (wire.ids ?? []).map(({ id, key }) => [id, key] as const),
+      (wire.absorbed ?? []).map(Absorbed.decode),
     );
   }
 
@@ -164,6 +172,7 @@ export class Tail {
       rows: this.#all.map(encoded),
       lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
       ids: Tail.#ids(this.keys),
+      ...Tail.#absorbing(this.absorbed.values()),
     };
   }
 
@@ -179,7 +188,18 @@ export class Tail {
         .filter(([slot]) => !this.#listed.has(slot))
         .map(([slot, rows]) => ({ slot, rows: [...rows] })),
       ids: Tail.#ids([...this.keys].filter(([id]) => !this.#keyed.has(id))),
+      ...Tail.#absorbing(
+        [...this.#absorbs].flatMap((slot) => {
+          const held = this.absorbed.get(slot);
+          return held === undefined ? [] : [held];
+        }),
+      ),
     };
+  }
+
+  static #absorbing(this: void, absorbed: Iterable<Absorbed>): Pick<Tailed, "absorbed"> {
+    const wire = [...absorbed].map((held) => held.wire);
+    return wire.length === 0 ? {} : { absorbed: wire };
   }
 
   static #ids(
@@ -187,6 +207,12 @@ export class Tail {
     keys: Iterable<readonly [string, string | undefined]>,
   ): NonNullable<Tailed["ids"]> {
     return [...keys].map(([id, key]) => (key === undefined ? { id } : { id, key }));
+  }
+
+  /** {@link AbsorbedLaw} */
+  absorb(absorbed: Absorbed): void {
+    this.absorbed.set(absorbed.slot, absorbed);
+    this.#absorbs.add(absorbed.slot);
   }
 
   static key(this: void, held: { readonly ts: bigint; readonly seq: number }): string {

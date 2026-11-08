@@ -195,10 +195,17 @@ export class Compile {
   async #text(path: Path, changes: readonly Change[]): Promise<void> {
     if (changes.length === 0) return;
     const slot = Routes.slot(path);
-    const units: Unit[] = this.tail.flatMap(({ row }) =>
-      row.ops.flatMap((op, index) => (Routes.slot(op.path) === slot ? [{ op, row, index }] : [])),
+    const units: Unit[] = this.tail.flatMap(({ row, ts, seq }) =>
+      row.ops.flatMap((op, index) =>
+        Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
+      ),
     );
-    const placing = await Placing.whole(this.field.ids(), this.field.tree(slot), units);
+    const placing = await Placing.whole(
+      this.field.ids(),
+      this.field.tree(slot),
+      units,
+      this.field.tail.absorbed.get(slot)?.past(this.field.state),
+    );
     const fragment = placing.fragment;
     if (fragment === undefined) return;
     for (const change of changes) {

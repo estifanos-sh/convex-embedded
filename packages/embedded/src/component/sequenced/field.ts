@@ -313,10 +313,10 @@ export class Field {
       routes.set(key, fresh);
       return fresh;
     };
-    for (const { row } of rows)
+    for (const { row, ts, seq } of rows)
       for (const [index, op] of row.ops.entries()) {
         const route = Routes.of(this.kind, op);
-        if (route !== undefined) routed(route).units.push({ op, row, index });
+        if (route !== undefined) routed(route).units.push({ op, row, index, at: { ts, seq } });
       }
     for (const row of regions)
       for (const op of row.ops) {
@@ -345,11 +345,13 @@ export class Field {
       switch (route.kind) {
         case "text": {
           const path = Cuts.steps(route.path);
+          const slot = Routes.slot(route.path);
           const placing = await Placing.open(
             ids,
-            this.#tree(Routes.slot(route.path)),
+            this.#tree(slot),
             units,
             since,
+            this.tail.absorbed.get(slot)?.past(this.state),
           );
           Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));

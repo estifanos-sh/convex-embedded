@@ -1,0 +1,122 @@
+import { type Infer, v } from "convex/values";
+
+import { hostedError } from "../../lib/error";
+import { Id } from "../../sequence/id";
+import { Row } from "../../sequence/fold/row";
+import { Bytes } from "./bytes";
+import { Fragment, type Known, type Run } from "./fragment";
+import { Log, type Past } from "./log";
+import type { Unit } from "./placing";
+import { View } from "./view";
+import type { Absorbed as AbsorbedLaw } from "../../../../../docs/spec/fields/log.yaml";
+
+export const absorbedValidator = v.object({
+  slot: v.string(),
+  after: v.bytes(),
+  through: v.bytes(),
+  body: v.string(),
+  origins: v.array(
+    v.object({
+      first: v.string(),
+      left: v.optional(v.string()),
+      right: v.optional(v.string()),
+      seq: v.number(),
+    }),
+  ),
+  units: v.array(v.object({ row: v.bytes(), index: v.number(), seq: v.number() })),
+});
+export type Absorbing = Infer<typeof absorbedValidator>;
+
+export interface Seated {
+  readonly run: Run;
+  readonly left: Id | undefined;
+  readonly right: Id | undefined;
+  readonly at: Past;
+}
+
+const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
+
+const parsed = (text: string | undefined): Id | undefined => {
+  if (text === undefined) return undefined;
+  const id = Id.parse(text);
+  if (id === undefined) throw broken("an absorbed run names an origin that is not an id");
+  return id;
+};
+
+const every: Known = () => true;
+const none: Known = () => false;
+
+/** {@link AbsorbedLaw} */
+export class Absorbed {
+  constructor(
+    readonly slot: string,
+    readonly after: View,
+    readonly through: View,
+    readonly runs: readonly Seated[],
+    readonly units: readonly Unit[],
+    private readonly state = new View(),
+  ) {}
+
+  static decode(this: void, wire: Absorbing): Absorbed {
+    const origins = new Map(wire.origins.map((origin) => [origin.first, origin]));
+    const runs = Fragment.load([wire.body]).runs.map((run): Seated => {
+      const origin = origins.get(run.first.text);
+      if (origin === undefined) throw broken("an absorbed run has no origins");
+      return {
+        run,
+        left: parsed(origin.left),
+        right: parsed(origin.right),
+        at: { ts: Log.OWN, seq: origin.seq },
+      };
+    });
+    const units = wire.units.map(({ row: bytes, index, seq }): Unit => {
+      const row = Row.decode(Bytes.of(bytes));
+      const [op] = row.ops;
+      if (op === undefined) throw broken("an absorbed range holds no op");
+      return { op, row, index, at: { ts: Log.OWN, seq } };
+    });
+    return new Absorbed(wire.slot, View.decode(wire.after), View.decode(wire.through), runs, units);
+  }
+
+  get wire(): Absorbing {
+    return {
+      slot: this.slot,
+      after: this.after.bytes,
+      through: this.through.bytes,
+      body: Fragment.encode(
+        this.runs.map(({ run }) => run),
+        every,
+        none,
+      ).body,
+      origins: this.runs.map(({ run, left, right, at }) => ({
+        first: run.first.text,
+        ...(left === undefined ? {} : { left: left.text }),
+        ...(right === undefined ? {} : { right: right.text }),
+        seq: at.seq,
+      })),
+      units: this.units.map(({ row, index, at }) => ({
+        row: Bytes.buffer(row.encode()),
+        index,
+        seq: at.seq,
+      })),
+    };
+  }
+
+  readonly holds: Known = (writer, counter) =>
+    counter > Math.max(this.after.get(writer), this.state.get(writer)) &&
+    counter <= this.through.get(writer);
+
+  /** {@link AbsorbedLaw} */
+  past(state: View): Absorbed {
+    const runs = this.runs.flatMap((seated): Seated[] => {
+      const run = Fragment.past(seated.run, state.knows);
+      if (run === undefined) return [];
+      if (run.first.equals(seated.run.first)) return [{ ...seated, run }];
+      const [left, right] =
+        run.side === "right" ? [run.anchor, seated.right] : [seated.left, run.anchor];
+      return [{ run, left, right, at: seated.at }];
+    });
+    const units = this.units.filter(({ row }) => !state.knows(row.writer.hex, row.counter));
+    return new Absorbed(this.slot, this.after, this.through, runs, units, state);
+  }
+}
