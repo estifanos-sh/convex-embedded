@@ -378,6 +378,30 @@ Newer:
     settlement never overwrites the settled row.
   from: [principles.Deterministic]
 
+Echo:
+  rule: >-
+    A page write lands in the turn its answer is taken up, whatever push of the replica is on the
+    wire, as Convex's client lands a transition whatever mutations are in flight: an answer a
+    socket brings before a call's answer was read before that call's commit, since the deployment
+    answers a session's mutation before any transition past it, and the device's pending writes
+    stand over every row it lands, which becomes only their base (queries/watches.yaml, OwnWrites).
+    Page writes wait only while a record may have committed with no settlement on the device: one
+    handed to a socket that closed before its answer, until that record is answered, or one
+    answered whose settlement the store has yet to write; a page read meanwhile may hold its
+    commit, and an insert of it would land as a second row beside the one the device minted.
+  from: [Newer, Applied, queries/watches.OwnWrites, principles.Convex, principles.Deterministic]
+  source:
+    - name: Convex sync worker
+      what: >-
+        a session's mutation response is polled ahead of its query transitions (`select_biased!`),
+        so no transition past a pending mutation reaches its client first
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
+    - name: Convex client
+      what: >-
+        a server transition replaces query results whatever mutations are in flight, their
+        optimistic updates applied over it until a transition reaches each one's commit
+      url: https://github.com/get-convex/convex-js/blob/main/src/browser/sync/optimistic_updates_impl.ts
+
 Adopt:
   rule: >-
     A page member with no id mapping on the device is a row to adopt under a new mapping, never a

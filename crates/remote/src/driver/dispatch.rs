@@ -195,6 +195,8 @@ impl Answers {
 #[derive(Default)]
 pub(crate) struct PushLane {
     call: Option<Call>,
+    /// docs/spec/sync/pages.yaml, Echo
+    crossed: Option<u64>,
     /// docs/spec/sync/push.yaml, Durable
     acked: Option<u64>,
     answers: Answers,
@@ -286,6 +288,13 @@ impl PushLane {
 
     /// docs/spec/sync/push.yaml, Closed
     pub(crate) fn reopened(&mut self, session: &mut Session) {
+        if let Some(call) = self.call.as_ref().filter(|call| {
+            call.result.is_none() && call.answers.is_none() && session.base.handed(call.request)
+        }) {
+            self.crossed = self
+                .crossed
+                .max(call.sent.back().map(|envelope| envelope.counter));
+        }
         let Some(call) = self.call.take_if(|call| {
             call.sent.len() > 1
                 && call.result.is_none()
@@ -302,6 +311,15 @@ impl PushLane {
     /// The records the call on the wire carries.
     pub(crate) fn inflight(&self) -> usize {
         self.call.as_ref().map_or(0, |call| call.sent.len())
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn unsettled(&self) -> bool {
+        self.crossed.is_some()
+            || self
+                .call
+                .as_ref()
+                .is_some_and(|call| call.result.is_some() || call.answers.is_some())
     }
 
     /// Settle what the call on the wire answered, in counter order. A settlement the store could
@@ -381,6 +399,7 @@ impl PushLane {
             reclaimed = reclaimed.max(Self::through(&answer));
             first = false;
             self.failure.settled(wire);
+            self.crossed = self.crossed.filter(|crossed| wire < *crossed);
             self.answers.settled(fences, wire);
             call.sent.pop_front();
         }
@@ -519,6 +538,7 @@ impl PushLane {
         })?;
         if rotated {
             self.failure = Failed::None;
+            self.crossed = None;
             self.window = None;
             self.reclaimed = None;
             self.acked = None;
@@ -536,6 +556,7 @@ impl PushLane {
             return Ok(());
         }
         self.failure = Failed::None;
+        self.crossed = None;
         self.window = None;
         let (reclaimed, answered, fences) = session.store.read(|store| {
             Ok((
@@ -640,6 +661,7 @@ impl PushLane {
             Next::Drained => {
                 self.remainder = false;
                 self.failure = Failed::None;
+                self.crossed = None;
                 return Ok(tick);
             }
             Next::Send { ready, cut } => (ready, cut),

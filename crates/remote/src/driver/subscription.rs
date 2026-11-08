@@ -238,11 +238,9 @@ impl PullLane {
         }
     }
 
-    /// Applies the next staged page write, unless a push is on the wire: a page write lands only
-    /// once the in-flight window is empty, so an echo can never displace a head whose verdict is
-    /// pending.
+    /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo).
     pub(crate) fn write_next(&mut self, session: &Session, pushes: &PushLane) -> Option<Applied> {
-        if pushes.inflight() > 0 {
+        if pushes.unsettled() {
             return None;
         }
         let (generation, pending) = self.writes.next()?;
