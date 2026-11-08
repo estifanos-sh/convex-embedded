@@ -1,9 +1,10 @@
 import { makeFunctionReference } from "convex/server";
-import { type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/joined";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Made } from "../../../../../docs/spec/mutations/revisions.yaml";
 
 /** The `joined` check (`bench/joined.ts`), over the `nested` check's rows. */
 
@@ -62,12 +63,70 @@ export const swapped = replicated.mutation({
   },
 });
 
-/** The row's revisions as the deployment holds them: each one's value as its JSON's length. */
+/** `spent` written to `value`, refused where the row's run is flagged, which only the deployment holds. */
+export const denied = replicated.mutation({
+  args: { id: v.id("nests"), value: v.any() },
+  handler: async (ctx, { id, value }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new ConvexError({ refused: "missing" });
+    await ctx.db.patch(id, { spent: value });
+    const flagged = await ctx.db
+      .query("flags")
+      .withIndex("by_run", (q) => q.eq("run", row.run))
+      .first();
+    if (flagged !== null) throw new ConvexError({ refused: "flagged" });
+    return null;
+  },
+});
+
+/** A nested call writing the row, then the revision `revId` restored over it. */
+export const rejoined = replicated.mutation({
+  args: { id: v.id("nests"), revId: v.string() },
+  handler: async (ctx, { id, revId }) => {
+    await ctx.runMutation(written, { id, body: "rejoined" });
+    await history.restore(ctx, id, revId);
+    return null;
+  },
+});
+
+/** {@link Made}: two rows inserted, then a revision of each, in reverse where the run is flagged. */
+export const reversed = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const first = await ctx.db.insert("nests", { run, n: 100, body: "first" });
+    const second = await ctx.db.insert("nests", { run, n: 101, body: "second" });
+    const flagged = await ctx.db
+      .query("flags")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    for (const id of flagged === null ? [first, second] : [second, first])
+      await history.create(ctx, id);
+    return null;
+  },
+});
+
+/** How many revisions the replica holds of each of `run`'s rows from `from` on. */
+export const counted = replicated.query({
+  args: { run: v.string(), from: v.number() },
+  handler: async (ctx, { run, from }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).gte("n", from))
+      .collect();
+    const counts = [];
+    for (const { _id } of rows)
+      counts.push((await history.list(ctx, _id, { numItems: 10, cursor: null })).page.length);
+    return counts;
+  },
+});
+
+/** The row's revisions as the replica holds them: each one's value as its JSON's length. */
 export const held = replicated.query({
   args: { id: v.id("nests") },
   handler: async (ctx, { id }) => {
     const { page } = await history.list(ctx, id, { numItems: 10, cursor: null });
-    return page.map(({ origin, status, value }) => ({
+    return page.map(({ revId, origin, status, value }) => ({
+      revId,
       origin,
       status,
       bytes: JSON.stringify(value).length,

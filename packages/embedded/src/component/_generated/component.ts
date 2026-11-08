@@ -960,43 +960,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     replays: {
-      checkpoint: FunctionReference<
-        "query",
-        "internal",
-        { id: string; ordinal: number },
-        | {
-            insert?: number;
-            operation: "create" | "retain";
-            ordinal: number;
-            rowId: string;
-            table: string;
-          }
-        | {
-            operation: "restore";
-            ordinal: number;
-            revision: {
-              code?:
-                | "EMBEDDED_REJECTED"
-                | "EMBEDDED_INADMISSIBLE"
-                | "EMBEDDED_REPLAY_RECLAIMED";
-              createdAt: number;
-              data?: any;
-              deleted: boolean;
-              mutationId: string;
-              origin: "savepoint" | "rejected" | "displaced" | "delete";
-              parentRevId?: string;
-              revId: string;
-              rowId: string;
-              status: "active" | "retained";
-              table: string;
-              value?: any;
-            };
-            rowId: string;
-            table: string;
-          }
-        | null,
-        Name
-      >;
       hand: FunctionReference<
         "mutation",
         "internal",
@@ -1108,6 +1071,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         null,
+        Name
+      >;
+      take: FunctionReference<
+        "mutation",
+        "internal",
+        { id: string; key: string; place?: string },
+        | {
+            insert?: number;
+            operation: "create" | "retain";
+            ordinal: number;
+            rowId: string;
+            table: string;
+          }
+        | {
+            operation: "restore";
+            ordinal: number;
+            revision: {
+              code?:
+                | "EMBEDDED_REJECTED"
+                | "EMBEDDED_INADMISSIBLE"
+                | "EMBEDDED_REPLAY_RECLAIMED";
+              createdAt: number;
+              data?: any;
+              deleted: boolean;
+              mutationId: string;
+              origin: "savepoint" | "rejected" | "displaced" | "delete";
+              parentRevId?: string;
+              revId: string;
+              rowId: string;
+              status: "active" | "retained";
+              table: string;
+              value?: any;
+            };
+            rowId: string;
+            table: string;
+          }
+        | null,
         Name
       >;
       views: FunctionReference<

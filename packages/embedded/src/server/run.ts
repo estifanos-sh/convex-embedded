@@ -19,12 +19,15 @@ import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
+import { Checkpoints } from "./checkpoints";
+import type { Pending } from "../component/viewed";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
 import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Join as JoinLaw, Serial, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -64,6 +67,9 @@ export class Run {
   readonly #wrote = new Map<string, { table: string; rowId: string }>();
   #handed = false;
   #viewed = false;
+  /** {@link Made} */
+  readonly #checkpoints: Checkpoints;
+  #held: boolean;
 
   constructor(
     private readonly ctx: Ctx,
@@ -113,29 +119,24 @@ export class Run {
     );
     this.files = new Stored(ctx, replayed?.files ?? joining?.replay?.files ?? []);
     const clocked = pushed ?? joining?.replay;
-    const carried = RevisionCapture.carried(pushed?.revisionCheckpoints ?? []);
-    const handed = joining?.replay?.checkpoints ?? 0;
-    const checkpoint =
-      pushed !== undefined || join === undefined
-        ? async (ordinal: number) => carried.get(ordinal)
-        : async (ordinal: number) => {
-            if (ordinal >= handed) return undefined;
-            const held = await ctx.runQuery(installation.component.replays.checkpoint, {
-              id: join,
-              ordinal,
-            });
-            if (held === null)
-              throw hostedError(
-                "EMBEDDED_INVARIANT",
-                `The join holds no revision checkpoint ordinal ${ordinal}, below its record's ${handed}.`,
-              );
-            return held;
-          };
+    this.#checkpoints = new Checkpoints(pushed?.revisionCheckpoints ?? []);
+    this.#held = joining?.replay?.checkpoints === true;
+    const take = async ({ key, place }: Pending) => {
+      if (pushed !== undefined && !this.#handed) return this.#checkpoints.take({ key, place });
+      const id = this.#join;
+      if (!this.#held || id === undefined) return undefined;
+      const taken = await ctx.runMutation(installation.component.replays.take, {
+        id,
+        key,
+        ...(place === undefined ? {} : { place }),
+      });
+      return taken ?? undefined;
+    };
     const clock =
       clocked === undefined
         ? undefined
         : {
-            checkpoint,
+            take,
             mutationTime: clocked.mutationTime,
             mutationId: String(clocked.counter),
             randomSeed: clocked.randomSeed,
@@ -493,10 +494,7 @@ export class Run {
         : ((await this.source?.hand(
             async (table, rowId) => await this.capture.base(table, rowId),
           )) ?? []);
-    const from = this.revisions.counters.checkpoint;
-    const checkpoints = (pushed?.revisionCheckpoints ?? []).filter(
-      ({ ordinal }) => ordinal >= from,
-    );
+    const checkpoints = pushed === undefined ? [] : this.#checkpoints.pending;
     const handing = views.length > 0 || checkpoints.length > 0;
     await this.#flush(handing);
     const id = this.#join;
@@ -507,6 +505,7 @@ export class Run {
         checkpoints,
       });
     this.#viewed ||= views.length > 0;
+    this.#held ||= checkpoints.length > 0;
     this.#handed ||= pushed !== undefined;
   }
 
@@ -521,10 +520,7 @@ export class Run {
       randomSeed: pushed.randomSeed,
       files: [...replayed.files],
       viewed: this.#viewed,
-      checkpoints: pushed.revisionCheckpoints.reduce(
-        (past, { ordinal }) => Math.max(past, ordinal + 1),
-        0,
-      ),
+      checkpoints: this.#held,
     };
   }
 }

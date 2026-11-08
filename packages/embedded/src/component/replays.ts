@@ -1,18 +1,21 @@
-import { convexToJson, type JSONValue, jsonToConvex, v, type Value } from "convex/values";
+import { v, type Value } from "convex/values";
 
 import { EmbeddedInvariantError, inadmissible } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import { Joins } from "./joins";
+import { Revisions } from "./revision";
 import { type Id, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import type { Cut } from "./sequenced/cut";
 import {
   type Checkpoint,
   checkpointValidator,
+  Pending,
   type ReplayView,
   replayViewValidator,
   type Viewed,
 } from "./viewed";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /** {@link Join} */
 export class Replays {
@@ -37,22 +40,32 @@ export class Replays {
       table,
       rowId,
       name,
-      viewed: Replays.#viewed(viewed, Replays.#value),
+      viewed: Replays.#viewed(viewed, Replays.#decoded),
     }));
   }
 
-  static async checkpoint(
-    this: void,
-    db: QueryCtx["db"],
+  /** {@link Made}: the pending checkpoint of the lowest ordinal its keys name, which leaves the join. */
+  async take(
     join: Id<"joins">,
-    ordinal: number,
+    { key, place }: Pick<Pending, "key" | "place">,
   ): Promise<Checkpoint | null> {
-    await Joins.live(db, join);
-    const held = await db
+    await Joins.live(this.db, join);
+    const named = await this.db
       .query("joinCheckpoints")
-      .withIndex("by_join_and_ordinal", (q) => q.eq("join", join).eq("ordinal", ordinal))
-      .unique();
-    return held === null ? null : Replays.#checkpoint(held.checkpoint, Replays.#value);
+      .withIndex("by_join_and_key", (q) => q.eq("join", join).eq("key", key))
+      .first();
+    const placed =
+      place === undefined
+        ? null
+        : await this.db
+            .query("joinCheckpoints")
+            .withIndex("by_join_and_place", (q) => q.eq("join", join).eq("place", place))
+            .first();
+    const taken =
+      named === null || (placed !== null && placed.ordinal < named.ordinal) ? placed : named;
+    if (taken === null) return null;
+    await this.db.delete(taken._id);
+    return Replays.#checkpoint(taken.checkpoint, Replays.#decoded);
   }
 
   async hand(
@@ -64,31 +77,34 @@ export class Replays {
     for (const view of views)
       await this.db.insert(
         "joinViews",
-        Replays.#fits(join, { join, ...view, viewed: Replays.#viewed(view.viewed, Replays.#json) }),
+        Replays.#fits(join, {
+          join,
+          ...view,
+          viewed: Replays.#viewed(view.viewed, Revisions.encoded),
+        }),
       );
-    for (const checkpoint of checkpoints)
+    for (const checkpoint of checkpoints) {
+      const { key, place } = Pending.of(checkpoint);
       await this.db.insert(
         "joinCheckpoints",
         Replays.#fits(join, {
           join,
           ordinal: checkpoint.ordinal,
-          checkpoint: Replays.#checkpoint(checkpoint, Replays.#json),
+          key,
+          ...(place === undefined ? {} : { place }),
+          checkpoint: Replays.#checkpoint(checkpoint, Revisions.encoded),
         }),
       );
+    }
   }
 
   /** {@link Join} */
-  static #json(this: void, value: Value): Value {
-    return JSON.stringify(convexToJson(value));
-  }
-
-  static #value(this: void, json: Value): Value {
-    if (typeof json !== "string")
+  static #decoded(this: void, bytes: Value): Value {
+    if (!(bytes instanceof ArrayBuffer))
       throw new EmbeddedInvariantError(
-        "A join's view or checkpoint holds a value not as its JSON.",
+        "A join's view or checkpoint holds a value not as the store's encoding.",
       );
-    const parsed: JSONValue = JSON.parse(json);
-    return jsonToConvex(parsed);
+    return Revisions.decoded(bytes);
   }
 
   static #viewed(this: void, viewed: Viewed, each: (value: Value) => Value): Viewed {
@@ -159,10 +175,10 @@ export const views = query({
   handler: (ctx, { id, table, rowId }) => Replays.views(ctx.db, id, table, rowId),
 });
 
-export const checkpoint = query({
-  args: { id: v.id("joins"), ordinal: v.number() },
+export const take = mutation({
+  args: { id: v.id("joins"), key: v.string(), place: v.optional(v.string()) },
   returns: v.union(checkpointValidator, v.null()),
-  handler: (ctx, { id, ordinal }) => Replays.checkpoint(ctx.db, id, ordinal),
+  handler: (ctx, { id, key, place }) => new Replays(ctx.db).take(id, { key, place }),
 });
 
 export const experimental_reuseContext = true;

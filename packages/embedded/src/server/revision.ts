@@ -7,16 +7,15 @@ import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
-import type { Checkpoint } from "../component/viewed";
-import { Minted } from "../lib/minted";
-import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.yaml";
+import { type Checkpoint, Pending } from "../component/viewed";
+import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /**
- * What a replay carries of the revisions its device's run made: each checkpoint by its ordinal,
- * from the replay itself or, in a nested call, from the join of the run it joined.
+ * What a replay carries of the revisions its device's run made: the pending checkpoint a call
+ * seeks, taken from the replay itself or, once the run handed its join, from the join.
  */
 type Replayed = {
-  readonly checkpoint: (ordinal: number) => Promise<Checkpoint | undefined>;
+  readonly take: (sought: Pending) => Promise<Checkpoint | undefined>;
   readonly mutationTime: number;
   readonly mutationId: string;
 };
@@ -39,12 +38,11 @@ type RevisionRow = {
 
 /**
  * The revision calls a replicated mutation makes through `ctx.runMutation`: each create and each
- * restore's retain decision takes the replay's next checkpoint, so the settlement can name the
- * revision the run made for it, and a restore of a refused write takes the revision its replay
- * carried.
+ * restore's retain decision takes the replay's pending checkpoint of its operation and row, so the
+ * settlement can name the revision the run made for it, and a restore of a refused write takes the
+ * revision its replay carried.
  */
 export class RevisionCapture {
-  private nextCheckpointOrdinal = 0;
   /**
    * The revision named for each checkpoint since the run's last nested call, in the order named
    * across the run and its nested calls; the run's join holds the rest until the run takes them.
@@ -58,21 +56,6 @@ export class RevisionCapture {
     private readonly installation: Installation,
     private readonly replay: Replayed | null,
   ) {}
-
-  /** A replay's checkpoints by ordinal, refusing one carried twice. */
-  static carried(this: void, checkpoints: readonly Checkpoint[]): Map<number, Checkpoint> {
-    const carried = new Map<number, Checkpoint>();
-    for (const checkpoint of checkpoints) {
-      if (carried.has(checkpoint.ordinal)) {
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`,
-        );
-      }
-      carried.set(checkpoint.ordinal, checkpoint);
-    }
-    return carried;
-  }
 
   // The component's typed references narrow their arguments; a revision request forwards the
   // application's, so both hosted calls take the loose signature here.
@@ -100,8 +83,8 @@ export class RevisionCapture {
           "rev.create must match the document visible in the current transaction.",
         );
       }
-      const replay = this.replayed();
       const slot = await this.captured(operation, requested);
+      const replay = this.replayed(slot);
       const revId = await this.addressed(requested);
       if (slot !== undefined) this.#name(slot.ordinal, revId);
       const { value: _value, ...rest } = args;
@@ -117,8 +100,8 @@ export class RevisionCapture {
     // so a restore is itself undone by restoring that copy. A replay names that decision first,
     // then the refused revision it carries.
     const displaced = await this.current(args);
-    const replay = this.replayed();
     const slot = await this.captured("retain", displaced);
+    const replay = this.replayed(slot);
     const carried = await this.carried(args);
     const target =
       carried ??
@@ -138,32 +121,27 @@ export class RevisionCapture {
     return this.project(carried ?? (await this.invoked(ref, args)));
   }
 
-  /**
-   * The revision a replay carried for this restore, taken as its next checkpoint when that is a
-   * restore of this row's revision.
-   */
+  /** The revision a replay carried for this restore: its pending restore of this row's revision. */
   private async carried(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown> | undefined> {
-    const next = await this.replay?.checkpoint(this.nextCheckpointOrdinal);
-    if (next?.operation !== "restore" || next.revision.revId !== args.revId) return undefined;
-    const taken = await this.captured("restore", {
-      table: String(args.table),
-      rowId: String(args.rowId),
-      deleted: next.revision.deleted,
-    });
-    return taken === undefined
-      ? undefined
-      : { ...next.revision, table: args.table, rowId: args.rowId };
+    const taken = await this.captured(
+      "restore",
+      { table: String(args.table), rowId: String(args.rowId), deleted: false },
+      String(args.revId),
+    );
+    return taken?.operation === "restore"
+      ? { ...taken.revision, table: args.table, rowId: args.rowId }
+      : undefined;
   }
 
   #name(ordinal: number, revId: string): void {
     this.#named.set(this.#nextNamed++, { ordinal, revId });
   }
 
-  /** How far the run's checkpoints and named revisions have counted. */
-  get counters(): { checkpoint: number; named: number } {
-    return { checkpoint: this.nextCheckpointOrdinal, named: this.#nextNamed };
+  /** How far the run's named revisions have counted. */
+  get counters(): { named: number } {
+    return { named: this.#nextNamed };
   }
 
   /** The revisions named since the run's last nested call, by the order they were named in. */
@@ -175,10 +153,9 @@ export class RevisionCapture {
     }));
   }
 
-  /** From a nested call on, the join holds what was named, and the checkpoints stand there. */
-  hold({ checkpoint, named }: { checkpoint: number; named: number }): void {
+  /** From a nested call on, the join holds what was named. */
+  hold({ named }: { named: number }): void {
     this.#named.clear();
-    this.nextCheckpointOrdinal = checkpoint;
     this.#nextNamed = named;
   }
 
@@ -220,15 +197,17 @@ export class RevisionCapture {
   }
 
   /**
-   * The identity the replay gives its next revision: the device named it by the mutation and the
-   * checkpoint's ordinal, so both sides hold one revision under one id.
+   * The identity the replay gives the revision a call makes: the device named it by the mutation
+   * and the checkpoint's ordinal, so both sides hold one revision under one id.
    */
-  private replayed(): { createdAt: number; mutationId: string; ordinal: number } | undefined {
+  private replayed(
+    slot: Checkpoint | undefined,
+  ): { createdAt: number; mutationId: string; ordinal: number } | undefined {
     return this.replay
       ? {
           createdAt: this.replay.mutationTime,
           mutationId: this.replay.mutationId,
-          ordinal: this.nextCheckpointOrdinal,
+          ordinal: slot?.ordinal ?? this.#nextNamed,
         }
       : undefined;
   }
@@ -256,35 +235,26 @@ export class RevisionCapture {
     return [...this.#named].sort(([a], [b]) => a - b).map(([, named]) => named);
   }
 
-  /** {@link Made}: the replay's next revision checkpoint, when it names this operation on this row. */
+  /** {@link Made}: the replay's pending checkpoint naming this operation on this row, taken. */
   private async captured(
     operation: Checkpoint["operation"],
-    revision: RevisionRow,
+    { table, rowId }: RevisionRow,
+    revId?: string,
   ): Promise<Checkpoint | undefined> {
-    const checkpoint = await this.replay?.checkpoint(this.nextCheckpointOrdinal);
-    if (
-      checkpoint?.operation !== operation ||
-      checkpoint.table !== revision.table ||
-      !this.#names(checkpoint, revision.rowId)
-    )
-      return undefined;
-    this.nextCheckpointOrdinal++;
+    if (this.replay === null) return undefined;
+    const place = operation === "restore" ? undefined : this.capture.ledger.place(table, rowId);
+    const checkpoint = await this.replay.take(
+      new Pending({
+        operation,
+        table,
+        rowId,
+        ...(place === undefined ? {} : { place }),
+        ...(revId === undefined ? {} : { revId }),
+      }),
+    );
+    if (checkpoint !== undefined && checkpoint.rowId !== rowId)
+      this.capture.lineages.inserted(table, rowId, checkpoint.rowId);
     return checkpoint;
-  }
-
-  /** {@link Inserted} */
-  #names(checkpoint: Checkpoint, rowId: string): boolean {
-    if (checkpoint.rowId === rowId) return true;
-    const { table } = checkpoint;
-    if (
-      checkpoint.operation === "restore" ||
-      checkpoint.insert === undefined ||
-      Minted.owner(checkpoint.rowId) !== table ||
-      this.capture.ledger.place(table, rowId) !== checkpoint.insert
-    )
-      return false;
-    this.capture.lineages.inserted(table, rowId, checkpoint.rowId);
-    return true;
   }
 }
 

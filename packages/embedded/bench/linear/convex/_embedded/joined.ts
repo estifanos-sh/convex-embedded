@@ -11,8 +11,12 @@ export const { replicated, revisions } = new Module({
   schema,
   manifest: {
     joined: {
+      counted: "query",
+      denied: "mutation",
       got: "mutation",
       held: "query",
+      rejoined: "mutation",
+      reversed: "mutation",
       revised: "mutation",
       saved: "mutation",
       swapped: "mutation",

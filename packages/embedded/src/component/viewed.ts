@@ -1,8 +1,10 @@
 import { type Infer, v } from "convex/values";
 
 import { revisionValidator } from "../contract/revision";
+import { Minted } from "../lib/minted";
 import { cutValidator } from "./sequenced/cut";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /** One revision checkpoint a device's run made, in run order ({@link Join}). */
 export const checkpointValidator = v.union(
@@ -24,6 +26,41 @@ export const checkpointValidator = v.union(
   }),
 );
 export type Checkpoint = Infer<typeof checkpointValidator>;
+
+export type Sought = {
+  operation: Checkpoint["operation"];
+  table: string;
+  rowId: string;
+  place?: number;
+  revId?: string;
+};
+
+/** {@link Made}: the keys a pending checkpoint is found by, and a call seeks ({@link Inserted}). */
+export class Pending {
+  readonly key: string;
+  readonly place: string | undefined;
+
+  constructor({ operation, table, rowId, place, revId }: Sought) {
+    this.key = JSON.stringify([operation, table, rowId, operation === "restore" ? revId : null]);
+    this.place =
+      operation === "restore" || place === undefined
+        ? undefined
+        : JSON.stringify([operation, table, place]);
+  }
+
+  static of(this: void, checkpoint: Checkpoint): Pending {
+    const { operation, table, rowId } = checkpoint;
+    if (operation === "restore")
+      return new Pending({ operation, table, rowId, revId: checkpoint.revision.revId });
+    const { insert } = checkpoint;
+    return new Pending({
+      operation,
+      table,
+      rowId,
+      ...(insert !== undefined && Minted.owner(rowId) === table ? { place: insert } : {}),
+    });
+  }
+}
 
 /** {@link Join} */
 export const viewedValidator = v.object({

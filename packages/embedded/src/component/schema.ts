@@ -208,8 +208,12 @@ export default defineSchema({
   joinCheckpoints: defineTable({
     join: v.id("joins"),
     ordinal: v.number(),
+    key: v.string(),
+    place: v.optional(v.string()),
     checkpoint: checkpointValidator,
-  }).index("by_join_and_ordinal", ["join", "ordinal"]),
+  })
+    .index("by_join_and_key", ["join", "key", "ordinal"])
+    .index("by_join_and_place", ["join", "place", "ordinal"]),
 
   /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),

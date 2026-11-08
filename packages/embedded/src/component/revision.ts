@@ -73,11 +73,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       rowId: args.rowId,
       origin: args.origin,
       status: "retained" as const,
-      ...(args.value === undefined ? {} : { value: Revisions.#encoded(args.value) }),
+      ...(args.value === undefined ? {} : { value: Revisions.encoded(args.value) }),
       deleted: args.deleted,
       createdAt: args.replay?.createdAt ?? readTime(),
     };
-    await this.#fits(revision);
+    Revisions.#fits(revision);
     await this.ctx.db.insert("revisions", revision);
     const row = await this.#read(args.table, args.rowId, revId);
     if (!row) throw hostedError("EMBEDDED_INVARIANT", "Created revision was not readable.");
@@ -129,18 +129,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return null;
   }
 
-  /**
-   * {@link Stored}: measured with the `_id` of the table's first row only when the bound depends
-   * on its length, as a hosted insert reads it.
-   */
-  async #fits(revision: Record<string, unknown>): Promise<void> {
-    const longest = DocumentSize.refusal(DocumentSize.measure(revision, LIMITS.longestId));
-    if (longest === undefined) return;
-    const shortest = DocumentSize.refusal(DocumentSize.measure(revision, LIMITS.shortestId));
-    const first = shortest === undefined ? await this.ctx.db.query("revisions").first() : null;
-    const crossed =
-      shortest ??
-      DocumentSize.refusal(DocumentSize.measure(revision, first?._id.length ?? LIMITS.shortestId));
+  /** {@link Stored} */
+  static #fits(revision: Record<string, unknown>): void {
+    const id = "x".repeat(LIMITS.longestId);
+    const measured = { ...revision, rowId: id, parentRevId: revision.revId };
+    const crossed = DocumentSize.refusal(DocumentSize.measure(measured, LIMITS.longestId));
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
   }
 
@@ -167,18 +160,18 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       parentRevId: row.parentRevId,
       createdAt: row.createdAt,
       deleted: row.deleted,
-      value: row.value === undefined ? undefined : Revisions.#decoded(row.value),
+      value: row.value === undefined ? undefined : Revisions.decoded(row.value),
       code: row.code,
       data: row.data,
     };
   }
 
   /** {@link Stored} */
-  static #encoded(value: unknown): ArrayBuffer {
+  static encoded(this: void, value: unknown): ArrayBuffer {
     return Writer.encode((out) => out.value(value)).slice().buffer;
   }
 
-  static #decoded(bytes: ArrayBuffer) {
+  static decoded(this: void, bytes: ArrayBuffer) {
     const reader = new Reader(new Uint8Array(bytes));
     const value = reader.value();
     reader.finish();

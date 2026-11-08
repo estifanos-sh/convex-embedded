@@ -94,11 +94,15 @@ Inserted:
 
 Made:
   rule: >-
-    The run's revision calls take the replay's checkpoints in order, each the next while it names
-    the call's operation and row (Inserted); a call that names another takes none and makes the
-    run's own revision, as the replay is the truth. The settlement names the revision the run made
-    for each `create` and `retain` checkpoint it took; a device copy the run did not make leaves in
-    the settling transaction, the deployment's arriving by pages.
+    Each of the run's revision calls takes the replay's pending checkpoint of the lowest ordinal that
+    names the call's operation and row (Inserted), a restore's the one carrying the revision it
+    restores, so a run that makes its calls in another order than its device's takes the same
+    checkpoints; a call none names takes none and makes the run's own revision, as the replay is the
+    truth. A checkpoint taken is pending no more, in the join too once the run handed it
+    (mutations/nested.yaml, Join). The settlement names the revision the run made for each `create`
+    and `retain` checkpoint it took; a device copy the run did not make leaves in the settling
+    transaction, the deployment's arriving by pages, so a checkpoint no call took is refused by
+    nothing: it names only a device copy, which leaves.
   from: [Derived, Inserted, mutations/replay.Truth]
 
 Stored:
@@ -107,7 +111,12 @@ Stored:
     values in, which every read decodes, so a revision nests no deeper than its own document however
     deep the row it holds, and the settlement of a minted id renames it inside them as in any row
     (storage/ids.md, Settled); a revision whose document passes a document's bytes is refused
-    `EMBEDDED_INADMISSIBLE` `limitExceeded` before Convex refuses it untyped, writing nothing.
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` before Convex refuses it untyped, writing nothing. The
+    size counted is the codec's bytes of its value and the revision's own fields as Convex measures
+    a document, its `_id` and its row's id each counted as the longest hosted id (37 characters) and
+    the `parentRevId` a restore adds counted from the start, so every replica counts one revision
+    alike whatever its tables hold and no later write of it passes the bound: a row keeps its
+    history while its value's codec bytes stay 325 bytes and its table's name short of 1 MiB.
   from: [principles.NoLoss, principles.Typed, runtime/limits/documents.Document]
   checked: [joined]
 

@@ -264,7 +264,7 @@ export class Joins {
       () => db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
       () => db.query("joinViews").withIndex("by_join_and_row", (q) => q.eq("join", join)),
-      () => db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
+      () => db.query("joinCheckpoints").withIndex("by_join_and_key", (q) => q.eq("join", join)),
     ];
     for (const query of tables)
       for (;;) {

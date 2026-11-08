@@ -143,7 +143,7 @@ export type Replay = Infer<typeof replayValidator>;
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
  * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it stored, revisions it
- * named, checkpoints it took and times it handed its join values.
+ * named and times it handed its join values.
  */
 export const countersValidator = v.object({
   order: v.number(),
@@ -152,7 +152,6 @@ export const countersValidator = v.object({
   uploads: v.number(),
   files: v.number(),
   named: v.number(),
-  checkpoint: v.number(),
   flushes: v.number(),
   tables: v.record(v.string(), v.number()),
 });
@@ -166,8 +165,8 @@ export const joinReplayValidator = v.object({
   files: v.array(v.union(carriedValidator, v.null())),
   /** Whether the join holds views of the record's fields, which a nested call reads by row. */
   viewed: v.boolean(),
-  /** The ordinal past the record's last revision checkpoint: the join holds each below it. */
-  checkpoints: v.number(),
+  /** Whether the join holds the record's pending revision checkpoints, which a call takes by key. */
+  checkpoints: v.boolean(),
 });
 export type JoinReplay = Infer<typeof joinReplayValidator>;
 
