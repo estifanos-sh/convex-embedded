@@ -107,7 +107,8 @@ export const LIMITS_DECLARATION = {
    * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
    * value itself; `componentIndexRanges`, each call of the component's own functions, a
    * mutation's in the join's place, which with the run's reads of the row it names comes to the 24–25 the local backend
-   * counts for a `rev.create` (its heads with their values, lineages and revision).
+   * counts for a `rev.create` (its heads with their values, lineages and revision), and with the
+   * calling run's flush at its next call, to the 32 a `rev.retain` that reads no row spends.
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
    * application installs it (bundled from its source tree, every call reads 33 more);
@@ -145,7 +146,7 @@ export const LIMITS_DECLARATION = {
   joinBytesWritten: 1024,
   joinRowBytes: 256,
   joinValueBytes: 128,
-  componentIndexRanges: 11,
+  componentIndexRanges: 12,
   loadIndexRanges: 7,
   foldIndexRanges: 12,
   bornIndexRanges: 5,

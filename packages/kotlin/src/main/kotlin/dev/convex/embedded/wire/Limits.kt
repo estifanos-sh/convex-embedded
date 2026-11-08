@@ -55,7 +55,7 @@ object Limits {
   const val joinBytesWritten: Long = 1024L
   const val joinRowBytes: Long = 256L
   const val joinValueBytes: Long = 128L
-  const val componentIndexRanges: Long = 11L
+  const val componentIndexRanges: Long = 12L
   const val loadIndexRanges: Long = 7L
   const val foldIndexRanges: Long = 12L
   const val bornIndexRanges: Long = 5L

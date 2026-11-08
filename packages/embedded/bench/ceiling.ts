@@ -413,31 +413,38 @@ export class CeilingCheck {
     }
 
     stage = "keeps";
-    for (const calls of [1, MIXED]) {
+    const kept = async (mode: "create" | "restore" | "retain", calls: number) => {
+      if (mode !== "restore") return await sent(keeps, { calls, mode, revIds: [] });
       const created = await sent(keeps, { calls, mode: "create", revIds: [] });
-      const revIds = Revised.decode(created.predicted) ?? [];
       spends.push(created);
-      spends.push(await sent(keeps, { calls, mode: "restore", revIds }));
+      return await sent(keeps, { calls, mode, revIds: Revised.decode(created.predicted) ?? [] });
+    };
+    for (const calls of [1, MIXED]) {
+      for (const mode of ["restore", "retain"] as const) spends.push(await kept(mode, calls));
       spends.push(await sent(keeps, { calls, mode: "inserted", revIds: [] }));
     }
-    stage = "keeps ceiling";
-    let [kept, unkept] = [MIXED, admitted + 1];
-    let keptSpend: Record<string, unknown> | undefined;
-    while (unkept - kept > 1) {
-      const middle = Math.floor((kept + unkept) / 2);
-      const created = await sent(keeps, { calls: middle, mode: "create", revIds: [] });
-      if (created.outcome === "limit") unkept = middle;
-      else {
-        kept = middle;
-        keptSpend = created;
-        if (created.outcome !== "applied")
-          failures.push(
-            `keeps: the device ran ${middle} creates, which the deployment ${created.outcome}`,
-          );
+    let created = 2 * admitted;
+    for (const mode of ["create", "restore", "retain"] as const) {
+      stage = `keeps ${mode} ceiling`;
+      let [fits, past] = [MIXED, mode === "restore" ? created : 2 * admitted];
+      let spend: Record<string, unknown> | undefined;
+      while (past - fits > 1) {
+        const middle = Math.floor((fits + past) / 2);
+        const tried = await kept(mode, middle);
+        if (tried.outcome === "limit") past = middle;
+        else {
+          fits = middle;
+          spend = tried;
+          if (tried.outcome !== "applied")
+            failures.push(
+              `keeps ${mode}: the device ran ${middle} calls, which the deployment ${tried.outcome}`,
+            );
+        }
       }
+      if (spend !== undefined) spends.push(spend);
+      verdicts[`keeps ${mode}`] = { device: fits, under: String(spend?.outcome), over: "limit" };
+      if (mode === "create") created = fits + 1;
     }
-    if (keptSpend !== undefined) spends.push(keptSpend);
-    verdicts.keeps = { device: kept, under: String(keptSpend?.outcome), over: "limit" };
     for (const spend of spends) {
       const short = Undercount.of(spend);
       if (short !== undefined) failures.push(short);

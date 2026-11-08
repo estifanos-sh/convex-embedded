@@ -2,6 +2,7 @@ import { makeFunctionReference, type QueryMeta } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/ceilings";
+import { components } from "../../../../../demos/notes/convex/_generated/api";
 import { LIMITS } from "../../../src/lib/limits";
 
 // The `ceiling` check (`bench/ceiling.ts`): a replicated mutation whose inserts bring its record's
@@ -233,13 +234,19 @@ export const mixes = replicated.mutation({
 /**
  * `calls` checkpoints, each after a nested call wrote its row: of rows the record inserts
  * (`inserted`), of the run's rows (`create`, answering each revision's id), or each the run's row
- * restored to `revIds`' revision of it (`restore`), which retains the row it displaces.
+ * restored to `revIds`' revision of it (`restore`), which retains the row it displaces, or each
+ * the run's row as it stood, retained by the component's `rev.retain` alone (`retain`).
  */
 export const keeps = replicated.mutation({
   args: {
     run: v.string(),
     calls: v.number(),
-    mode: v.union(v.literal("inserted"), v.literal("create"), v.literal("restore")),
+    mode: v.union(
+      v.literal("inserted"),
+      v.literal("create"),
+      v.literal("restore"),
+      v.literal("retain"),
+    ),
     revIds: v.array(v.string()),
   },
   handler: async (ctx, { run, calls, mode, revIds }) => {
@@ -259,7 +266,17 @@ export const keeps = replicated.mutation({
         await ctx.runMutation(written, { id: row._id, body: `${row.body}?` });
         const revId = revIds[at];
         if (mode === "restore" && revId !== undefined) await history.restore(ctx, row._id, revId);
-        else made.push((await history.create(ctx, row._id)).revId);
+        else if (mode === "retain") {
+          const { _id, _creationTime, ...value } = row;
+          const retained = await ctx.runMutation(components.embedded.rev.retain, {
+            table: "nests",
+            rowId: _id,
+            value,
+            deleted: false,
+            origin: "savepoint",
+          });
+          made.push(retained.revId);
+        } else made.push((await history.create(ctx, row._id)).revId);
       }
     }
     const spent = await spending(ctx);

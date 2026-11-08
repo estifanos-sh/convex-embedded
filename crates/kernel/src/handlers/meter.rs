@@ -776,10 +776,11 @@ impl Meter {
         Ok(())
     }
 
-    /// A nested mutation's return, which hands its join what it made.
-    pub(crate) fn answered(&mut self) -> Result<(), StorageError> {
+    /// A nested mutation's return, which hands its join what it made. A call of the component's
+    /// leaves its revision for the calling run's next flush.
+    pub(crate) fn answered(&mut self, name: &str) -> Result<(), StorageError> {
         if let Some(replay) = &mut self.replay {
-            replay.flushes = false;
+            replay.flushes &= name.starts_with(COMPONENT);
         }
         self.flush(true)
     }

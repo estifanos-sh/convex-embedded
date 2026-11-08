@@ -286,7 +286,7 @@ impl Session<'_, '_> {
         if let Some(mark) = frame.mark {
             let answered = self
                 .counted()
-                .and_then(|()| self.state.meter.answered().map_err(typed));
+                .and_then(|()| self.state.meter.answered(&frame.name).map_err(typed));
             if let Err(error) = answered {
                 self.rolled(mark)?;
                 return Err(error);
