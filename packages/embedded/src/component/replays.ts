@@ -74,26 +74,34 @@ export class Replays {
     checkpoints: readonly Checkpoint[],
   ): Promise<void> {
     await Joins.live(this.db, join);
-    for (const view of views)
-      await this.db.insert(
-        "joinViews",
-        Replays.#fits(join, {
-          join,
-          ...view,
-          viewed: Replays.#viewed(view.viewed, Revisions.encoded),
-        }),
-      );
+    let hosted = 0;
+    const encoded = (value: Value): ArrayBuffer => {
+      const encoding = Revisions.encoding(value);
+      hosted += encoding.hosted;
+      return encoding.bytes;
+    };
+    for (const view of views) {
+      hosted = 0;
+      const viewed = Replays.#viewed(view.viewed, encoded);
+      await this.db.insert("joinViews", Replays.#fits(join, { join, ...view, viewed }, hosted));
+    }
     for (const checkpoint of checkpoints) {
       const { key, place } = Pending.of(checkpoint);
+      hosted = 0;
+      const taken = Replays.#checkpoint(checkpoint, encoded);
       await this.db.insert(
         "joinCheckpoints",
-        Replays.#fits(join, {
+        Replays.#fits(
           join,
-          ordinal: checkpoint.ordinal,
-          key,
-          ...(place === undefined ? {} : { place }),
-          checkpoint: Replays.#checkpoint(checkpoint, Revisions.encoded),
-        }),
+          {
+            join,
+            ordinal: checkpoint.ordinal,
+            key,
+            ...(place === undefined ? {} : { place }),
+            checkpoint: taken,
+          },
+          hosted,
+        ),
       );
     }
   }
@@ -149,8 +157,13 @@ export class Replays {
     };
   }
 
-  static #fits<Row extends Record<string, unknown>>(this: void, join: Id<"joins">, row: Row): Row {
-    const refused = DocumentSize.refusal(DocumentSize.measure(row, join.length));
+  static #fits<Row extends Record<string, unknown>>(
+    this: void,
+    join: Id<"joins">,
+    row: Row,
+    hosted: number,
+  ): Row {
+    const refused = DocumentSize.refusal(DocumentSize.measure(row, join.length) + hosted);
     if (refused !== undefined) throw inadmissible("limitExceeded", refused);
     return row;
   }

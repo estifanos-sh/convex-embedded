@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
+import { getFunctionName, makeFunctionReference } from "convex/server";
 
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -14,6 +14,8 @@ import type { Predicted, Undercounted } from "../../../docs/spec/runtime/limits/
 
 const fill = makeFunctionReference<"mutation">("ceilings:fill");
 const saves = makeFunctionReference<"mutation">("ceilings:saves");
+const ends = makeFunctionReference<"mutation">("ceilings:ends");
+const trio = makeFunctionReference<"mutation">("ceilings:trio");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
 const list = makeFunctionReference<"query">("nests:list");
@@ -73,6 +75,9 @@ type Verdicts = {
  * most its replay could, by the room its handler's end left over what each call cost it. A dry
  * run the device admits throws, so the deployment decides it as a hosted run
  * (mutations/online.yaml, Deployment): only a refusal is the device's.
+ *
+ * The `ends` stage holds it for `ceilings:ends`, whose last call is a `rev.create` taking its
+ * checkpoint from the join: pushed at the device's ceiling, it must be applied.
  *
  * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.ceiling.json`
  * and exits 1 when red.
@@ -233,6 +238,74 @@ export class CeilingCheck {
     const spends: Record<string, unknown>[] = [below, at];
     for (const checkpoints of [false, true])
       for (const calls of [4, 40]) spends.push(await saved(calls, checkpoints));
+
+    stage = "ends device";
+    const sent = async (reference: typeof ends, args: Record<string, unknown>) => {
+      let predicted: unknown;
+      try {
+        predicted = await device.mutation(reference, { run: held, ...args });
+      } catch (error) {
+        const text = String(error);
+        const outcome = /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
+        return { ...args, outcome, predicted: undefined, replay: undefined };
+      }
+      await device.idle();
+      const settled = device.settled.findLast(
+        (write) => write.function === getFunctionName(reference),
+      );
+      const first: { spent?: Spent } | null = await hosted.query(got, { run: held, n: 0 });
+      return {
+        ...args,
+        outcome: String(settled?.outcome ?? "unsettled"),
+        predicted,
+        replay: first?.spent,
+      };
+    };
+    const reached = async (reads: number): Promise<string> => {
+      try {
+        await device.mutation(ends, { run: held, reads, dry: true });
+        return "fits";
+      } catch (error) {
+        const text = String(error);
+        if (text.includes(`fits ${reads} `)) return "fits";
+        return /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
+      }
+    };
+    let [fewest, most]: [number, number] = [0, LIMITS.indexRanges];
+    if ((await reached(fewest)) !== "fits") failures.push("ends: the device refused no reads");
+    while (most - fewest > 1) {
+      const middle = Math.floor((fewest + most) / 2);
+      const outcome = await reached(middle);
+      if (outcome === "fits") fewest = middle;
+      else if (outcome === "limit") most = middle;
+      else {
+        failures.push(`ends: a dry run of ${middle} reads threw ${outcome}`);
+        break;
+      }
+    }
+    stage = "ends replay";
+    const beyond = await reached(fewest + 1);
+    const ending = await sent(ends, { reads: fewest, dry: false });
+    const closing: Verdicts = { device: fewest, under: ending.outcome, over: beyond };
+    verdicts.ends = closing;
+    spends.push(ending);
+    if (beyond !== "limit")
+      failures.push(`ends: past the device's ceiling the device answered ${beyond}`);
+    if (ending.outcome !== "applied")
+      failures.push(`ends: the device ran ${fewest} reads, which the deployment ${ending.outcome}`);
+    stage = "ends deployment";
+    let [fits, past]: [number, number] =
+      ending.outcome === "applied" ? [fewest, LIMITS.indexRanges] : [0, fewest];
+    while (past - fits > 1) {
+      const middle = Math.floor((fits + past) / 2);
+      if ((await sent(ends, { reads: middle, dry: false })).outcome === "applied") fits = middle;
+      else past = middle;
+    }
+    closing.deployment = fits;
+
+    stage = "texts";
+    await sent(trio, { calls: 4, fields: 3 });
+    for (const fields of [1, 3]) spends.push(await sent(trio, { calls: 4, fields }));
     unwatch();
     await device.destroy();
     const ended = performance.now();

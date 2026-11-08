@@ -5,6 +5,7 @@ import type { Doc, MutationCtx, QueryCtx } from "./server";
 import { Answer } from "../lib/answer";
 import { Cursor } from "../lib/cursor";
 import { LIMITS } from "../lib/limits";
+import { Minted } from "../lib/minted";
 import { Reader } from "../lib/reader";
 import { DocumentSize } from "../lib/size";
 import { Writer } from "../lib/writer";
@@ -66,6 +67,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       );
     const existing = await this.#read(args.table, args.rowId, revId);
     if (existing) return Revisions.#value(existing);
+    const encoded = args.value === undefined ? undefined : Revisions.encoding(args.value);
     const revision = {
       revId,
       mutationId: args.replay?.mutationId ?? crypto.randomUUID(),
@@ -73,11 +75,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       rowId: args.rowId,
       origin: args.origin,
       status: "retained" as const,
-      ...(args.value === undefined ? {} : { value: Revisions.encoded(args.value) }),
+      ...(encoded === undefined ? {} : { value: encoded.bytes }),
       deleted: args.deleted,
       createdAt: args.replay?.createdAt ?? readTime(),
     };
-    Revisions.#fits(revision);
+    Revisions.#fits(revision, encoded?.hosted ?? 0);
     await this.ctx.db.insert("revisions", revision);
     const row = await this.#read(args.table, args.rowId, revId);
     if (!row) throw hostedError("EMBEDDED_INVARIANT", "Created revision was not readable.");
@@ -130,10 +132,10 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Stored} */
-  static #fits(revision: Record<string, unknown>): void {
-    const id = "x".repeat(LIMITS.longestId);
-    const measured = { ...revision, rowId: id, parentRevId: revision.revId };
-    const crossed = DocumentSize.refusal(DocumentSize.measure(measured, LIMITS.longestId));
+  static #fits(revision: Record<string, unknown>, hosted: number): void {
+    const rowId = "x".repeat(String(revision.table).length + Minted.SUFFIX);
+    const measured = { ...revision, rowId, parentRevId: revision.revId };
+    const crossed = DocumentSize.refusal(DocumentSize.measure(measured, LIMITS.longestId) + hosted);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
   }
 
@@ -168,7 +170,14 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
 
   /** {@link Stored} */
   static encoded(this: void, value: unknown): ArrayBuffer {
-    return Writer.encode((out) => out.value(value)).slice().buffer;
+    return Revisions.encoding(value).bytes;
+  }
+
+  /** {@link Stored}: `value` in the store's codec, and what its minted ids add hosted. */
+  static encoding(this: void, value: unknown): { bytes: ArrayBuffer; hosted: number } {
+    const out = new Writer(16);
+    out.value(value);
+    return { bytes: out.finish().slice().buffer, hosted: out.hosted };
   }
 
   static decoded(this: void, bytes: ArrayBuffer) {

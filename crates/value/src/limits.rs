@@ -57,6 +57,9 @@ impl Limits {
     pub const JOIN_VALUE_BYTES: usize = 128;
     pub const COMPONENT_INDEX_RANGES: usize = 17;
     pub const LOAD_INDEX_RANGES: usize = 7;
+    pub const TAKE_INDEX_RANGES: usize = 5;
+    pub const TAKE_DOCUMENTS_READ: usize = 3;
+    pub const VIEW_INDEX_RANGES: usize = 13;
     pub const MINT_PAGE: usize = 32;
     pub const STEP_ARGUMENT_BYTES: usize = 256;
     pub const DETACH_DOCUMENTS_READ: usize = 4;

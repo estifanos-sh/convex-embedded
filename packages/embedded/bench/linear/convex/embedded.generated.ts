@@ -47,8 +47,11 @@ export const embeddedManifest = {
     tagged: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   ceilings: {
+    ends: { kind: "mutation", placement: "replicated", visibility: "public" },
     fill: { kind: "mutation", placement: "replicated", visibility: "public" },
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
+    texts: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    trio: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   controls: {
@@ -458,9 +461,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "bd2289b08ef293d1c27489b323eb58a3c84c03aaa2fdb39b32a431baef01c2fb";
+export const moduleGraphHash = "591540bb08913d55fd37ade15554ab3b5b8c7087e0a3368f7824d6df75b31ac3";
 
-export const schemaHash = "b8d8d9babcd0640319dbf81a90d5e7d0f81fcab25df1c75b92c36861bc664a4a";
+export const schemaHash = "8b20e0c676e2f1b885a9ad44f5276a3a22a016d67564a6da5d6f7f24e0800818";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -173,6 +173,8 @@ export default defineEmbeddedSchema({
     run: v.string(),
     n: v.number(),
     body: e.text(),
+    second: v.optional(e.text()),
+    third: v.optional(e.text()),
     spent: v.optional(v.any()),
   }).index("by_run", ["run", "n"]),
   // The `hosted schedule` gate's rows (`crates/bench/src/scale/device.rs`): each names the job its

@@ -104,9 +104,10 @@ export class Meter {
   /**
    * What a nested call reads before its handler runs: its function's module, its component and
    * the modules it imports, which a reused context merges into the transaction again on every call
-   * (convex-backend `validate_reused_context`): on the local backend about 7 index ranges a call of
-   * the component as an application installs it, and about 70 bundled from its source tree, whose
-   * every file is a module (2026-10-17), held back past both. A nested call that crosses a limit there fails the whole
+   * (convex-backend `validate_reused_context`): on the local backend 6 to 9 index ranges a call of
+   * the component as its package exports it, the component's first in a transaction 39, and 39
+   * to 45 bundled from its source tree, whose every file is a module, its first 72 (2026-11-07),
+   * held back past each. A nested call that crosses a limit there fails the whole
    * transaction, uncatchably (convex-backend `isolate/src/environment/udf/async_syscall.rs`
    * `run_udf` upgrades its error to a system error), so none starts without it ({@link guard}).
    */

@@ -112,11 +112,14 @@ Stored:
     deep the row it holds, and the settlement of a minted id renames it inside them as in any row
     (storage/ids.md, Settled); a revision whose document passes a document's bytes is refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded` before Convex refuses it untyped, writing nothing. The
-    size counted is the codec's bytes of its value and the revision's own fields as Convex measures
-    a document, its `_id` and its row's id each counted as the longest hosted id (37 characters) and
-    the `parentRevId` a restore adds counted from the start, so every replica counts one revision
-    alike whatever its tables hold and no later write of it passes the bound: a row keeps its
-    history while its value's codec bytes stay 325 bytes and its table's name short of 1 MiB.
+    size counted is the codec's bytes of its value, each id a device minted in it counted at the
+    longest hosted id's bytes where those are more, and the revision's own fields as Convex measures
+    a document, its `_id` counted as the longest hosted id (37 characters), its row's id as the id a
+    device mints in its table (the table's name and 37 characters), and the `parentRevId` a restore
+    adds counted from the start, so every replica counts one revision alike whatever its tables hold
+    and whichever of the row's ids it holds, and no later write of it passes the bound: a row keeps
+    its history while its value's codec bytes so counted stay 325 bytes and twice its table's name
+    short of 1 MiB.
   from: [principles.NoLoss, principles.Typed, runtime/limits/documents.Document]
   checked: [joined]
 

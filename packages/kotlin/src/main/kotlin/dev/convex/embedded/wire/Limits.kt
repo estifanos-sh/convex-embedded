@@ -57,6 +57,9 @@ object Limits {
   const val joinValueBytes: Long = 128L
   const val componentIndexRanges: Long = 17L
   const val loadIndexRanges: Long = 7L
+  const val takeIndexRanges: Long = 5L
+  const val takeDocumentsRead: Long = 3L
+  const val viewIndexRanges: Long = 13L
   const val mintPage: Long = 32L
   const val stepArgumentBytes: Long = 256L
   const val detachDocumentsRead: Long = 4L

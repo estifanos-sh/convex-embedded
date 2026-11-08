@@ -54,6 +54,9 @@ extension Wire {
     static let joinValueBytes: Int = 128
     static let componentIndexRanges: Int = 17
     static let loadIndexRanges: Int = 7
+    static let takeIndexRanges: Int = 5
+    static let takeDocumentsRead: Int = 3
+    static let viewIndexRanges: Int = 13
     static let mintPage: Int = 32
     static let stepArgumentBytes: Int = 256
     static let detachDocumentsRead: Int = 4

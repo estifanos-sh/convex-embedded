@@ -10,6 +10,13 @@ export const { replicated, revisions } = new Module({
   component: components.embedded,
   schema,
   manifest: {
-    ceilings: { fill: "mutation", saves: "mutation", write: "mutation" },
+    ceilings: {
+      ends: "mutation",
+      fill: "mutation",
+      saves: "mutation",
+      texts: "mutation",
+      trio: "mutation",
+      write: "mutation",
+    },
   },
 });

@@ -1,4 +1,4 @@
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, type QueryMeta } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/ceilings";
@@ -40,6 +40,11 @@ export const write = replicated.internalMutation({
   },
 });
 
+const spending = async (ctx: { meta: QueryMeta }) => {
+  const { used, remaining } = (await ctx.meta.getTransactionMetrics()).databaseQueries;
+  return { queries: used, predicted: LIMITS.indexRanges - used - remaining };
+};
+
 /**
  * The run's first `calls` texts each written by a nested call, then checkpointed when `checkpoints`;
  * a `dry` run throws what it read and spent, writing nothing, and any other answers it.
@@ -53,9 +58,68 @@ export const saves = replicated.mutation({
       .take(calls);
     for (const row of rows) await ctx.runMutation(written, { id: row._id, body: `${row.body}!` });
     if (checkpoints) for (const row of rows) await history.create(ctx, row._id);
-    const { used, remaining } = (await ctx.meta.getTransactionMetrics()).databaseQueries;
-    const spent = { queries: used, predicted: LIMITS.indexRanges - used - remaining };
+    const spent = await spending(ctx);
     if (dry) throw new ConvexError(`fits ${rows.length} ${JSON.stringify(spent)}`);
+    const first = rows[0];
+    if (first !== undefined) await ctx.db.patch(first._id, { spent });
+    return spent;
+  },
+});
+
+/**
+ * The run's first row retained, written by a nested call, then `reads` reads of keys no row
+ * holds, and retained again: the record's last call is the component's, after its join holds the
+ * checkpoint it takes. A `dry` run throws what it spent, writing nothing.
+ */
+export const ends = replicated.mutation({
+  args: { run: v.string(), reads: v.number(), dry: v.boolean() },
+  handler: async (ctx, { run, reads, dry }) => {
+    const row = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", 0))
+      .unique();
+    if (row === null) throw new ConvexError("the run holds no first row");
+    await history.create(ctx, row._id);
+    await ctx.runMutation(written, { id: row._id, body: `${row.body}!` });
+    for (let n = 0; n < reads; n++)
+      await ctx.db
+        .query("ceilings")
+        .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+        .first();
+    await history.create(ctx, row._id);
+    const spent = await spending(ctx);
+    if (dry) throw new ConvexError(`fits ${reads} ${JSON.stringify(spent)}`);
+    await ctx.db.patch(row._id, { spent });
+    return spent;
+  },
+});
+
+const wrote = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"nests">; body: string; fields: number }
+>("ceilings:texts");
+
+export const texts = replicated.internalMutation({
+  args: { id: v.id("nests"), body: v.string(), fields: v.number() },
+  handler: async (ctx, { id, body, fields }) => {
+    await ctx.db.patch(
+      id,
+      fields === 1 ? { body } : { body, second: `${body}2`, third: `${body}3` },
+    );
+  },
+});
+
+/** The run's first `calls` rows, each a nested call writing `fields` of their texts, 1 or 3. */
+export const trio = replicated.mutation({
+  args: { run: v.string(), calls: v.number(), fields: v.number() },
+  handler: async (ctx, { run, calls, fields }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(calls);
+    for (const row of rows)
+      await ctx.runMutation(wrote, { id: row._id, body: `${row.body}!`, fields });
+    const spent = await spending(ctx);
     const first = rows[0];
     if (first !== undefined) await ctx.db.patch(first._id, { spent });
     return spent;

@@ -28,7 +28,8 @@ Join:
     untyped; the join holds each value a view's cuts or a checkpoint's revision carries as bytes in
     the one encoding the store holds a row's values in (mutations/revisions.yaml, Stored), so no view or
     checkpoint nests deeper than Convex's 16 levels of a document, however deep the row it was read
-    from, nor measures more than the codec's bytes of the values it carries. A hand that throws fails only the call that made it: the next call hands again. A
+    from, nor measures more than the codec's bytes of the values it carries, each id a device minted
+    in them counted as Stored counts it, so a hand passes only what the revision made from it holds. A hand that throws fails only the call that made it: the next call hands again. A
     checkpoint a call takes leaves the join, so no later call takes it, and a restore whose revision
     no pending checkpoint carries restores only what the deployment holds, never a write the device
     did not make. A value flushed again

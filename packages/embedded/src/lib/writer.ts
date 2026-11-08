@@ -11,6 +11,7 @@ const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
 const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+const HOSTED = 2 + LIMITS.longestId;
 
 /**
  * Where a writer's bytes live: `grow` answers a buffer of at least `needed` bytes that begins with
@@ -28,6 +29,7 @@ export class Writer {
   private at = 0;
   /** Whether {@link stored} is writing, so a page's arrays and objects go as their records. */
   #runs = false;
+  #hosted = 0;
 
   constructor(
     capacity = 64,
@@ -78,6 +80,11 @@ export class Writer {
   /** Empties the writer, keeping its buffer for what is written next. */
   clear(): void {
     this.at = 0;
+    this.#hosted = 0;
+  }
+
+  get hosted(): number {
+    return this.#hosted;
   }
 
   private reserve(bytes: number): void {
@@ -350,11 +357,13 @@ export class Writer {
           this.str(value);
           return;
         }
+        const start = this.at;
         this.byte(Tag.ID);
         this.str(value.slice(0, split));
         this.reserve(16);
         Minted.pack(value, split, this.buffer, this.at);
         this.at += 16;
+        this.#hosted += Math.max(0, HOSTED - (this.at - start));
         return;
       }
       case "object":

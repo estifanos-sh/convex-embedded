@@ -317,13 +317,15 @@ fn parts(bytes: usize) -> usize {
 /// collaborative field written, the sequencer's wake at the first; each row with collaborative
 /// fields read or deleted, and each field of a deleted one detached; and each nested call, its
 /// function's load once, and a mutation's `flush`, `heads`, `values`, `drain` and `leave` of the
-/// run's join (docs/spec/mutations/nested.yaml, Join), a nested call's value read once more. None
+/// run's join (docs/spec/mutations/nested.yaml, Join), a nested call's value read once more and
+/// its view of each field past its first, and each revision call's take from the join. None
 /// of it is rolled back with a nested call's writes, but for what a call carries
 /// (docs/spec/runtime/limits/transactions.yaml, Carried).
 #[derive(Default)]
 struct Replay {
     loaded: FxHashSet<String>,
     joined: bool,
+    handed: bool,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
     /// How many fields `fields` holds.
@@ -657,18 +659,20 @@ impl Meter {
         }
     }
 
-    /// A nested call of `name`: the modules it loads, once a function, since a call's reads of
-    /// them merge with the last's; for a mutation, its join's reads and writes, or the component's
-    /// call in their place, the join's opening besides at the first, and the flush of what the
-    /// calling run made since the last, a call itself when `nested`; and for one of the
-    /// component's, the revision it names. An application's call starts only while the
-    /// transaction holds a call free, as the deployment's guard holds it (`Meter.guard`).
+    /// A nested call of `name`: the `takes` checkpoints it takes from the join once the run handed
+    /// it, the modules it loads, once a function, since a call's reads of them merge with the
+    /// last's; for a mutation, its join's reads and writes, or the component's call in their
+    /// place, the join's opening besides at the first, and the flush of what the calling run made
+    /// since the last, a call itself when `nested`; and for one of the component's, the revision
+    /// it names. Every call starts only while the transaction holds a call free, as the
+    /// deployment's guard holds each it wraps (`Meter.guard`).
     pub(crate) fn called(
         &mut self,
         name: &str,
         mutation: bool,
         nested: bool,
         arguments: usize,
+        takes: usize,
     ) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
@@ -678,17 +682,27 @@ impl Meter {
         if mutation && !component && carried > Limits::FUNCTION_ARGUMENT_BYTES {
             return Err(too_large(name, carried));
         }
+        if replay.handed && takes > 0 {
+            self.predict(&[
+                (Metric::DocumentsRead, takes * Limits::TAKE_DOCUMENTS_READ),
+                (
+                    Metric::BytesRead,
+                    takes * Limits::TAKE_DOCUMENTS_READ * Limits::JOIN_ROW_BYTES,
+                ),
+                (Metric::DatabaseQueries, takes * Limits::TAKE_INDEX_RANGES),
+                (Metric::DocumentsWritten, takes),
+            ])?;
+        }
+        self.reserve(&[(Metric::DatabaseQueries, Limits::CALL_INDEX_RANGES as u64)])?;
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
         let load = if replay.loaded.insert(name.to_owned()) {
             Limits::LOAD_INDEX_RANGES
         } else {
             0
         };
-        if !component {
-            self.reserve(&[(Metric::DatabaseQueries, Limits::CALL_INDEX_RANGES as u64)])?;
-        }
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
+        replay.handed |= mutation && !component;
         if !mutation {
             return self.predict(&[(Metric::DatabaseQueries, load)]);
         }
@@ -767,6 +781,17 @@ impl Meter {
         add(Metric::DocumentsWritten, rows + effects);
         add(Metric::BytesWritten, (rows + effects) * row);
         let value = Limits::JOIN_VALUE_BYTES;
+        let further = replay
+            .values
+            .values()
+            .flat_map(FxHashMap::values)
+            .map(FxHashMap::len)
+            .sum::<usize>()
+            .saturating_sub(1);
+        add(
+            Metric::DatabaseQueries,
+            usize::from(nested) * further * Limits::VIEW_INDEX_RANGES,
+        );
         for (table, rows) in std::mem::take(&mut replay.values) {
             let held_rows = replay.held.entry(table).or_default();
             for (id, fields) in rows {
@@ -805,19 +830,26 @@ impl Meter {
         }
     }
 
-    /// The revision checkpoints the run named since the meter last counted them.
+    /// The revision checkpoints the run named since the meter last counted them, and once the
+    /// run handed its join the record, the revision each restore's take reads back.
     pub(crate) fn checkpoints(&mut self, named: &[Checkpoint]) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        let bytes = named
-            .get(replay.checkpoints..)
-            .unwrap_or_default()
-            .iter()
-            .map(carried)
-            .sum();
+        let fresh = named.get(replay.checkpoints..).unwrap_or_default();
+        let bytes = fresh.iter().map(carried).sum();
+        let taken = if replay.handed {
+            fresh
+                .iter()
+                .filter_map(|checkpoint| checkpoint.revision.as_ref())
+                .map(Value::size)
+                .sum()
+        } else {
+            0
+        };
         replay.checkpoints = named.len();
-        self.wider(bytes)
+        self.wider(bytes)?;
+        self.predict(&[(Metric::BytesRead, taken)])
     }
 
     fn wider(&mut self, bytes: usize) -> Result<(), StorageError> {

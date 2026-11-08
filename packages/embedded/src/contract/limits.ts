@@ -105,9 +105,12 @@ export const LIMITS_DECLARATION = {
    * value itself; `componentIndexRanges`, each call of the component's own mutations in their
    * place, which with the run's reads of the row it names comes to the 30–32 the local backend
    * counts for a `rev.create` (its heads, values, lineages and revision).
-   * `loadIndexRanges`: what a function's modules read at its first nested call, about 7 on the local
-   * backend for the component as an application installs it; a call reads its modules again, which
-   * merge with the ranges the last read. `mintPage`: the ids one `mints` page
+   * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
+   * calls, 2 on the local backend for the component as its package exports it, the one way an
+   * application installs it (bundled from its source tree, every call reads 33 more);
+   * `takeIndexRanges` and `takeDocumentsRead`, each checkpoint a revision call takes from the run's
+   * join once the run handed it its record (`replays.take`); `viewIndexRanges`, each collaborative
+   * field a nested call writes past its first, its `B` view and logged rows. `mintPage`: the ids one `mints` page
    * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
    * component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
    * key at most; `detach*`, each collaborative field of a row a record deletes
@@ -136,6 +139,9 @@ export const LIMITS_DECLARATION = {
   joinValueBytes: 128,
   componentIndexRanges: 17,
   loadIndexRanges: 7,
+  takeIndexRanges: 5,
+  takeDocumentsRead: 3,
+  viewIndexRanges: 13,
   mintPage: 32,
   stepArgumentBytes: 256,
   detachDocumentsRead: 4,
