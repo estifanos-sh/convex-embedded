@@ -1823,7 +1823,7 @@ impl Txn<'_> {
         for holding in pull.holdings.iter().filter(|held| !held.grants.is_empty()) {
             let member = &holding.member;
             if let Some(row) = self.id_hosted(&member.table, &member.server_document_id)? {
-                self.fields_grants(&member.table, &row.local_id, &holding.grants)?;
+                self.fields_page_grants(&member.table, &row.local_id, &holding.grants)?;
             }
         }
         let result_changed = self.remote_results_write(results, &dropped, pull.read_at)?;

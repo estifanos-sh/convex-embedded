@@ -402,6 +402,16 @@ Echo:
         optimistic updates applied over it until a transition reaches each one's commit
       url: https://github.com/get-convex/convex-js/blob/main/src/browser/sync/optimistic_updates_impl.ts
 
+Paired:
+  rule: >-
+    A field's bound moves with the value the device holds of it. A page landing over a row a
+    pending write stands on moves only the row's base (mutations/replay.yaml, Based), so it moves
+    the bounds of the row's fields whose log the device has landed, which its fold renders whatever
+    the bound, and no other: a write of a field the device has not landed stands on the row's value
+    under the bound that value came with, and its log lands only at a bound rendering that value
+    (fields/log.yaml, Unlanded). The next page landing over the row with no pending write moves both.
+  from: [Echo, mutations/replay.Based, fields/log.Unlanded, principles.Deterministic]
+
 Adopt:
   rule: >-
     A page member with no id mapping on the device is a row to adopt under a new mapping, never a

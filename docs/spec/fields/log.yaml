@@ -965,8 +965,8 @@ Unlanded:
     its seed does for a later bound past a log another device started, or the empty log does with no
     open at all, each write becomes the row it would have been, on that frontier: it merges, and what others wrote since stands beside it. No
     text doubles, for the local fold never reaches the log and a write past the landing is an
-    ordinary row on the rows before it. A bound a page handed while the writes stood takes over once
-    the log lands, the feed reading to it. When no capability is held (no `open` is sent, the deployment
+    ordinary row on the rows before it. A page landing while the writes stand hands the field no bound
+    (sync/pages.yaml, Paired). When no capability is held (no `open` is sent, the deployment
     refusing one that carries none), the deployment takes none, a
     write names an item the value it stands on did not hold, or no frontier renders that value, the local fold is dropped and the records go carrying no row: each
     runs at head as plain Convex and is kept as a revision (fields/merge.yaml, Head), its after-image

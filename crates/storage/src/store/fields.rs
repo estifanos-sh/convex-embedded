@@ -1381,6 +1381,36 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Paired
+    pub(super) fn fields_page_grants(
+        &self,
+        table: &str,
+        row: &str,
+        caps: &[(String, String, i64)],
+    ) -> Result<(), StorageError> {
+        if !self.row_has_pending_edit(table, row)? {
+            return self.fields_grants(table, row, caps);
+        }
+        let identity = self.fields_identity();
+        let mut landed = Vec::with_capacity(caps.len());
+        for grant in caps {
+            let at = Place {
+                identity: &identity,
+                table,
+                row,
+                field: &grant.0,
+            };
+            if self
+                .driver
+                .keys(&mut |keys| keys.field_meta_read(at))?
+                .is_some_and(|meta| meta.landed)
+            {
+                landed.push(grant.clone());
+            }
+        }
+        self.fields_grants(table, row, &landed)
+    }
+
     /// docs/spec/fields/log.yaml, Feed: what the page's row carried of each of its fields.
     pub(crate) fn fields_grants(
         &self,
