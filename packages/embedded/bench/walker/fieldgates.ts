@@ -9,7 +9,9 @@ import { Frontier as Seen, Row } from "../../src/sequence/fold/row";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
 import { Handed } from "../../src/component/sequenced/handed";
-import { Tail as Tailing } from "../../src/component/sequenced/tail";
+import { Tail as Tailing, type Tailed } from "../../src/component/sequenced/tail";
+import { type Cut, Cuts } from "../../src/component/sequenced/cut";
+import { View } from "../../src/component/sequenced/view";
 import { Writer } from "../../src/sequence/id";
 import { Author, FieldLog, type Spent } from "./fieldlog";
 import { TailCost } from "./tailcost";
@@ -24,6 +26,7 @@ import type {
   Tail,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Frontier } from "../../../../docs/spec/fields/merge.yaml";
 
@@ -34,6 +37,14 @@ const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const outside = makeFunctionReference<"mutation">("fieldlog:outside");
+const viewed = makeFunctionReference<
+  "query",
+  { field: string; kind: unknown; after: ArrayBuffer; tail?: Tailed },
+  { cuts: Cut[]; tail: Tailed; below: boolean }
+>("fieldlog:view");
+const paired = makeFunctionReference<"query", { id: string }, { pair?: Value } | null>(
+  "fieldlog:kind",
+);
 
 const CELL = 400_000;
 const BACKLOG = 256;
@@ -77,6 +88,10 @@ export class FieldGates {
       ["ceiling: 400 KB cells past a held backlog until a push refuses", () => gates.ceiling()],
       ["raised: a record writes a field unnamed between two that name it", () => gates.raised()],
       ["tailcost: codec calls and map writes a record spends at 8 and 32", () => gates.cost()],
+      [
+        "reach: a key no known row wrote, past a range another key's rows absorbed",
+        () => gates.reach(),
+      ],
     ];
   }
 
@@ -96,6 +111,15 @@ export class FieldGates {
         return author;
       },
     };
+  }
+
+  static #ops(this: void, record: Record<string, unknown>): string {
+    const fields: unknown = record.fields;
+    const bytes: unknown = Array.isArray(fields) ? Reflect.get(fields[0], "row") : undefined;
+    if (!(bytes instanceof ArrayBuffer)) return "";
+    return Row.decode(new Uint8Array(bytes))
+      .ops.map(({ path, form }) => `${form.kind}@${canonicalJson(path)}`)
+      .join(",");
   }
 
   static #grown(author: Author, n: number, cell?: string): Value {
@@ -732,5 +756,83 @@ export class FieldGates {
       slope < 1,
       `tailrows: a record's tail grows ${slope.toFixed(2)} bytes per earlier record (the chain's text)`,
     );
+  }
+
+  /**
+   * {@link Unwritten}, {@link Absorbed}: one writer's rows write key `a`, then `b`, then `a`, on a
+   * field whose `b` only a settled row it never saw reached; its views at the first two of them,
+   * past a tail whose ranges absorb both, read what they read with no tail.
+   */
+  async reach(): Promise<void> {
+    const { gate } = this;
+    const field = schema.analysis.storeSchema.tables
+      .find(({ name }) => name === "kinds")
+      ?.mergeFields?.find(({ field: named }) => named === "pair");
+    if (field === undefined) throw new Error("no pair field");
+    const kind = Kinds.of(field);
+    const id = String(await gate.hosted.mutation(seedKinds, { run: `reach-${Date.now()}` }));
+    await gate.idle();
+    const [x, w] = [0, 1].map(() => new Author(gate, id, undefined, "kinds", "pair", kind));
+    if (x === undefined || w === undefined) return;
+    await x.catchUp();
+    await w.catchUp();
+    const seeded = x.put({ b: "old" });
+    print(`  the settled row's ops ${FieldGates.#ops(seeded)}`);
+    await x.send([seeded]);
+    await gate.idle();
+    await w.send([w.put({ a: "" })]);
+    await gate.idle();
+    const job: unknown = await gate.hosted.mutation(hold, { field: w.ref });
+    const records = [
+      w.put({ a: "x" }),
+      w.put({ a: "x", b: "n" }),
+      w.put({ a: "xy", b: "n" }),
+      w.put({ a: "xyz", b: "n" }),
+    ];
+    print(`  the writer's ops ${records.map((record) => FieldGates.#ops(record)).join("; ")}`);
+    const answers = await w.send(records);
+    const at = (counter: number): ArrayBuffer => {
+      const view = new View();
+      view.raise(w.writer.hex, counter);
+      return view.bytes;
+    };
+    const read = async (after: number, tail?: Tailed) =>
+      await gate.hosted.query(viewed, {
+        field: w.ref,
+        kind,
+        after: at(after),
+        ...(tail === undefined ? {} : { tail }),
+      });
+    const handed = new Handed().merge((await read(5)).tail);
+    const row = (await gate.hosted.query(paired, { id }))?.pair;
+    const ranges = (handed.wire.absorbed ?? []).map(
+      ({ slot, after, through }) =>
+        `${slot} (${View.decode(after).get(w.writer.hex)}, ${View.decode(through).get(w.writer.hex)}]`,
+    );
+    const kept = handed.wire.rows.map(({ row: held }) => Row.decode(new Uint8Array(held)).counter);
+    print(
+      `  answers ${answers.map(({ outcome }) => outcome).join(", ")}; the row holds ${canonicalJson(row)}; absorbed ${ranges.join(", ")}; rows kept ${kept.join(", ")}`,
+    );
+    for (const counter of [2, 3]) {
+      const absorbed = await read(counter, handed.wire);
+      const plain = await read(counter);
+      const [past, alone] = [absorbed, plain].map(({ cuts }) =>
+        canonicalJson(Cuts.apply(row, cuts)),
+      );
+      print(`  at the writer's row ${counter}: past the tail ${past}, with no tail ${alone}`);
+      gate.check(!plain.below && !absorbed.below, `reach: the view at ${counter} stood below`);
+      gate.check(
+        past === alone,
+        `reach: at ${counter} past the absorbing tail the view reads ${past}, with no tail ${alone}`,
+      );
+    }
+    await gate.hosted.mutation(release, {
+      job,
+      table: w.table,
+      rowId: w.id,
+      field: w.field,
+      ref: w.ref,
+    });
+    await gate.idle();
   }
 }

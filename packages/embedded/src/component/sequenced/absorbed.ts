@@ -110,12 +110,18 @@ export class Absorbed {
     counter > Math.max(this.after.get(writer), this.state.get(writer)) &&
     counter <= this.through.get(writer);
 
-  /** {@link Unwritten}: a row it absorbs that `knows` holds, by each writer's lowest. */
+  /** {@link Unwritten}: a row it absorbs that writes its slot and `knows` holds. */
   reached(knows: Known): boolean {
-    return this.through.held.some(([writer, through]) => {
-      const lowest = Math.max(this.after.get(writer), this.state.get(writer)) + 1;
-      return lowest <= through && knows(writer, lowest);
-    });
+    const first = (writer: string, counter: number, rise: number, len: number): boolean =>
+      knows(writer, rise < 0 ? counter + rise * (len - 1) : counter);
+    return (
+      this.runs.some(
+        ({ run }) =>
+          first(run.writer, run.counter, run.rise, run.len) ||
+          run.deleters.some(({ writer, counter, rise }) => first(writer, counter, rise, run.len)) ||
+          run.marks.some(({ writer, counter }) => knows(writer, counter)),
+      ) || this.units.some(({ row }) => knows(row.writer.hex, row.counter))
+    );
   }
 
   /** {@link AbsorbedLaw} */

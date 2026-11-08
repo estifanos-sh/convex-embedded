@@ -238,6 +238,7 @@ export default defineEmbeddedSchema({
         ),
       }),
     ),
+    pair: v.optional(e.doc(v.object({ a: v.optional(e.text()), b: v.optional(e.text()) }))),
     deep: v.optional(
       e.doc(
         v.object({

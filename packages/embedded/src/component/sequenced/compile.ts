@@ -200,13 +200,7 @@ export class Compile {
         Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
       ),
     );
-    const placing = await Placing.whole(
-      this.field.ids(),
-      this.field.tree(slot),
-      units,
-      this.field.tail.absorbed.get(slot)?.past(this.field.state),
-    );
-    const fragment = placing.fragment;
+    const { fragment } = await this.field.whole(slot, units);
     if (fragment === undefined) return;
     for (const change of changes) {
       const form = this.#resolve(fragment, change);

@@ -903,12 +903,15 @@ export class Field {
     );
   }
 
-  tree(slot: string): Tree {
-    return this.#tree(slot);
-  }
-
-  /** {@link Highest} */
-  ids(): Ids {
-    return this.#ids(this.tail.keys);
+  /** {@link Unplaced}, {@link Highest}: the slot's whole fragment past the tail `units`. */
+  async whole(slot: string, units: readonly Unit[]): Promise<Placing> {
+    const placing = await Placing.whole(
+      this.#ids(this.tail.keys),
+      this.#tree(slot),
+      units,
+      this.tail.absorbed.get(slot)?.past(this.state),
+    );
+    Field.#placed(placing);
+    return placing;
   }
 }

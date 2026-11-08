@@ -106,8 +106,8 @@ Stranded:
       what: >-
         plain Convex lost 995 to 997 of 1000 writes at n = 200 and 100 of 100 at n = 20 when
         the page closed in the task of the writes, on Chromium and WebKit; at n = 20 it still
-        lost 95 of 100 closing 20 ms after the writes (Chromium) and 2 of 100 closing 500 ms
-        after, about 20 to 25 ms a mutation; the one mutation running at the close finished, about
+        lost 95 of 100 closing 20 ms after the writes and 2 of 100 closing 500 ms after
+        (Chromium), about 20 to 25 ms a mutation; the one mutation running at the close finished, about
         one a round at n = 200
       url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
     - name: dclose2, main on the same previews

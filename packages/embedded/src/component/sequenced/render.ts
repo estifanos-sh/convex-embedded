@@ -4,7 +4,7 @@ import type { Path, Step } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import type { Field } from "./field";
 import { Lists } from "./lists";
-import { Placing, type Unit } from "./placing";
+import type { Unit } from "./placing";
 import type { Logged } from "./log";
 import { Registers, type Write } from "./keyed";
 import { Routes } from "./route";
@@ -42,13 +42,8 @@ export class Render {
     switch (kind.kind) {
       case "text":
       case "rich": {
-        const placing = await Placing.whole(
-          field.ids(),
-          field.tree(slot),
-          this.#units(slot),
-          field.tail.absorbed.get(slot)?.past(field.state),
-        );
-        const [text, stretches] = placing.fragment?.render(knows) ?? ["", []];
+        const { fragment } = await field.whole(slot, this.#units(slot));
+        const [text, stretches] = fragment?.render(knows) ?? ["", []];
         return kind.kind === "text"
           ? text
           : {

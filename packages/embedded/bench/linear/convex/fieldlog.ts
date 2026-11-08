@@ -263,6 +263,13 @@ export const below = query({
     ).below,
 });
 
+/** A field's view at `after` past `tail`, as a push's call reads it. */
+export const view = query({
+  args: { field: v.string(), kind: v.any(), after: v.bytes(), tail: v.optional(v.any()) },
+  handler: async (ctx, args) =>
+    await ctx.runQuery(components.embedded.fields.view, { ...args, entered: true }),
+});
+
 export const experimental_reuseContext = true;
 
 export const grant = mutation({
