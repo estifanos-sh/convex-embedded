@@ -410,7 +410,7 @@ export class Capture implements HostedWriter {
   }
 
   async #held(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
-    return row === null ? null : ((await this.#projected(table, [row]))[0] ?? null);
+    return row === null ? null : ((await this.#projected(table, [row], false))[0] ?? null);
   }
 
   /** A row a query reached. */
@@ -421,10 +421,15 @@ export class Capture implements HostedWriter {
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
     for (const { _id } of values)
       if (typeof _id === "string") this.#queried.add(memberKey(table, _id));
-    return await this.#projected(table, values);
+    return await this.#projected(table, values, true);
   }
 
-  async #projected(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
+  /** `queried`: whether a query read `values` in the transaction ({@link Snapshot}). */
+  async #projected(
+    table: string,
+    values: GenericDocument[],
+    queried: boolean,
+  ): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return values;
@@ -448,7 +453,7 @@ export class Capture implements HostedWriter {
       }
       const key = memberKey(table, rowId);
       if (this.writes !== undefined) {
-        if (!this.#rows.has(key) || this.#snapshot.has(key)) {
+        if (queried && (!this.#rows.has(key) || this.#snapshot.has(key))) {
           this.#rows.set(key, Value.clone(value));
           this.#snapshot.delete(key);
         }

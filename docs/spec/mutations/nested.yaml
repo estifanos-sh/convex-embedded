@@ -25,7 +25,9 @@ Join:
     never every view or checkpoint of the record, and a record's field is viewed once however many
     nested calls read it. A view or checkpoint past a document's bytes refuses the record
     `EMBEDDED_INADMISSIBLE` `limitExceeded` as its run hands it, before Convex refuses the document
-    untyped. A hand that throws fails only the call that made it: the next call hands again, and a nested call that finds no checkpoint below the record's last ordinal is refused
+    untyped; the join holds each value a view's cuts or a checkpoint's revision carries as its
+    Convex JSON, as it holds a flushed value, so no view or checkpoint nests deeper than Convex's 16
+    levels of a document, however deep the row it was read from. A hand that throws fails only the call that made it: the next call hands again, and a nested call that finds no checkpoint below the record's last ordinal is refused
     `EMBEDDED_INVARIANT`, never run as a restore the device did not make. A value flushed again
     heads parts of its own and leaves the parts it replaced, unread, to the join's sweep, so a flush
     reads nothing of what it replaces; a flush writes only what the run wrote since the last, each

@@ -44,6 +44,6 @@ export class Turn implements Port {
   };
 
   private after<T>(work: () => Promise<T>): Promise<T> {
-    return this.queued === 0 ? work() : this.last.then(work);
+    return this.queued === 0 ? work() : this.queue(work);
   }
 }

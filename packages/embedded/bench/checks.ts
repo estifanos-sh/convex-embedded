@@ -48,6 +48,7 @@ import { PlainCheck } from "./plain";
 import { StructuredCheck } from "./structured";
 import { LandedCheck } from "./landed";
 import { linearSizes } from "./linear/sizes";
+import { JoinedCheck } from "./joined";
 import { NestedCheck } from "./nested";
 import { CeilingCheck } from "./ceiling";
 import { PartsCheck } from "./parts";
@@ -182,6 +183,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   carry, grow linearly with its nested calls; a call chained off an un-awaited one lands or the
  *   record is refused typed; and a run past Convex's 16 MiB of reads is refused where Convex's
  *   reads cross its limit, never for the replay's own, while one under it lands (`nested.ts`).
+ * - `joined`: a revision checkpoint taken while a nested call is pending lands, taken after it on
+ *   both sides; what a push reads of a row its replay read by `get` is reported (`joined.ts`).
  * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its
  *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
  *   device `limitExceeded` (`ceiling.ts`).
@@ -466,6 +469,7 @@ const SPECS: Record<string, Spec> = {
   actions: { devices: 1, notes: 0, into: one },
   parts: { devices: 1, notes: 0, into: one },
   nested: { devices: 1, notes: 0, into: one },
+  joined: { devices: 1, notes: 0, into: one },
   ceiling: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
   removed: { devices: 2, notes: 0, into: one },
@@ -749,6 +753,8 @@ if (workload === "search") {
   await new ForgedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "nested") {
   await new NestedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "joined") {
+  await new JoinedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ceiling") {
   await new CeilingCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "parts") {

@@ -117,6 +117,7 @@ const CHECKS = [
   "actions",
   "parts",
   "nested",
+  "joined",
   "ceiling",
   "unread",
   "removed",

@@ -368,10 +368,12 @@ export class Run {
       db: this.capture,
       meta: {
         ...ctx.meta,
-        getTransactionMetrics: async () =>
-          Meter.spent(
-            await ctx.meta.getTransactionMetrics(),
-            Meter.more(this.#before, this.unmetered),
+        getTransactionMetrics: () =>
+          turn.after(async () =>
+            Meter.spent(
+              await ctx.meta.getTransactionMetrics(),
+              Meter.more(this.#before, this.unmetered),
+            ),
           ),
       },
       runQuery: queryCall((reference, args, options) => {
@@ -380,7 +382,8 @@ export class Run {
       }),
       runMutation: mutationCall((reference, args) => {
         const path = componentPath(reference);
-        if (path !== undefined) return this.revisions.call(path, reference, args);
+        if (path !== undefined)
+          return turn.queue(async () => await this.revisions.call(path, reference, args));
         return this.#nested(reference, args);
       }),
       scheduler: {
