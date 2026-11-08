@@ -5,13 +5,15 @@ import { makeFunctionReference } from "convex/server";
 import { canonicalJson } from "../../src/lib/hash";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Kinds } from "../../src/server/kinds";
+import type { Edit } from "../../src/sequence/op";
+import { Fold } from "../../src/sequence/fold/field";
 import type { Kind } from "../../src/sequence/schema";
 import schema from "../linear/convex/schema";
 import { Caller, inserted } from "./fieldauth";
 import { Author, FieldLog } from "./fieldlog";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Carried } from "../../../../docs/spec/fields/merge.yaml";
-import type { Exit, Feed, Unplaced } from "../../../../docs/spec/fields/log.yaml";
+import type { Exit, Feed, Moved, Unplaced } from "../../../../docs/spec/fields/log.yaml";
 
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
@@ -27,6 +29,7 @@ const remove = makeFunctionReference<"mutation">("notes:remove");
 const outside = makeFunctionReference<"mutation">("fieldlog:outside");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const collected = makeFunctionReference<"query">("fieldlog:collected");
+const kept = makeFunctionReference<"query">("sequencer:kept");
 const TABLE = "notes";
 const FIELD = "plain";
 
@@ -90,6 +93,7 @@ export class FieldReview {
       ["review backlog: a feed behind an unshown row", () => review.backlog()],
       ["review behind: a push from an old frontier", () => review.behind()],
       ["review writers: a field's writers ever", () => review.writers()],
+      ["review lifetime: a text's root over 1,000 writers", () => review.lifetime()],
     ];
   }
 
@@ -844,6 +848,61 @@ export class FieldReview {
       });
       FieldLog.table(fed);
     }
+  }
+
+  /** {@link Moved} */
+  async lifetime(): Promise<void> {
+    const { gate } = this;
+    const SPREAD = 32;
+    const GROUP = 10;
+    const FRONTIER_VIEWS = 3;
+    const a = await gate.note();
+    await a.send([a.whole("abcdefghij".repeat(30_000))]);
+    await gate.idle();
+    await a.catchUp();
+    const root = async (): Promise<{ bytes: number; docs: number }> => {
+      const spent = await gate.spent(async () => {
+        await gate.hosted.query(kept, { field: a.ref });
+      });
+      const read = spent.get("sequencer:kept");
+      return { bytes: read?.bytes ?? 0, docs: read?.documents ?? 0 };
+    };
+    const measured = new Map<number, { bytes: number; docs: number }>();
+    let refused = 0;
+    for (let writers = 0; writers < 1000; writers += GROUP) {
+      const length = a.text.length;
+      const answers = await Promise.all(
+        Array.from({ length: GROUP }, async () => {
+          const other = new Author(gate, a.id, a.cap, a.table, a.field);
+          other.fold = Fold.decode(a.kind, Fold.TOP, a.fold.encode());
+          const edits = Array.from({ length: SPREAD }, (_, at): Edit => ({
+            path: [],
+            change: { kind: "insert", rank: Math.floor((at * length) / SPREAD) + at, text: "w" },
+          }));
+          const [answer] = await other.send([other.edits(edits)]);
+          return answer;
+        }),
+      );
+      refused += answers.filter((answer) => answer?.outcome !== "merge").length;
+      await a.catchUp();
+      const reached = writers + GROUP;
+      if (reached % 100 === 0) await gate.idle();
+      if (reached === 100 || reached === 1000) measured.set(reached, await root());
+    }
+    const small = measured.get(100);
+    const large = measured.get(1000);
+    if (small === undefined || large === undefined) throw new Error("lifetime: no measurement");
+    const perWriter = (large.bytes - small.bytes) / 900;
+    const views = FRONTIER_VIEWS * 22;
+    print(
+      `  root, rendered and control: ${small.bytes} bytes (${small.docs} docs) at 100 writers, ${large.bytes} (${large.docs}) at 1,000 (${(large.bytes / Math.max(1, small.bytes)).toFixed(2)}x); ${perWriter.toFixed(1)} bytes per writer against the frontier views' ${views}; ${refused} records not merged`,
+    );
+    gate.check(refused === 0, `lifetime: ${refused} of 1,000 writers' records not merged`);
+    gate.check(
+      perWriter <= views + 8,
+      `lifetime: the root grows ${perWriter.toFixed(1)} bytes per lifetime writer, past the frontier views' ${views}`,
+    );
+    await gate.converged(a, "lifetime");
   }
 
   async #lost(text: string, secret: string): Promise<Note & { carol: Caller; writes: Author }> {

@@ -3,7 +3,6 @@ import { type Infer, v } from "convex/values";
 import { hostedError } from "../../lib/error";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Keys } from "./keys";
-import { View } from "./view";
 import type { Dead, Moved, Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 const FAN = 64;
@@ -14,7 +13,7 @@ export const entryValidator = v.object({
   n: v.number(),
   vis: v.number(),
   live: v.optional(v.number()),
-  dots: v.bytes(),
+  ts: v.commitTs(),
 });
 export type Entry = Infer<typeof entryValidator>;
 
@@ -97,7 +96,7 @@ export class Tree {
   async descend(
     want: readonly (readonly [string, string])[],
     solid: readonly (readonly [string, string])[] = want,
-    back?: View,
+    since?: bigint,
   ): Promise<Hit[]> {
     if (this.#top.entries.length === 0) {
       const empty: Hit = {
@@ -125,7 +124,7 @@ export class Tree {
           const hi = node.entries[at + 1]?.k ?? node.hi;
           const before = offset;
           offset += entry.vis;
-          const moved = back !== undefined && View.decode(entry.dots).past(back).length > 0;
+          const moved = since !== undefined && (typeof entry.ts !== "bigint" || entry.ts >= since);
           if (!moved && !overlaps(want, lo, hi)) return;
           if (living(entry) === 0 && !overlaps(solid, lo, hi)) {
             hits.push({
@@ -313,7 +312,15 @@ export class Tree {
         n: chunk.reduce((sum, { n }) => sum + n, 0),
         vis: chunk.reduce((sum, { vis }) => sum + vis, 0),
         live: chunk.reduce((sum, entry) => sum + living(entry), 0),
-        dots: chunk.reduce((sum, { dots }) => sum.union(View.decode(dots)), new View()).bytes,
+        ts: chunk.reduce<Entry["ts"]>(
+          (latest, { ts }) =>
+            typeof latest !== "bigint" || typeof ts !== "bigint"
+              ? db.vars.commitTs
+              : ts > latest
+                ? ts
+                : latest,
+          0n,
+        ),
       });
     }
     return out;

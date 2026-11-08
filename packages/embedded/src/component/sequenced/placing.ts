@@ -70,7 +70,7 @@ export class Placing {
     ids: Ids,
     tree: Tree,
     units: readonly Unit[],
-    back?: View,
+    since?: bigint,
   ): Promise<Placing> {
     const minted = new Map<string, (readonly [number, number, number])[]>();
     for (const [at, { op }] of units.entries())
@@ -120,7 +120,7 @@ export class Placing {
           ];
     });
     const hits =
-      runs.length === 0 && back === undefined ? [] : await tree.descend(runs, solid, back);
+      runs.length === 0 && since === undefined ? [] : await tree.descend(runs, solid, since);
     await tree.load(hits);
     const groups: Hit[][] = [];
     for (const hit of hits) {
@@ -260,11 +260,11 @@ export class Placing {
     await tree.load(hits);
     for (const hit of hits) {
       const { runs } = Fragment.load([hit.body ?? EMPTY_PAGE]);
-      const { body, n, vis, live, dots } = Fragment.encode(runs, keep, floor);
+      const { body, n, vis, live } = Fragment.encode(runs, keep, floor);
       if (body === hit.body) continue;
       const id = await db.insert("fieldPages", { field, body });
       if (hit.id !== undefined) garbage.push(hit.id);
-      hit.replace = [{ k: hit.k, id, n, vis, live, dots }];
+      hit.replace = [{ k: hit.k, id, n, vis, live, ts: db.vars.commitTs }];
     }
   }
 
@@ -345,10 +345,10 @@ export class Placing {
         const encoded = chunks.map((chunk) => Fragment.encode(chunk, keep, floor));
         if (encoded.length === 1 && encoded[0]?.body === hit.body) continue;
         const entries: Entry[] = [];
-        for (const [part, { body, n, vis, live, dots }] of encoded.entries()) {
+        for (const [part, { body, n, vis, live }] of encoded.entries()) {
           const k = keys[part] ?? hit.k;
           const id = await db.insert("fieldPages", { field, body });
-          entries.push({ k, id, n, vis, live, dots });
+          entries.push({ k, id, n, vis, live, ts: db.vars.commitTs });
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;

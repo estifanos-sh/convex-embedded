@@ -149,7 +149,7 @@ const number = (value: unknown): number => (typeof value === "number" ? value : 
 export class Author {
   readonly replicaId = randomBytes(16).toString("hex");
   readonly writer = Writer.replica(this.replicaId);
-  readonly fold: Fold;
+  fold: Fold;
   readonly flipped = new Set<string>();
   readonly dots: string[] = [];
   counter = 0;

@@ -334,12 +334,13 @@ export class Field {
     before: View,
     after: View,
     stood = after,
+    since?: bigint,
   ): Promise<Cut[]> {
     const out: Cut[] = [];
     const ids = (this.#viewing ??= this.#ids(this.tail.keys));
     const writes: Write[] = [];
     const differing: Write[] = [];
-    const routes = this.#routes(rows, regions, true);
+    const routes = this.#routes(rows, regions, since !== undefined);
     for (const { route, units } of routes.values()) {
       switch (route.kind) {
         case "text": {
@@ -348,7 +349,7 @@ export class Field {
             ids,
             this.#tree(Routes.slot(route.path)),
             units,
-            after,
+            since,
           );
           Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
@@ -656,17 +657,29 @@ export class Field {
           ? [[writer, low, Math.min(high, before.get(writer))] as const]
           : [],
       );
-    const regions = this.#paged ? [] : (await this.#dots(excluded)).map(({ row }) => row);
+    const moved = await this.#dots(excluded, this.#paged);
+    const lagging = new Set(moved.map(({ row }) => row.writer.hex));
+    const since =
+      excluded.length === 0
+        ? undefined
+        : excluded.every(([writer]) => lagging.has(writer))
+          ? moved.reduce((least, { ts }) => (ts < least ? ts : least), Log.OWN)
+          : 0n;
+    const regions = this.#paged ? [] : moved.map(({ row }) => row);
     const stated = pending === undefined ? undefined : View.of(pending.frontier);
     const behind =
       pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
-    return await this.cuts(rows, regions, before, after, behind ? stated : after);
+    return await this.cuts(rows, regions, before, after, behind ? stated : after, since);
   }
 
-  async #dots(ranges: readonly (readonly [string, number, number])[]): Promise<Logged[]> {
-    const read = ranges.filter((range) => !this.#read.has(range.join()));
-    const key = (range: readonly [string, number, number]): string => `\u0002${range.join()}`;
-    const fresh = await Log.dots(
+  async #dots(
+    ranges: readonly (readonly [string, number, number])[],
+    earliest = false,
+  ): Promise<Logged[]> {
+    const key = (range: readonly [string, number, number]): string =>
+      `${earliest ? "\u0003" : "\u0002"}${range.join()}`;
+    const read = ranges.filter((range) => !this.#read.has(key(range)));
+    const fresh = await (earliest ? Log.earliest : Log.dots)(
       this.db,
       this.ref,
       read.filter((range) => this.tail.carried(key(range)) === undefined),
@@ -689,10 +702,10 @@ export class Field {
           key(range),
           rows.map(({ row, ts, seq }) => ({ row: Bytes.buffer(row.encode()), ts, seq })),
         );
-      this.#read.set(range.join(), rows);
+      this.#read.set(key(range), rows);
     }
     return ranges
-      .flatMap((range) => this.#read.get(range.join()) ?? [])
+      .flatMap((range) => this.#read.get(key(range)) ?? [])
       .sort((a, b) => Log.order(a, b));
   }
 

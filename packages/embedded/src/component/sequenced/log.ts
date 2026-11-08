@@ -12,6 +12,7 @@ import type {
   Feed,
   Idle,
   Listed,
+  Moved,
   Settled,
   Shown,
   Slice,
@@ -497,6 +498,26 @@ export class Log {
     ranges: readonly (readonly [string, number, number])[],
   ): Promise<Logged[]> {
     return (await Log.#docs(db, field, ranges)).map(Log.decode).sort((a, b) => Log.order(a, b));
+  }
+
+  /** {@link Moved} */
+  static async earliest(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    ranges: readonly (readonly [string, number, number])[],
+  ): Promise<Logged[]> {
+    const docs = await Promise.all(
+      ranges.map(([writer, low, high]) =>
+        db
+          .query("fieldLog")
+          .withIndex("by_dot", (q) =>
+            q.eq("field", field).eq("writer", writer).gt("counter", low).lte("counter", high),
+          )
+          .first(),
+      ),
+    );
+    return docs.flatMap((doc) => (doc === null ? [] : [Log.decode(doc)]));
   }
 
   static order(this: void, a: Past, b: Past): number {

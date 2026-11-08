@@ -152,7 +152,7 @@ Tail:
     transaction and once in it, and each id its rows name once (Highest). A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
-    read (Listed), as the push first read them, and the rows at or below the state a view of a field other than a text moves back over (Reads, Moved), for no fold rewrites
+    read (Listed), as the push first read them, and the rows at or below the state a view moves back over, of a text only the earliest of each writer (Reads, Moved), for no fold rewrites
     those and each record of a push behind them names the same ones (Carrying): a push never
     writes these, so it reads them once, and a call reads a slot's seed once however many times
     it opens the field. The tail also carries the ids its views resolved. The tail is dropped when
@@ -224,13 +224,16 @@ Runs:
 
 Moved:
   rule: >-
-    Each entry of a text's page tree names, for each writer, the newest counter whose insert, delete
-    or mark its pages hold, so a view moving a text field back to a frontier reads the pages holding
-    a counter that frontier lacks and no row of the log: a record costs the pages its frontier's lag
-    touched, never the rows behind it, however often it is sent again while other writers move the
-    field. A field of any other kind reads the rows it moves back over, for its slots and registers
-    are found by them.
-  from: [Paged, Runs, Reads, principles.Cost]
+    Each entry of a page tree stands at the commit of the fold that last rewrote it, a node's at its
+    newest child's, so an entry holds no row logged after it. A view moving a field back to a
+    frontier reads, for each writer the frontier lags, the earliest row it lacks, which is that
+    writer's earliest past it for a writer's rows are logged in counter order, and descends only
+    the entries at or after the earliest of those: a text reads one row per lagging writer and the
+    pages rewritten since its lag began, never the rows behind it, however often it is sent again
+    while other writers move the field, and an entry's size never grows with the field's writers. A
+    field of any other kind reads the rows it moves back over, for its slots and registers are found
+    by them, a text nested in it descending the same entries.
+  from: [Paged, Cursor, Reads, principles.Cost]
 
 Containers:
   rule: >-

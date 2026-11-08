@@ -6,7 +6,6 @@ import { Id, Writer } from "../../sequence/id";
 import { Ops, type Side } from "../../sequence/fold/row";
 import type { Placed } from "../../sequence/fold/positions";
 import { Seat } from "./seat";
-import { View } from "./view";
 import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -578,7 +577,7 @@ export class Fragment {
     runs: readonly Run[],
     keep: Known,
     floor: Known,
-  ): { body: string; n: number; vis: number; live: number; dots: ArrayBuffer } {
+  ): { body: string; n: number; vis: number; live: number } {
     const writers = new Map<string, number>();
     const name = (hex: string): number => {
       const held = writers.get(hex);
@@ -595,13 +594,8 @@ export class Fragment {
         else parts[parts.length - 1] = joined;
       }
     let [n, vis, live] = [0, 0, 0];
-    const dots = new View();
     const stored: Stored["r"][number][] = [];
     for (const run of parts) {
-      dots.raise(run.writer, run.counter + Math.max(0, run.rise * (run.len - 1)));
-      for (const { writer, counter, rise } of run.deleters)
-        dots.raise(writer, counter + Math.max(0, rise * (run.len - 1)));
-      for (const { writer, counter } of run.marks) dots.raise(writer, counter);
       n += run.len;
       if (!run.dead) live += run.len;
       if (!run.dead && run.deleters.length === 0) vis += run.len;
@@ -636,12 +630,6 @@ export class Fragment {
       else if (named.length > 0) stored.push([...held, named]);
       else stored.push(held);
     }
-    return {
-      body: JSON.stringify({ w: [...writers.keys()], r: stored }),
-      n,
-      vis,
-      live,
-      dots: dots.bytes,
-    };
+    return { body: JSON.stringify({ w: [...writers.keys()], r: stored }), n, vis, live };
   }
 }
