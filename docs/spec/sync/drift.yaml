@@ -55,8 +55,8 @@ Diverged:
     `(ts, seq)`: a commit timestamp no later commit repeats, for Convex's clock moves on across a
     restore, a flip rewrites a row in place, and a row leaves the log only with its whole field. A
     feed answers `diverged` for a field whose log holds no row at the cursor it names and whose
-    rendered document stands; a collection takes the rendered document first (fields/log.yaml,
-    Collected), so a field being collected answers nothing (mutations/delete.yaml, Gone), and a
+    rendered document stands; a collection takes the field's live mark and its rendered document
+    first (fields/log.yaml, Collected), so a field being collected answers nothing (mutations/delete.yaml, Gone), and a
     field the restore took whole answers nothing the same way, for nothing the deployment holds
     tells the two apart. What it wrote is the newest counter whose answer it holds: an identity read
     names it with the store's writer and answers `diverged` when that writer's admission

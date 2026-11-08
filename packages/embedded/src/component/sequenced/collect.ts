@@ -64,7 +64,9 @@ export class Collect {
     field: string,
   ): AsyncGenerator<
     Doc<
+      | "fieldLive"
       | "fieldLog"
+      | "fieldShown"
       | "fieldPages"
       | "fieldNodes"
       | "fieldIds"
@@ -79,8 +81,10 @@ export class Collect {
     >
   > {
     const { db } = this;
+    yield* db.query("fieldLive").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldRendered").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldLog").withIndex("by_cursor", (q) => q.eq("field", field));
+    yield* db.query("fieldShown").withIndex("by_writer", (q) => q.eq("field", field));
     yield* db.query("fieldLists").withIndex("by_cursor", (q) => q.eq("field", field));
     yield* db.query("fieldSeeded").withIndex("by_slot", (q) => q.eq("field", field));
     yield* db.query("fieldSeeds").withIndex("by_field", (q) => q.eq("field", field));

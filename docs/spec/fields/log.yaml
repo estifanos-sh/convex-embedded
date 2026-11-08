@@ -52,14 +52,20 @@ Shown:
     A push writes no component document a fold reads, so what a field shows at a snapshot has one definition: `fieldRendered.shown`, which a fold and an unmoved rendering record raise, and every row past the root's
     cursor at or below the snapshot flagged `rendered`, read by the index
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A fold that
-    writes `fieldRendered` names on it the root's cursor it commits, `upTo`; one that writes the
-    root alone raises nothing shown, so the rendered document and the flagged rows past its `upTo`
-    read what is shown without the root. A flagged row at or below that `upTo` is in the rendered
-    document, so a feed asks of a row it reads its own flag, then the rendered document, then the
-    first row of its writer flagged at or past its counter, and of `own` the rendered document and
-    the writer's last flagged row, both by the index `["field", "rendered", "writer", "counter"]`:
-    it reads no flagged row it does not need, however far quiet folds leave `upTo` behind. The
-    digest and the snapshot `at` it stands at are the root's, which no feed reads, so `fieldRendered` changes only when what is shown does. A rendering record,
+    raises what a writer shows appends, for each writer it raises, a mark `fieldShown` naming the
+    writer and the counter now shown, `["field", "writer", "counter"]`, which nothing rewrites and
+    only a collection deletes; one that writes the root alone raises nothing shown and appends
+    none. A feed reads what is shown from the field's live mark, the log and the marks alone, never
+    `fieldRendered`: nothing while the live mark is absent (Started, Collected); of a row it reads,
+    its own flag, then the first mark of its writer at or past its counter, then the first row of
+    its writer flagged at or past it, by the index `["field", "rendered", "writer", "counter"]`; of
+    `own`, the writer's last flagged row and its last mark past that row's counter. What is shown
+    only grows (Unshown) and a fold shows a prefix of the log in cursor order (Slice), so each read
+    either finds a document no commit rewrites or ranges over keys that only showing that row, or
+    that writer past that counter, can write: a fold that shows other writers' rows, rows past the
+    feed's bound, or nothing, reruns no feed, and neither does a rendering record that leaves its
+    row unmoved. The digest and the snapshot `at` it stands at are the root's, which no feed reads.
+    A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
     on and writes the digest through `fields.shown`, the one push path to the root, stamped
@@ -151,8 +157,7 @@ Tail:
     an earlier record's adopt log them, and every row the push renders raises what the tail shows, so
     a head write reads each row its push deferred or refused once, at the first head write after it. The tail
     holds what Shown reads, raised by the root's state, for a fold shows every row it folds, so what
-    the tail shows is what the field shows, a quiet fold's rows past `fieldRendered.upTo` among
-    them, and neither a head write nor a rendering record's floor read reads again a row a fold
+    the tail shows is what the field shows, the rows a quiet fold passed among them, and neither a head write nor a rendering record's floor read reads again a row a fold
     passed. It crosses with it the mark that it did, so a push
     reads the flagged rows once however many calls it makes.
   from: [Cursor, Snapshot, Shown, Unshown, Forced, Listed, Carrying, principles.Cost]
@@ -260,7 +265,8 @@ Highest:
 
 Started:
   rule: >-
-    A field starts in one transaction: its control document, root, rendered tail and first log row,
+    A field starts in one transaction: its control document, root, rendered tail, live mark and
+    first log row,
     serialized on the control document's unbounded unique read, so concurrent first writes meet there
     and no read answers a silent `null`.
   from: [Control]
@@ -499,8 +505,8 @@ Reread:
     it stood, a flip (Unmoved, Settled), so no page reruns and no bound reaches them. While a device
     is owed rows of a field (fields/sequencer.yaml, Lag) its feed read names its replica, `own`, and
     answers `shown`, the highest counter the field shows of the writer that replica hashes to
-    (fields/ids.yaml, Owner), on the rendered document and that writer's last flagged row
-    (Shown), never the root, as every feed read of what is shown reads it: a fold that writes
+    (fields/ids.yaml, Owner), on that writer's last flagged row and its last mark past it
+    (Shown), never the rendered document or the root, as every feed read of what is shown reads it: a fold that writes
     the root alone, a digest it passes included, reruns no feed, and a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
     clamped to it: a count of the caller's own rows discloses no value, and a clamp would hide the
     very rows this rule exists to reach. The log names writers, never replicas, so no caller names
@@ -687,8 +693,10 @@ Collected:
     Deleting a row with collaborative fields, through a replicated function, starts a component pass
     that deletes each field's rendered, log, pages, nodes, ids, keys, lists, seeds, root and control
     documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
-    concurrent wake finds it, rendered first so no feed reads a log the pass has begun as one a
-    restore moved back (sync/drift.yaml, Diverged). A row deleted by a plain mutation has no event of its own: a device's
+    concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
+    field being collected answers nothing from the pass's first step, as it did when the rendered
+    document went first, and none reads a log the pass has begun as one a restore moved back
+    (sync/drift.yaml, Diverged), and the shown marks after the log. A row deleted by a plain mutation has no event of its own: a device's
     refused write to it, or the next settle of one of its fields, finds the row gone and starts the
     pass, and until one of those comes its documents stay. A refused write looks on its push's
     snapshot, which no limit of the push counts, so a refusal after a run that spent the push's

@@ -22,11 +22,12 @@ import type {
   Paged,
   Rendered,
   Root,
+  Shown,
   Whole,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -61,11 +62,12 @@ export default defineSchema({
   })
     .index("by_field", ["field"])
     .index("by_floored", ["field", "floored"]),
-  fieldRendered: defineTable({
-    field: v.string(),
-    shown: v.bytes(),
-    upTo: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
-  }).index("by_field", ["field"]),
+  fieldRendered: defineTable({ field: v.string(), shown: v.bytes() }).index("by_field", ["field"]),
+  fieldShown: defineTable({ field: v.string(), writer: v.string(), counter: v.number() }).index(
+    "by_writer",
+    ["field", "writer", "counter"],
+  ),
+  fieldLive: defineTable({ field: v.string() }).index("by_field", ["field"]),
   fieldControl: defineTable({
     field: v.string(),
     table: v.string(),

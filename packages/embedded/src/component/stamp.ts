@@ -21,7 +21,9 @@ import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 export const CLEARED = [
   "fieldControl",
   "fieldFences",
+  "fieldLive",
   "fieldRendered",
+  "fieldShown",
   "fieldRoots",
   "fieldLists",
   "fieldSeeds",
