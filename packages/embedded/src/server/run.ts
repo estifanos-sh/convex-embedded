@@ -6,6 +6,7 @@ import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
+import { Slices } from "./slices";
 import { LIMITS } from "../lib/limits";
 import { Allocations } from "./allocation";
 import { Meter, type Read } from "../component/meter";
@@ -334,14 +335,10 @@ export class Run {
         ? Run.#UNHELD
         : {
             heads: async (rows) => {
-              const width = LIMITS.arrayItems;
               const out = [];
-              for (let at = 0; at < rows.length; at += width)
+              for (const slice of Slices.of(rows, { id, rows: [] }))
                 out.push(
-                  ...(await this.ctx.runQuery(component.protocol.heads, {
-                    id,
-                    rows: rows.slice(at, at + width),
-                  })),
+                  ...(await this.ctx.runQuery(component.protocol.heads, { id, rows: slice })),
                 );
               return out;
             },
@@ -349,12 +346,14 @@ export class Run {
               const ids = heads.map((head) => head.id);
               const out: unknown[] = [];
               while (out.length < ids.length)
-                out.push(
-                  ...(await this.ctx.runQuery(component.protocol.values, {
+                for (const slice of Slices.of(ids.slice(out.length), { id, ids: [] })) {
+                  const read = await this.ctx.runQuery(component.protocol.values, {
                     id,
-                    ids: ids.slice(out.length, out.length + LIMITS.arrayItems),
-                  })),
-                );
+                    ids: slice,
+                  });
+                  out.push(...read);
+                  if (read.length < slice.length) break;
+                }
               return out;
             },
           },

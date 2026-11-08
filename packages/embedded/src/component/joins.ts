@@ -98,6 +98,10 @@ type Writer = MutationCtx["db"];
 
 /** {@link Join} */
 export class Joins {
+  /** What a read may have taken before the next value, which holds up to a document's bytes, still fits. */
+  static readonly #ROOM =
+    Math.min(LIMITS.bytesRead, LIMITS.functionResultBytes) - LIMITS.documentBytes;
+
   constructor(private readonly db: Writer) {}
 
   /** {@link Join}: `rows`' heads, with each value the run does not hold that fits ({@link Whole}). */
@@ -127,9 +131,9 @@ export class Joins {
     }
     let bytes = DocumentSize.value(out);
     for (const head of wanted) {
+      if (bytes > Joins.#ROOM) break;
       const value = await Joins.#read(db, join, head.id);
       bytes += DocumentSize.value({ value });
-      if (bytes > LIMITS.functionResultBytes) break;
       head.value = value;
     }
     return out;
@@ -146,9 +150,9 @@ export class Joins {
     const out = [];
     let bytes = DocumentSize.value([]);
     for (const id of ids) {
+      if (out.length > 0 && bytes > Joins.#ROOM) break;
       const value = await Joins.#read(db, join, id);
       bytes += DocumentSize.value(value);
-      if (out.length > 0 && bytes > LIMITS.functionResultBytes) break;
       out.push(value);
     }
     return out;

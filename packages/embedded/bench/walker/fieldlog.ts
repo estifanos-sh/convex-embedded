@@ -25,6 +25,7 @@ import { FieldAuth } from "./fieldauth";
 import { FieldBorn } from "./fieldborn";
 import { FieldFinish } from "./fieldfinish";
 import { FieldGates } from "./fieldgates";
+import { FieldBytes } from "./fieldbytes";
 import { FieldHeads } from "./fieldheads";
 import { FieldSeed } from "./fieldseed";
 import { FieldLoad } from "./fieldload";
@@ -428,6 +429,7 @@ export class FieldLog {
       ...FieldReview.sections(gate),
       ...FieldGates.sections(gate),
       ...FieldHeads.sections(gate),
+      ...FieldBytes.sections(gate),
       ...FieldBorn.sections(gate),
       ...FieldSeed.sections(gate),
     ] as const) {
