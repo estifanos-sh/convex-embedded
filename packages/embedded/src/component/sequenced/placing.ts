@@ -5,7 +5,7 @@ import type { MutationCtx } from "../server";
 import { Absorbed, type Seated } from "./absorbed";
 import type { Cut } from "./cut";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
-import { Ids } from "./ids";
+import type { Ids } from "./ids";
 import { Keys } from "./keys";
 import { Log, type Past } from "./log";
 import type { Container, Entry, Hit, Tree } from "./tree";
@@ -81,6 +81,7 @@ const minting = (item: Item): readonly [Id, number] | undefined => {
 /** {@link Intervals} */
 export class Placing {
   skipped = 0;
+  #ids: Ids | undefined;
 
   private constructor(
     private readonly tree: Tree,
@@ -170,6 +171,7 @@ export class Placing {
         shown: held.reduce((sum, { vis }) => sum + vis, 0),
       })),
     );
+    placing.#ids = ids;
     placing.#place();
     return placing;
   }
@@ -490,6 +492,8 @@ export class Placing {
     floor: Known,
     garbage: string[],
   ): Promise<Container> {
+    const ids = this.#ids;
+    if (ids === undefined) throw broken("a whole placing persisted");
     for (const group of this.groups) {
       const pages = group.hits.map(() => [] as Run[]);
       let page = 0;
@@ -516,7 +520,7 @@ export class Placing {
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;
-            if (run.placed) await Ids.add(db, field, hex, span, k);
+            if (run.placed) await ids.add(db, hex, span, k);
             else if (part > 0) {
               const spans = moved.get(hex) ?? [];
               spans.push([...span, k]);
@@ -525,7 +529,7 @@ export class Placing {
           }
         }
         for (const spans of moved.values()) spans.sort(([a], [b]) => a - b);
-        await Ids.move(db, field, hit.k, moved);
+        await ids.move(db, hit.k, moved);
         if (hit.id !== undefined) garbage.push(hit.id);
         hit.replace = entries;
       }

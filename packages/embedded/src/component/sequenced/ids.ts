@@ -1,13 +1,23 @@
-import type { Doc, MutationCtx, QueryCtx } from "../server";
+import { hostedError } from "../../lib/error";
+import type { Doc, Id as DocId, MutationCtx, QueryCtx } from "../server";
 import type { Id } from "../../sequence/id";
-import type { Highest, Split } from "../../../../../docs/spec/fields/log.yaml";
+import type { Filed, Highest, Split } from "../../../../../docs/spec/fields/log.yaml";
 
 const REPLICA = 0x01;
+
+const unfiled = (writer: string, from: string) =>
+  hostedError("EMBEDDED_INVARIANT", `a split moves ids of ${writer} not filed at page ${from}`);
+
+interface End {
+  readonly id: DocId<"fieldIds">;
+  readonly k: string;
+}
 
 /** {@link Highest} */
 export class Ids {
   readonly #known: Map<string, string | undefined>;
   readonly #reading = new Map<string, Promise<string | undefined>>();
+  readonly #ends = new Map<string, End>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -35,31 +45,39 @@ export class Ids {
       )
       .order("desc")
       .first();
-    const key = run !== null && run.hi >= id.clock ? run.k : undefined;
+    const found = run !== null && run.hi >= id.clock;
+    if (found) this.#ends.set(`${run.writer}:${run.hi}`, { id: run._id, k: run.k });
+    const key = found ? run.k : undefined;
     this.#known.set(id.key, key);
     return key;
   }
 
-  static async add(
-    this: void,
+  /** {@link Filed} */
+  async add(
     db: MutationCtx["db"],
-    field: string,
     writer: string,
     [lo, hi]: readonly [number, number],
     k: string,
   ): Promise<void> {
-    await db.insert("fieldIds", { field, writer, lo, hi, k });
+    const prior = this.#ends.get(`${writer}:${lo - 1}`);
+    if (prior?.k !== k) {
+      await db.insert("fieldIds", { field: this.field, writer, lo, hi, k });
+      return;
+    }
+    await db.patch("fieldIds", prior.id, { hi });
+    this.#ends.delete(`${writer}:${lo - 1}`);
+    this.#ends.set(`${writer}:${hi}`, prior);
   }
 
   /** {@link Split}: `moved` holds each writer's moved spans, ascending, with their new page's key. */
-  static async move(
-    this: void,
+  async move(
     db: MutationCtx["db"],
-    field: string,
     from: string,
     moved: ReadonlyMap<string, readonly (readonly [number, number, string])[]>,
   ): Promise<void> {
     if (moved.size === 0) return;
+    this.#ends.clear();
+    const { field } = this;
     const writers = new Map<string, Doc<"fieldIds">[]>();
     for (const row of await db
       .query("fieldIds")
@@ -69,9 +87,14 @@ export class Ids {
       held.push(row);
       writers.set(row.writer, held);
     }
+    for (const writer of moved.keys()) if (!writers.has(writer)) throw unfiled(writer, from);
     for (const [writer, rows] of writers) {
       rows.sort((a, b) => a.lo - b.lo);
-      const pieces = Ids.#pieces(rows, moved.get(writer) ?? []);
+      const spans = moved.get(writer) ?? [];
+      const pieces = Ids.#pieces(rows, spans);
+      const placed = pieces.reduce((sum, [lo, hi, k]) => sum + (k === from ? 0 : hi - lo + 1), 0);
+      if (placed !== spans.reduce((sum, [lo, hi]) => sum + hi - lo + 1, 0))
+        throw unfiled(writer, from);
       for (const [at, [lo, hi, k]] of pieces.entries()) {
         const row = rows[at];
         if (row === undefined) await db.insert("fieldIds", { field, writer, lo, hi, k });

@@ -13,7 +13,14 @@ import { Caller, inserted } from "./fieldauth";
 import { Author, FieldLog } from "./fieldlog";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Carried } from "../../../../docs/spec/fields/merge.yaml";
-import type { Exit, Feed, Moved, Unplaced } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Exit,
+  Feed,
+  Moved,
+  Settled,
+  Split,
+  Unplaced,
+} from "../../../../docs/spec/fields/log.yaml";
 
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
@@ -41,6 +48,32 @@ const lines = (event: Record<string, unknown>): string[][] =>
       ? messages.map((part) => String(part).replace(/^'|'$/g, ""))
       : [];
   });
+
+interface Folds {
+  readonly queries: number;
+  readonly documents: number;
+  readonly folds: number;
+}
+
+/** The most queries and documents one `fields/fold` call of `events` spent, and how many ran. */
+const folded = (events: readonly Record<string, unknown>[]): Folds => {
+  const out = { queries: 0, documents: 0, folds: 0 };
+  for (const event of events) {
+    let [queries, documents] = [0, 0];
+    for (const messages of lines(event)) {
+      const at = messages.findIndex((part) => /^embedded-bench-(call|run)$/.test(part));
+      if (at < 0) continue;
+      const [spent, read] = [Number(messages[at + 7]) || 0, Number(messages[at + 8]) || 0];
+      if (messages[at + 2]?.endsWith("fields/fold") === true) {
+        out.folds += 1;
+        out.queries = Math.max(out.queries, spent - queries);
+        out.documents = Math.max(out.documents, read - documents);
+      }
+      [queries, documents] = [spent, read];
+    }
+  }
+  return out;
+};
 
 const print = (line: string): void => {
   process.stdout.write(`${line}\n`);
@@ -103,6 +136,7 @@ export class FieldReview {
       ["review behind: a push from an old frontier", () => review.behind()],
       ["review writers: a field's writers ever", () => review.writers()],
       ["review lifetime: a text's root over 1,000 writers", () => review.lifetime()],
+      ["review tipped: one row's ops tipping 36 full pages", () => review.tipped()],
     ];
   }
 
@@ -887,28 +921,14 @@ export class FieldReview {
       const [answer] = await other.send([other.edits(edits)]);
       return answer;
     };
-    const fold = async (): Promise<{ queries: number; documents: number; folds: number }> => {
-      const out = { queries: 0, documents: 0, folds: 0 };
-      for (const event of await gate.traced(async () => {
-        await spread();
-      })) {
-        let [queries, documents] = [0, 0];
-        for (const messages of lines(event)) {
-          const at = messages.findIndex((part) => /^embedded-bench-(call|run)$/.test(part));
-          if (at < 0) continue;
-          const [spent, read] = [Number(messages[at + 7]) || 0, Number(messages[at + 8]) || 0];
-          if (messages[at + 2]?.endsWith("fields/fold") === true) {
-            out.folds += 1;
-            out.queries = Math.max(out.queries, spent - queries);
-            out.documents = Math.max(out.documents, read - documents);
-          }
-          [queries, documents] = [spent, read];
-        }
-      }
-      return out;
-    };
+    const fold = async (): Promise<Folds> =>
+      folded(
+        await gate.traced(async () => {
+          await spread();
+        }),
+      );
     const measured = new Map<number, { bytes: number; docs: number }>();
-    const folds = new Map<number, { queries: number; documents: number; folds: number }>();
+    const folds = new Map<number, Folds>();
     let refused = 0;
     for (let writers = 0; writers < 1000; writers += GROUP) {
       const answers = await Promise.all(Array.from({ length: GROUP }, spread));
@@ -948,6 +968,51 @@ export class FieldReview {
       `lifetime: the root grows ${perWriter.toFixed(1)} bytes per lifetime writer, past the frontier views' ${views}`,
     );
     await gate.converged(a, "lifetime");
+  }
+
+  /** {@link Split}, {@link Settled} */
+  async tipped(): Promise<void> {
+    const { gate } = this;
+    const PAGES = 36;
+    const PAGE = 16_384;
+    const FILL = 254;
+    const GROUP = 10;
+    const a = await gate.note();
+    await a.send([a.whole("abcdefghij".repeat((PAGES * PAGE) / 10))]);
+    await gate.idle();
+    await a.catchUp();
+    const base = a.fold.encode();
+    const write = async (): Promise<{ outcome?: string } | undefined> => {
+      const other = new Author(gate, a.id, a.cap, a.table, a.field);
+      other.fold = Fold.decode(a.kind, Fold.TOP, base);
+      const edits = Array.from({ length: PAGES }, (_, at): Edit => ({
+        path: [],
+        change: { kind: "insert", rank: at * PAGE + 100 + at, text: "w" },
+      }));
+      const [answer] = await other.send([other.edits(edits)]);
+      return answer;
+    };
+    let refused = 0;
+    for (let written = 0; written < FILL; written += GROUP) {
+      const answers = await Promise.all(
+        Array.from({ length: Math.min(GROUP, FILL - written) }, write),
+      );
+      refused += answers.filter((answer) => answer?.outcome !== "merge").length;
+    }
+    await gate.idle();
+    const tip = folded(
+      await gate.traced(async () => {
+        const answer = await write();
+        if (answer?.outcome !== "merge") refused += 1;
+      }),
+    );
+    await a.catchUp();
+    print(
+      `  ${FILL} rows each one run in ${PAGES} pages of ${PAGE} scalars, filling each to ${FILL + 2} runs: the tipping row's settle ran ${tip.folds} folds, the most ${tip.queries} queries and ${tip.documents} documents; ${refused} records not merged; ${a.flipped.size} rows flipped`,
+    );
+    gate.check(refused === 0, `tipped: ${refused} records not merged`);
+    gate.red("dhome", a.flipped.size === 0, `tipped: ${a.flipped.size} rows flipped`);
+    await gate.converged(a, "tipped");
   }
 
   async #lost(text: string, secret: string): Promise<Note & { carol: Caller; writes: Author }> {
