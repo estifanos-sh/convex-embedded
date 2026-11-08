@@ -41,6 +41,7 @@
 //!   its worker ends (docs/spec/runtime/tabs.yaml, Leave).
 //! - `page read`: a point read of a row `n` bytes long allocates in proportion to `n`, the page the
 //!   store reads it as decoded where it stands and not joined whole first.
+//! - `sibling nested calls` (`siblings.rs`), `nested call arguments` (`carried.rs`).
 //! - `R1`..`R6` (`reopen.rs`): the core's reopen of a store instance that ended under it.
 
 use std::collections::BTreeMap;
@@ -1193,6 +1194,7 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
     })
 }
 
+#[expect(clippy::too_many_lines, reason = "one gate after another")]
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench scale device <pack> [dir]");
@@ -1283,6 +1285,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             & watch_laws(pack, &dir, 5 * n)?
             & fan_laws(pack, &dir)?
             & super::runs::run(pack, &dir, u64::from(n))?
+            & super::siblings::run(pack, &dir)?
+            & super::carried::run(pack, &dir)?
             & super::reopen::run(pack, &dir)?)
     })();
     std::fs::remove_dir_all(&dir).ok();

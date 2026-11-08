@@ -1,0 +1,145 @@
+//! D20 (docs/spec/mutations/nested.yaml, Serial).
+
+use std::path::Path;
+
+use binding::CallKind;
+use value::{Object, Value};
+
+use super::device::Driven;
+
+const TOGETHER: &str = "nests:together";
+
+fn together(driven: &mut Driven, run: &str, calls: u32, serial: bool) -> Result<Value, String> {
+    let mut args = Object::new();
+    args.insert("run", Value::String(run.to_owned()));
+    args.insert("calls", Value::Float64(f64::from(calls)));
+    args.insert("serial", Value::Boolean(serial));
+    driven
+        .call(CallKind::Mutation, TOGETHER, &Value::Object(args))?
+        .ok_or_else(|| format!("{TOGETHER} did not settle"))
+}
+
+fn answered(n: u32) -> Value {
+    match n % 3 {
+        0 => Value::Float64(f64::from(n)),
+        1 => {
+            let mut thrown = Object::new();
+            thrown.insert("thrown", Value::String(format!("thrown {n}")));
+            Value::Object(thrown)
+        }
+        _ => Value::String(format!("row {n}")),
+    }
+}
+
+fn rows(run: &Value) -> Vec<(u64, String)> {
+    let mut rows: Vec<(u64, String)> = run
+        .get("rows")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| {
+            let Some(Value::Float64(n)) = row.get("n") else {
+                return None;
+            };
+            let body = row.get("body").and_then(Value::as_str)?;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a row's `n` is a call's ordinal"
+            )]
+            Some((*n as u64, body.to_owned()))
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn wrong(pack: &str, dir: &Path, calls: u32) -> Result<[u64; 3], String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("siblings-{calls}")))?;
+    let serial = together(&mut driven, "serial", calls, true)?;
+    let wanted: Vec<Value> = (0..calls).map(answered).collect();
+    let kept: Vec<(u64, String)> = (0..calls)
+        .filter(|n| n % 3 != 1)
+        .map(|n| {
+            let body = if n % 3 == 0 { "counted" } else { "named" };
+            (u64::from(n), body.to_owned())
+        })
+        .collect();
+    if serial.get("answers").and_then(Value::as_array) != Some(&wanted[..]) || rows(&serial) != kept
+    {
+        return Err(format!("{TOGETHER} one call at a time answered {serial:?}"));
+    }
+    let spread = match together(&mut driven, "spread", calls, false) {
+        Ok(spread) => spread,
+        Err(error) => {
+            println!("siblings: {calls} calls together threw: {error}");
+            let calls = u64::from(calls);
+            return Ok([calls, calls, calls]);
+        }
+    };
+    let answers = spread
+        .get("answers")
+        .and_then(Value::as_array)
+        .unwrap_or_default();
+    let validators = (0..wanted.len())
+        .filter(|&at| answers.get(at) != wanted.get(at))
+        .count();
+    let landed = rows(&spread);
+    let rollbacks = landed.iter().filter(|row| !kept.contains(row)).count()
+        + kept.iter().filter(|row| !landed.contains(row)).count();
+    let spent = |run: &Value| match run.get("spent") {
+        Some(Value::Object(spent)) => spent
+            .iter()
+            .map(|(metric, used)| (metric.to_owned(), used.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let (alone, spread_spent) = (spent(&serial), spent(&spread));
+    let marks = alone
+        .iter()
+        .filter(|metric| !spread_spent.contains(metric))
+        .count();
+    let written = |spent: &[(String, Value)]| {
+        spent
+            .iter()
+            .filter(|(metric, _)| metric == "documentsWritten" || metric == "bytesWritten")
+            .map(|(metric, used)| match used {
+                Value::Float64(used) => format!("{metric} {used}"),
+                _ => format!("{metric} ?"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!(
+        "siblings: {calls} calls together kept {} rows of {}, spent {}; one at a time spent {}",
+        landed.len(),
+        kept.len(),
+        written(&spread_spent),
+        written(&alone)
+    );
+    Ok([validators, rollbacks, marks].map(|count| count as u64))
+}
+
+pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
+    let calls = 3;
+    let [small, large] = [wrong(pack, dir, calls)?, wrong(pack, dir, 10 * calls)?];
+    let mut pass = true;
+    for (at, unit) in [
+        "answers a sibling's return validator checked",
+        "rows a rollback left or took wrongly",
+        "metrics spent unlike the calls made one at a time",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pass &= super::none(
+            "D20",
+            "sibling nested calls",
+            unit,
+            u64::from(calls),
+            small[at],
+            large[at],
+        );
+    }
+    Ok(pass)
+}

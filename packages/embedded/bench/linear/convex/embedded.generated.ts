@@ -168,13 +168,19 @@ export const embeddedManifest = {
     write: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   nests: {
+    carry: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    counted: { kind: "mutation", placement: "replicated", visibility: "internal" },
     fan: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     large: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
+    named: { kind: "mutation", placement: "replicated", visibility: "internal" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     sibling: { kind: "mutation", placement: "replicated", visibility: "internal" },
     siblings: { kind: "mutation", placement: "replicated", visibility: "public" },
+    thrown: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    together: { kind: "mutation", placement: "replicated", visibility: "public" },
+    wide: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   notes: {
@@ -414,7 +420,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "24a59110949cd3fbfcd5620d9d6286081e830d66e97bb340b6dcd40479139e30";
+export const moduleGraphHash = "a4bbe757dca97e22e97f1136719f5a75922d3b608c4f0f30160e4a2765dc9566";
 
 export const schemaHash = "9c98b7b5312007d8f5d17a412336ecc927eec2a8abb2a1fd587934af8dba6b61";
 

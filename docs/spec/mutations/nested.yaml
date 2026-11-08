@@ -33,7 +33,9 @@ Serial:
     together each begin once the one before returned, their arguments built then, so every call
     carries the run's one join and no call's join replaces another's. A call the handler left
     un-awaited runs before the run takes back its join, as Convex runs every pending syscall before
-    a function returns.
+    a function returns. On the device a run's nested queries and mutations alike wait their turn
+    the same way, so each call's result is checked against its own return validator, and its
+    rollback and meter mark are its own.
   from: [Join, principles.Convex, principles.NoLoss]
   checked: [nested]
   source:

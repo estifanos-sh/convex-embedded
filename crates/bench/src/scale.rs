@@ -55,6 +55,8 @@ mod blind;
 #[cfg(not(target_arch = "wasm32"))]
 mod block;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod carried;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod carry;
 mod chains;
 #[cfg(not(target_arch = "wasm32"))]
@@ -117,6 +119,8 @@ mod runs;
 mod scheduled;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod siblings;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod sign;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

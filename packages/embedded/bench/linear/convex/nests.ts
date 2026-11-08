@@ -1,8 +1,8 @@
 import { makeFunctionReference } from "convex/server";
-import { type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/nests";
-import type { Join } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Join, Rollback, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a
@@ -112,6 +112,96 @@ export const siblings = replicated.mutation({
         }),
       ),
     );
+    return null;
+  },
+});
+
+type Shaped = { run: string; n: number };
+const shaped = [
+  makeFunctionReference<"mutation", Shaped, number>("nests:counted"),
+  makeFunctionReference<"mutation", Shaped>("nests:thrown"),
+  makeFunctionReference<"mutation", Shaped, string>("nests:named"),
+] as const;
+
+export const counted = replicated.internalMutation({
+  args: { run: v.string(), n: v.number() },
+  returns: v.number(),
+  handler: async (ctx, { run, n }) => {
+    await ctx.db.insert("nests", { run, n, body: "counted" });
+    return n;
+  },
+});
+
+/** Row `n` of the run inserted, then thrown, so the insert rolls back ({@link Rollback}). */
+export const thrown = replicated.internalMutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    await ctx.db.insert("nests", { run, n, body: "thrown" });
+    throw new ConvexError(`thrown ${n}`);
+  },
+});
+
+export const named = replicated.internalMutation({
+  args: { run: v.string(), n: v.number() },
+  returns: v.string(),
+  handler: async (ctx, { run, n }) => {
+    await ctx.db.insert("nests", { run, n, body: "named" });
+    return `row ${n}`;
+  },
+});
+
+/** `calls` nested calls started together, or one at a time when `serial` ({@link Serial}). */
+export const together = replicated.mutation({
+  args: { run: v.string(), calls: v.number(), serial: v.boolean() },
+  handler: async (ctx, { run, calls, serial }) => {
+    const called = (n: number) => ctx.runMutation(shaped[n % 3] ?? shaped[0], { run, n });
+    const settled: PromiseSettledResult<unknown>[] = [];
+    if (serial)
+      for (let n = 0; n < calls; n++)
+        settled.push(
+          await called(n).then(
+            (value): PromiseSettledResult<unknown> => ({ status: "fulfilled", value }),
+            (reason: unknown): PromiseSettledResult<unknown> => ({ status: "rejected", reason }),
+          ),
+        );
+    else
+      settled.push(
+        ...(await Promise.allSettled(Array.from({ length: calls }, (_, n) => called(n)))),
+      );
+    const answers = settled.map((outcome) =>
+      outcome.status === "fulfilled"
+        ? outcome.value
+        : outcome.reason instanceof ConvexError
+          ? { thrown: String(outcome.reason.data) }
+          : { failed: String(outcome.reason) },
+    );
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const metrics = await ctx.meta.getTransactionMetrics();
+    const spent = Object.fromEntries(
+      Object.entries(metrics).map(([metric, { used }]) => [metric, used]),
+    );
+    return { answers, rows: rows.map(({ n, body }) => ({ n, body })), spent };
+  },
+});
+
+const carrying = makeFunctionReference<"mutation", { parts: string[] }>("nests:carry");
+
+export const carry = replicated.internalMutation({
+  args: { parts: v.array(v.string()) },
+  handler: () => null,
+});
+
+/** One nested call whose arguments are `bytes` characters of text in parts of a million. */
+export const wide = replicated.mutation({
+  args: { bytes: v.number() },
+  handler: async (ctx, { bytes }) => {
+    const parts = [];
+    for (let left = bytes; left > 0; left -= 1_000_000)
+      parts.push("x".repeat(Math.min(left, 1_000_000)));
+    await ctx.runMutation(carrying, { parts });
     return null;
   },
 });

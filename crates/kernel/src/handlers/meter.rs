@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use storage::push::Checkpoint;
 use storage::{ColValue, StorageError};
 use value::{Limits, Minted, Value};
 
@@ -166,6 +167,45 @@ fn refuse(metric: Metric, limit: u64) -> StorageError {
     StorageError::Exceeded(metric.text(limit))
 }
 
+/// convex-backend `udf/src/helpers.rs`: a call of `name` whose arguments measure `bytes`.
+#[cold]
+#[inline(never)]
+fn too_large(name: &str, bytes: usize) -> StorageError {
+    StorageError::Exceeded(format!(
+        "Arguments for {name} are too large (actual: {}, limit: {})",
+        super::sized(bytes),
+        super::sized(Limits::FUNCTION_ARGUMENT_BYTES)
+    ))
+}
+
+const fn field(name: &str, value: usize) -> usize {
+    name.len() + 1 + value
+}
+
+const fn string(len: usize) -> usize {
+    2 + len
+}
+
+/// `server/batch.ts`, `checkpointValidator`.
+fn carried(checkpoint: &Checkpoint) -> usize {
+    2 + field("ordinal", 9)
+        + field("operation", string(checkpoint.operation.len()))
+        + field("table", string(checkpoint.table.len()))
+        + field("rowId", string(checkpoint.row_id.len()))
+        + checkpoint
+            .rev_id
+            .as_ref()
+            .map_or(0, |rev_id| field("revId", string(rev_id.len())))
+        + checkpoint
+            .revision
+            .as_ref()
+            .map_or(0, |revision| field("revision", revision.size()))
+}
+
+/// `component/uploads.ts`, `carriedValidator`, its storage id counted as empty.
+const FILE: usize =
+    2 + field("storageId", string(0)) + field("sha256", string(44)) + field("size", 9);
+
 /// One end of a range over index keys: a key prefix and the side of every key extending it that
 /// the end stands on. The empty prefix stands before every key (`-1`), or after them all (`1`).
 #[derive(Clone, Debug)]
@@ -237,6 +277,9 @@ pub(crate) struct Room {
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     written: [u64; 6],
+    widened: usize,
+    files: usize,
+    checkpoints: usize,
 }
 
 /// The values a join holds, by table and row: each field's Convex JSON at its longest.
@@ -276,11 +319,10 @@ fn parts(bytes: usize) -> usize {
 /// each stored row a write reads again; each
 /// collaborative field written, the sequencer's wake at the first; each row with collaborative
 /// fields read or deleted, and each field of a deleted one detached; and each nested call, its
-/// function's load once, and a mutation's join: opened at the first, with its fields, its sweep
-/// and the component's load, and at the call's start and its return a flush of the rows, effects
-/// and values made since the last, each of which the join writes and the run's drain reads back,
-/// a nested call's value once more, as is every value of a row a run of the join reads. None of
-/// it is rolled back with a nested call's writes.
+/// function's load once, and a mutation's `flush`, `heads`, `values`, `drain` and `leave` of the
+/// run's join (docs/spec/mutations/nested.yaml, Join), a nested call's value read once more. None
+/// of it is rolled back with a nested call's writes, but for what a call carries
+/// (docs/spec/runtime/limits/transactions.yaml, Carried).
 #[derive(Default)]
 struct Replay {
     loaded: FxHashSet<String>,
@@ -289,13 +331,15 @@ struct Replay {
     fields: Seen,
     /// How many fields `fields` holds.
     placed: usize,
-    /// The `joinFields` rows the join's opening files: a field of each row read or written.
-    bases: usize,
     /// What the run made since its join last took it up: rows, effects, and values by field.
     rows: usize,
     effects: usize,
     values: Held,
     held: Held,
+    carried: Option<(usize, String)>,
+    files: usize,
+    checkpoints: usize,
+    widened: usize,
 }
 
 pub(crate) struct Meter {
@@ -519,23 +563,18 @@ impl Meter {
         Ok(())
     }
 
-    /// `count` fields of rows the run read or wrote, which the join's opening files, or, once it is
-    /// open, files beside the reads of them a run of the join makes for their `B`.
+    /// `count` fields of rows the run read or wrote, which a run of the join views once it is open.
     fn base(&mut self, count: usize) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
+        let Some(replay) = &self.replay else {
             return Ok(());
         };
         if !replay.joined {
-            replay.bases += count;
             return Ok(());
         }
-        let bytes = count * Limits::JOIN_ROW_BYTES;
         self.predict(&[
             (Metric::DocumentsRead, count),
-            (Metric::BytesRead, bytes),
+            (Metric::BytesRead, count * Limits::JOIN_ROW_BYTES),
             (Metric::DatabaseQueries, count),
-            (Metric::DocumentsWritten, count),
-            (Metric::BytesWritten, bytes),
         ])
     }
 
@@ -629,6 +668,7 @@ impl Meter {
         name: &str,
         mutation: bool,
         nested: bool,
+        arguments: usize,
     ) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
@@ -644,7 +684,6 @@ impl Meter {
         let opens = !replay.joined;
         replay.joined = true;
         let joins = if opens { 2 } else { 1 };
-        let bases = std::mem::take(&mut replay.bases);
         let component = usize::from(name.starts_with(COMPONENT));
         replay.effects += component;
         let mut cost = [0_usize; COUNT];
@@ -665,11 +704,11 @@ impl Meter {
             ),
             (
                 Metric::DocumentsWritten,
-                joins * Limits::JOIN_DOCUMENTS_WRITTEN + bases + component,
+                joins * Limits::JOIN_DOCUMENTS_WRITTEN + component,
             ),
             (
                 Metric::BytesWritten,
-                joins * Limits::JOIN_BYTES_WRITTEN + (bases + component) * Limits::JOIN_ROW_BYTES,
+                joins * Limits::JOIN_BYTES_WRITTEN + component * Limits::JOIN_ROW_BYTES,
             ),
             (Metric::FunctionsScheduled, usize::from(opens)),
             (
@@ -680,19 +719,23 @@ impl Meter {
             cost[metric.at()] = added;
         }
         self.predict_all(cost)?;
-        self.carry(nested)
+        self.flush(nested)?;
+        if component == 0 {
+            self.carries(name, arguments)?;
+        }
+        Ok(())
     }
 
     /// A nested mutation's return, which hands its join what it made.
     pub(crate) fn answered(&mut self) -> Result<(), StorageError> {
-        self.carry(true)
+        self.flush(true)
     }
 
     /// The flush of what a run made since its join last took it up: each row, effect and value the
     /// join writes and the record's drain reads back, and, from a `nested` call, each value's JSON,
     /// which the record's run takes back from the join as it drains it; a value the join held
     /// before is read, and its parts deleted, first.
-    fn carry(&mut self, nested: bool) -> Result<(), StorageError> {
+    fn flush(&mut self, nested: bool) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
@@ -738,6 +781,53 @@ impl Meter {
         self.predict_all(cost)
     }
 
+    fn carries(&mut self, name: &str, arguments: usize) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        let carried = arguments.saturating_add(replay.files);
+        if replay
+            .carried
+            .as_ref()
+            .is_none_or(|(widest, _)| carried > *widest)
+        {
+            replay.carried = Some((carried, name.to_owned()));
+        }
+        self.wider(0)
+    }
+
+    /// The revision checkpoints the run named since the meter last counted them.
+    pub(crate) fn checkpoints(&mut self, named: &[Checkpoint]) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        let bytes = named
+            .get(replay.checkpoints..)
+            .unwrap_or_default()
+            .iter()
+            .map(carried)
+            .sum();
+        replay.checkpoints = named.len();
+        self.wider(bytes)
+    }
+
+    fn wider(&mut self, bytes: usize) -> Result<(), StorageError> {
+        let Some(Replay {
+            carried: Some((widest, name)),
+            widened,
+            ..
+        }) = &mut self.replay
+        else {
+            return Ok(());
+        };
+        *widened = widened.saturating_add(bytes);
+        *widest = widest.saturating_add(bytes);
+        if *widest > Limits::FUNCTION_ARGUMENT_BYTES {
+            return Err(too_large(name, *widest));
+        }
+        Ok(())
+    }
+
     /// Whether the run is held to its record's replay besides.
     pub(crate) const fn replaying(&self) -> bool {
         self.replay.is_some()
@@ -758,6 +848,9 @@ impl Meter {
                 self.used[Metric::FilesWritten.at()],
                 self.used[Metric::FileWriteBytes.at()],
             ],
+            widened: self.replay.as_ref().map_or(0, |replay| replay.widened),
+            files: self.replay.as_ref().map_or(0, |replay| replay.files),
+            checkpoints: self.replay.as_ref().map_or(0, |replay| replay.checkpoints),
         }
     }
 
@@ -774,6 +867,15 @@ impl Meter {
         .zip(mark.written)
         {
             self.used[metric.at()] = used;
+        }
+        if let Some(replay) = &mut self.replay {
+            let rolled = replay.widened.saturating_sub(mark.widened);
+            if let Some((widest, _)) = &mut replay.carried {
+                *widest = widest.saturating_sub(rolled);
+            }
+            replay.widened = mark.widened;
+            replay.files = mark.files;
+            replay.checkpoints = mark.checkpoints;
         }
     }
 
@@ -1035,9 +1137,11 @@ impl Meter {
                 i64::try_from(size).unwrap_or(i64::MAX),
             ),
         ])?;
-        if self.replay.is_none() {
+        let Some(replay) = &mut self.replay else {
             return Ok(());
-        }
+        };
+        replay.files = replay.files.saturating_add(FILE);
+        self.wider(FILE)?;
         self.predict(&[
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),

@@ -113,10 +113,7 @@ impl Session<'_, '_> {
                 return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
-        self.state
-            .meter
-            .called(&name, kind == Kind::Mutation, self.state.frames.len() > 1)
-            .map_err(typed)?;
+        self.metered(&name, kind == Kind::Mutation, &args)?;
         let checkpoints = self.checkpoints();
         self.revision_args(&name, &mut args)?;
         let limits = match self.budget(argument) {
@@ -199,6 +196,23 @@ impl Session<'_, '_> {
         Ok(())
     }
 
+    fn metered(&mut self, name: &str, mutation: bool, args: &Value) -> Result<(), Fault> {
+        self.counted()?;
+        let nested = self.state.frames.len() > 1;
+        self.state
+            .meter
+            .called(name, mutation, nested, 2 + args.size())
+            .map_err(typed)
+    }
+
+    fn counted(&mut self) -> Result<(), Fault> {
+        let state = &mut *self.state;
+        let Some(replay) = &state.replay else {
+            return Ok(());
+        };
+        state.meter.checkpoints(&replay.checkpoints).map_err(typed)
+    }
+
     fn checkpoints(&self) -> usize {
         self.state
             .replay
@@ -263,6 +277,7 @@ impl Session<'_, '_> {
         }
         self.leave(frame.stale);
         if let Some((store, ..)) = frame.mark {
+            self.counted()?;
             self.state.meter.answered().map_err(typed)?;
             if self.state.frames.iter().all(|held| held.mark.is_none()) {
                 self.env.store.run().release(store).map_err(typed)?;

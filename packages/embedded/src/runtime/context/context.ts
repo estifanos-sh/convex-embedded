@@ -7,7 +7,7 @@ import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { decodeValue } from "./values";
-import type { Random } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 
 type Visibility = "public" | "internal";
 
@@ -18,6 +18,11 @@ interface NestedOptions {
 }
 
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
+
+/** The nested call a run's handler began last, which its next one waits on ({@link Serial}). */
+interface Turn {
+  last: Promise<unknown>;
+}
 
 /** An action's call of another function: a `ConvexError` it threw is thrown here with its data. */
 async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
@@ -41,9 +46,6 @@ interface Parts {
   actionScheduler: Scheduler;
   getUserIdentity: () => Promise<unknown>;
   signJwt: (options: unknown) => Promise<unknown>;
-  runQuery: Call;
-  runQueryFromQuery: Call;
-  runMutation: Call;
   actionQuery: Call;
   actionMutation: Call;
   actionAction: Call;
@@ -59,7 +61,8 @@ interface Parts {
  * calls are effects the core runs as runs of their own.
  *
  * Each run gets a `ctx` of new plain objects, as Convex's is, so a run that replaces a member
- * changes no later run's; the functions in them hold no run's state and are made once.
+ * changes no later run's; the functions in them hold no run's state and are made once, but for
+ * `runQuery` and `runMutation`, which hold the run's turn.
  */
 export class Context {
   private readonly parts: Parts;
@@ -92,14 +95,6 @@ export class Context {
       actionScheduler: new Scheduler(port, true),
       getUserIdentity: async () => await port.read(Op.identity, {}),
       signJwt: async (options) => await port.read(Op.signJwt, options),
-      runQuery: (reference, args, options) => this.nested("query", reference, args, options),
-      runQueryFromQuery: (reference, args, options) => {
-        if (options?.useStaleSnapshot === true) {
-          throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
-        }
-        return this.nested("query", reference, args, options);
-      },
-      runMutation: (reference, args, options) => this.nested("mutation", reference, args, options),
       actionQuery: effect("query"),
       actionMutation: effect("mutation"),
       actionAction: effect("action"),
@@ -132,13 +127,21 @@ export class Context {
     const parts = this.parts;
     const meta = this.meta(kind, internal ? "internal" : "public");
     const auth = { getUserIdentity: parts.getUserIdentity };
+    const turn: Turn = { last: Promise.resolve() };
+    const runQuery: Call = (reference, args, options) =>
+      this.nested(turn, "query", reference, args, options);
     if (kind === "query") {
       return {
         db: parts.reader.surface(),
         auth,
         storage: parts.storage.surface(),
         meta,
-        runQuery: parts.runQueryFromQuery,
+        runQuery: (reference: unknown, args?: unknown, options?: NestedOptions) => {
+          if (options?.useStaleSnapshot === true) {
+            throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
+          }
+          return runQuery(reference, args, options);
+        },
       };
     }
     if (kind === "mutation") {
@@ -148,8 +151,9 @@ export class Context {
         storage: parts.storageWriter.surface(),
         scheduler: parts.scheduler.surface(),
         meta,
-        runQuery: parts.runQuery,
-        runMutation: parts.runMutation,
+        runQuery,
+        runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
+          this.nested(turn, "mutation", reference, args, options),
       };
     }
     return {
@@ -206,9 +210,25 @@ export class Context {
   /**
    * A nested query or mutation, run inside the caller's: the port checks the call and answers
    * the function's name and checked arguments, the handler runs with a `ctx` of its own kind,
-   * and the port checks its result, or rolls back its writes when it throws ({@link Random}).
+   * and the port checks its result, or rolls back its writes when it throws ({@link Random}),
+   * each call of a run begun once the one before it settled ({@link Serial}).
    */
-  private async nested(
+  private nested(
+    turn: Turn,
+    kind: Kind,
+    reference: unknown,
+    args: unknown,
+    options: NestedOptions | undefined,
+  ): Promise<unknown> {
+    const call = turn.last.then(async () => await this.begun(kind, reference, args, options));
+    turn.last = call.then(
+      () => undefined,
+      () => undefined,
+    );
+    return call;
+  }
+
+  private async begun(
     kind: Kind,
     reference: unknown,
     args: unknown,
