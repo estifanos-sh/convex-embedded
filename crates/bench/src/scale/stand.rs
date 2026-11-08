@@ -48,6 +48,7 @@ struct Deployment {
     items: Items,
     query_set: u64,
     inserts: VecDeque<u32>,
+    patches: VecDeque<(u32, String)>,
     windows: Vec<(u64, serde_json::Value)>,
     opens: Vec<(u64, serde_json::Value)>,
     moved: BTreeMap<u32, f64>,
@@ -462,6 +463,12 @@ impl Deployment {
                     .map(|record| {
                         let counter = record["counter"].as_i64().unwrap_or(-1);
                         let Some(at) = self.inserts.pop_front() else {
+                            if let Some((at, body)) = self.patches.pop_front() {
+                                let (id, n) = (Self::id(at), self.n(at));
+                                return format!(
+                                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}},"plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                                );
+                            }
                             return format!(
                                 r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
                             );
@@ -876,6 +883,7 @@ fn identified(
         items: Items::Plain,
         query_set: 0,
         inserts: VecDeque::new(),
+        patches: VecDeque::new(),
         windows: Vec::new(),
         opens: Vec::new(),
         moved: BTreeMap::new(),
@@ -1138,6 +1146,8 @@ struct Loads {
     edit: u64,
     stale: u64,
     showing: u64,
+    answered: u64,
+    published: u64,
 }
 
 /// The visible row a device edits once the list is loaded.
@@ -1168,10 +1178,10 @@ impl Edit {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on no withheld row
-/// takes, and those a next page's end owed the page before it.
+/// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on `ends` withheld
+/// rows takes, those a next page's end owed the page before it, and what shows a device edit.
 fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<Loads, String> {
-    let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    let (mut driven, mut deployment, _) = identified(pack, dir, count, ends > 0)?;
     deployment.ends = ends;
     let first = watched(&mut driven, &mut deployment, 1, Value::Null)?;
     let mut cursor = continued(&first)?.ok_or("the list ended on its first page")?;
@@ -1195,6 +1205,7 @@ fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<
         }
         let Some(next) = continued(&answer)? else {
             let before = driven.core.watch_runs();
+            let since = driven.published.as_ref().map_or(0, Vec::len);
             driven.call(
                 CallKind::Mutation,
                 "watch:bump",
@@ -1208,10 +1219,43 @@ fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<
             let showing = (1..=pages)
                 .filter(|page| shows(&driven, *page, row).is_some())
                 .count();
-            let stale = (1..=pages)
-                .filter(|page| shows(&driven, *page, row).is_some_and(|shown| shown != "bumped"))
+            let shown: Vec<u32> = (1..=pages)
+                .filter(|page| shows(&driven, *page, row).is_some())
+                .collect();
+            let stale = shown
+                .iter()
+                .filter(|page| shows(&driven, **page, row).is_some_and(|shown| shown != "bumped"))
                 .count();
+            let published = driven
+                .published
+                .iter()
+                .flatten()
+                .skip(since)
+                .filter(|publication| {
+                    publication
+                        .subscribers
+                        .iter()
+                        .any(|watch| shown.contains(watch))
+                })
+                .count();
+            let edit_runs = driven.core.watch_runs() - before;
+            let mut answered = 0;
+            if ends > 0 {
+                deployment.patches.push_back((row, "bumped".to_owned()));
+                deployment.answer(&mut driven)?;
+                if !deployment.patches.is_empty() {
+                    return Err("the device sent no push of its edit".to_owned());
+                }
+                let updates = deployment.edit(row, "bumped");
+                deployment.transition(&mut driven, &updates)?;
+                answered = shown
+                    .iter()
+                    .filter(|page| shows(&driven, **page, row).as_deref() != Some("bumped"))
+                    .count();
+            }
             return Ok(Loads {
+                answered: u64::try_from(answered).unwrap_or(u64::MAX),
+                published: u64::try_from(published).unwrap_or(u64::MAX),
                 stale: u64::try_from(stale).unwrap_or(u64::MAX),
                 showing: u64::try_from(showing).unwrap_or(u64::MAX),
                 most,
@@ -1219,7 +1263,7 @@ fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<
                 pages: u64::from(pages - 1),
                 bounded: driven.core.watch_bounded(),
                 causes,
-                edit: driven.core.watch_runs() - before,
+                edit: edit_runs,
             });
         };
         cursor = next;
@@ -2381,8 +2425,9 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// docs/spec/queries/pagination.yaml, Reached
-fn bumped(pack: &str, dir: &Path, n: u32) -> Result<(), String> {
+/// docs/spec/queries/watches.yaml, Unreturned
+fn bumped(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
     for edit in [Edit::First, Edit::Middle, Edit::Last] {
         let name = edit.name();
         let (few, many) = (
@@ -2396,17 +2441,27 @@ fn bumped(pack: &str, dir: &Path, n: u32) -> Result<(), String> {
             )?,
         );
         println!(
-            "stand {n} and {} rows: after the loads, a device edit of the {name} row took {} and {} watch runs, shown by {} and {} pages, {} and {} of them showing its old content, a list whose pages end on a withheld row",
+            "stand {n} and {} rows: after the loads, a device edit of the {name} row took {} and {} watch runs, shown by {} and {} pages, {} and {} of them holding its old content and {} and {} publications of them until its push is answered, a list whose pages end on a withheld row",
             10 * n,
             few.edit,
             many.edit,
             few.showing,
             many.showing,
             few.stale,
-            many.stale
+            many.stale,
+            few.published,
+            many.published
+        );
+        pass &= super::none(
+            "Unreturned",
+            &format!("pages not showing a row this device edited, the {name} row of a list whose pages end on a withheld row, once its push is answered"),
+            "pages",
+            u64::from(n),
+            few.answered,
+            many.answered,
         );
     }
-    Ok(())
+    Ok(pass)
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -2535,7 +2590,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         pass &= refusal(("Refused", "refused rows listed"), &venue, n, &few, &many);
     }
     pass &= positions(pack, dir, n)?;
-    bumped(pack, dir, n)?;
+    pass &= bumped(pack, dir, n)?;
     pass &= shared(pack, dir, n)?;
     pass &= listing(
         "Taken",
