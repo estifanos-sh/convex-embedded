@@ -346,7 +346,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       hand: FunctionReference<
         "mutation",
         "internal",
-        { field: string; job: string; term: number },
+        { digest?: string; field: string; job: string; term: number },
         null,
         Name
       >;
@@ -658,13 +658,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         Array<{ cap: string; field: string; seeded: boolean; upTo: bigint }>,
-        Name
-      >;
-      shown: FunctionReference<
-        "mutation",
-        "internal",
-        { writes: Array<{ digest: string; field: string }> },
-        null,
         Name
       >;
       view: FunctionReference<

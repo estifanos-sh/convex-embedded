@@ -563,17 +563,6 @@ export const rendered = mutation({
   },
 });
 
-/** {@link Adopted} */
-export const shown = mutation({
-  args: { writes: v.array(v.object({ field: v.string(), digest: v.string() })) },
-  returns: v.null(),
-  handler: async (ctx, { writes }) => {
-    const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
-    for (const { field, digest } of writes) await writing.shown(field, digest);
-    return null;
-  },
-});
-
 /** {@link Control} */
 export const control = query({
   args: { field: v.string() },
@@ -633,9 +622,8 @@ export const fold = mutation({
     shows: v.optional(v.literal(true)),
   }),
   handler: async (ctx, { field, kind, seen, limit, tail }) => {
-    if ((await new Stamp(ctx.db).read()) !== "current") return { cuts: [], more: false, term: 0 };
-    const held = await controlled(ctx, field);
-    if (held === null) return { cuts: [], more: false, term: 0 };
+    const [stamp, held] = await Promise.all([new Stamp(ctx.db).read(), controlled(ctx, field)]);
+    if (stamp !== "current" || held === null) return { cuts: [], more: false, term: 0 };
     const snapshot = ctx.meta.getSnapshotTs();
     const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail));
     if (opened.rendered === null) return { cuts: [], more: false, term: held.term };
@@ -668,13 +656,15 @@ export const fold = mutation({
   },
 });
 
-/** {@link Control} */
+/** {@link Control}, {@link Shown} */
 export const hand = mutation({
-  args: { field: v.string(), term: v.number(), job: v.string() },
+  args: { field: v.string(), term: v.number(), job: v.string(), digest: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { field, term, job }) => {
+  handler: async (ctx, { field, term, job, digest }) => {
     const held = await controlled(ctx, field);
     if (held !== null) await ctx.db.patch("fieldControl", held._id, { term, job });
+    if (digest !== undefined)
+      await new Writing(ctx.db, ctx.meta.getSnapshotTs()).shown(field, digest);
     return null;
   },
 });

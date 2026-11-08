@@ -71,7 +71,7 @@ Shown:
     A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
-    on and writes the digest through `fields.shown`, the one push path to the root, stamped
+    on and writes the digest through `Writing.shown`, the one push path to the root, stamped
     with its snapshot, so the rows its own push flags stand over it, for only a
     field's first digest or a new spelling of its value compiles none. A rendering record that
     leaves its row's value as it found it, and whose view passed a row of its writer the field did
@@ -84,8 +84,9 @@ Shown:
     Neither writes the root, which every fold writes, so a quiet fold meets them only by the
     `fieldRendered` the fold reads.
     The newest digest is the last flagged row's past the cursor that names one, else the root's.
-    A fold's digest goes through `fields.shown` and stands, by the `at` that write stamps at its
-    commit, over every flagged row at or below it,
+    A fold's digest goes through `Writing.shown` in `fields.hand`, the call that hands its
+    successor, for a fold that moves the value folded a row and so hands one (Control), and stands,
+    by the `at` that write stamps at its commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows names on
     the root the last digest they name, for past the cursor no row names it, and writes
     `fieldRendered` only when they show a row it did not yet show. A
@@ -836,7 +837,7 @@ Wedged:
   rule: >-
     A fold's failure no row can end is a bug: the settle's shell runs the fold in a nested mutation
     under limits that hold back the failure's own reads, since a failed call's reads stay counted,
-    and catches, recording `EMBEDDED_INVARIANT` on the control document so the wedge is visible,
+    and the writes of the `fields.hand` that follows it, the digest's root among them (Shown), and catches, recording `EMBEDDED_INVARIANT` on the control document so the wedge is visible,
     with no retry and no spin. What ends the wait is the field's next write, a device's push or a
     hosted write, whose wake tries again, and a deploy of the fix followed by that wake. A flip past
     its call's limits is such a failure. The wedge costs readers no value it shows: a row a fold

@@ -18,6 +18,7 @@ import type { Tailed } from "../component/sequenced/tail";
 import { Domain } from "../lib/domain";
 import { errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
+import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
 import type { EmbeddedSchema } from "../schema/define";
 import type { DefineEmbeddedOptions } from "./define";
@@ -32,6 +33,7 @@ import type {
   Exit,
   Seeded,
   Settled,
+  Shown,
   Unmoved,
   Wedged,
   Woken,
@@ -53,7 +55,12 @@ const foldArgs = {
   ref: v.string(),
   limit: v.optional(v.number()),
 };
-const foldReturns = v.object({ more: v.boolean(), term: v.number() });
+const foldReturns = v.object({
+  more: v.boolean(),
+  term: v.number(),
+  digest: v.optional(v.string()),
+});
+type Folded = Infer<typeof foldReturns>;
 const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.string() });
 const drivingReturns = v.object({
   live: v.boolean(),
@@ -63,6 +70,12 @@ const drivingReturns = v.object({
 type Driving = Infer<typeof drivingReturns>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
+/** {@link Wedged} */
+const HELD: Partial<Usage> = {
+  ...Meter.FOLD,
+  documentsWritten: Meter.STEP.documentsWritten,
+  bytesWritten: Meter.STEP.bytesWritten,
+};
 /** {@link Settled} */
 const NARROWED = 1024;
 const FLIP = 0;
@@ -100,7 +113,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly driving: RegisteredQuery<"internal", { ref: string }, Promise<Driving>>;
 
   /** {@link Adopted}, {@link Control} */
-  readonly fold: RegisteredMutation<"internal", Named, Promise<{ more: boolean; term: number }>>;
+  readonly fold: RegisteredMutation<"internal", Named, Promise<Folded>>;
 
   /** {@link Exit}, {@link Wedged} */
   readonly run: RegisteredMutation<
@@ -177,8 +190,8 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         }
         const { cuts, more, term, shows } = folded;
         if (shows === true) await ctx.db.get(table, id);
-        await this.#render(ctx, table, id, row, field, ref, cuts);
-        return { more, term };
+        const digest = await this.#render(ctx, table, id, row, field, cuts);
+        return { more, term, ...(digest === undefined ? {} : { digest }) };
       },
     });
     this.run = internalMutationGeneric({
@@ -189,6 +202,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           next: number | undefined,
           at: number,
           failed?: string,
+          digest?: string,
         ): Promise<void> => {
           const job = await ctx.scheduler.runAfter(
             0,
@@ -200,7 +214,12 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
               ...(failed === undefined ? {} : { failure: failed }),
             },
           );
-          await ctx.runMutation(component.fields.hand, { field: ref, term: at, job });
+          await ctx.runMutation(component.fields.hand, {
+            field: ref,
+            term: at,
+            job,
+            ...(digest === undefined ? {} : { digest }),
+          });
         };
         const view = await ctx.runQuery(
           makeFunctionReference<"query", { ref: string }, Driving>(`${MODULE}:driving`),
@@ -221,9 +240,9 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           ref,
           ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
         };
-        let folded: { more: boolean; term: number };
+        let folded: Folded;
         try {
-          const limits = await new Meter(ctx).within(Meter.FOLD, Meter.FOLD);
+          const limits = await new Meter(ctx).within(HELD, HELD);
           if (typeof limits === "string") throw hostedError("EMBEDDED_INVARIANT", limits);
           if (flipping) {
             const kind = installation.kinds.get(table)?.get(field);
@@ -238,9 +257,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
             return null;
           }
           folded = await ctx.runMutation(
-            makeFunctionReference<"mutation", Named, { more: boolean; term: number }>(
-              `${MODULE}:fold`,
-            ),
+            makeFunctionReference<"mutation", Named, Folded>(`${MODULE}:fold`),
             held,
             { transactionLimits: limits },
           );
@@ -265,6 +282,8 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           await again(
             limit === undefined || limit * 2 >= NARROWED ? undefined : limit * 2,
             folded.term,
+            undefined,
+            folded.digest,
           );
         return null;
       },
@@ -344,17 +363,16 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     return out;
   }
 
-  /** {@link Settled}: a fold that leaves the row's value as it is writes nothing ({@link Unmoved}). */
+  /** {@link Settled}, {@link Shown}: a fold that leaves the row's value as it is writes nothing ({@link Unmoved}). */
   async #render(
     ctx: Ctx,
     table: string,
     id: GenericId<string>,
     row: GenericDocument,
     field: string,
-    ref: string,
     cuts: readonly Cut[],
-  ): Promise<void> {
-    if (cuts.length === 0) return;
+  ): Promise<string | undefined> {
+    if (cuts.length === 0) return undefined;
     const held = fieldValue(row, field) as Value | undefined;
     const moved = Cuts.apply(held, cuts);
     const value =
@@ -362,14 +380,12 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         ? undefined
         : await new Lineages(ctx, this.#installation).hosted(table, field, moved);
     const digest = hashValue(Domain.PLAIN, value ?? null);
-    if (digest === hashValue(Domain.PLAIN, held ?? null)) return;
+    if (digest === hashValue(Domain.PLAIN, held ?? null)) return undefined;
     const patched: GenericDocument = { ...row };
     if (value === undefined) delete patched[field];
     else patched[field] = value;
     bounded(patched, id.length);
     await ctx.db.patch(table, id, { [field]: value });
-    await ctx.runMutation(this.#installation.component.fields.shown, {
-      writes: [{ field: ref, digest }],
-    });
+    return digest;
   }
 }
