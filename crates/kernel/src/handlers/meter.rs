@@ -735,8 +735,7 @@ impl Meter {
         let ranges = if component {
             Limits::COMPONENT_INDEX_RANGES
         } else {
-            Limits::JOIN_INDEX_RANGES
-                + usize::from(!opens && pending) * Limits::COMPONENT_INDEX_RANGES
+            Limits::JOIN_INDEX_RANGES + usize::from(!opens && pending) * Limits::FLUSH_INDEX_RANGES
         };
         let component = usize::from(component);
         replay.effects += component;

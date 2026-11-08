@@ -109,6 +109,7 @@ export const LIMITS_DECLARATION = {
    * mutation's in the join's place, which with the run's reads of the row it names comes to the 24–25 the local backend
    * counts for a `rev.create` (its heads with their values, lineages and revision), and with the
    * calling run's flush at its next call, to the 32 a `rev.retain` that reads no row spends.
+   * `flushIndexRanges`: the component's `protocol.flush` at a join already open, beyond the row, value and effect ranges the flush itself counts (`bench/ceiling.ts`, stage flush).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
    * application installs it (bundled from its source tree, every call reads 33 more);
@@ -147,6 +148,7 @@ export const LIMITS_DECLARATION = {
   joinRowBytes: 256,
   joinValueBytes: 128,
   componentIndexRanges: 12,
+  flushIndexRanges: 12,
   loadIndexRanges: 7,
   foldIndexRanges: 12,
   bornIndexRanges: 5,
