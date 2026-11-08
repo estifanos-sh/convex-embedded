@@ -48,6 +48,8 @@ export const embeddedManifest = {
   },
   ceilings: {
     fill: { kind: "mutation", placement: "replicated", visibility: "public" },
+    saves: { kind: "mutation", placement: "replicated", visibility: "public" },
+    write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   controls: {
     bump: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -449,7 +451,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "f17eb5eadfdd518a86d088044203dde06f6d4d83232b2730acaa909df3aac977";
+export const moduleGraphHash = "a459905b6430b986d3ea1e404952c2274cd1eb24b05dd0980d59540b44d1acb6";
 
 export const schemaHash = "d239628324accbe8559b529e66a5b4e50e86dc5574deeb1dfe2e4959228e9cbe";
 

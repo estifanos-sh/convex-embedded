@@ -45,6 +45,7 @@ Undercounted:
     costs more than its bound, replay reads of rows it lacked) the replay refuses and archives,
     never lost.
   from: [Predicted, principles.NoLoss]
+  checked: [ceiling]
 
 Carried:
   rule: >-

@@ -5,9 +5,9 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "../../ceilings.js";
 
-const $transports = Transport.of($app, "ceilings", ["fill"]);
+const $transports = Transport.of($app, "ceilings", ["fill", "saves", "write"]);
 
-export const { fill } = $transports;
+export const { fill, saves, write } = $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.
