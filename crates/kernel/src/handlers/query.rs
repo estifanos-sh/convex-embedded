@@ -53,6 +53,26 @@ fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
         .collect()
 }
 
+/// docs/spec/sync/pages.yaml, Stand
+pub(crate) fn stood<E>(
+    key: Vec<ColValue>,
+    fields: &[String],
+    stored: &mut dyn FnMut(&str) -> Result<Option<Object>, E>,
+) -> Result<Vec<ColValue>, E> {
+    let Some(ColValue::Text(row_id)) = key.last() else {
+        return Ok(key);
+    };
+    let Some(row) = stored(row_id)? else {
+        return Ok(key);
+    };
+    let current = key_of(&row, fields);
+    let stands = fields.iter().enumerate().all(|(at, field)| {
+        field == "_creationTime"
+            || current.get(at).map(ColValue::encode_key) == key.get(at).map(ColValue::encode_key)
+    });
+    Ok(if stands { current } else { key })
+}
+
 fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, value::Refusal> {
     if row.first() != Some(&Tag::OBJECT) {
         return Err(value::Reader::new(row).refusal_at(0, "a document"));
@@ -1132,20 +1152,9 @@ impl Session<'_, '_> {
                 return Ok(sent);
             }
         }
-        let key = cursor.key().unwrap_or_default();
-        let Some(ColValue::Text(row_id)) = key.last() else {
-            return Ok(key);
-        };
-        let Some(row) = self.stored(&stream.def, row_id)? else {
-            return Ok(key);
-        };
-        let current = key_of(&row, fields);
-        let stands = fields.iter().enumerate().all(|(at, field)| {
-            field == "_creationTime"
-                || current.get(at).map(ColValue::encode_key)
-                    == key.get(at).map(ColValue::encode_key)
-        });
-        Ok(if stands { current } else { key })
+        stood(cursor.key().unwrap_or_default(), fields, &mut |id| {
+            self.stored(&stream.def, id)
+        })
     }
 
     /// docs/spec/sync/pages.yaml, Stand

@@ -38,6 +38,7 @@ use value::{Entropy, Hex, Limits, Object, Time, Value};
 use crate::files::Urls;
 
 use self::ids::Ids;
+pub(crate) use self::query::stood;
 use self::registry::{canonical, Declared, Function, Placement, Registry};
 use self::session::{fault, thrown_name, typed, unsupported, Env, Fault, Requested, Session};
 use self::sleepers::Sleepers;

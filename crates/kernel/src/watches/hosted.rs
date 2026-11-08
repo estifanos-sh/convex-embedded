@@ -14,7 +14,7 @@ use crate::client::Client;
 use crate::handlers::cursor::{self, Answer, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
 use crate::handlers::tracker::{Paged, ReadEnd};
-use crate::handlers::{Done, Pins, ReadSet, Reads};
+use crate::handlers::{stood, Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
 use super::retained::{Edits, Hold, Reading, Retained};
@@ -560,8 +560,24 @@ impl Watches {
                 unread.push(at);
                 continue;
             }
-            let Some((window, key)) = set.windows.get_mut(at).zip(end.key()).filter(|_| kept)
+            let Some((table, key)) = set
+                .windows
+                .get(at)
+                .map(|window| window.table.as_str())
+                .zip(end.key())
+                .filter(|_| kept)
             else {
+                continue;
+            };
+            let Ok(key) = stood(key, &read.fields, &mut |id| {
+                self.image(table, id).map(|row| match row {
+                    Some(Value::Object(row)) => Some(row),
+                    _ => None,
+                })
+            }) else {
+                continue;
+            };
+            let Some(window) = set.windows.get_mut(at) else {
                 continue;
             };
             let end = Some(ReadEnd {

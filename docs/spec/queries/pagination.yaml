@@ -38,8 +38,9 @@ Reached:
     its end and the one key past it, never the keys beyond; so a write to one page of a list runs that
     page again, never the pages beside it. A run whose answer pins its page's end at no place on the
     device holds no window, as a run reading to that end reads none (sync/pages.yaml, Stand), and a
-    kept run that answers (queries/watches.yaml, Kept) holds its start to the end it pins, as
-    Convex's client holds a loaded page's query pinned to its `endCursor`.
+    kept run that answers (queries/watches.yaml, Kept) holds its start to where the end it pins
+    stands on the device (sync/pages.yaml, Stand), as Convex's client holds a loaded page's query
+    pinned to its `endCursor`.
   from: [Pin, principles.Convex, principles.Cost]
 
 Complete:

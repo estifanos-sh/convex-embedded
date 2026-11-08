@@ -1136,6 +1136,8 @@ struct Loads {
     bounded: u64,
     causes: [u64; 4],
     edit: u64,
+    stale: u64,
+    showing: u64,
 }
 
 /// The visible row a device edits once the list is loaded.
@@ -1168,8 +1170,9 @@ impl Edit {
 
 /// docs/spec/sync/pages.yaml, Stand: the runs each `loadMore` of a list ending on no withheld row
 /// takes, and those a next page's end owed the page before it.
-fn loads(pack: &str, dir: &Path, count: u32, edit: Edit) -> Result<Loads, String> {
+fn loads(pack: &str, dir: &Path, count: u32, edit: Edit, ends: usize) -> Result<Loads, String> {
     let (mut driven, mut deployment, _) = opened(pack, dir, count)?;
+    deployment.ends = ends;
     let first = watched(&mut driven, &mut deployment, 1, Value::Null)?;
     let mut cursor = continued(&first)?.ok_or("the list ended on its first page")?;
     let (mut most, mut runs, mut pages, mut causes) = (0, 0, 1, [0; 4]);
@@ -1201,7 +1204,16 @@ fn loads(pack: &str, dir: &Path, count: u32, edit: Edit) -> Result<Loads, String
                     ("body", Value::String("bumped".to_owned())),
                 ]),
             )?;
+            let row = edit.row(count);
+            let showing = (1..=pages)
+                .filter(|page| shows(&driven, *page, row).is_some())
+                .count();
+            let stale = (1..=pages)
+                .filter(|page| shows(&driven, *page, row).is_some_and(|shown| shown != "bumped"))
+                .count();
             return Ok(Loads {
+                stale: u64::try_from(stale).unwrap_or(u64::MAX),
+                showing: u64::try_from(showing).unwrap_or(u64::MAX),
                 most,
                 runs,
                 pages: u64::from(pages - 1),
@@ -2296,8 +2308,14 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         let name = edit.name();
         edits.push((
             edit,
-            loads(pack, &dir.join(format!("loads-{name}-n")), n, edit)?,
-            loads(pack, &dir.join(format!("loads-{name}-10n")), 10 * n, edit)?,
+            loads(pack, &dir.join(format!("loads-{name}-n")), n, edit, 0)?,
+            loads(
+                pack,
+                &dir.join(format!("loads-{name}-10n")),
+                10 * n,
+                edit,
+                0,
+            )?,
         ));
     }
     let Some((_, few, many)) = edits.last() else {
@@ -2361,6 +2379,34 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         many.bounded,
     );
     Ok(pass)
+}
+
+/// docs/spec/queries/pagination.yaml, Reached
+fn bumped(pack: &str, dir: &Path, n: u32) -> Result<(), String> {
+    for edit in [Edit::First, Edit::Middle, Edit::Last] {
+        let name = edit.name();
+        let (few, many) = (
+            loads(pack, &dir.join(format!("withheld-{name}-n")), n, edit, 1)?,
+            loads(
+                pack,
+                &dir.join(format!("withheld-{name}-10n")),
+                10 * n,
+                edit,
+                1,
+            )?,
+        );
+        println!(
+            "stand {n} and {} rows: after the loads, a device edit of the {name} row took {} and {} watch runs, shown by {} and {} pages, {} and {} of them showing its old content, a list whose pages end on a withheld row",
+            10 * n,
+            few.edit,
+            many.edit,
+            few.showing,
+            many.showing,
+            few.stale,
+            many.stale
+        );
+    }
+    Ok(())
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -2489,6 +2535,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         pass &= refusal(("Refused", "refused rows listed"), &venue, n, &few, &many);
     }
     pass &= positions(pack, dir, n)?;
+    bumped(pack, dir, n)?;
     pass &= shared(pack, dir, n)?;
     pass &= listing(
         "Taken",
