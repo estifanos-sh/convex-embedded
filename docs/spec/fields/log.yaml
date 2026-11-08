@@ -56,7 +56,8 @@ Shown:
     writer and the counter now shown, `["field", "writer", "counter"]`, which nothing rewrites and
     only a collection deletes; one that writes the root alone raises nothing shown and appends
     none. A feed reads what is shown from the field's live mark, the log and the marks alone, never
-    `fieldRendered`: nothing while the live mark is absent (Started, Collected); of a row it reads,
+    `fieldRendered` but once: a cursor whose row the log no longer holds reads whether the field
+    has a `fieldRendered` document, to answer `diverged` (sync/drift.yaml, Diverged). Nothing is shown while the live mark is absent (Started, Collected); of a row it reads,
     its own flag, then the first mark of its writer at or past its counter, then the first row of
     its writer flagged at or past it, by the index `["field", "rendered", "writer", "counter"]`; of
     `own`, the writer's last flagged row and its last mark past that row's counter. What is shown
@@ -64,7 +65,9 @@ Shown:
     either finds a document no commit rewrites or ranges over keys that only showing that row, or
     that writer past that counter, can write: a fold that shows other writers' rows, rows past the
     feed's bound, or nothing, reruns no feed, and neither does a rendering record that leaves its
-    row unmoved. The digest and the snapshot `at` it stands at are the root's, which no feed reads.
+    row unmoved. A row whose mark lookup found none and was answered shown by a flagged row of its
+    writer still holds its read of that writer's marks at or past its counter, so a mark appended
+    there reruns the feed, with the same answer. The digest and the snapshot `at` it stands at are the root's, which no feed reads.
     A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it

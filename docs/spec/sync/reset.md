@@ -74,7 +74,7 @@ so no two slices run together and none waits on another's conflict.
 ## Cleared
 
 It clears every table a contract shaped: the fields' control documents, fences, rendered digests,
-roots, list and key indexes, id ranges, nodes, pages and logs; each writer's admission, receipts and
+roots, list and key indexes, seeds and their marks, id ranges, nodes, pages and logs; each writer's admission, receipts and
 ancestry; uploads; every pass's marker; and the joins. Rows of the application stand with the values
 rendered in them (fields/log.yaml, Rendered).
 

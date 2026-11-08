@@ -27,6 +27,7 @@ export const CLEARED = [
   "fieldRoots",
   "fieldLists",
   "fieldSeeds",
+  "fieldSeeded",
   "fieldReached",
   "fieldKeys",
   "fieldIds",
@@ -42,6 +43,8 @@ export const CLEARED = [
   "joinValues",
   "joinParts",
   "joinEffects",
+  "joinViews",
+  "joinCheckpoints",
   "joins",
 ] as const;
 
