@@ -5,6 +5,9 @@ import { Installation } from "./installation";
 import type { Placements } from "./query";
 import { Surface } from "./surface";
 
+export { Settle } from "./settle";
+export { Transport } from "./transport";
+
 const PLACED = {
   query: { kind: "query", placement: "replicated" },
   mutation: { kind: "mutation", placement: "replicated" },

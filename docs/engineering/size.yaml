@@ -105,6 +105,17 @@ Deployment:
     `answers.ts`).
   from: [principles.Cost]
 
+Entry:
+  rule: >-
+    Every module the bundler generates for the deployment (`_embedded/<module>`, its transport and
+    `_settle`) imports the package through one entry, `internal/replicated`. Convex's bundler splits
+    a chunk for each set of entry points that reach a file, an empty one for a file of re-exports,
+    and under `experimental_reuseContext` a nested call reads 2 index ranges plus one a module of
+    its callee's graph on every call: a second entry for the transports split the package into
+    four chunks where one entry leaves two (the notes demo's `documents` transport, 12 modules and
+    14 ranges a call, now 10 and 12).
+  from: [Deployment, principles.Cost]
+
 Component:
   rule: >-
     The component's modules are held to the same bar, Convex evaluating a module's graph for each

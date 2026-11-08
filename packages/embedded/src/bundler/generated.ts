@@ -122,7 +122,8 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> =
 
   /**
    * TypeScript source of each transport module by its path: one a module of replicated queries and
-   * mutations, exporting under each one's name the transport its deployment registration carries.
+   * mutations, exporting under each one's name the transport its deployment registration carries
+   * (`docs/engineering/size.yaml`, Entry).
    */
   transports(): Map<string, string> {
     const sources = new Map<string, string>();
@@ -143,7 +144,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> =
       sources.set(
         at,
         `${HEADER}
-import { Transport } from "@estifanos-sh/convex-embedded/internal/transport";
+import { Transport } from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import * as $app from "${Generated.#specifier(at, file)}";
 
@@ -192,7 +193,7 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
       sources.set(
         settle,
         `${HEADER}
-import { Settle } from "@estifanos-sh/convex-embedded/internal/transport";
+import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import { components } from "${mount.specifier(settle)}";
 import schema from "${Generated.#specifier(settle, this.project.schemaPath)}";
