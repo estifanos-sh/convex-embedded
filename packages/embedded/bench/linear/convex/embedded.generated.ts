@@ -184,6 +184,8 @@ export const embeddedManifest = {
     floating: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     heavy: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    keeps: { kind: "mutation", placement: "replicated", visibility: "public" },
+    kept: { kind: "mutation", placement: "replicated", visibility: "internal" },
     large: { kind: "mutation", placement: "replicated", visibility: "public" },
     late: { kind: "mutation", placement: "replicated", visibility: "internal" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
@@ -445,9 +447,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "93291f3236dea2b56eab6f4d091f731992b2380a4790915b07d643bf93a794ff";
+export const moduleGraphHash = "624c860d5b4863fb557d8cfd78d3bb145ea34e4ba26a64cefda3e0e2244cc4ec";
 
-export const schemaHash = "b885d6878529f3b1d6ebd917b775065e641ad577b68cf4925bdc798c5eac5a44";
+export const schemaHash = "d239628324accbe8559b529e66a5b4e50e86dc5574deeb1dfe2e4959228e9cbe";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
