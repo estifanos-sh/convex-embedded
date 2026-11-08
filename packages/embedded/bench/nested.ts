@@ -19,7 +19,12 @@ import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
 import type { Join, Serial, Staged } from "../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
-import type { Convex, Replay } from "../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Convex,
+  Guarded,
+  Predicted,
+  Replay,
+} from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const fan = makeFunctionReference<"mutation">("nests:fan");
@@ -39,6 +44,10 @@ type Nest = { n: number; body: string; spent?: Record<string, number> };
 
 /** The nested calls of the smaller scale; the larger makes ten times as many. */
 const CALLS = Number(process.env.EMBEDDED_NESTED_CALLS ?? 4);
+/** `saves`' smaller scale, ten times which stays under the device's ceiling that `10 * CALLS` crosses. */
+const SAVES = Number(process.env.EMBEDDED_NESTED_SAVES ?? 3);
+/** Convex keeps a function execution's first 256 log lines. */
+const LINES = 256;
 /** What the deployment's run spends, counted as Convex counts it, at each scale. */
 const METRICS = [
   "databaseQueries",
@@ -77,9 +86,12 @@ type Called = { target: string; args: number; result: number; bytes: number };
  *    inserting a row and writing a seeded row's text, or one of them writing nothing; every row
  *    and text reaches the deployment and a second device ({@link Serial}).
  * 2. `scale`: an idle device holding a watch of the run's rows runs `nests:fan` (a row per nested
- *    call), `nests:spread` (its run views every row's field, then a nested call per row) and
- *    `nests:saves` (a checkpoint of every row after its calls) at `CALLS` and ten times as many:
- *    `fan`'s spend and each one's nested argument and answer bytes grow at most `LINEAR` times.
+ *    call), `nests:spread` (its run views every row's field, then a nested call per row) at
+ *    `CALLS` and ten times as many, and `nests:saves` (a checkpoint of every row after its calls)
+ *    at `SAVES` and ten times as many: every nested call's write lands, counted on the rows, `fan`'s
+ *    spend grows at most `LINEAR` times and a nested call's argument and answer bytes, over the
+ *    calls the capped log holds, a tenth of it. `nests:saves` at `10 * CALLS` crosses the device's
+ *    ceiling and is refused `limitExceeded`, typed, writing nothing ({@link Predicted}, {@link Guarded}).
  * 3. `chained`: a nested call chained off an un-awaited one lands, or the record is refused
  *    `EMBEDDED_UNSUPPORTED` writing neither. `floating`: a nested call that throws, which the
  *    handler never awaits, fails the run as Convex fails it on the unhandled rejection: the record
@@ -225,7 +237,7 @@ export class NestedCheck {
     /** The calls of the last push from `since` that made a nested call: Convex logs each attempt. */
     const logged = async (since: number) => {
       await marks.fence(hosted);
-      let last = { nested: [] as Called[], components: [] as Called[], handed: 0 };
+      let last = { nested: [] as Called[], components: [] as Called[], handed: 0, lines: 0 };
       for (const event of marks.lines(since)) {
         if (event.identifier !== "embedded:push") continue;
         const nested: Called[] = [];
@@ -246,7 +258,12 @@ export class NestedCheck {
           else components.push(called);
         }
         if (nested.some(({ target }) => target.includes("/nests:")))
-          last = { nested, components, handed };
+          last = {
+            nested,
+            components,
+            handed,
+            lines: Array.isArray(event.logLines) ? event.logLines.length : 0,
+          };
       }
       return last;
     };
@@ -281,12 +298,13 @@ export class NestedCheck {
 
     const spent: Record<string, number>[] = [];
     const carried: Record<string, Record<string, number>[]> = { fan: [], spread: [], saves: [] };
-    for (const [name, reference] of [
-      ["fan", fan],
-      ["spread", spread],
-      ["saves", saves],
+    const over: Record<string, unknown>[] = [];
+    for (const [name, reference, scales] of [
+      ["fan", fan, [CALLS, 10 * CALLS]],
+      ["spread", spread, [CALLS, 10 * CALLS]],
+      ["saves", saves, [SAVES, 10 * SAVES, 10 * CALLS]],
     ] as const)
-      for (const calls of [CALLS, 10 * CALLS]) {
+      for (const [at, calls] of scales.entries()) {
         const run = `${name}-${calls}-${crypto.randomUUID().slice(0, 8)}`;
         stage = `scale ${name} ${calls}`;
         await hosted.mutation(seed, { run, from: 0, count: calls, body: "a" });
@@ -296,15 +314,45 @@ export class NestedCheck {
           new Promise((resolve) => setTimeout(resolve, settleMs)),
         ]);
         const since = Date.now() / 1000;
+        const ceiling = at === 2;
         try {
           await device.mutation(reference, { run });
         } catch (error) {
-          failures.push(
-            `scale ${name} ${calls}: the device's run threw ${String(error).slice(0, 400)}`,
-          );
+          const typed =
+            Reflect.get(Object(error), "code") === "EMBEDDED_INADMISSIBLE" &&
+            Reflect.get(Object(error), "refusal") === "limitExceeded" &&
+            String(error).includes("Too many");
+          if (!ceiling || !typed)
+            failures.push(
+              `scale ${name} ${calls}: the device's run threw ${String(error).slice(0, 400)}`,
+            );
+          if (ceiling) {
+            await Promise.race([
+              device.idle(),
+              new Promise((resolve) => setTimeout(resolve, settleMs)),
+            ]);
+            const unwritten = (rows: readonly Nest[] | null | undefined) =>
+              rows?.filter(({ body }) => body !== "a").length ?? 0;
+            const there = unwritten(await hosted.query(list, { run }));
+            const here = unwritten(await device.until<Nest[]>(list, { run }, () => true));
+            over.push({ name, calls, typed, deployment: there, device: here });
+            console.log(
+              `nested: ${name} ${calls} calls: refused ${typed ? "typed" : "untyped"}; rows written: the deployment ${there}, the device ${here}; ${String(error).slice(0, 120)}`,
+            );
+            if (there + here > 0)
+              failures.push(
+                `scale ${name} ${calls}: the refused record wrote ${there} rows on the deployment and ${here} on the device`,
+              );
+          }
           continue;
         } finally {
           stop();
+        }
+        if (ceiling) {
+          failures.push(
+            `scale ${name} ${calls}: the device ran a record its ceiling of nested calls refuses`,
+          );
+          continue;
         }
         const rows = await settled<Nest[]>(
           run,
@@ -315,15 +363,22 @@ export class NestedCheck {
             (name === "saves" || rows[0]?.spent !== undefined),
         );
         if (name === "fan") spent.push(rows?.[0]?.spent ?? {});
-        const { nested, components, handed } = await logged(since);
+        const ran =
+          rows?.filter(({ body, spent }) =>
+            name === "spread" ? spent?.n !== undefined : body === "a!",
+          ).length ?? 0;
+        const { nested, components, handed, lines } = await logged(since);
         const made = nested.filter(({ target }) =>
           target.endsWith(name === "spread" ? "nests:stamp" : "nests:write"),
         );
         const args = made.reduce((sum, { args }) => sum + args, 0);
         const result = made.reduce((sum, { result }) => sum + result, 0);
         const views = components.filter(({ target }) => target.endsWith("fields/view")).length;
+        const cut = lines >= LINES;
         carried[name]?.push({
-          calls: made.length,
+          calls: ran,
+          logged: made.length,
+          lines,
           args,
           result,
           perCall: Math.round(args / Math.max(1, made.length)),
@@ -333,12 +388,16 @@ export class NestedCheck {
           handed,
         });
         console.log(
-          `nested: ${name} ${calls} calls: ${made.length} logged, ${views} field views, ${handed} checkpoints handed, arguments ${args} B (${Math.round(args / Math.max(1, made.length))} a call, the last ${made.at(-1)?.args ?? 0}), answers ${result} B`,
+          `nested: ${name} ${calls} calls: ${ran} ran, ${made.length} logged in ${lines} lines${cut ? " (cut)" : ""}, ${views} field views, ${handed} checkpoints handed, arguments ${args} B (${Math.round(args / Math.max(1, made.length))} a call, the last ${made.at(-1)?.args ?? 0}), answers ${result} B`,
         );
-        if (made.length !== calls)
-          failures.push(`scale ${name}: the log holds ${made.length} of ${calls} nested calls`);
+        if (ran !== calls)
+          failures.push(
+            `scale ${name} ${calls}: the deployment holds the writes of ${ran} of ${calls} nested calls`,
+          );
         if (name === "spread" && views < calls)
-          failures.push(`scale spread: the run viewed ${views} of its ${calls} rows' fields`);
+          failures.push(
+            `scale spread ${calls}: the run viewed ${views} of its ${calls} rows' fields${cut ? ` in a log cut at ${LINES} lines` : ""}`,
+          );
       }
     const [low, high] = spent;
     const ratios: Record<string, number> = {};
@@ -350,12 +409,15 @@ export class NestedCheck {
         );
     }
     for (const [name, [small, big]] of Object.entries(carried))
-      for (const metric of ["args", "result"]) {
-        const grew = ratio(big?.[metric] ?? 0, small?.[metric] ?? 0);
+      for (const [metric, each] of [
+        ["args", "perCall"],
+        ["result", "perCallResult"],
+      ] as const) {
+        const grew = ratio(big?.[each] ?? 0, small?.[each] ?? 0);
         ratios[`${name}.${metric}`] = grew;
-        if (grew > LINEAR)
+        if (grew > LINEAR / 10)
           failures.push(
-            `scale ${name}: a run's nested ${metric} bytes grew ${grew}x from ${CALLS} calls to ${10 * CALLS}`,
+            `scale ${name}: a nested call's ${metric} bytes grew ${grew}x from ${small?.calls} calls to ${big?.calls}`,
           );
       }
 
@@ -534,6 +596,7 @@ export class NestedCheck {
         holds,
         spent,
         carried,
+        over,
         ratios,
         siblings: reached,
         chained: chainedAt,

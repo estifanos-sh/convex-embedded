@@ -158,13 +158,14 @@ export class Calls {
           );
           if (target.endsWith("replays/hand"))
             console.log(Calls.HANDED, arg.match(/ordinal\\*"\s*:/g)?.length ?? 0);
-          if (target.startsWith(Calls.COMPONENT))
+          const [handed, held] = [Calls.#bounds(called), Calls.#bounds(result)];
+          if (target.startsWith(Calls.COMPONENT) && handed.length + held.length > 0)
             console.log(
               Calls.SHOWN,
               target.slice(Calls.COMPONENT.length),
-              Calls.#bounds(called).join(" "),
+              handed.join(" "),
               "->",
-              Calls.#bounds(result).join(" "),
+              held.join(" "),
             );
           return result;
         }
