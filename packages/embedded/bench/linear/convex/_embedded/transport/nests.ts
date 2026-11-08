@@ -7,6 +7,7 @@ import * as $app from "../../nests.js";
 
 const $transports = Transport.of($app, "nests", [
   "carry",
+  "chained",
   "counted",
   "draw",
   "drawn",
@@ -19,10 +20,13 @@ const $transports = Transport.of($app, "nests", [
   "overflow",
   "pending",
   "poisoned",
+  "saves",
   "seed",
   "sibling",
   "siblings",
   "size",
+  "spread",
+  "stamp",
   "thrown",
   "together",
   "wide",
@@ -31,6 +35,7 @@ const $transports = Transport.of($app, "nests", [
 
 export const {
   carry,
+  chained,
   counted,
   draw,
   drawn,
@@ -43,10 +48,13 @@ export const {
   overflow,
   pending,
   poisoned,
+  saves,
   seed,
   sibling,
   siblings,
   size,
+  spread,
+  stamp,
   thrown,
   together,
   wide,

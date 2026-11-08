@@ -241,9 +241,6 @@ export class Mutation {
     const answered = await run.answer();
     return {
       ...answered,
-      tails: [...(run.source?.fresh ?? [])].map(([field, tail]) => ({ field, tail: tail.wire })),
-      viewed: run.source?.viewed ?? [],
-      adopted: [...(run.source?.adopted ?? [])],
       value,
       unmetered: run.unmetered,
       ...(refused === undefined ? {} : { refused }),

@@ -169,6 +169,7 @@ export const embeddedManifest = {
   },
   nests: {
     carry: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    chained: { kind: "mutation", placement: "replicated", visibility: "public" },
     counted: { kind: "mutation", placement: "replicated", visibility: "internal" },
     draw: { kind: "mutation", placement: "replicated", visibility: "internal" },
     drawn: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -181,10 +182,13 @@ export const embeddedManifest = {
     overflow: { kind: "mutation", placement: "replicated", visibility: "public" },
     pending: { kind: "mutation", placement: "replicated", visibility: "public" },
     poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
+    saves: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     sibling: { kind: "mutation", placement: "replicated", visibility: "internal" },
     siblings: { kind: "mutation", placement: "replicated", visibility: "public" },
     size: { kind: "mutation", placement: "replicated", visibility: "public" },
+    spread: { kind: "mutation", placement: "replicated", visibility: "public" },
+    stamp: { kind: "mutation", placement: "replicated", visibility: "internal" },
     thrown: { kind: "mutation", placement: "replicated", visibility: "internal" },
     together: { kind: "mutation", placement: "replicated", visibility: "public" },
     wide: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -427,9 +431,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "a594e770e067680545f51ac35dc31e86e845ab299c61f154d3da236e50366eb2";
+export const moduleGraphHash = "0eac9b41ce3afedfd3654ce6ef4c31a0813f24453451740aed439737ea4188f1";
 
-export const schemaHash = "e97115a153c7d3d944184c828d361350e8ceddc7e6b2ba9b7a3446c592cc38b2";
+export const schemaHash = "6744192e6cd7c4faabfc371ba52f1fea002a07886b5b0495340b4f18daae23b9";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

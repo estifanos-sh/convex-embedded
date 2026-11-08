@@ -63,10 +63,6 @@ const drivingReturns = v.object({
 type Driving = Infer<typeof drivingReturns>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
-const ROW = makeFunctionReference<"query", { table: string; id: string }, GenericDocument | null>(
-  `${MODULE}:row`,
-);
-
 /** {@link Settled} */
 const NARROWED = 1024;
 const FLIP = 0;
@@ -81,7 +77,11 @@ type Named = {
 
 /** {@link Settled}, {@link Exit} */
 export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
-  static readonly ROW = `${MODULE}:row`;
+  static readonly ROW = makeFunctionReference<
+    "query",
+    { table: string; id: string },
+    GenericDocument | null
+  >(`${MODULE}:row`);
   readonly #installation: Installation;
 
   readonly row: RegisteredQuery<
@@ -138,7 +138,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         const row =
           id === null
             ? null
-            : await ctx.runQuery(ROW, { table, id: rowId }, { useStaleSnapshot: true });
+            : await ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true });
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
             table,

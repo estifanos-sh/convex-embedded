@@ -9,9 +9,8 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Allocations } from "./allocation";
 import { Meter, type Read } from "../component/meter";
-import { Tail } from "../component/sequenced/tail";
 import type { Carried } from "../component/uploads";
-import { Bases, type RecordField } from "./bases";
+import { Bases } from "./bases";
 import type { Counters, Join, Joined, JoinReplay, Replay } from "./batch";
 import { Capture } from "./capture";
 import type { Held } from "./ledger";
@@ -54,13 +53,17 @@ export class Run {
   #joined = false;
   /** Whether the run replays a device's record, which a join its flush makes is admitted for. */
   readonly #replaying: boolean;
-  /** What a nested call reads of the record's replay, as the run's first nested call found it. */
-  #replay: JoinReplay | undefined;
-  readonly #fields: readonly RecordField[];
+  /** What a joined run's caller carried of its record's replay, which its own nested calls carry. */
+  readonly #replay: JoinReplay | undefined;
   /** {@link Snapshot} */
   readonly #before: Read;
   #joins: Read = Meter.UNREAD;
   #nesting: Promise<void> = Promise.resolve();
+  #called: Promise<unknown> = Promise.resolve();
+  #settling = false;
+  #late: Error | undefined;
+  #handed = false;
+  #viewed = false;
 
   constructor(
     private readonly ctx: Ctx,
@@ -76,24 +79,25 @@ export class Run {
     const replay = replayed?.replay;
     const hosting = async (table: string, field: string, value: Value) =>
       await this.capture.lineages.hosted(table, field, value);
-    this.#fields =
-      replay !== undefined ? Bases.named(replay.pushed.fields) : (joining?.replay?.fields ?? []);
+    const join = joining?.id;
+    const views =
+      join === undefined || joining?.replay?.viewed !== true
+        ? undefined
+        : async (table: string, rowId: string) =>
+            await ctx.runQuery(installation.component.replays.views, { id: join, table, rowId });
     this.source =
       replay !== undefined || joining?.replay !== undefined
         ? new Bases(
             ctx,
             installation,
-            this.#fields,
+            replay === undefined ? [] : Bases.named(replay.pushed.fields),
             replay?.written ?? [],
             hosting,
             async (table: string, field: string, value: Value, ref: string) =>
               await this.capture.lineages.lineage(table, field, value, ref),
             joining !== undefined,
-            replay?.tails ??
-              (joining?.replay?.fields ?? []).flatMap(({ ref, tail }) =>
-                tail === undefined ? [] : [{ field: ref, tail }],
-              ),
-            joining?.viewed,
+            replay?.tails ?? [],
+            views,
           )
         : undefined;
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
@@ -108,21 +112,21 @@ export class Run {
       "Mutation produced missing, reordered, or unexpected upload URLs.",
     );
     this.files = new Stored(ctx, replayed?.files ?? joining?.replay?.files ?? []);
-    const clocked =
-      pushed === undefined
-        ? joining?.replay
-        : {
-            counter: pushed.counter,
-            mutationTime: pushed.mutationTime,
-            randomSeed: pushed.randomSeed,
-            checkpoints: pushed.revisionCheckpoints,
-          };
-    const carried = RevisionCapture.carried(clocked?.checkpoints ?? []);
+    const clocked = pushed ?? joining?.replay;
+    const carried = RevisionCapture.carried(pushed?.revisionCheckpoints ?? []);
+    const checkpoint =
+      pushed !== undefined || join === undefined
+        ? async (ordinal: number) => carried.get(ordinal)
+        : async (ordinal: number) =>
+            (await ctx.runQuery(installation.component.replays.checkpoint, {
+              id: join,
+              ordinal,
+            })) ?? undefined;
     const clock =
       clocked === undefined
         ? undefined
         : {
-            checkpoint: async (ordinal: number) => carried.get(ordinal),
+            checkpoint,
             mutationTime: clocked.mutationTime,
             mutationId: String(clocked.counter),
             randomSeed: clocked.randomSeed,
@@ -165,6 +169,7 @@ export class Run {
     await this.#settled();
     await this.#collect();
     await this.#flush();
+    this.#refuse();
     return {
       ...(this.#join === undefined ? {} : { id: this.#join }),
       embeddedJoined: this.counters,
@@ -197,15 +202,23 @@ export class Run {
         kind === "named" && checkpoint !== undefined ? [{ ordinal, id: revId, checkpoint }] : [],
       ),
     );
+    this.#refuse();
   }
 
   /** Ends the run's join, which no nested call may join once the run's handler has returned. */
   async close(): Promise<void> {
     await this.capture.seat();
     await this.#collect();
-    if (!this.#owns || this.#join === undefined) return;
-    await this.ctx.runMutation(this.installation.component.protocol.leave, { id: this.#join });
-    this.#join = undefined;
+    if (this.#owns && this.#join !== undefined) {
+      await this.ctx.runMutation(this.installation.component.protocol.leave, { id: this.#join });
+      this.#join = undefined;
+    }
+    this.#refuse();
+  }
+
+  /** {@link Serial}: a nested call the handler made once its run began to settle fails the run. */
+  #refuse(): void {
+    if (this.#late !== undefined) throw this.#late;
   }
 
   get joined(): boolean {
@@ -223,7 +236,7 @@ export class Run {
    * What the run wrote and made since the join last took it up, handed to the join, which the
    * first such flush makes.
    */
-  async #flush(): Promise<void> {
+  async #flush(open = false): Promise<void> {
     const { rows, values, stamp } = this.capture.ledger.flush();
     const effects = [
       ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
@@ -231,7 +244,12 @@ export class Run {
       ...this.revisions.flush().map((effect) => ({ kind: "named" as const, ...effect })),
     ];
     const counters = this.counters;
-    if (rows.length > 0 || values.length > 0 || effects.length > 0) {
+    if (
+      rows.length > 0 ||
+      values.length > 0 ||
+      effects.length > 0 ||
+      (open && this.#join === undefined)
+    ) {
       const reference = this.installation.component.protocol.flush;
       const path = componentPath(reference) ?? "protocol:flush";
       const replayed = this.#replaying;
@@ -347,11 +365,12 @@ export class Run {
         if (applicationName(reference) !== undefined) this.#stream?.word();
         return await queries(reference, args, options);
       }),
-      runMutation: mutationCall(async (reference, args) => {
+      runMutation: mutationCall((reference, args) => {
         const path = componentPath(reference);
-        return path === undefined
-          ? await this.#nested(reference, args)
-          : await this.revisions.call(path, reference, args);
+        if (path !== undefined) return this.revisions.call(path, reference, args);
+        const called = this.#nested(reference, args);
+        this.#called = called;
+        return called;
       }),
       scheduler: {
         runAfter: (delay, reference, ...args) =>
@@ -380,6 +399,11 @@ export class Run {
    * device runs it ({@link JoinLaw}), once the run's call before it returned ({@link Serial}).
    */
   async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
+    if (this.#settling)
+      throw (this.#late ??= hostedError(
+        "EMBEDDED_UNSUPPORTED",
+        `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
+      ));
     const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
     assertReplicated(this.installation.manifest, reference, "mutation");
     this.#joined = true;
@@ -393,10 +417,14 @@ export class Run {
 
   /** {@link Serial} */
   async #settled(): Promise<void> {
-    for (let nesting = this.#nesting; ; nesting = this.#nesting) {
-      await nesting;
-      if (nesting === this.#nesting) return;
+    for (let called = this.#called; ; called = this.#called) {
+      await called.then(
+        () => undefined,
+        () => undefined,
+      );
+      if (called === this.#called) break;
     }
+    this.#settling = true;
   }
 
   async #call(
@@ -404,9 +432,9 @@ export class Run {
     args: Record<string, unknown>,
     entropy: number | undefined,
   ): Promise<unknown> {
-    await this.#flush();
+    await this.#hand();
     const counters = this.counters;
-    const replay = (this.#replay ??= this.#snapshot());
+    const replay = this.#replay ?? this.#snapshot();
     const name = getFunctionName(reference);
     const carried = {
       ...args,
@@ -414,19 +442,9 @@ export class Run {
         join: {
           ...(this.#join === undefined ? {} : { id: this.#join }),
           counters,
-          ...(replay === undefined
-            ? {}
-            : {
-                replay: {
-                  ...replay,
-                  checkpoints: replay.checkpoints.filter(
-                    ({ ordinal }) => ordinal >= counters.checkpoint,
-                  ),
-                },
-              }),
+          ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
           unmetered: Meter.more(this.#before, this.unmetered),
-          viewed: this.source?.viewed ?? [],
         },
       },
     };
@@ -434,12 +452,13 @@ export class Run {
     if (size > LIMITS.functionArgumentBytes)
       throw inadmissible("limitExceeded", Limit.arguments(name, size));
     try {
-      const { id, embeddedJoined, value, refused, unmetered, ...up }: Joined =
-        await this.ctx.runMutation(Transport.reference<"mutation">(name), carried);
+      const { id, embeddedJoined, value, refused, unmetered }: Joined = await this.ctx.runMutation(
+        Transport.reference<"mutation">(name),
+        carried,
+      );
       this.#join = id;
       this.#joins = Meter.more(this.#joins, unmetered);
       this.#hold(embeddedJoined);
-      this.source?.joined(up);
       if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
       return value;
     } finally {
@@ -447,30 +466,43 @@ export class Run {
     }
   }
 
-  /** {@link JoinLaw}: what a nested call reads of a device's record, with its tails as the run holds them. */
+  /** {@link JoinLaw} */
+  async #hand(): Promise<void> {
+    const pushed = this.#handed ? undefined : this.replayed?.replay.pushed;
+    this.#handed = true;
+    const views =
+      pushed === undefined
+        ? []
+        : ((await this.source?.hand(
+            async (table, rowId) => await this.capture.base(table, rowId),
+          )) ?? []);
+    const from = this.revisions.counters.checkpoint;
+    const checkpoints = (pushed?.revisionCheckpoints ?? []).filter(
+      ({ ordinal }) => ordinal >= from,
+    );
+    const handing = views.length > 0 || checkpoints.length > 0;
+    await this.#flush(handing);
+    const id = this.#join;
+    if (!handing || id === undefined) return;
+    this.#viewed ||= views.length > 0;
+    await this.ctx.runMutation(this.installation.component.replays.hand, {
+      id,
+      views,
+      checkpoints,
+    });
+  }
+
+  /** {@link JoinLaw}: what a nested call reads of a device's record, beside what its join holds. */
   #snapshot(): JoinReplay | undefined {
     const { replayed } = this;
     if (replayed === undefined) return undefined;
     const { pushed } = replayed.replay;
     return {
       counter: pushed.counter,
-      fields: this.#fields.map(({ table, rowId, field, ref, after, row, ranged }) => {
-        const tail = this.source?.tails.find((held) => held.field === ref)?.tail;
-        return {
-          table,
-          rowId,
-          field,
-          ref,
-          after,
-          ranged,
-          ...(row === undefined ? {} : { row }),
-          ...(tail === undefined ? {} : { tail: Tail.decode(tail).own }),
-        };
-      }),
       mutationTime: pushed.mutationTime,
       randomSeed: pushed.randomSeed,
       files: [...replayed.files],
-      checkpoints: pushed.revisionCheckpoints,
+      viewed: this.#viewed,
     };
   }
 }

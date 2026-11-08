@@ -7,7 +7,7 @@ import { record } from "../lib/record";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
-import type { Checkpoint } from "./batch";
+import type { Checkpoint } from "../component/viewed";
 
 /**
  * What a replay carries of the revisions its device's run made: each checkpoint by its ordinal,

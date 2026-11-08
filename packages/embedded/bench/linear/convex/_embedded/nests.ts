@@ -12,6 +12,7 @@ export const { replicated, revisions } = new Module({
   manifest: {
     nests: {
       carry: "mutation",
+      chained: "mutation",
       counted: "mutation",
       draw: "mutation",
       drawn: "mutation",
@@ -24,10 +25,13 @@ export const { replicated, revisions } = new Module({
       overflow: "mutation",
       pending: "mutation",
       poisoned: "mutation",
+      saves: "mutation",
       seed: "mutation",
       sibling: "mutation",
       siblings: "mutation",
       size: "mutation",
+      spread: "mutation",
+      stamp: "mutation",
       thrown: "mutation",
       together: "mutation",
       wide: "mutation",

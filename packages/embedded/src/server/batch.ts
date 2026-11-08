@@ -1,12 +1,11 @@
 import { type Infer, v } from "convex/values";
 
-import { revisionValidator } from "../contract/revision";
 import { answerValidator, epochValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
-import { cutValidator } from "../component/sequenced/cut";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
+import { checkpointValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { carriedValidator } from "../component/uploads";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
@@ -26,26 +25,6 @@ export const runtimeRequestValidator = v.object({
   moduleGraphHash: v.string(),
   contractId: v.string(),
 });
-
-/** One revision checkpoint a device's run made, in run order ({@link JoinLaw}). */
-export const checkpointValidator = v.union(
-  v.object({
-    ordinal: v.number(),
-    operation: v.union(v.literal("create"), v.literal("retain")),
-    table: v.string(),
-    rowId: v.string(),
-  }),
-  // A restore of a refused write carries the revision its device restored: the deployment
-  // never holds a write it denied.
-  v.object({
-    ordinal: v.number(),
-    operation: v.literal("restore"),
-    table: v.string(),
-    rowId: v.string(),
-    revision: revisionValidator,
-  }),
-);
-export type Checkpoint = Infer<typeof checkpointValidator>;
 
 /** {@link Written} */
 export const pushedFieldValidator = v.object({
@@ -161,16 +140,6 @@ export const replayValidator = v.object({
 });
 export type Replay = Infer<typeof replayValidator>;
 
-/** {@link JoinLaw} */
-export const viewedValidator = v.object({
-  field: v.string(),
-  started: v.boolean(),
-  cuts: v.array(cutValidator),
-  through: v.optional(v.array(cutValidator)),
-  below: v.boolean(),
-});
-export type Viewed = Infer<typeof viewedValidator>;
-
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
  * rows it inserted, functions it scheduled, upload URLs it made, files it stored, revisions it
@@ -188,26 +157,14 @@ export const countersValidator = v.object({
 });
 export type Counters = Infer<typeof countersValidator>;
 
-/** {@link JoinLaw} */
-export const joinFieldValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  ref: v.string(),
-  after: v.bytes(),
-  row: v.optional(v.bytes()),
-  tail: v.optional(tailValidator),
-  ranged: v.boolean(),
-});
-
 /** What a nested call of a device's record reads of its replay ({@link JoinLaw}). */
 export const joinReplayValidator = v.object({
   counter: v.number(),
-  fields: v.array(joinFieldValidator),
   mutationTime: v.number(),
   randomSeed: v.string(),
   files: v.array(v.union(carriedValidator, v.null())),
-  checkpoints: v.array(checkpointValidator),
+  /** Whether the join holds views of the record's fields, which a nested call reads by row. */
+  viewed: v.boolean(),
 });
 export type JoinReplay = Infer<typeof joinReplayValidator>;
 
@@ -223,7 +180,6 @@ export const joinValidator = v.object({
   replay: v.optional(joinReplayValidator),
   entropy: v.optional(v.number()),
   unmetered: readValidator,
-  viewed: v.array(viewedValidator),
 });
 export type Join = Infer<typeof joinValidator>;
 
@@ -235,11 +191,6 @@ export type Join = Infer<typeof joinValidator>;
 export const joinedValidator = v.object({
   id: v.optional(v.string()),
   embeddedJoined: countersValidator,
-  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
-  viewed: v.array(viewedValidator),
-  adopted: v.array(
-    v.object({ table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() }),
-  ),
   unmetered: readValidator,
   value: v.any(),
   refused: v.optional(v.string()),

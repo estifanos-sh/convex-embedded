@@ -16,13 +16,15 @@ Join:
     goes back to the caller with the call's answer. The run flushes what it wrote before each nested
     call, the call reads only what it reads and flushes its writes as it returns, so a nested call
     costs what it reads and writes, and the run settles every write as the caller's. A nested call
-    carries in its arguments how far its caller has counted, and for a device's record what its
-    nested calls read of the replay: its counter, clock, seed and files, its fields with their tails
-    as the run's first nested call found them, and the revision checkpoints not yet taken; so the
-    join holds only what the run wrote. It carries what its caller's views of the record's fields
-    answered, what a view moves a row's value by and whether its field started, so a record's field
-    is viewed once however many nested calls read it, and it applies those to the row it reads; a
-    field its caller has not viewed it views itself, on its snapshot (fields/log.yaml, Snapshot).
+    carries in its arguments how far its caller has counted, and for a device's record its counter,
+    clock, seed and files. At its first nested call a device's record's run views, on its snapshot
+    (fields/log.yaml, Snapshot), every field the record names of a row that stands, and hands its
+    join once those views, what each moves a row's value by and whether its field started, with the
+    revision checkpoints not yet taken: a nested call reads from the join the views of a row it
+    reads and each checkpoint it takes, and answers none, so what crosses a call is what it reads,
+    never every view or checkpoint of the record, and a record's field is viewed once however many
+    nested calls read it. A value flushed again heads parts of its own and leaves the parts it
+    replaced, unread, to the join's sweep, so a flush reads nothing of what it replaces.
     The pages a compile reads never cross it.
   from: [Staged, principles.Cost]
   checked: [nested, batched]
@@ -33,13 +35,16 @@ Serial:
     together each begin once the one before returned, their arguments built then, so every call
     carries the run's one join and no call's join replaces another's. A call the handler left
     un-awaited runs before the run takes back its join, as Convex runs every pending syscall before
-    a function returns. On the device a run's nested queries and mutations alike wait their turn
-    the same way, so each call's result is checked against its own return validator, and its
+    a function returns, and so does one chained off it, which the handler starts as that call
+    resolves. A nested call started once the run's calls settled, which only an event no settle
+    waits for could start, is refused `EMBEDDED_UNSUPPORTED` and fails the run whole, so no write
+    lands outside its record. On the device a run's nested queries and mutations alike wait their
+    turn the same way, so each call's result is checked against its own return validator, and its
     rollback and meter mark are its own; and a database, storage or scheduler call a run makes
     while one of its own nested calls runs is made once that call settled, as the deployment's run
     makes none while Convex runs a nested call, so it lands in the run's own frame and no rollback
     but the run's takes it back.
-  from: [Join, principles.Convex, principles.NoLoss]
+  from: [Join, principles.Convex, principles.NoLoss, principles.Events, principles.Typed]
   checked: [nested]
   source:
     - name: Convex isolate

@@ -178,9 +178,10 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
  *   device refuses `ctx.auth.signJwt`, `createFunctionHandle` and `log.audit`
  *   `EMBEDDED_UNSUPPORTED` (`stored.ts`).
- * - `nested`: {@link Join}: what a replicated mutation's run spends grows
- *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
- *   function's arguments before a nested call lands (`nested.ts`).
+ * - `nested`: {@link Join}: what a replicated mutation's run spends, and what its nested calls
+ *   carry, grow linearly with its nested calls; a call chained off an un-awaited one lands or the
+ *   record is refused typed; and a run past Convex's 16 MiB of reads is refused where Convex's
+ *   reads cross its limit, never for the replay's own, while one under it lands (`nested.ts`).
  * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its
  *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
  *   device `limitExceeded` (`ceiling.ts`).

@@ -449,9 +449,12 @@ applies as plain Convex does and the fold adopts it, so a device's next edit sta
 wrote; `convex import --append` of a note holding one is imported; and a device's offline write to a
 note an internal mutation deletes, on a field it never followed or followed: the device reaches
 `idle`, its write ends archived `rejected` as it showed it, the note leaves the device, and every
-field of it is collected, docs/spec/sync/drift.yaml, Raw and Elsewhere, `bench/raw.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
-what the deployment's run spends, as Convex counts it, grows at most 20x; and a run that reads and
-writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`), `ceiling` (the
+field of it is collected, docs/spec/sync/drift.yaml, Raw and Elsewhere, `bench/raw.ts`), `nested` (a mutation whose nested calls each write a row whose field's log stands, at 4 and 40 calls, and one that makes a
+revision checkpoint of each row after its calls: what the deployment's run spends, as Convex counts it, and the bytes its nested
+calls carry and answer, as the function log counts them, each grow at most 20x; two sibling calls and a call chained off an
+un-awaited one land every write or refuse the record `EMBEDDED_UNSUPPORTED`; a run whose texts pass 16 MiB of reads is refused
+in Convex's text at the handler's own read that crosses its handed limit, and the same run over texts plain Convex holds under it
+lands, docs/spec/mutations/nested.yaml, Join and Serial, `bench/nested.ts`), `ceiling` (the
 largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a
 page under it is applied by the deployment, the write a page over it is refused `limitExceeded` on
 the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `hosted-list` (a

@@ -5,8 +5,8 @@ import { View } from "../../../src/component/sequenced/view";
  * log, with its argument and result JSON lengths (a result of -1 threw) and the part of each the
  * fields' tails are, so the `edited` check counts a push's component calls and the field gates the
  * bytes they carry (Convex logs a nested query or mutation as no completion of its own); a nested
- * call within the application as `RUN`, with the queries, documents and bytes its transaction read
- * so far. Only a mutation's or action's, told by the syscall behind
+ * call within the application as `RUN`; each with the queries, documents and bytes its transaction
+ * read once it returned or threw. Only a mutation's or action's, told by the syscall behind
  * `ctx.meta.getRequestMetadata`, which `MutationMeta` and `ActionMeta` document and `QueryMeta`
  * omits: a query's log lines ride in every answer it sends, which the checks measuring answer
  * bytes would count against plain Convex. Only component calls: Convex keeps a run's first 256 log
@@ -132,7 +132,16 @@ export class Calls {
           try {
             result = await Reflect.apply(raw, syscalls, [op, arg]);
           } catch (error) {
-            console.log(Calls.mark(target), kind, target, arg.length, -1);
+            console.log(
+              Calls.mark(target),
+              kind,
+              target,
+              arg.length,
+              -1,
+              0,
+              0,
+              ...(await Calls.#spent(raw, syscalls)),
+            );
             throw error;
           }
           console.log(
@@ -143,7 +152,7 @@ export class Calls {
             typeof result === "string" ? result.length : 0,
             Calls.#tails(called),
             Calls.#tails(result),
-            ...(target.startsWith(Calls.COMPONENT) ? [] : await Calls.#spent(raw, syscalls)),
+            ...(await Calls.#spent(raw, syscalls)),
           );
           if (target.startsWith(Calls.COMPONENT))
             console.log(

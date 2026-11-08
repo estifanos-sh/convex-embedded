@@ -144,13 +144,6 @@ export class Meter {
     };
   }
 
-  /**
-   * The ceilings a nested call ran under once handed {@link residual} as its `transactionLimits`,
-   * which Convex adds to what the transaction had spent (convex-backend `database/src/transaction.rs`
-   * `set_transaction_limits`): they name a refusal only the call's text names.
-   */
-  #handed: Usage | undefined;
-
   /** `held`: what {@link room} keeps back past {@link STEP}, {@link LINE} for a later step. */
   constructor(
     private readonly ctx: { meta: QueryMeta },
@@ -167,12 +160,7 @@ export class Meter {
 
   #hand(metrics: TransactionMetrics, reserve: Partial<Usage>): Usage {
     const left = Meter.#left(metrics, reserve);
-    const handed = { ...left };
-    for (const metric of Limit.METRICS) {
-      left[metric] = Math.max(0, left[metric]);
-      handed[metric] = metrics[metric].used + left[metric];
-    }
-    this.#handed = handed;
+    for (const metric of Limit.METRICS) left[metric] = Math.max(0, left[metric]);
     return left;
   }
 
@@ -418,12 +406,12 @@ export class Meter {
     ) {
       // A nested run past its own `transactionLimits` leaves the outer metrics uncrossed, so only
       // its text names the limit. That text is untrusted (an application can throw it), so the
-      // refusal names the ceiling this meter handed the run, never the message.
+      // refusal names Convex's own limit, as plain Convex refuses the run, never the message.
       const named = Limit.named(error.message);
       message =
         named === undefined
           ? `The transaction would exceed a Convex limit: https://docs.convex.dev/production/state/limits`
-          : Limit.text(named, this.#handed?.[named]);
+          : Limit.text(named);
     }
     return message === undefined
       ? undefined

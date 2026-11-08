@@ -5,7 +5,6 @@ import type {
   GenericMutationCtx,
 } from "convex/server";
 import { type Value } from "convex/values";
-import { makeFunctionReference } from "convex/server";
 
 import { Meter, type Read } from "../component/meter";
 import { Domain } from "../lib/domain";
@@ -22,7 +21,7 @@ import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
-import type { Joined, Viewed } from "./batch";
+import type { ReplayView, Viewed } from "../component/viewed";
 import { Settle } from "./settle";
 import type {
   Adopted,
@@ -62,10 +61,6 @@ const NOTHING = hashValue(Domain.PLAIN, null);
 
 const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
 
-const ROW = makeFunctionReference<"query", { table: string; id: string }, GenericDocument | null>(
-  Settle.ROW,
-);
-
 /** {@link Reads}, {@link Snapshot} */
 export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
@@ -74,7 +69,8 @@ export class Bases {
   readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
   readonly #tails: Map<string, Handed>;
   readonly #fresh = new Map<string, Handed>();
-  readonly #viewed: Map<string, Viewed>;
+  readonly #viewed = new Map<string, Viewed>();
+  readonly #looked = new Map<string, Promise<readonly string[]>>();
   #entered: boolean;
   #unmetered = Meter.UNREAD;
 
@@ -92,10 +88,9 @@ export class Bases {
     ) => Promise<Value>,
     entered: boolean,
     tails: readonly { field: string; tail: Tailed }[],
-    viewed: readonly Viewed[] = [],
+    private readonly views?: (table: string, rowId: string) => Promise<ReplayView[]>,
   ) {
     this.#entered = entered;
-    this.#viewed = new Map(viewed.map((held) => [held.field, held]));
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
@@ -144,24 +139,41 @@ export class Bases {
     return [...this.#tails].map(([field, tail]) => ({ field, tail: tail.wire }));
   }
 
-  /** {@link Join} */
-  get viewed(): Viewed[] {
-    return [...this.#viewed.values()];
-  }
-
   /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
   get fresh(): ReadonlyMap<string, Handed> {
     return this.#fresh;
   }
 
-  /** {@link Snapshot} */
-  joined({ tails, viewed, adopted }: Pick<Joined, "tails" | "viewed" | "adopted">): void {
-    for (const { field, tail } of tails) this.#take(field, tail);
-    for (const held of viewed)
-      if (!this.#viewed.has(held.field)) this.#viewed.set(held.field, held);
-    this.#adopted.push(
-      ...adopted.filter(({ ref }) => !this.#adopted.some((held) => held.ref === ref)),
+  /** {@link Join} */
+  async hand(
+    read: (table: string, rowId: string) => Promise<GenericDocument | null>,
+  ): Promise<ReplayView[]> {
+    const out: ReplayView[] = [];
+    for (const { table, rowId, field, ref } of this.fields) {
+      const row = await read(table, rowId);
+      if (row === null) continue;
+      await this.based(table, rowId, field, row);
+      const viewed = this.#viewed.get(ref);
+      if (viewed !== undefined) out.push({ table, rowId, name: field, viewed });
+    }
+    return out;
+  }
+
+  /** {@link Join} */
+  async #look(table: string, rowId: string): Promise<readonly string[]> {
+    const { views } = this;
+    if (views === undefined) return [];
+    const at = key(table, rowId);
+    const held = this.#looked.get(at);
+    if (held !== undefined) return await held;
+    const looked = views(table, rowId).then((found) =>
+      found.map(({ name, viewed }) => {
+        this.#viewed.set(viewed.field, viewed);
+        return name;
+      }),
     );
+    this.#looked.set(at, looked);
+    return await looked;
   }
 
   #take(ref: string, delta: Tailed): Tailed {
@@ -201,7 +213,7 @@ export class Bases {
       return id === null ? null : await this.ctx.db.get(table, id);
     }
     const row: GenericDocument | null = await this.ctx.runQuery(
-      ROW,
+      Settle.ROW,
       { table, id: rowId },
       { useStaleSnapshot: true },
     );
@@ -222,8 +234,11 @@ export class Bases {
   async overlay(table: string, row: GenericDocument): Promise<Record<string, Value | undefined>> {
     const rowId = typeof row._id === "string" ? row._id : "";
     const out: Record<string, Value | undefined> = {};
-    for (const { field } of this.#fields.get(key(table, rowId)) ?? [])
-      out[field] = (await this.based(table, rowId, field, row)).value;
+    const names = [
+      ...(this.#fields.get(key(table, rowId)) ?? []).map(({ field }) => field),
+      ...(await this.#look(table, rowId)),
+    ];
+    for (const field of names) out[field] = (await this.based(table, rowId, field, row)).value;
     return out;
   }
 
@@ -231,14 +246,26 @@ export class Bases {
     const ref = Lineage.ref(table, rowId, field);
     const held = this.#based.get(ref);
     if (held !== undefined) return await held;
-    const named = this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
     const value = fieldValue(row, field) as Value | undefined;
-    const based =
-      named === undefined
-        ? Promise.resolve({ started: false, value, through: value })
-        : this.#view(named, value);
+    const based = this.#base(table, rowId, field, ref, value);
     this.#based.set(ref, based);
     return await based;
+  }
+
+  async #base(
+    table: string,
+    rowId: string,
+    field: string,
+    ref: string,
+    value: Value | undefined,
+  ): Promise<Based> {
+    await this.#look(table, rowId);
+    const seen = this.#viewed.get(ref);
+    if (seen !== undefined) return await this.#moved(table, field, value, seen);
+    const named = this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
+    return named === undefined
+      ? { started: false, value, through: value }
+      : await this.#view(named, value);
   }
 
   /** {@link Snapshot} */
@@ -296,7 +323,7 @@ export class Bases {
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
     const { table, rowId, field, ref, after, row, ranged } = named;
     const seen = this.#viewed.get(ref);
-    if (seen !== undefined) return await this.#moved(named, value, seen);
+    if (seen !== undefined) return await this.#moved(table, field, value, seen);
     const kind = this.installation.kinds.get(table)?.get(field);
     const tail = this.#tails.get(ref)?.wire;
     const args = {
@@ -343,11 +370,12 @@ export class Bases {
       ...(through === undefined ? {} : { through }),
     };
     this.#viewed.set(ref, answered);
-    return await this.#moved(named, value, answered);
+    return await this.#moved(table, field, value, answered);
   }
 
   async #moved(
-    { table, field }: RecordField,
+    table: string,
+    field: string,
     value: Value | undefined,
     { started, cuts, through, below }: Viewed,
   ): Promise<Based> {

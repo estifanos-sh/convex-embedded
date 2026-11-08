@@ -959,6 +959,234 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    replays: {
+      checkpoint: FunctionReference<
+        "query",
+        "internal",
+        { id: string; ordinal: number },
+        | {
+            operation: "create" | "retain";
+            ordinal: number;
+            rowId: string;
+            table: string;
+          }
+        | {
+            operation: "restore";
+            ordinal: number;
+            revision: {
+              code?:
+                | "EMBEDDED_REJECTED"
+                | "EMBEDDED_INADMISSIBLE"
+                | "EMBEDDED_REPLAY_RECLAIMED";
+              createdAt: number;
+              data?: any;
+              deleted: boolean;
+              mutationId: string;
+              origin: "savepoint" | "rejected" | "displaced" | "delete";
+              parentRevId?: string;
+              revId: string;
+              rowId: string;
+              status: "active" | "retained";
+              table: string;
+              value?: any;
+            };
+            rowId: string;
+            table: string;
+          }
+        | null,
+        Name
+      >;
+      hand: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          checkpoints: Array<
+            | {
+                operation: "create" | "retain";
+                ordinal: number;
+                rowId: string;
+                table: string;
+              }
+            | {
+                operation: "restore";
+                ordinal: number;
+                revision: {
+                  code?:
+                    | "EMBEDDED_REJECTED"
+                    | "EMBEDDED_INADMISSIBLE"
+                    | "EMBEDDED_REPLAY_RECLAIMED";
+                  createdAt: number;
+                  data?: any;
+                  deleted: boolean;
+                  mutationId: string;
+                  origin: "savepoint" | "rejected" | "displaced" | "delete";
+                  parentRevId?: string;
+                  revId: string;
+                  rowId: string;
+                  status: "active" | "retained";
+                  table: string;
+                  value?: any;
+                };
+                rowId: string;
+                table: string;
+              }
+          >;
+          id: string;
+          views: Array<{
+            name: string;
+            rowId: string;
+            table: string;
+            viewed: {
+              below: boolean;
+              cuts: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | { key: string; kind: "key"; path: Array<string>; value?: any }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string>; value?: any }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string>;
+                    present: boolean;
+                  }
+              >;
+              field: string;
+              started: boolean;
+              through?: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | { key: string; kind: "key"; path: Array<string>; value?: any }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string>; value?: any }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string>;
+                    present: boolean;
+                  }
+              >;
+            };
+          }>;
+        },
+        null,
+        Name
+      >;
+      views: FunctionReference<
+        "query",
+        "internal",
+        { id: string; rowId: string; table: string },
+        Array<{
+          name: string;
+          rowId: string;
+          table: string;
+          viewed: {
+            below: boolean;
+            cuts: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
+            >;
+            field: string;
+            started: boolean;
+            through?: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
+            >;
+          };
+        }>,
+        Name
+      >;
+    };
     rev: {
       create: FunctionReference<
         "mutation",

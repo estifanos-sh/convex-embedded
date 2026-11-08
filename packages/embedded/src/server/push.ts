@@ -1,9 +1,7 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import {
-  makeFunctionReference,
   mutationGeneric,
   type GenericDataModel,
-  type GenericDocument,
   type GenericMutationCtx,
   type RegisteredMutation,
 } from "convex/server";
@@ -113,9 +111,6 @@ type Request = Infer<typeof pushRequestValidator>;
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
 const PUSH = "embedded:push";
-const ROW = makeFunctionReference<"query", { table: string; id: string }, GenericDocument | null>(
-  Settle.ROW,
-);
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 export class Push {
@@ -405,7 +400,7 @@ export class Push {
       const id = ctx.db.normalizeId(table, rowId);
       if (
         id !== null &&
-        (await ctx.runQuery(ROW, { table, id }, { useStaleSnapshot: true })) !== null
+        (await ctx.runQuery(Settle.ROW, { table, id }, { useStaleSnapshot: true })) !== null
       )
         continue;
       await ctx.runMutation(component.fields.collect, {

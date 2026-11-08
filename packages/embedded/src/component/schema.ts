@@ -3,6 +3,7 @@ import { v } from "convex/values";
 
 import { joinEffectValidator, joinRowValidator } from "./joins";
 import { workValidator } from "./pass";
+import { checkpointValidator, viewedValidator } from "./viewed";
 import { receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import {
@@ -168,7 +169,8 @@ export default defineSchema({
    * `joins.ts`): a row only the run's own transaction holds, made by the first flush of what it or
    * a nested call wrote and deleted before the run ends, so no call from outside that transaction
    * can join it. The rows below hold what the run and its nested calls wrote (a value's head, and
-   * its JSON in parts) and their effects, each read by the call that reads it, and a `sweep` pass
+   * its JSON in parts) and their effects, and the views and revision checkpoints a record's run
+   * hands its nested calls (`replays.ts`), each read by the call that reads it, and a `sweep` pass
    * deletes them once it ended.
    */
   joins: defineTable({}),
@@ -194,6 +196,18 @@ export default defineSchema({
     "by_join_and_kind",
     ["join", "kind", "ordinal"],
   ),
+  joinViews: defineTable({
+    join: v.id("joins"),
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    viewed: viewedValidator,
+  }).index("by_join_and_row", ["join", "table", "rowId"]),
+  joinCheckpoints: defineTable({
+    join: v.id("joins"),
+    ordinal: v.number(),
+    checkpoint: checkpointValidator,
+  }).index("by_join_and_ordinal", ["join", "ordinal"]),
 
   /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),

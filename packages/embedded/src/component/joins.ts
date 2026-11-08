@@ -93,7 +93,7 @@ export class Joins {
     join: Id<"joins">,
     rows: readonly { table: string; rowId: string }[],
   ): Promise<JoinHead[]> {
-    await Joins.#live(db, join);
+    await Joins.live(db, join);
     const out: JoinHead[] = [];
     for (const { table, rowId } of rows)
       for (const head of await db
@@ -113,7 +113,7 @@ export class Joins {
     join: Id<"joins">,
     ids: readonly Id<"joinValues">[],
   ): Promise<unknown[]> {
-    await Joins.#live(db, join);
+    await Joins.live(db, join);
     const out = [];
     let bytes = DocumentSize.value([]);
     for (const id of ids) {
@@ -147,7 +147,7 @@ export class Joins {
     db: Reader,
     join: Id<"joins">,
   ): Promise<Infer<typeof joinDrainValidator>> {
-    await Joins.#live(db, join);
+    await Joins.live(db, join);
     const rows = (
       await db
         .query("joinRows")
@@ -173,7 +173,7 @@ export class Joins {
    * Refuses a join no transaction holds: its rows stand from its run's commit until the `sweep`
    * pass deletes them, and they hold values only that run's reads disclosed.
    */
-  static async #live(this: void, db: Reader, join: Id<"joins">): Promise<void> {
+  static async live(this: void, db: Reader, join: Id<"joins">): Promise<void> {
     if ((await db.get(join)) === null)
       throw new EmbeddedInvariantError("A join read or written outside the run that holds it.");
   }
@@ -194,7 +194,7 @@ export class Joins {
    */
   async flush(join: Id<"joins">, flush: Infer<typeof joinFlushValidator>): Promise<void> {
     const { db } = this;
-    await Joins.#live(db, join);
+    await Joins.live(db, join);
     for (const row of flush.rows) {
       const held = await db
         .query("joinRows")
@@ -219,24 +219,15 @@ export class Joins {
           q.eq("join", join).eq("table", table).eq("rowId", rowId).eq("field", field),
         )
         .unique();
-      let id: Id<"joinValues">;
-      if (head === null)
-        id = await db.insert("joinValues", {
-          join,
-          table,
-          rowId,
-          field,
-          order,
-          stamp,
-        });
-      else {
-        id = head._id;
-        for await (const part of db
-          .query("joinParts")
-          .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
-          await db.delete(part._id);
-        await db.patch(id, { order: Math.min(order, head.order), stamp });
-      }
+      const id = await db.insert("joinValues", {
+        join,
+        table,
+        rowId,
+        field,
+        order: head === null ? order : Math.min(order, head.order),
+        stamp,
+      });
+      if (head !== null) await db.delete(head._id);
       await this.#write(join, id, value);
     }
     for (const effect of flush.effects) await db.insert("joinEffects", { join, ...effect });
@@ -272,6 +263,8 @@ export class Joins {
       () => db.query("joinValues").withIndex("by_join_and_field", (q) => q.eq("join", join)),
       () => db.query("joinRows").withIndex("by_join_and_row", (q) => q.eq("join", join)),
       () => db.query("joinEffects").withIndex("by_join_and_kind", (q) => q.eq("join", join)),
+      () => db.query("joinViews").withIndex("by_join_and_row", (q) => q.eq("join", join)),
+      () => db.query("joinCheckpoints").withIndex("by_join_and_ordinal", (q) => q.eq("join", join)),
     ];
     for (const query of tables)
       for (;;) {

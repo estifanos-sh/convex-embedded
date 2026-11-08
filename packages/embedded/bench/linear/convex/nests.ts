@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
-import { replicated } from "./_embedded/nests";
+import { replicated, revisions } from "./_embedded/nests";
 import type {
   Join,
   Random,
@@ -14,6 +14,8 @@ import type {
  * row, the deployment's run joining them to its record ({@link Join}), at two scales,
  * and one whose large collaborative writes come before a nested call.
  */
+
+const history = revisions("nests");
 
 const written = makeFunctionReference<"mutation", { id: GenericId<"nests">; body: string }>(
   "nests:write",
@@ -79,6 +81,63 @@ export const large = replicated.mutation({
       Object.entries(metrics).map(([metric, { used }]) => [metric, used]),
     );
     await ctx.db.patch(first._id, { spent });
+    return null;
+  },
+});
+
+const stamped = makeFunctionReference<"mutation", { id: GenericId<"nests">; n: number }>(
+  "nests:stamp",
+);
+
+/** One row read and its plain column written with the text it read: each nested call of `spread`. */
+export const stamp = replicated.internalMutation({
+  args: { id: v.id("nests"), n: v.number() },
+  handler: async (ctx, { id, n }) => {
+    const row = await ctx.db.get(id);
+    if (row !== null) await ctx.db.patch(id, { spent: { n, body: row.body } });
+  },
+});
+
+/** Every row's text written by the run, then its plain column by a nested call of its own. */
+export const spread = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    for (const row of rows) await ctx.db.patch(row._id, { body: `${row.body}!` });
+    for (const row of rows) await ctx.runMutation(stamped, { id: row._id, n: row.n });
+    return null;
+  },
+});
+
+/** `fan`, then a revision checkpoint of each row once its nested calls returned. */
+export const saves = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    for (const row of rows) await ctx.runMutation(written, { id: row._id, body: `${row.body}!` });
+    for (const row of rows) await history.create(ctx, row._id);
+    return null;
+  },
+});
+
+/** Two nested calls, the second chained off the first, neither awaited by the handler. */
+export const chained = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const [first, second] = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    if (first === undefined || second === undefined) return null;
+    void ctx
+      .runMutation(written, { id: first._id, body: "a!" })
+      .then(() => ctx.runMutation(written, { id: second._id, body: "a!" }));
     return null;
   },
 });

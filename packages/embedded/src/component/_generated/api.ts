@@ -19,6 +19,7 @@ import type * as pages from "../pages.js";
 import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as receipts from "../receipts.js";
+import type * as replays from "../replays.js";
 import type * as replicas from "../replicas.js";
 import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
@@ -59,6 +60,7 @@ import type * as stamp from "../stamp.js";
 import type * as steps from "../steps.js";
 import type * as time from "../time.js";
 import type * as uploads from "../uploads.js";
+import type * as viewed from "../viewed.js";
 
 import type {
   ApiFromModules,
@@ -79,6 +81,7 @@ const fullApi: ApiFromModules<{
   pass: typeof pass;
   protocol: typeof protocol;
   receipts: typeof receipts;
+  replays: typeof replays;
   replicas: typeof replicas;
   reset: typeof reset;
   rev: typeof rev;
@@ -119,6 +122,7 @@ const fullApi: ApiFromModules<{
   steps: typeof steps;
   time: typeof time;
   uploads: typeof uploads;
+  viewed: typeof viewed;
 }> = anyApi as any;
 
 /**
