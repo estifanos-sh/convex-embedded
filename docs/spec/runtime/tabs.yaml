@@ -83,16 +83,41 @@ Suspended:
 
 Stranded:
   rule: >-
-    A write whose own page ends before its answer is Convex's unsent mutation (principles.Convex):
-    what reached a worker that runs it commits, what did not is gone with the page, no tab holding
-    it, and the page warns of it first as Convex's `unsavedChangesWarning` does, counted from its
-    call to its answer. Who runs a function is its build's to say, so a page holds it, and a write
-    awaits nothing before it posts: it reaches the page's worker in its call's own task, behind what
-    the page queued before it (its open, reset and token source), or, while no worker can take it,
-    is held for the next, as Convex's client puts a mutation on its socket's queue in the call. No
-    other write is lost by a page's end.
+    A write whose own page ends before its answer is Convex's unanswered mutation
+    (principles.Convex): Convex's socket delivers the frame and the deployment drops what it had not
+    finished when the socket closes, and ours goes to the page's worker, whose queued tasks the
+    browser discards as the page ends. What the worker ran or handed on before its end commits, the
+    rest is gone with the page, no tab holding it, and the page warns of it first as Convex's
+    `unsavedChangesWarning` does, counted from its call to its answer. Who runs a function is its
+    build's to say, so a page holds it, and a write awaits nothing before it posts: it reaches the
+    page's worker in its call's own task, behind what the page queued before it (its open, reset
+    and token source), or, while no worker can take it, is held for the next, as Convex's client
+    puts a mutation on its socket's queue in the call. No other write is lost by a page's end.
   from: [Suspended, principles.Convex, principles.NoLoss]
   checked: [failover, carried]
+  source:
+    - name: Convex sync worker
+      what: >-
+        mutations queue behind `ReceiverStream(...).buffered(1)`, one running at a time; the
+        worker's `select_biased!` leaves its loop when the socket's receiver ends (`None => break
+        'top`), which drops every queued mutation and the one in flight, and nothing drains them
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
+    - name: dclose2, Convex cloud, ConvexClient 1.49.0
+      what: >-
+        plain Convex lost 995 to 1000 of 1000 writes at n = 200 and 100 of 100 at n = 20 when
+        the page closed in the task of the writes, on Chromium and WebKit; at n = 20 it still
+        lost 95 of 100 closing 20 ms after the writes (Chromium) and 2 of 100 closing 500 ms
+        after, about 20 to 25 ms a mutation; the one mutation running at the close finished, about
+        one a round at n = 200
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
+    - name: dclose2, main on the same previews
+      what: >-
+        lost 0 of 1000 on Chromium at every close; on WebKit lost 87 of 100 at n = 20 closing in
+        the writes' task and 0 of 100 once the close came 20 ms or more after, the cause being
+        WebKit discarding the worker's queued tasks as the page ends (read from source, not
+        measured); the lost writes of a page whose store was never opened again stay unlanded
+        until its next open
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
 
 Superseded:
   rule: >-
