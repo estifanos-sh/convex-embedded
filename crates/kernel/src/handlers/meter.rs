@@ -657,10 +657,9 @@ impl Meter {
     }
 
     /// A nested call of `name`: the modules it loads, once a function, since a call's reads of
-    /// them merge with the last's; for an application's mutation, its join's reads and writes, the
-    /// join's opening besides at the first, and the flush of what the calling run made since the
-    /// last, a call itself when `nested`; and for one of the component's, which the replay calls
-    /// outside the join, only the revision it names.
+    /// them merge with the last's; for a mutation, its join's reads and writes, the join's opening
+    /// besides at the first, and the flush of what the calling run made since the last, a call
+    /// itself when `nested`; and for one of the component's, the revision it names.
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -684,15 +683,9 @@ impl Meter {
         if !mutation {
             return self.predict(&[(Metric::DatabaseQueries, load)]);
         }
-        let opens = !component && !replay.joined;
-        replay.joined |= !component;
-        let joins = if component {
-            0
-        } else if opens {
-            2
-        } else {
-            1
-        };
+        let opens = !replay.joined;
+        replay.joined = true;
+        let joins = if opens { 2 } else { 1 };
         let component = usize::from(component);
         replay.effects += component;
         let mut cost = [0_usize; COUNT];
@@ -728,8 +721,8 @@ impl Meter {
             cost[metric.at()] = added;
         }
         self.predict_all(cost)?;
+        self.flush(nested)?;
         if component == 0 {
-            self.flush(nested)?;
             self.carries(name, carried);
         }
         Ok(())

@@ -257,7 +257,14 @@ export class NestedCheck {
           new Promise((resolve) => setTimeout(resolve, settleMs)),
         ]);
         const since = Date.now() / 1000;
-        await device.mutation(reference, { run });
+        try {
+          await device.mutation(reference, { run });
+        } catch (error) {
+          failures.push(
+            `scale ${name} ${calls}: the device's run threw ${String(error).slice(0, 400)}`,
+          );
+          continue;
+        }
         const rows = await settled<Nest[]>(
           run,
           list,
