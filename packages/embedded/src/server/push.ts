@@ -1,7 +1,9 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import {
+  makeFunctionReference,
   mutationGeneric,
   type GenericDataModel,
+  type GenericDocument,
   type GenericMutationCtx,
   type RegisteredMutation,
 } from "convex/server";
@@ -111,6 +113,9 @@ type Request = Infer<typeof pushRequestValidator>;
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
 const PUSH = "embedded:push";
+const ROW = makeFunctionReference<"query", { table: string; id: string }, GenericDocument | null>(
+  Settle.ROW,
+);
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 export class Push {
@@ -335,7 +340,7 @@ export class Push {
           break;
         }
         await refuse(pushed, await Push.#refusal(ctx, error, limit));
-        await this.#gone(ctx, fields);
+        await this.#gone(ctx, fields, written);
       }
     }
     if (born.size > 0) {
@@ -388,12 +393,21 @@ export class Push {
     return Math.max(0, Math.min(LIMITS.arrayItems, answered, Meter.many(metrics, each, need) + 1));
   }
 
-  /** {@link Collected} */
-  async #gone(ctx: Ctx, fields: readonly { table: string; rowId: string }[]): Promise<void> {
+  /** {@link Collected}, {@link Snapshot} */
+  async #gone(
+    ctx: Ctx,
+    fields: readonly { table: string; rowId: string }[],
+    written: ReadonlyMap<string, unknown>,
+  ): Promise<void> {
     const { component, kinds } = this.installation;
     for (const { table, rowId } of fields) {
+      if (written.has(`${table}\u0000${rowId}`)) continue;
       const id = ctx.db.normalizeId(table, rowId);
-      if (id !== null && (await ctx.db.get(table, id)) !== null) continue;
+      if (
+        id !== null &&
+        (await ctx.runQuery(ROW, { table, id }, { useStaleSnapshot: true })) !== null
+      )
+        continue;
       await ctx.runMutation(component.fields.collect, {
         table,
         rowId,

@@ -162,6 +162,7 @@ export class Run {
    * counted: all its caller takes up of it.
    */
   async answer(): Promise<Pick<Joined, "id" | "embeddedJoined">> {
+    await this.#settled();
     await this.#collect();
     await this.#flush();
     return {
@@ -181,6 +182,7 @@ export class Run {
    * returned, so the run holds its whole ledger again; the join stays open until `close`.
    */
   async drain(): Promise<void> {
+    await this.#settled();
     const id = this.#join;
     if (!this.#owns || id === undefined) return;
     const { rows, heads, effects } = await this.ctx.runQuery(
@@ -387,6 +389,14 @@ export class Run {
       () => undefined,
     );
     return await turn;
+  }
+
+  /** {@link Serial} */
+  async #settled(): Promise<void> {
+    for (let nesting = this.#nesting; ; nesting = this.#nesting) {
+      await nesting;
+      if (nesting === this.#nesting) return;
+    }
   }
 
   async #call(

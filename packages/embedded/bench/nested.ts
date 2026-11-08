@@ -12,6 +12,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
 import type { Join, Serial } from "../../../docs/spec/mutations/nested.yaml";
+import type { Convex, Replay } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const fan = makeFunctionReference<"mutation">("nests:fan");
@@ -39,6 +40,8 @@ const ROWS = Number(process.env.EMBEDDED_NESTED_ROWS ?? 10);
 const WRITTEN = Number(process.env.EMBEDDED_NESTED_WRITTEN ?? 6);
 const TEXT = Number(process.env.EMBEDDED_NESTED_TEXT ?? 1_000_000);
 /** Which of two sibling nested calls write: both, only the first, only the second. */
+/** How a push names a record it refused past Convex's bytes read ({@link Convex}). */
+const LIMITED = "EMBEDDED_INADMISSIBLE: Too many bytes read";
 const SIBLINGS = [
   [true, true],
   [true, false],
@@ -49,7 +52,8 @@ const SIBLINGS = [
  * The `nested` product check: {@link Join}, {@link Nested} and {@link Load}, against the private backend `run.ts --venue backend` deployed the
  * bench's application to, with one device on the addon in this process.
  *
- * 1. `scale`: a device runs `nests:fan`, whose nested calls each write a row of their own, at
+ * 1. `scale`: a device, idle once it holds the rows so both scales push from the same state,
+ *    runs `nests:fan`, whose nested calls each write a row of their own, at
  *    `CALLS` and ten times as many calls; the deployment's run of its record writes what its
  *    transaction had spent, as Convex counts it, once the calls returned. Each metric must grow
  *    at most `LINEAR` times from one scale to the next: a call costs what it writes and reads,
@@ -58,9 +62,9 @@ const SIBLINGS = [
  *    inserting a row and writing a seeded row's text, or one of them writing nothing; every row
  *    and text reaches the deployment and a second device ({@link Serial}).
  * 3. `large`: `ROWS` texts of `TEXT` characters each, which a device holds and whose run reads
- *    them all, writes `WRITTEN` of them and then calls a nested mutation: what the run's replay,
- *    its ledger and its read-ahead `B` hold together is past Convex's 16 MiB of a function's
- *    arguments, which the nested call never carries, so the record lands.
+ *    them all, writes `WRITTEN` of them and then calls a nested mutation: Convex counts every read,
+ *    each patch's own among them, past its 16 MiB, so the record is refused `limitExceeded`, typed,
+ *    with no push failing untyped, and writes nothing ({@link Convex}, {@link Replay}).
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.nested.json` and exits 1 when red.
@@ -158,6 +162,7 @@ export class NestedCheck {
       stage = `scale ${calls}`;
       await hosted.mutation(seed, { run, from: 0, count: calls, body: "a" });
       await held(list, { run });
+      await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
       await device.mutation(fan, { run });
       const rows = await settled<Nest[]>(
         run,
@@ -198,20 +203,13 @@ export class NestedCheck {
     } catch (error) {
       failures.push(`large: the device's run threw ${String(error).slice(0, 400)}`);
     }
-    const first = await settled<Nest | null>(
-      run,
-      get,
-      { run, n: 0 },
-      (row) => row?.body.endsWith("!?") === true,
-    );
-    if (first?.body.endsWith("!?") !== true)
-      failures.push(
-        `large: the device's watch refused ${device.refused}; its fault ${device.fault}`,
-      );
-    const probe = first?.spent ?? {};
-    for (let n = 1; n < ROWS; n++) {
+    await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
+    const refused = device.pushes;
+    if (refused.failed > 0 || refused.error?.startsWith(LIMITED) !== true)
+      failures.push(`large: the record was not refused limitExceeded; its fault ${device.fault}`);
+    for (let n = 0; n < ROWS; n++) {
       const row: Nest | null = await hosted.query(get, { run, n });
-      if (row?.body.endsWith("!") !== n < WRITTEN) failures.push(`large: row ${n} differs`);
+      if (row?.body.endsWith("!") !== false) failures.push(`large: row ${n} was written`);
     }
     await device.destroy();
     await watcher.close();
@@ -248,13 +246,13 @@ export class NestedCheck {
         spent,
         ratios,
         siblings: reached,
-        large: { ROWS, WRITTEN, TEXT, probe },
+        large: { ROWS, WRITTEN, TEXT, refused },
       },
     };
     console.log(`nested: ${CALLS} calls spent ${JSON.stringify(low)}`);
     console.log(`nested: ${10 * CALLS} calls spent ${JSON.stringify(high)}`);
     console.log(`nested: ratios ${JSON.stringify(ratios)}`);
-    console.log(`nested: large spent ${JSON.stringify(probe)}`);
+    console.log(`nested: large refused ${JSON.stringify(refused)}`);
     for (const failure of failures) console.error(`nested: ${failure}`);
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.nested.json`;
