@@ -965,6 +965,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { id: string; ordinal: number },
         | {
+            insert?: number;
             operation: "create" | "retain";
             ordinal: number;
             rowId: string;
@@ -1002,6 +1003,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           checkpoints: Array<
             | {
+                insert?: number;
                 operation: "create" | "retain";
                 ordinal: number;
                 rowId: string;

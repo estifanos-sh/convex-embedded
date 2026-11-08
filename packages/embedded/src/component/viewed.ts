@@ -11,6 +11,7 @@ export const checkpointValidator = v.union(
     operation: v.union(v.literal("create"), v.literal("retain")),
     table: v.string(),
     rowId: v.string(),
+    insert: v.optional(v.number()),
   }),
   // A restore of a refused write carries the revision its device restored: the deployment
   // never holds a write it denied.

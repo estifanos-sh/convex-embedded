@@ -142,7 +142,7 @@ export type Replay = Infer<typeof replayValidator>;
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
- * rows it inserted, functions it scheduled, upload URLs it made, files it stored, revisions it
+ * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it stored, revisions it
  * named, checkpoints it took and times it handed its join values.
  */
 export const countersValidator = v.object({
@@ -154,6 +154,7 @@ export const countersValidator = v.object({
   named: v.number(),
   checkpoint: v.number(),
   flushes: v.number(),
+  tables: v.record(v.string(), v.number()),
 });
 export type Counters = Infer<typeof countersValidator>;
 

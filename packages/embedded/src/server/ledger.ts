@@ -1,6 +1,7 @@
 import type { JoinHead, JoinRow, JoinValue } from "../component/joins";
 import type { Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /** A row a run wrote, by table and id. */
 interface Touched {
@@ -37,6 +38,8 @@ export interface Held {
   values(heads: readonly Head[]): Promise<readonly unknown[]>;
 }
 
+type Counters = { order: number; inserts: number; flushes: number; tables: Record<string, number> };
+
 const key = (table: string, id: string): string => `${table}\u0000${id}`;
 
 /**
@@ -61,13 +64,24 @@ export class Ledger {
   #order = 0;
   #inserts = 0;
   #flushes = 0;
+  /** How many rows of each table the run and its nested calls inserted. */
+  #tables: Record<string, number> = {};
+  readonly #places = new Map<string, number>();
 
   /** How far the run's rows, values, inserts and flushes have counted. */
-  get counters(): { order: number; inserts: number; flushes: number } {
-    return { order: this.#order, inserts: this.#inserts, flushes: this.#flushes };
+  get counters(): Counters {
+    return {
+      order: this.#order,
+      inserts: this.#inserts,
+      flushes: this.#flushes,
+      tables: { ...this.#tables },
+    };
   }
 
   insert(table: string, id: string): void {
+    const place = this.#tables[table] ?? 0;
+    this.#tables[table] = place + 1;
+    this.#places.set(key(table, id), place);
     this.#rows.set(key(table, id), {
       table,
       id,
@@ -76,6 +90,11 @@ export class Ledger {
       order: this.#order++,
       insert: this.#inserts++,
     });
+  }
+
+  /** {@link InsertedLaw} */
+  place(table: string, id: string): number | undefined {
+    return this.#places.get(key(table, id));
   }
 
   track(table: string, id: string, plain: boolean): void {
@@ -225,13 +244,14 @@ export class Ledger {
    * From a nested call on: the join holds the rows the run wrote, every value may have moved, and
    * the run counts from `counters` on.
    */
-  hold(held: Held, counters: { order: number; inserts: number; flushes: number }): void {
+  hold(held: Held, counters: Counters): void {
     this.#held = held;
     this.#rows.clear();
     this.#checked.clear();
     this.#order = counters.order;
     this.#inserts = counters.inserts;
     this.#flushes = counters.flushes;
+    this.#tables = { ...counters.tables };
   }
 
   /**

@@ -181,6 +181,31 @@ export const fifo = replicated.mutation({
   },
 });
 
+const keeping = makeFunctionReference<"mutation", { run: string; n: number }>("nests:kept");
+
+/** Row `n` of the run inserted, then a revision checkpoint of it: each call of `keeps`. */
+export const kept = replicated.internalMutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const id = await ctx.db.insert("nests", { run, n, body: "kept" });
+    await history.create(ctx, id);
+    return null;
+  },
+});
+
+/** `calls` nested calls, each inserting and checkpointing a row, between checkpoints of the caller's. */
+export const keeps = replicated.mutation({
+  args: { run: v.string(), calls: v.number() },
+  handler: async (ctx, { run, calls }) => {
+    for (let n = 0; n < calls; n++) {
+      const id = await ctx.db.insert("nests", { run, n: calls + n, body: "caller" });
+      await history.create(ctx, id);
+      await ctx.runMutation(keeping, { run, n });
+    }
+    return null;
+  },
+});
+
 const born = makeFunctionReference<
   "mutation",
   { run: string; n: number; id: GenericId<"nests">; write: boolean }

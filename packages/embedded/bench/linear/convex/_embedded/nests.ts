@@ -22,6 +22,8 @@ export const { replicated, revisions } = new Module({
       floating: "mutation",
       get: "query",
       heavy: "mutation",
+      keeps: "mutation",
+      kept: "mutation",
       large: "mutation",
       late: "mutation",
       list: "query",

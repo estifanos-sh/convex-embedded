@@ -116,6 +116,8 @@ mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod runs;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod saved;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod scheduled;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;

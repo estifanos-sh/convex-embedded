@@ -284,7 +284,6 @@ export class Mutation {
     });
     run.schedules.finish();
     run.uploads.finish();
-    run.revisions.finish(pushed.revisionCheckpoints.length);
     const capture = run.capture;
     const inserts = Inserts.match(pushed.inserts, capture.ledger.inserts());
     const hosted = new Map(

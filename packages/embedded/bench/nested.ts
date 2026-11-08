@@ -15,7 +15,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
-import type { Join, Serial } from "../../../docs/spec/mutations/nested.yaml";
+import type { Join, Serial, Staged } from "../../../docs/spec/mutations/nested.yaml";
+import type { Made } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Convex, Replay } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
@@ -27,6 +28,7 @@ const chained = makeFunctionReference<"mutation">("nests:chained");
 const floating = makeFunctionReference<"mutation">("nests:floating");
 const fifo = makeFunctionReference<"mutation">("nests:fifo");
 const siblings = makeFunctionReference<"mutation">("nests:siblings");
+const keeps = makeFunctionReference<"mutation">("nests:keeps");
 const list = makeFunctionReference<"query">("nests:list");
 const get = makeFunctionReference<"query">("nests:get");
 
@@ -82,6 +84,10 @@ type Called = { target: string; args: number; result: number; bytes: number };
  *    them all, writes `WRITTEN` of them and then calls a nested mutation: the record is refused
  *    `limitExceeded`, typed, writing nothing, where Convex's own reads cross its 16 MiB, never
  *    for the replay's ({@link Convex}, {@link Replay}); over texts of `LANDING` characters it lands.
+ * 5. `saves`: `nests:saves` (a nested call per row, then a revision of each) over rows the
+ *    device holds and over rows it never read, and `nests:keeps` (`CALLS` nested calls each
+ *    inserting a row and taking its revision between the caller's) land on the deployment
+ *    ({@link Staged}, {@link Made}).
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.nested.json` and exits 1 when red.
@@ -200,6 +206,36 @@ export class NestedCheck {
       return last;
     };
     const ratio = (high: number, low: number) => Math.round((high / Math.max(1, low)) * 10) / 10;
+
+    const saved: Record<string, unknown>[] = [];
+    for (const [name, reference] of [
+      ["saves", saves],
+      ["unheld", saves],
+      ["keeps", keeps],
+    ] as const) {
+      const run = `${name}-${crypto.randomUUID().slice(0, 8)}`;
+      stage = `saves ${run}`;
+      if (name !== "keeps") await hosted.mutation(seed, { run, from: 0, count: CALLS, body: "a" });
+      if (name === "saves")
+        await Promise.race([
+          device.until<Nest[]>(list, { run }, (rows) => rows.length === CALLS),
+          new Promise((resolve) => setTimeout(resolve, settleMs)),
+        ]);
+      try {
+        await device.mutation(reference, name === "keeps" ? { run, calls: CALLS } : { run });
+      } catch (error) {
+        failures.push(`${name} ${run}: the device's run threw ${String(error).slice(0, 400)}`);
+      }
+      const whole = (rows: Nest[]) =>
+        name === "keeps"
+          ? rows.length === 2 * CALLS
+          : rows.length === CALLS && rows.every(({ body }) => body === "a!");
+      const rows = await settled<Nest[]>(run, list, { run }, whole);
+      saved.push({ name, rows: rows?.length ?? 0, fault: device.fault });
+      console.log(
+        `nested: ${name} over ${CALLS} calls: the deployment has ${rows?.length ?? 0} rows; the device's fault ${device.fault}`,
+      );
+    }
 
     const spent: Record<string, number>[] = [];
     const carried: Record<string, Record<string, number>[]> = { fan: [], spread: [], saves: [] };
@@ -433,6 +469,7 @@ export class NestedCheck {
         chained: chainedAt,
         floating: floatedAt,
         fifo: fifoAt,
+        saved,
         large: { ROWS, WRITTEN, TEXT, LANDING, refused, landed },
       },
     };

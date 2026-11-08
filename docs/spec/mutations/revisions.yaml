@@ -84,12 +84,22 @@ Derived:
     savepoint and the replay's are one revision whenever the run found the row as the device did.
   from: [Content, principles.Authorization]
 
+Inserted:
+  rule: >-
+    A checkpoint of a row its record inserted, which no hosted id names yet, names it by the id its
+    device minted and its place among the record's inserts of its table; the run takes it as the row
+    it made at that place (mutations/replay.yaml, Inserts), counted across its nested calls, and
+    names that row by the minted id from then on, so both sides address one revision.
+  from: [Derived, mutations/replay.Inserts]
+
 Made:
   rule: >-
-    The settlement names the revision the run made for each `create` and `retain` the replay carried;
-    a device copy the run did not make leaves in the settling transaction, the deployment's arriving
-    by pages.
-  from: [Derived, mutations/replay.Truth]
+    The run's revision calls take the replay's checkpoints in order, each the next while it names
+    the call's operation and row (Inserted); a call that names another takes none and makes the
+    run's own revision, as the replay is the truth. The settlement names the revision the run made
+    for each `create` and `retain` checkpoint it took; a device copy the run did not make leaves in
+    the settling transaction, the deployment's arriving by pages.
+  from: [Derived, Inserted, mutations/replay.Truth]
 
 Replicas:
   rule: >-

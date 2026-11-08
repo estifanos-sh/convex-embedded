@@ -8,6 +8,8 @@ import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
 import type { Checkpoint } from "../component/viewed";
+import { Minted } from "../lib/minted";
+import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /**
  * What a replay carries of the revisions its device's run made: each checkpoint by its ordinal,
@@ -144,18 +146,15 @@ export class RevisionCapture {
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown> | undefined> {
     const next = await this.replay?.checkpoint(this.nextCheckpointOrdinal);
-    if (next?.operation !== "restore") return undefined;
-    if (next.revision.revId !== args.revId)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Revision checkpoint ${next.ordinal} restores another revision.`,
-      );
-    await this.captured("restore", {
+    if (next?.operation !== "restore" || next.revision.revId !== args.revId) return undefined;
+    const taken = await this.captured("restore", {
       table: String(args.table),
       rowId: String(args.rowId),
       deleted: next.revision.deleted,
     });
-    return { ...next.revision, table: args.table, rowId: args.rowId };
+    return taken === undefined
+      ? undefined
+      : { ...next.revision, table: args.table, rowId: args.rowId };
   }
 
   #name(ordinal: number, revId: string): void {
@@ -187,16 +186,6 @@ export class RevisionCapture {
   absorb(named: ReadonlyArray<{ ordinal: number; id: string; checkpoint: number }>): void {
     for (const { ordinal, id, checkpoint } of named)
       this.#named.set(ordinal, { ordinal: checkpoint, revId: id });
-  }
-
-  /** Refuses a replay that carried checkpoints its run never took: `carried` of them. */
-  finish(carried: number): void {
-    if (carried > this.nextCheckpointOrdinal) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Mutation carried unconsumed revision checkpoints.",
-      );
-    }
   }
 
   private project(result: unknown): unknown {
@@ -267,32 +256,35 @@ export class RevisionCapture {
     return [...this.#named].sort(([a], [b]) => a - b).map(([, named]) => named);
   }
 
-  /** Takes the replay's next revision checkpoint, which must name this operation on this row. */
+  /** {@link Made}: the replay's next revision checkpoint, when it names this operation on this row. */
   private async captured(
     operation: Checkpoint["operation"],
     revision: RevisionRow,
   ): Promise<Checkpoint | undefined> {
-    if (!this.replay) return undefined;
-    const ordinal = this.nextCheckpointOrdinal++;
-    const checkpoint = await this.replay.checkpoint(ordinal);
-    if (!checkpoint)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Missing revision checkpoint ordinal ${ordinal}.`,
-      );
-    if (checkpoint.operation !== operation) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Revision checkpoint ${ordinal} has the wrong operation.`,
-      );
-    }
-    if (checkpoint.table !== revision.table || checkpoint.rowId !== revision.rowId) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Revision checkpoint ${ordinal} targets the wrong row.`,
-      );
-    }
+    const checkpoint = await this.replay?.checkpoint(this.nextCheckpointOrdinal);
+    if (
+      checkpoint?.operation !== operation ||
+      checkpoint.table !== revision.table ||
+      !this.#names(checkpoint, revision.rowId)
+    )
+      return undefined;
+    this.nextCheckpointOrdinal++;
     return checkpoint;
+  }
+
+  /** {@link Inserted} */
+  #names(checkpoint: Checkpoint, rowId: string): boolean {
+    if (checkpoint.rowId === rowId) return true;
+    const { table } = checkpoint;
+    if (
+      checkpoint.operation === "restore" ||
+      checkpoint.insert === undefined ||
+      Minted.owner(checkpoint.rowId) !== table ||
+      this.capture.ledger.place(table, rowId) !== checkpoint.insert
+    )
+      return false;
+    this.capture.lineages.inserted(table, rowId, checkpoint.rowId);
+    return true;
   }
 }
 

@@ -1287,6 +1287,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             & super::runs::run(pack, &dir, u64::from(n))?
             & super::siblings::run(pack, &dir)?
             & super::carried::run(pack, &dir)?
+            & super::saved::run(pack, &dir)?
             & super::reopen::run(pack, &dir)?)
     })();
     std::fs::remove_dir_all(&dir).ok();

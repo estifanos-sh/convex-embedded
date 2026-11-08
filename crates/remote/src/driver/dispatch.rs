@@ -789,6 +789,12 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool
         }
         if let Some(hosted) = hosted_id_of(store, &checkpoint.table, &checkpoint.row_id)? {
             checkpoint.row_id = hosted;
+        } else if checkpoint.revision.is_none() {
+            checkpoint.insert = envelope
+                .inserts
+                .iter()
+                .filter(|insert| insert.table == checkpoint.table)
+                .position(|insert| insert.local_id == checkpoint.row_id);
         }
     }
     let mut written = Vec::with_capacity(envelope.written.len());

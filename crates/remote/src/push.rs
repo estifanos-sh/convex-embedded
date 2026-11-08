@@ -442,14 +442,18 @@ pub struct RevisionCheckpoint {
     pub rev_id: Option<String>,
     /// The revision a restore of a refused write carries: the deployment never held one it denied.
     pub revision: Option<Value>,
+    /// docs/spec/mutations/revisions.yaml, Inserted
+    pub insert: Option<usize>,
 }
 
 impl RevisionCheckpoint {
     fn json(&self) -> Json<'_> {
-        let mut fields = vec![
-            ("operation", Json::Text(&self.operation)),
-            ("ordinal", Json::Owned(ordinal(self.ordinal))),
-        ];
+        let mut fields = Vec::with_capacity(6);
+        if let Some(insert) = self.insert {
+            fields.push(("insert", Json::Owned(ordinal(insert))));
+        }
+        fields.push(("operation", Json::Text(&self.operation)));
+        fields.push(("ordinal", Json::Owned(ordinal(self.ordinal))));
         if let Some(revision) = &self.revision {
             fields.push(("revision", Json::Value(revision)));
         }
@@ -467,6 +471,7 @@ impl RevisionCheckpoint {
             row_id: checkpoint.row_id,
             rev_id: checkpoint.rev_id,
             revision: checkpoint.revision,
+            insert: None,
         }
     }
 }
