@@ -210,8 +210,10 @@ row, or by a push on the rendered document or the root, fails (Control, Idle, Sh
 retried on the application's row, a rendering fold against row-writing pushes, is counted and printed. A plain
 write between a push and its fold adopts (`outside`; Adopted). A push's documents and a settle's
 documents per keystroke at 3,000 keystrokes fail past the log factor over those at 300 (load 19),
-and so do the mean and the maximum of the rows no fold had taken at each push at 2,000 records over
-200 (load 18; load 19 reports them with the peak settle backlog); each section prints what its
+and a push whose views read a log row logged before the last two folds it could see began fails,
+for a slice that starts at a shown row stops before the first unshown one (Slice): the rows and
+folds are counted, the function log only orders the commits (load 18, at 200 and 2,000 records;
+load 19 reports them with the peak settle backlog); each section prints what its
 functions read from the function log, and a row that differs from its state fails the race.
 `run.ts --race merge` is the merge trace race: Joseph Gentle's
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and

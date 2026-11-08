@@ -3,13 +3,14 @@ import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime, getWallTime } from "../../src/lib/time";
 import { Author, FieldLog, type Spent } from "./fieldlog";
-import { Settles, type Tail } from "./settles";
+import { FOLDS, Settles } from "./settles";
 import type {
   Control,
   Cursor,
   Deferred,
   Idle,
   Settled,
+  Slice,
 } from "../../../../docs/spec/fields/log.yaml";
 
 const seedPlain = makeFunctionReference<"mutation">("controls:seed");
@@ -46,8 +47,9 @@ interface Pressure {
  * exhaustions by rep against plain at 1-3 writers and at 10, and the job documents a keystroke
  * leaves for Convex's retention. Counts are reported; a lost write fails, and so do a field left
  * behind its log or rendered other than as its log folds, a working fold retried on a push's log
- * row, and a push, a settle or an unfolded tail that grows past the log factor from N to 10N
- * ({@link Control}, {@link Idle}, {@link Cursor}).
+ * row, a push or a settle that grows past the log factor from N to 10N, and a push that reads a row
+ * logged before the last {@link FOLDS} folds it could see began ({@link Control}, {@link Idle},
+ * {@link Cursor}, {@link Slice}).
  */
 export class FieldLoad {
   constructor(private readonly gate: FieldLog) {}
@@ -156,7 +158,7 @@ export class FieldLoad {
     const authors = [first, ...Array.from({ length: WRITERS - 1 }, () => this.#author(first))];
     await Promise.all(authors.slice(1).map((author) => author.catchUp()));
     let from = 0;
-    const window = async (label: string, each: number): Promise<Tail> => {
+    const window = async (label: string, each: number): Promise<void> => {
       let writes = 0;
       const started = getTimerTime();
       let sent = 0;
@@ -206,7 +208,11 @@ export class FieldLoad {
         `  ${label}: ${each * WRITERS} records, ${writes} row-writing, sent ${sent.toFixed(0)} ms, settled ${(quiet - sent).toFixed(0)} ms later; per push ${((pushed?.documents ?? 0) / Math.max(1, pushed?.runs ?? 1)).toFixed(1)} docs ${((pushed?.bytes ?? 0) / Math.max(1, pushed?.runs ?? 1)).toFixed(0)} bytes; ${settled?.runs ?? 0} settles at ${((settled?.documents ?? 0) / Math.max(1, settled?.runs ?? 1)).toFixed(1)} docs; occ ${FieldLoad.#occ(spent).byFunction}`,
       );
       FieldLog.print(
-        `    settles retried: ${settles.conflicts}; working folds retried on fieldLog ${retried.fieldLog.length}, on fieldRendered ${retried.fieldRendered.length} (${settles.pushed("fieldRendered").length} by a push, ${FieldLoad.docs(retried.fieldRendered)} docs each), on fieldRoots ${retried.fieldRoots.length}, on the row ${retried.notes.length} (${FieldLoad.docs(retried.notes)} docs each); unfolded tail at a push mean ${tail.mean.toFixed(1)}, max ${tail.max}`,
+        `    settles retried: ${settles.conflicts}; working folds retried on fieldLog ${retried.fieldLog.length}, on fieldRendered ${retried.fieldRendered.length} (${settles.pushed("fieldRendered").length} by a push, ${FieldLoad.docs(retried.fieldRendered)} docs each), on fieldRoots ${retried.fieldRoots.length}, on the row ${retried.notes.length} (${FieldLoad.docs(retried.notes)} docs each); log rows a push's views read mean ${tail.mean.toFixed(1)}, max ${tail.max}, at most ${tail.behind} folds behind`,
+      );
+      this.gate.check(
+        tail.behind <= FOLDS,
+        `load 18 ${label}: a push read a row logged before the last ${tail.behind} folds it saw began, past ${FOLDS}`,
       );
       this.gate.check(
         retried.fieldLog.length === 0,
@@ -219,16 +225,9 @@ export class FieldLoad {
       FieldLog.table(spent);
       await this.gate.idle();
       await this.gate.converged(first, `load 18 ${label}`);
-      return tail;
     };
-    const small = await window("the N window", 20);
-    const grown = await window("the 10N window", 20 * GROWN);
-    const bound = logFactor(20 * WRITERS);
-    for (const part of ["mean", "max"] as const)
-      this.gate.check(
-        grown[part] <= bound * small[part],
-        `load 18: the unfolded tail's ${part} is ${small[part].toFixed(1)} at ${20 * WRITERS} records and ${grown[part].toFixed(1)} at ${20 * WRITERS * GROWN}, past the log factor ${bound.toFixed(2)}`,
-      );
+    await window("the N window", 20);
+    await window("the 10N window", 20 * GROWN);
     for (const author of authors) await author.catchUp();
     this.gate.check(
       new Set(authors.map(({ text }) => text)).size === 1,
@@ -334,7 +333,7 @@ export class FieldLoad {
           fieldRoots: settles.working("fieldRoots"),
         };
         FieldLog.print(
-          `  ${writers} writers, rep ${rep}: ${small.pushes} and ${ours.pushes} keystrokes\n    ours  ${line(ours)}\n    plain ${line(plain)}\n    push docs per keystroke ${cost(small, PUSH).toFixed(2)} at ${small.pushes}, ${cost(ours, PUSH).toFixed(2)} at ${ours.pushes} (${(cost(ours, PUSH) / cost(small, PUSH)).toFixed(2)}x, log factor ${bound.toFixed(2)})\n    settle docs per keystroke ${cost(small, SETTLE).toFixed(2)} at ${small.pushes}, ${cost(ours, SETTLE).toFixed(2)} at ${ours.pushes} (${(cost(ours, SETTLE) / cost(small, SETTLE)).toFixed(2)}x)\n    settles ${settles.committed(SETTLE).length} committed (${(settles.committed(SETTLE).length / ours.pushes).toFixed(2)} per keystroke), retried: ${settles.conflicts}\n    working folds retried on fieldLog ${retried.fieldLog.length}, on fieldRendered ${retried.fieldRendered.length}, on fieldRoots ${retried.fieldRoots.length}; peak backlog ${settles.backlog} settle jobs; unfolded tail at a push mean ${tail.mean.toFixed(1)} (${small.settles.tail.mean.toFixed(1)} at ${small.pushes}), max ${tail.max} (${small.settles.tail.max})`,
+          `  ${writers} writers, rep ${rep}: ${small.pushes} and ${ours.pushes} keystrokes\n    ours  ${line(ours)}\n    plain ${line(plain)}\n    push docs per keystroke ${cost(small, PUSH).toFixed(2)} at ${small.pushes}, ${cost(ours, PUSH).toFixed(2)} at ${ours.pushes} (${(cost(ours, PUSH) / cost(small, PUSH)).toFixed(2)}x, log factor ${bound.toFixed(2)})\n    settle docs per keystroke ${cost(small, SETTLE).toFixed(2)} at ${small.pushes}, ${cost(ours, SETTLE).toFixed(2)} at ${ours.pushes} (${(cost(ours, SETTLE) / cost(small, SETTLE)).toFixed(2)}x)\n    settles ${settles.committed(SETTLE).length} committed (${(settles.committed(SETTLE).length / ours.pushes).toFixed(2)} per keystroke), retried: ${settles.conflicts}\n    working folds retried on fieldLog ${retried.fieldLog.length}, on fieldRendered ${retried.fieldRendered.length}, on fieldRoots ${retried.fieldRoots.length}; peak backlog ${settles.backlog} settle jobs; log rows a push's views read mean ${tail.mean.toFixed(1)} (${small.settles.tail.mean.toFixed(1)} at ${small.pushes}), max ${tail.max} (${small.settles.tail.max}), at most ${tail.behind} folds behind (${small.settles.tail.behind})`,
         );
         this.gate.check(
           retried.fieldLog.length === 0,
