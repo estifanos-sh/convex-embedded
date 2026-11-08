@@ -108,6 +108,8 @@ export interface Setting {
   readonly stores: string;
   readonly settleMs: number;
   readonly guardMs: number;
+  /** The deployment plain Convex's controls run on, when not `url`'s. */
+  readonly plain?: string;
 }
 
 /**

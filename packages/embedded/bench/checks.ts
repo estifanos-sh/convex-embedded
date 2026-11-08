@@ -387,6 +387,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
+const plain = env.EMBEDDED_BENCH_PLAIN_URL;
 const workload = env.EMBEDDED_LINEAR_PHASE ?? "";
 const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 1000);
 const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
@@ -756,7 +757,7 @@ if (workload === "search") {
 } else if (workload === "joined") {
   await new JoinedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ceiling") {
-  await new CeilingCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+  await new CeilingCheck({ url, scale, operations, out, stores, settleMs, guardMs, plain }).run();
 } else if (workload === "parts") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "removed") {
@@ -912,7 +913,7 @@ if (workload === "search") {
 } else if (workload === "cold") {
   await new ColdCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "gap") {
-  await new GapCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+  await new GapCheck({ url, scale, operations, out, stores, settleMs, guardMs, plain }).run();
 } else if (workload === "relaunch") {
   await new RelaunchCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "written") {
@@ -1744,11 +1745,12 @@ async function parent(): Promise<void> {
   const ended = now();
   const final = await deployed();
   if (spec!.drain && spec!.plain === true) {
-    const [control] = (await hosted.mutation(plainSeed, { run, count: 1 })) as string[];
+    const control = plain === undefined ? hosted : new ConvexHttpClient(plain);
+    const [seeded] = (await control.mutation(plainSeed, { run, count: 1 })) as string[];
     const body = final[0] ?? "";
     const began = now();
     for (let at = 0; at < operations; at += 1)
-      await hosted.mutation(plainSet, { id: control!, body: `${at}${body}` });
+      await control.mutation(plainSet, { id: seeded!, body: `${at}${body}` });
     extra.plainDrainMs = now() - began;
   }
 

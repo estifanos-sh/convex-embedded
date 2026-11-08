@@ -264,9 +264,11 @@ export class CeilingCheck {
       for (const calls of [1, 2, 4, admitted]) spends.push(await saved(calls, checkpoints));
 
     stage = "plain";
+    const plain =
+      this.setting.plain === undefined ? hosted : new ConvexHttpClient(this.setting.plain);
     const control = `plain-${crypto.randomUUID().slice(0, 8)}`;
     for (let from = 0; from < PLAIN; from += PLAIN_SEEDED)
-      await hosted.mutation(plainSeed, { run: control, from, count: PLAIN_SEEDED });
+      await plain.mutation(plainSeed, { run: control, from, count: PLAIN_SEEDED });
     const controlled = async (
       calls: number,
       checkpoints: boolean,
@@ -274,7 +276,7 @@ export class CeilingCheck {
       callee: "plain" | "controls" | "reused" | "heavy" = "plain",
     ) => {
       try {
-        const replay: Spent = await hosted.mutation(plainNests, {
+        const replay: Spent = await plain.mutation(plainNests, {
           run: control,
           calls,
           checkpoints,

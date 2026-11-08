@@ -4,6 +4,7 @@
  * local backend, and the merge trace race with the engine and kinds parity. SPEC.md specifies
  * the Linear race; each report lands under `target/bench`.
  */
+import { spawnSync } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
 import {
   copyFileSync,
@@ -20,6 +21,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { Backend } from "../../../tools/backend.ts";
+import { Cloud } from "./runner/cloud.ts";
 import { LogTail } from "./logtail.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
@@ -43,9 +45,13 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the field log's gates against a private backend, no device
                             (fields: walker/fieldlog.ts, each function's reads from its log)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
-  --venue device|backend    with --host node, bun or browser: the store alone (default), or
+  --venue device|backend|cloud
+                            with --host node, bun or browser: the store alone (default), or
                             replicating with a private local backend (scales are notes, default
-                            200); in the browsers the product checks run on browser devices
+                            200); in the browsers the product checks run on browser devices;
+                            cloud: the backend venue's workloads on Convex cloud previews
+  --cloud URL,URL           with --venue cloud and --host node: the preview our application runs
+                            on, then the one plain Convex's controls run on, each deployed first
   --scales N,...            issue counts (default 10000,100000)
   --operations N            reads and writes per workload (default 200)
   --batch N                 rows per load transaction (default 500)
@@ -251,6 +257,7 @@ const { values } = parseArgs({
     race: { type: "string", default: "linear" },
     host: { type: "string", default: "browser" },
     venue: { type: "string", default: "device" },
+    cloud: { type: "string" },
     scales: { type: "string" },
     operations: { type: "string" },
     batch: { type: "string" },
@@ -731,7 +738,7 @@ const fieldsRace = async (prefix: string): Promise<void> => {
   try {
     await workspace.must("node", ["--no-warnings", walker, "fence"]);
     await workspace.must("node", ["--no-warnings", walker, "fieldlog", backend.url, log], {
-      tail: logs,
+      tails: [logs],
     });
   } finally {
     await logs.close();
@@ -740,7 +747,7 @@ const fieldsRace = async (prefix: string): Promise<void> => {
 };
 
 const deploy = async (
-  backend: Backend,
+  backend: Backend | Cloud,
   functions = join(workspace.package, "bench/linear/convex"),
 ): Promise<string> => {
   const cache = join(workspace.package, "node_modules/.cache");
@@ -756,12 +763,25 @@ const deploy = async (
       functions: relative(project, functions),
     }),
   );
+  const args = ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"];
   try {
-    await workspace.must(
-      workspace.bin("convex"),
-      ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"],
-      { cwd: project, env: workspace.environment(backend.env) },
-    );
+    if (backend instanceof Backend) {
+      await workspace.must(workspace.bin("convex"), args, {
+        cwd: project,
+        env: workspace.environment(backend.env),
+      });
+    } else {
+      const ran = spawnSync(workspace.bin("convex"), args, {
+        cwd: project,
+        env: workspace.environment(backend.env),
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 600_000,
+      });
+      const transcript = `${ran.stdout}${ran.stderr}`;
+      if (ran.status !== 0 || !backend.deployed(transcript))
+        throw new Error(`the deploy to ${backend.url} did not land there:\n${transcript}`);
+    }
   } catch (error) {
     rmSync(project, { recursive: true, force: true });
     throw error;
@@ -877,6 +897,7 @@ const backendRace = async (
   scales: number[],
   heap: boolean,
   browsers: readonly string[] | undefined,
+  cloud?: readonly [Cloud, Cloud],
 ): Promise<void> => {
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
   const names = list(values.workloads) ?? known;
@@ -901,7 +922,9 @@ const backendRace = async (
   const stores = mkdtempSync(join(tmpdir(), "bench-replication-"));
   const before = Monitor.others(ours);
   const functions = at(prefix, "backend.functions.jsonl");
+  const plainFunctions = at(prefix, "backend.plain.functions.jsonl");
   rmSync(functions, { force: true });
+  rmSync(plainFunctions, { force: true });
   const red: string[] = [];
   const written: string[] = [];
   const windows: Window[] = [];
@@ -909,12 +932,14 @@ const backendRace = async (
   let counted = new Map<string, Record<string, number>>();
   const unchanged = new Map<string, number>();
   let marks = { marks: 0, fields: 0, gapped: 0 };
-  const backend = await Backend.open(
-    `bench-${process.pid}`,
-    workspace.bin("convex"),
-    workspace.package,
-  );
+  const [backend, plain] =
+    cloud ??
+    ([
+      await Backend.open(`bench-${process.pid}`, workspace.bin("convex"), workspace.package),
+      undefined,
+    ] as const);
   let project: string | undefined;
+  let plainProject: string | undefined;
   const demo =
     browsers !== undefined &&
     (names.includes("session") || names.includes("editor") || names.includes("drafts"))
@@ -923,6 +948,7 @@ const backendRace = async (
   const foreign = names.includes("foreign") ? await foreignVenue() : undefined;
   try {
     project = await deploy(backend);
+    if (plain !== undefined) plainProject = await deploy(plain);
     const empty = join(project, "empty.zip");
     await workspace.must(workspace.bin("convex"), ["export", "--path", empty], {
       cwd: project,
@@ -935,6 +961,15 @@ const backendRace = async (
       { cwd: project, env: workspace.environment(backend.env) },
       functions,
     );
+    const plainLogs =
+      plain === undefined || plainProject === undefined
+        ? undefined
+        : LogTail.open(
+            workspace.bin("convex"),
+            ["logs", "--jsonl", "--success", "--history"],
+            { cwd: plainProject, env: workspace.environment(plain.env) },
+            plainFunctions,
+          );
     try {
       const env = workspace.environment({
         ...flags({
@@ -944,6 +979,7 @@ const backendRace = async (
         ...built,
         EMBEDDED_LINEAR_STORES: stores,
         EMBEDDED_BENCH_URL: backend.url,
+        ...(plain === undefined ? {} : { EMBEDDED_BENCH_PLAIN_URL: plain.url }),
         // The `reset` check writes a component table as an operator does, `convex import`
         // against this backend.
         ...backend.env,
@@ -957,6 +993,11 @@ const backendRace = async (
       // once the backend answers again.
       const message = (sent: unknown, answer: (reply: Json) => void): void => {
         if (!record(sent) || sent.restart !== true) return;
+        if (!(backend instanceof Backend)) {
+          console.error(`a cloud deployment does not restart: ${backend.url}`);
+          answer({ restarted: false });
+          return;
+        }
         void backend.restart().then(
           () => answer({ restarted: true }),
           (error: unknown) => {
@@ -970,7 +1011,8 @@ const backendRace = async (
           for (const host of browsers ?? [runtime]) {
             const from = nanoseconds();
             const started = Date.now() / 1000;
-            const deduplicated = await backend.metric(DEDUPLICATED);
+            const deduplicated =
+              backend instanceof Backend ? await backend.metric(DEDUPLICATED) : undefined;
             /** Whether the devices are this race's runtime's processes, not browser pages. */
             const native = browsers === undefined;
             const check =
@@ -996,12 +1038,14 @@ const backendRace = async (
                   EMBEDDED_LINEAR_PHASE: workload,
                 },
                 message,
-                tail: logs,
+                tails: plainLogs === undefined ? [logs] : [logs, plainLogs],
               },
             );
             const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
-            const reran = (await backend.metric(DEDUPLICATED)) - deduplicated;
-            if (reran >= 0) unchanged.set(name, reran);
+            if (backend instanceof Backend && deduplicated !== undefined) {
+              const reran = (await backend.metric(DEDUPLICATED)) - deduplicated;
+              if (reran >= 0) unchanged.set(name, reran);
+            }
             if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
             if (code !== 0) red.push(name);
             const [first, last] = timed(report, [started, Date.now() / 1000]);
@@ -1015,17 +1059,21 @@ const backendRace = async (
       // The CLI streams what the backend logged; the last runs' lines land meanwhile.
       await new Promise((done) => setTimeout(done, Functions.SETTLE_MS));
       await logs.close();
+      await plainLogs?.close();
     }
   } finally {
     if (project !== undefined) rmSync(project, { recursive: true, force: true });
+    if (plainProject !== undefined) rmSync(plainProject, { recursive: true, force: true });
     await demo?.close();
     await foreign?.close();
-    await backend.stop();
-    try {
-      counted = revisions(backend.database, spans);
-      marks = gaps(backend.database);
-    } finally {
-      await backend.close();
+    if (backend instanceof Backend) {
+      await backend.stop();
+      try {
+        counted = revisions(backend.database, spans);
+        marks = gaps(backend.database);
+      } finally {
+        await backend.close();
+      }
     }
     rmSync(stores, { recursive: true, force: true });
   }
@@ -1431,10 +1479,24 @@ const main = async (): Promise<void> => {
         heap,
         undefined,
       );
+    } else if (values.venue === "cloud") {
+      const [ours, plain, ...rest] = (list(values.cloud) ?? []).map(Cloud.decode);
+      if (ours === undefined || plain === undefined || rest.length > 0 || ours.url === plain.url)
+        throw new Error(
+          "--cloud names two previews, https://<name>.convex.cloud,https://<name>.convex.cloud",
+        );
+      await backendRace(
+        values.host,
+        out("linear"),
+        numbers(values.scales) ?? [200],
+        heap,
+        undefined,
+        [ours, plain],
+      );
     } else if (values.venue === "device") {
       await nodeRace(values.host, out("linear"), numbers(values.scales) ?? [10_000, 100_000], heap);
     } else {
-      throw new Error(`--venue is device or backend; not ${values.venue}`);
+      throw new Error(`--venue is device, backend or cloud; not ${values.venue}`);
     }
     return;
   }

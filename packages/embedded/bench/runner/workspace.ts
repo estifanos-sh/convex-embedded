@@ -58,12 +58,12 @@ export class Workspace {
       cwd?: string;
       env?: NodeJS.ProcessEnv;
       message?: (sent: unknown, answer: (reply: Serializable) => void) => void;
-      tail?: LogTail;
+      tails?: readonly LogTail[];
     } = {},
   ): Promise<number> {
     return new Promise((done, fail) => {
-      const { message, tail } = options;
-      const input = tail === undefined ? "inherit" : "pipe";
+      const { message, tails = [] } = options;
+      const input = tails.length === 0 ? "inherit" : "pipe";
       const child = spawn(program, args, {
         cwd: options.cwd ?? this.root,
         env: options.env ?? this.environment(),
@@ -72,11 +72,12 @@ export class Workspace {
             ? [input, "inherit", "inherit"]
             : [input, "inherit", "inherit", "ipc"],
       });
-      if (tail !== undefined && child.stdin !== null) {
-        const wake = child.stdin;
-        tail.attach(wake);
-        child.once("exit", () => tail.detach(wake));
-      }
+      const wake = child.stdin;
+      if (wake !== null)
+        for (const tail of tails) {
+          tail.attach(wake);
+          child.once("exit", () => tail.detach(wake));
+        }
       if (message !== undefined)
         child.on("message", (sent) => message(sent, (reply) => child.send(reply)));
       child.once("error", fail);
@@ -88,7 +89,7 @@ export class Workspace {
   async must(
     program: string,
     args: readonly string[],
-    options: { cwd?: string; env?: NodeJS.ProcessEnv; tail?: LogTail } = {},
+    options: { cwd?: string; env?: NodeJS.ProcessEnv; tails?: readonly LogTail[] } = {},
   ): Promise<void> {
     const code = await this.run(program, args, options);
     if (code !== 0) throw new Error(`${program} ${args.join(" ")} exited ${code}`);

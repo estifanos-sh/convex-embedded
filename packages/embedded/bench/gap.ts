@@ -465,7 +465,7 @@ export class GapCheck {
   constructor(private readonly setting: Setting) {}
 
   async run(): Promise<void> {
-    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const { url, scale, out, stores, settleMs, guardMs, plain: control = url } = this.setting;
     let stage = "seed";
     const guard = setTimeout(() => {
       console.error(`gap: stalled past its guard at ${stage}`);
@@ -480,6 +480,15 @@ export class GapCheck {
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const work = new Work(new Marks(`${out}.backend.functions.jsonl`), hosted);
+    const plainHosted = control === url ? hosted : new ConvexHttpClient(control);
+    const plainWork =
+      control === url
+        ? work
+        : new Work(new Marks(`${out}.backend.plain.functions.jsonl`), plainHosted);
+    const venue = (side: Lane) =>
+      side === "plain"
+        ? { url: control, hosted: plainHosted, work: plainWork }
+        : { url, hosted, work };
     const bounded = async <T>(what: string, waited: Promise<T>): Promise<T> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
@@ -503,7 +512,7 @@ export class GapCheck {
     const notes = async (name: string, side: Lane, rows: number) => {
       stage = `seed ${name} ${side}`;
       const of = `${run}:${name}:${side}`;
-      const made = await hosted.mutation(api(side).seed, { run: of, count: rows });
+      const made = await venue(side).hosted.mutation(api(side).seed, { run: of, count: rows });
       return {
         run: of,
         args: { run: of, paginationOpts: { numItems: rows, cursor: null } },
@@ -513,7 +522,7 @@ export class GapCheck {
     const texts = async (name: string, side: Lane, count: number, numItems: number) => {
       stage = `seed ${name} ${side}`;
       const of = `${run}:${name}:${side}`;
-      await hosted.mutation(api(side).strings, { run: of, count, bytes: 40 });
+      await venue(side).hosted.mutation(api(side).strings, { run: of, count, bytes: 40 });
       return { run: of, args: { run: of, paginationOpts: { numItems, cursor: null } } };
     };
     const small = await forSides((side) => notes("small", side, SMALL));
@@ -528,7 +537,9 @@ export class GapCheck {
     await hosted.mutation(API.plain.seed, { run: floorRun, count: 1 });
     const path = (name: string) => join(stores, `gap-${run}`, `${name}.db`);
     const viewer = (side: Lane, name: string, args: Args, query: typeof titled): Device | Client =>
-      side === "ours" ? new Device(path(name), url, args, query) : new Client(url, args, query);
+      side === "ours"
+        ? new Device(path(name), url, args, query)
+        : new Client(venue(side).url, args, query);
     const settle = (held: Device | Client) =>
       held instanceof Device ? held.settle() : Promise.resolve();
     const held = {
@@ -570,10 +581,10 @@ export class GapCheck {
       value: string,
       scheduled: boolean,
     ) => {
-      const since = await work.mark();
+      const since = await venue(side).work.mark();
       viewing.wire.clear();
       const from = performance.now();
-      await hosted.mutation(
+      await venue(side).hosted.mutation(
         api(side).set,
         side === "plain" ? { id, body: value } : { id, plain: value },
       );
@@ -583,7 +594,7 @@ export class GapCheck {
       );
       await bounded("the device to settle", settle(viewing));
       const bytes = viewing.wire.received;
-      return { ms, bytes, cost: await work.since(since, undefined, scheduled) };
+      return { ms, bytes, cost: await venue(side).work.since(since, undefined, scheduled) };
     };
     const sizes = [
       [SMALL, solo, "narrow"],
@@ -647,8 +658,8 @@ export class GapCheck {
           strings: targets.map(({ run }) => ({ run, n: SMALL - 1 })),
           text: "x",
         });
-        const sincePlain = await work.mark();
-        await hosted.mutation(plainKeyed, {
+        const sincePlain = await plainWork.mark();
+        await plainHosted.mutation(plainKeyed, {
           rows: [{ run: written.plain.run, n: SMALL - 1 }],
           text: "x",
         });
@@ -658,7 +669,7 @@ export class GapCheck {
         );
         const whenPlain = await bounded(
           "the plain list's rerun to be logged",
-          work.flushed(sincePlain, "controls:keyed", "controls:heads"),
+          plainWork.flushed(sincePlain, "controls:keyed", "controls:heads"),
         );
         await bounded(
           "the typists to settle",
@@ -667,7 +678,7 @@ export class GapCheck {
         return {
           ours: await work.since(when, ["embedded:pull"]),
           replicated: await work.since(when, ["watch:heads"]),
-          plain: await work.since(whenPlain, ["controls:heads"]),
+          plain: await plainWork.since(whenPlain, ["controls:heads"]),
         };
       };
       await keystroke(true);
@@ -717,7 +728,7 @@ export class GapCheck {
             const id = row(small[side].ids, round);
             const reached = text ? noted(side, id, value) : bodied(n, value);
             const api_ = api(side);
-            const since = await work.mark();
+            const since = await venue(side).work.mark();
             first.wire.clear();
             const from = performance.now();
             const sent = text
@@ -740,7 +751,7 @@ export class GapCheck {
             samples.add(`edit of a ${kind}: bytes received before it shows`, side, own.bytes);
             samples.add(`edit of a ${kind}: shown on a second device`, side, other.ms);
             await bounded("the devices to settle", Promise.all([settle(first), settle(second)]));
-            const cost = await work.since(since);
+            const cost = await venue(side).work.since(since);
             const runs = `edit of a ${kind}: deployment runs (two devices hold the list)` as const;
             samples.add(runs, side, cost.runs);
             samples.tally(runs, side, cost.by);
@@ -818,8 +829,8 @@ export class GapCheck {
           samples.tally(measure("deployment runs until idle"), "ours", reopenCost.by);
           samples.add(measure("documents read until idle"), "ours", reopenCost.documents);
           for (const side of ["replicated", "plain"] as const) {
-            const plainSince = await work.mark();
-            const fresh = new Client(url, lists[side].args, api(side).titled);
+            const plainSince = await venue(side).work.mark();
+            const fresh = new Client(venue(side).url, lists[side].args, api(side).titled);
             const plainCold = performance.now();
             await bounded("Convex's client to answer", fresh.hold(rows));
             samples.add(
@@ -835,7 +846,7 @@ export class GapCheck {
               performance.now() - plainCold,
             );
             await fresh.close();
-            const plainCost = await work.since(plainSince);
+            const plainCost = await venue(side).work.since(plainSince);
             samples.add(measure("deployment runs until idle"), side, plainCost.runs);
             samples.tally(measure("deployment runs until idle"), side, plainCost.by);
             samples.add(measure("documents read until idle"), side, plainCost.documents);
@@ -903,12 +914,12 @@ export class GapCheck {
                 | "bytes received"
                 | "answers from Convex's cache",
             ) => `${LARGE} string-field rows, ${PAGE} a page, ${cache}: ${what}` as const;
-            const since = await work.mark();
+            const since = await venue(side).work.mark();
             const from = performance.now();
             const paging =
               side === "ours"
                 ? new Device(path(`pages-${round}`), url, listing.ours.args, api(side).paged)
-                : new Client(url, listing[side].args, api(side).paged);
+                : new Client(venue(side).url, listing[side].args, api(side).paged);
             if (paging instanceof Device) {
               await bounded("the store to open", paging.replica.open(true));
               samples.add(whole("store open"), side, performance.now() - from);
@@ -943,7 +954,7 @@ export class GapCheck {
               samples.add(whole("bytes received"), side, paging.wire.received);
               await paging.close();
             }
-            const cost = await work.since(since);
+            const cost = await venue(side).work.since(since);
             samples.add(whole("deployment runs"), side, cost.runs);
             samples.tally(whole("deployment runs"), side, cost.by);
             samples.add(whole("documents read"), side, cost.documents);
