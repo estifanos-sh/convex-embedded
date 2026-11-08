@@ -232,8 +232,9 @@ Moved:
     pages rewritten since its lag began, never the rows behind it, however often it is sent again
     while other writers move the field, and an entry's size never grows with the field's writers. A
     field of any other kind reads the rows it moves back over, for its slots and registers are found
-    by them, a text nested in it descending the same entries.
-  from: [Paged, Cursor, Reads, principles.Cost]
+    by them, a text nested in it descending the same entries. The earliest row present is the earliest
+    a frontier lacks only because a log's rows are deleted together, never one by one (Collected).
+  from: [Paged, Cursor, Reads, Collected, principles.Cost]
 
 Containers:
   rule: >-
@@ -514,7 +515,8 @@ Feed:
     row's save for its own rows, and every anchor it reads is held; the cursor stops before the
     first row the row does not yet render, so a later read may name the rows after it again, and
     `shown` comes only once a row is read. A page stops before a row past a slice's bytes, or past
-    the documents or index ranges a page may read counting the lookups of what is shown
+    the documents or index ranges a page may read counting the lookups of what is shown and of
+    each distinct minted id its rows name, a range and the two documents its hosted id may read
     (runtime/limits/transactions.yaml, Query), so a device catching up a long log reads it in pages
     that each cost what a page may, never one read that grows with the log. A later bound comes
     from the page a row's change reruns, from a page read again for it (Reread), or from Seeded.

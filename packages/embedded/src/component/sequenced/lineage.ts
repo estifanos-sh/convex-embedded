@@ -17,6 +17,9 @@ import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md"
  * minted it, which a reclaim's fresh replica keeps, so the records it moves still insert there.
  */
 export class Lineage {
+  /** The documents `hosted` reads for a minted id at most: a page of two between a range's ends. */
+  static readonly DOCS = 2;
+
   constructor(protected readonly db: QueryCtx["db"]) {}
 
   /**
@@ -134,11 +137,11 @@ export class Lineage {
     return rows.map((row) => found.get(key(row)) ?? null);
   }
 
-  /**
-   * The pairs of the minted ids `values` hold anywhere, each a lineage some replay inserted
-   * ({@link NamedLaw}): the deployment's walk keeps those its field's validator types `v.id`.
-   */
-  async pairs(values: readonly unknown[]): Promise<Named[]> {
+  /** The minted ids `values` hold anywhere, each with the table that minted it. */
+  static minting(
+    this: void,
+    values: readonly unknown[],
+  ): Map<string, { table: string; lineage: string }> {
     const rows = new Map<string, { table: string; lineage: string }>();
     const visit = (held: unknown): void => {
       if (typeof held === "string") {
@@ -149,6 +152,15 @@ export class Lineage {
         for (const item of Object.values(held)) visit(item);
     };
     for (const value of values) visit(value);
+    return rows;
+  }
+
+  /**
+   * The pairs of the minted ids `values` hold anywhere, each a lineage some replay inserted
+   * ({@link NamedLaw}): the deployment's walk keeps those its field's validator types `v.id`.
+   */
+  async pairs(values: readonly unknown[]): Promise<Named[]> {
+    const rows = Lineage.minting(values);
     if (rows.size === 0) return [];
     const listed = [...rows.values()];
     const hosted = await this.hosted(listed);

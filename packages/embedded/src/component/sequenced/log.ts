@@ -4,6 +4,7 @@ import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
+import { Lineage } from "./lineage";
 import type { Showing } from "./showing";
 import { View } from "./view";
 import type {
@@ -293,25 +294,28 @@ export class Log {
     let holding = true;
     let bytes = 0;
     let docs = 0;
+    const named = new Set<string>();
+    const over = (ids: number) =>
+      docs + showing.ranges + ids * Lineage.DOCS >= LIMITS.pageDocumentsRead ||
+      showing.ranges + ids >= LIMITS.pageIndexRanges;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
       bytes += doc.row.byteLength;
       docs += 1;
-      if (
-        (rows.length > 0 || !holding) &&
-        (bytes > SLICE_BYTES ||
-          docs + showing.ranges >= LIMITS.pageDocumentsRead ||
-          showing.ranges >= LIMITS.pageIndexRanges)
-      )
-        return false;
+      if ((rows.length > 0 || !holding) && (bytes > SLICE_BYTES || over(named.size))) return false;
       if (!(await showing.knows(doc))) {
         holding = false;
         return true;
       }
+      const carried: unknown[] = [];
+      for (const { form } of Row.decode(Bytes.of(doc.row)).ops)
+        if ("value" in form) carried.push(form.value);
+        else if ("values" in form) carried.push(...form.values);
+      const ids = new Set([...named, ...Lineage.minting(carried).keys()]);
+      if ((rows.length > 0 || !holding) && over(ids.size)) return false;
+      for (const id of ids) named.add(id);
       if (holding) past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
       rows.push({ row: doc.row, ...(doc.refused === true ? { refused: true as const } : {}) });
-      for (const { form } of Row.decode(Bytes.of(doc.row)).ops)
-        if ("value" in form) values.push(form.value);
-        else if ("values" in form) values.push(...form.values);
+      values.push(...carried);
       return true;
     };
     if (cursor !== null && (await Log.#moved(db, field, cursor)))
