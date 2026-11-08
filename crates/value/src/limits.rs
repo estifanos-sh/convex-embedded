@@ -50,11 +50,13 @@ impl Limits {
     pub const LINEAGE_BYTES_READ: usize = 512;
     pub const JOIN_DOCUMENTS_READ: usize = 16;
     pub const JOIN_BYTES_READ: usize = 4_096;
-    pub const JOIN_INDEX_RANGES: usize = 32;
+    pub const JOIN_INDEX_RANGES: usize = 30;
     pub const JOIN_DOCUMENTS_WRITTEN: usize = 4;
     pub const JOIN_BYTES_WRITTEN: usize = 1_024;
     pub const JOIN_ROW_BYTES: usize = 256;
     pub const JOIN_VALUE_BYTES: usize = 128;
+    pub const COMPONENT_INDEX_RANGES: usize = 17;
+    pub const LOAD_INDEX_RANGES: usize = 7;
     pub const MINT_PAGE: usize = 32;
     pub const STEP_ARGUMENT_BYTES: usize = 256;
     pub const DETACH_DOCUMENTS_READ: usize = 4;

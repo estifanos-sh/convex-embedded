@@ -396,8 +396,8 @@ impl Meter {
     }
 
     /// Holds the run to its record's replay from here on, starting with what the push holds back
-    /// for the record and what the replay spends once: the run's own call and its enqueue each
-    /// start only while the transaction holds a call's load back.
+    /// for the record and what the replay spends once: the loads of the run's own call and of its
+    /// enqueue.
     pub(crate) fn replays(&mut self) {
         self.replay = Some(Replay::default());
         for (metric, held) in [
@@ -413,7 +413,7 @@ impl Meter {
                 Metric::DatabaseQueries,
                 Limits::SETTLE_INDEX_RANGES
                     + Limits::REPLAY_INDEX_RANGES
-                    + 2 * Limits::CALL_INDEX_RANGES,
+                    + 2 * Limits::LOAD_INDEX_RANGES,
             ),
             (Metric::DocumentsWritten, Limits::REPLAY_DOCUMENTS_WRITTEN),
             (Metric::BytesWritten, Limits::REPLAY_BYTES_WRITTEN),
@@ -510,8 +510,8 @@ impl Meter {
 
     /// The collaborative fields of `merged` set, each to a value of its JSON's length: its record
     /// and queue rows, its `B` and its `joinFields` row once a record, and the value a join's next
-    /// flush carries. A record of more fields than a push starts one of, beside the push's reserve
-    /// and the load of a call for it and for its read-ahead (`server/push.ts`), is refused.
+    /// flush carries. A record of more fields than a push starts one of (`server/push.ts`, its
+    /// reserve and `Meter.record`) is refused.
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -537,8 +537,9 @@ impl Meter {
             replay.placed += 1;
             let fields = replay.placed;
             let start = Limits::SETTLE_INDEX_RANGES
-                + 5 * Limits::CALL_INDEX_RANGES
-                + fields * Limits::FIELD_INDEX_RANGES;
+                + Limits::REPLAY_INDEX_RANGES
+                + 3 * Limits::CALL_INDEX_RANGES
+                + 2 * fields * Limits::FIELD_INDEX_RANGES;
             if start > Limits::INDEX_RANGES {
                 let metric = Metric::DatabaseQueries;
                 return Err(refuse(metric, metric.limit()));
@@ -657,9 +658,11 @@ impl Meter {
     }
 
     /// A nested call of `name`: the modules it loads, once a function, since a call's reads of
-    /// them merge with the last's; for a mutation, its join's reads and writes, the join's opening
-    /// besides at the first, and the flush of what the calling run made since the last, a call
-    /// itself when `nested`; and for one of the component's, the revision it names.
+    /// them merge with the last's; for a mutation, its join's reads and writes, or the component's
+    /// call in their place, the join's opening besides at the first, and the flush of what the
+    /// calling run made since the last, a call itself when `nested`; and for one of the
+    /// component's, the revision it names. An application's call starts only while the
+    /// transaction holds a call free, as the deployment's guard holds it (`Meter.guard`).
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -676,9 +679,15 @@ impl Meter {
             return Err(too_large(name, carried));
         }
         let load = if replay.loaded.insert(name.to_owned()) {
-            Limits::CALL_INDEX_RANGES
+            Limits::LOAD_INDEX_RANGES
         } else {
             0
+        };
+        if !component {
+            self.reserve(&[(Metric::DatabaseQueries, Limits::CALL_INDEX_RANGES as u64)])?;
+        }
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
         };
         if !mutation {
             return self.predict(&[(Metric::DatabaseQueries, load)]);
@@ -686,6 +695,11 @@ impl Meter {
         let opens = !replay.joined;
         replay.joined = true;
         let joins = if opens { 2 } else { 1 };
+        let ranges = if component {
+            Limits::COMPONENT_INDEX_RANGES
+        } else {
+            Limits::JOIN_INDEX_RANGES
+        };
         let component = usize::from(component);
         replay.effects += component;
         let mut cost = [0_usize; COUNT];
@@ -698,12 +712,7 @@ impl Meter {
                 Metric::BytesRead,
                 joins * Limits::JOIN_BYTES_READ + component * Limits::JOIN_ROW_BYTES,
             ),
-            (
-                Metric::DatabaseQueries,
-                load + joins * Limits::JOIN_INDEX_RANGES
-                    + usize::from(opens) * Limits::CALL_INDEX_RANGES
-                    + component,
-            ),
+            (Metric::DatabaseQueries, load + joins * ranges + component),
             (
                 Metric::DocumentsWritten,
                 joins * Limits::JOIN_DOCUMENTS_WRITTEN + component,

@@ -65,9 +65,10 @@ export const LIMITS_DECLARATION = {
   searchFilters: 8,
   /**
    * What a push holds back for each record it runs (`component/meter.ts`): `settle*`, what settling
-   * a refused record reads after its run; `callIndexRanges`, what one nested call reads before its
-   * handler (its function's modules); `fieldIndexRanges`, a collaborative field's reads and writes
-   * beyond its nested calls' loads. A device's run of a record it will push holds the same back.
+   * a refused record reads after its run; `callIndexRanges`, what the transaction holds free as one
+   * nested call starts, past what its function's modules read; `fieldIndexRanges`, a collaborative
+   * field's reads and writes beyond its nested calls' loads. A device's run of a record it will push
+   * holds the same back.
    */
   settleDocumentsRead: 256,
   settleBytesRead: 1_048_576,
@@ -97,10 +98,16 @@ export const LIMITS_DECLARATION = {
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
    * with collaborative fields the run reads or deletes; `join*`, each nested mutation call (its
-   * join's rows, values and counters, and twice at the first, which opens the join), and
+   * join's rows, values and counters, and twice at the first, which opens the join; an application
+   * call's `joinIndexRanges`, with its flush, its row's read and its field's, comes to the 69 a call
+   * the local backend's replay spends and holds for a nested call writing a text), and
    * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
-   * value itself. A nested call's load (`callIndexRanges`) counts once a function: a call reads its
-   * modules again, which merge with the ranges the last read. `mintPage`: the ids one `mints` page
+   * value itself; `componentIndexRanges`, each call of the component's own mutations in their
+   * place, which with the run's reads of the row it names comes to the 30–32 the local backend
+   * counts for a `rev.create` (its heads, values, lineages and revision).
+   * `loadIndexRanges`: what a function's modules read at its first nested call, about 7 on the local
+   * backend for the component as an application installs it; a call reads its modules again, which
+   * merge with the ranges the last read. `mintPage`: the ids one `mints` page
    * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
    * component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
    * key at most; `detach*`, each collaborative field of a row a record deletes
@@ -122,11 +129,13 @@ export const LIMITS_DECLARATION = {
   lineageBytesRead: 512,
   joinDocumentsRead: 16,
   joinBytesRead: 4096,
-  joinIndexRanges: 32,
+  joinIndexRanges: 30,
   joinDocumentsWritten: 4,
   joinBytesWritten: 1024,
   joinRowBytes: 256,
   joinValueBytes: 128,
+  componentIndexRanges: 17,
+  loadIndexRanges: 7,
   mintPage: 32,
   stepArgumentBytes: 256,
   detachDocumentsRead: 4,

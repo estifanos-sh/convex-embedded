@@ -47,11 +47,13 @@ extension Wire {
     static let lineageBytesRead: Int = 512
     static let joinDocumentsRead: Int = 16
     static let joinBytesRead: Int = 4096
-    static let joinIndexRanges: Int = 32
+    static let joinIndexRanges: Int = 30
     static let joinDocumentsWritten: Int = 4
     static let joinBytesWritten: Int = 1024
     static let joinRowBytes: Int = 256
     static let joinValueBytes: Int = 128
+    static let componentIndexRanges: Int = 17
+    static let loadIndexRanges: Int = 7
     static let mintPage: Int = 32
     static let stepArgumentBytes: Int = 256
     static let detachDocumentsRead: Int = 4

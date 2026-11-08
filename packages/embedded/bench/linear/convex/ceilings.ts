@@ -42,7 +42,7 @@ export const write = replicated.internalMutation({
 
 /**
  * The run's first `calls` texts each written by a nested call, then checkpointed when `checkpoints`;
- * a `dry` run throws what it read and spent, writing nothing.
+ * a `dry` run throws what it read and spent, writing nothing, and any other answers it.
  */
 export const saves = replicated.mutation({
   args: { run: v.string(), calls: v.number(), checkpoints: v.boolean(), dry: v.boolean() },
@@ -58,6 +58,6 @@ export const saves = replicated.mutation({
     if (dry) throw new ConvexError(`fits ${rows.length} ${JSON.stringify(spent)}`);
     const first = rows[0];
     if (first !== undefined) await ctx.db.patch(first._id, { spent });
-    return null;
+    return spent;
   },
 });

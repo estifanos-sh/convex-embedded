@@ -9,16 +9,21 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import { LIMITS } from "../src/lib/limits";
 import type { Predicted, Undercounted } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const fill = makeFunctionReference<"mutation">("ceilings:fill");
 const saves = makeFunctionReference<"mutation">("ceilings:saves");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
+const list = makeFunctionReference<"query">("nests:list");
 
 const NESTED = 160;
 const SEEDED = 20;
 const PAGE = 2;
+
+/** What a run of `ceilings:saves` had spent at its handler's end, and what was held past it. */
+type Spent = { queries: number; predicted: number };
 
 /** One write's size: rows of `bytes` characters, the last of `last`. */
 type Size = { rows: number; bytes: number; last: number };
@@ -63,8 +68,11 @@ type Verdicts = {
  * that refuses the device's write is red; the check then finds the deployment's own ceiling by
  * pushes, so the report names how far the device's prediction fell short.
  *
- * The `nested` stage holds {@link Undercounted} for `ceilings:saves`: the most calls the device
- * runs over rows it wrote, against the most the replay applies over rows it never held.
+ * The `nested` stage holds {@link Undercounted} for `ceilings:saves` over rows a watch holds on
+ * the device: the most calls the device runs, whose push the deployment must apply, against the
+ * most its replay could, by the room its handler's end left over what each call cost it. A dry
+ * run the device admits throws, so the deployment decides it as a hosted run
+ * (mutations/online.yaml, Deployment): only a refusal is the device's.
  *
  * The run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.ceiling.json`
  * and exits 1 when red.
@@ -145,48 +153,51 @@ export class CeilingCheck {
       held.deployment = fits;
     }
     stage = "nested device";
-    const [held, unheld] = ["held", "unheld"].map(
-      (name) => `${name}-${crypto.randomUUID().slice(0, 8)}`,
-    );
+    const held = `held-${crypto.randomUUID().slice(0, 8)}`;
     for (let from = 0; from < NESTED; from += SEEDED)
       await device.mutation(seed, { run: held, from, count: SEEDED, body: "a" });
-    const spends: Record<string, unknown>[] = [];
-    let counted: unknown;
-    const ran = async (
-      run: string,
-      calls: number,
-      dry: boolean,
-      checkpoints = true,
-    ): Promise<string> => {
+    let unwatch = () => {};
+    await new Promise<void>((resolve) => {
+      unwatch = device.watch(list, { run: held }, (rows) => {
+        if (Array.isArray(rows) && rows.length === NESTED) resolve();
+      });
+    });
+    await device.idle();
+    const hosted = new ConvexHttpClient(url);
+    const ran = async (calls: number): Promise<string> => {
       try {
-        await device.mutation(saves, { run, calls, checkpoints, dry });
+        await device.mutation(saves, { run: held, calls, checkpoints: true, dry: true });
         return "fits";
       } catch (error) {
         const text = String(error);
-        const [, read, spent] = /fits (\d+) (\{[^}]*\})/.exec(text) ?? [];
-        if (dry && read !== undefined) {
-          if (Number(read) !== calls) return `read ${read}`;
-          counted = JSON.parse(spent ?? "{}");
-          return "fits";
-        }
+        const [, read] = /fits (\d+) /.exec(text) ?? [];
+        if (read !== undefined) return Number(read) === calls ? "fits" : `read ${read}`;
         return /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
       }
     };
-    const replayed = async (run: string, calls: number): Promise<string> => {
-      const outcome = await ran(run, calls, false);
-      if (outcome !== "fits") return `device: ${outcome}`;
+    const saved = async (calls: number, checkpoints = true) => {
+      let predicted: unknown;
+      try {
+        predicted = await device.mutation(saves, { run: held, calls, checkpoints, dry: false });
+      } catch (error) {
+        const text = String(error);
+        const outcome = /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
+        return { calls, checkpoints, outcome, predicted: undefined, replay: undefined };
+      }
       await device.idle();
       const settled = device.settled.findLast((write) => write.function === "ceilings:saves");
-      return String(settled?.outcome ?? "unsettled");
+      const first: { spent?: Spent } | null = await hosted.query(got, { run: held, n: 0 });
+      const outcome = String(settled?.outcome ?? "unsettled");
+      return { calls, checkpoints, outcome, predicted, replay: first?.spent };
     };
     let [admitted, refused] = [0, NESTED];
-    if ((await ran(held, NESTED, true)) === "fits") {
+    if ((await ran(NESTED)) === "fits") {
       failures.push(`nested: the device ran ${NESTED} calls, past every limit`);
       admitted = NESTED;
     }
     while (refused - admitted > 1) {
       const middle = Math.floor((admitted + refused) / 2);
-      const outcome = await ran(held, middle, true);
+      const outcome = await ran(middle);
       if (outcome === "fits") admitted = middle;
       else if (outcome === "limit") refused = middle;
       else {
@@ -194,47 +205,35 @@ export class CeilingCheck {
         break;
       }
     }
-    const over = await ran(held, admitted + PAGE, true);
-    const nested: Verdicts = { device: admitted, under: await replayed(held, admitted), over };
+    const over = await ran(admitted + PAGE);
+    stage = "nested replay";
+    const below = await saved(admitted - 1);
+    const at = await saved(admitted);
+    const nested: Verdicts = { device: admitted, under: at.outcome, over };
     verdicts.nested = nested;
-    if (nested.under !== "applied")
+    if (at.outcome !== "applied")
+      failures.push(`nested: the device ran ${admitted} calls, which the deployment ${at.outcome}`);
+    if (over !== "limit")
+      failures.push(`nested: past the device's ceiling the device answered ${over}`);
+    if (below.replay === undefined || at.replay === undefined)
       failures.push(
-        `nested: the device ran ${admitted} calls, which the deployment ${nested.under}`,
+        `nested: the replay's spend at ${admitted - 1} and ${admitted} calls is unread`,
       );
-    if (nested.over !== "limit")
-      failures.push(`nested: past the device's ceiling the device answered ${nested.over}`);
+    else {
+      const spent = (replay: Spent) => replay.queries + replay.predicted;
+      const call = spent(at.replay) - spent(below.replay);
+      const room = LIMITS.indexRanges - spent(at.replay);
+      nested.deployment = admitted + Math.floor(room / call);
+      if (room >= PAGE * call)
+        failures.push(
+          `nested: the replay of ${admitted} calls left ${room} index ranges at ${call} a call, so it applies ${admitted + PAGE}, which the device refused`,
+        );
+    }
     stage = "nested spend";
-    const hosted = new ConvexHttpClient(url);
+    const spends: Record<string, unknown>[] = [below, at];
     for (const checkpoints of [false, true])
-      for (const calls of [4, 40]) {
-        counted = undefined;
-        const dry = await ran(held, calls, true, checkpoints);
-        const predicted = counted;
-        const pushed = await ran(held, calls, false, checkpoints);
-        if (pushed === "fits") await device.idle();
-        const first: { spent?: unknown } | null = await hosted.query(got, { run: held, n: 0 });
-        spends.push({ calls, checkpoints, dry, predicted, pushed, replay: first?.spent });
-      }
-    stage = "nested deployment";
-    for (let from = 0; from < NESTED; from += SEEDED)
-      await hosted.mutation(seed, { run: unheld, from, count: SEEDED, body: "a" });
-    const blind = await ran(unheld, NESTED, true);
-    if (blind !== "read 0") failures.push(`nested: the device's run of unheld rows ${blind}`);
-    let [applied, past] = [0, NESTED];
-    if ((await replayed(unheld, NESTED)) === "applied") {
-      failures.push(`nested: the deployment applied ${NESTED} calls, past every limit`);
-      applied = NESTED;
-    }
-    while (past - applied > 1) {
-      const middle = Math.floor((applied + past) / 2);
-      if ((await replayed(unheld, middle)) === "applied") applied = middle;
-      else past = middle;
-    }
-    nested.deployment = applied;
-    if (admitted + PAGE <= applied)
-      failures.push(
-        `nested: the device refused ${admitted + PAGE} calls, which the deployment applies`,
-      );
+      for (const calls of [4, 40]) spends.push(await saved(calls, checkpoints));
+    unwatch();
     await device.destroy();
     const ended = performance.now();
     clearTimeout(guard);
