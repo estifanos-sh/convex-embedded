@@ -299,7 +299,12 @@ export class Meter {
 
   /** Refuse `limitExceeded`, naming the limit it would cross, unless the transaction holds `reserve` back. */
   async hold(reserve: Partial<Usage>): Promise<void> {
-    const message = await this.shortfall(reserve);
+    Meter.held(await this.ctx.meta.getTransactionMetrics(), reserve);
+  }
+
+  /** {@link hold} of what `metrics` leave. */
+  static held(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>): void {
+    const message = Meter.short(metrics, reserve);
     if (message === undefined) return;
     throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
   }

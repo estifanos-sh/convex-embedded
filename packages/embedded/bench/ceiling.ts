@@ -10,7 +10,11 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import { LIMITS } from "../src/lib/limits";
-import type { Predicted, Undercounted } from "../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Guarded,
+  Predicted,
+  Undercounted,
+} from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const fill = makeFunctionReference<"mutation">("ceilings:fill");
 const saves = makeFunctionReference<"mutation">("ceilings:saves");
@@ -72,7 +76,8 @@ type Verdicts = {
  *
  * The `nested` stage holds {@link Undercounted} for `ceilings:saves` over rows a watch holds on
  * the device: the most calls the device runs, whose push the deployment must apply, against the
- * most its replay could, by the room its handler's end left over what each call cost it. A dry
+ * most its replay could, by the room its handler's end left past the load its last call holds
+ * back ({@link Guarded}) over what each call cost it. A dry
  * run the device admits throws, so the deployment decides it as a hosted run
  * (mutations/online.yaml, Deployment): only a refusal is the device's.
  *
@@ -227,7 +232,7 @@ export class CeilingCheck {
     else {
       const spent = (replay: Spent) => replay.queries + replay.predicted;
       const call = spent(at.replay) - spent(below.replay);
-      const room = LIMITS.indexRanges - spent(at.replay);
+      const room = LIMITS.indexRanges - LIMITS.callIndexRanges - spent(at.replay);
       nested.deployment = admitted + Math.floor(room / call);
       if (room >= PAGE * call)
         failures.push(

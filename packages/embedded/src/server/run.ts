@@ -28,6 +28,7 @@ import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.y
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Join as JoinLaw, Serial, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -236,6 +237,16 @@ export class Run {
     return this.#joined;
   }
 
+  get #standing(): Read {
+    return Meter.more(this.#before, this.unmetered);
+  }
+
+  /** {@link Guarded}: a call of the handler's starts only while its metrics hold a call's load back. */
+  async #guard(): Promise<void> {
+    const metrics = await this.ctx.meta.getTransactionMetrics();
+    Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
+  }
+
   /** {@link Snapshot} */
   get unmetered(): Read {
     const { lineages } = this.capture;
@@ -371,20 +382,23 @@ export class Run {
         ...ctx.meta,
         getTransactionMetrics: () =>
           turn.after(async () =>
-            Meter.spent(
-              await ctx.meta.getTransactionMetrics(),
-              Meter.more(this.#before, this.unmetered),
-            ),
+            Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
           ),
       },
       runQuery: queryCall((reference, args, options) => {
         if (applicationName(reference) !== undefined) this.#stream?.word();
-        return this.capture.turn.queue(async () => await queries(reference, args, options));
+        return this.capture.turn.queue(async () => {
+          await this.#guard();
+          return await queries(reference, args, options);
+        });
       }),
       runMutation: mutationCall((reference, args) => {
         const path = componentPath(reference);
         if (path !== undefined)
-          return turn.queue(async () => await this.revisions.call(path, reference, args));
+          return turn.queue(async () => {
+            await this.#guard();
+            return await this.revisions.call(path, reference, args);
+          });
         return this.#nested(reference, args);
       }),
       scheduler: {
@@ -449,6 +463,7 @@ export class Run {
     args: Record<string, unknown>,
     entropy: number | undefined,
   ): Promise<unknown> {
+    await this.#guard();
     await this.#hand();
     const counters = this.counters;
     const replay = this.#replay ?? this.#snapshot();
@@ -461,7 +476,7 @@ export class Run {
           counters,
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
-          unmetered: Meter.more(this.#before, this.unmetered),
+          unmetered: this.#standing,
         },
       },
     };

@@ -67,6 +67,19 @@ Replay:
     boundary.
   from: [Convex, principles.NoLoss]
 
+Guarded:
+  rule: >-
+    Every nested call of a replicated run starts only while the transaction holds a call's load
+    (`callIndexRanges`) back, else it is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and
+    catchable, since a call crossing a limit as its modules load fails the transaction uncatchably.
+    A call the handler makes counts the transaction as the handler reads its metrics, each read on
+    the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
+    `B` changes no outcome the handler sees; a call the deployment makes of its component counts it
+    as Convex does. A replay's last call is the deployment's after the handler, so the device holds
+    the load back through its whole run of a record, a dry run's too.
+  from: [Convex, Predicted, principles.Deterministic]
+  checked: [ceiling]
+
 Line:
   rule: >-
     A push holds every record after its first, a read-ahead after the first record, its fold and its

@@ -399,7 +399,9 @@ impl Meter {
 
     /// Holds the run to its record's replay from here on, starting with what the push holds back
     /// for the record and what the replay spends once: the loads of the run's own call and of its
-    /// enqueue.
+    /// enqueue, and a call's load, held to the end, since every call, the deployment's after the
+    /// handler among them, starts only with it free
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded).
     pub(crate) fn replays(&mut self) {
         self.replay = Some(Replay::default());
         for (metric, held) in [
@@ -415,7 +417,8 @@ impl Meter {
                 Metric::DatabaseQueries,
                 Limits::SETTLE_INDEX_RANGES
                     + Limits::REPLAY_INDEX_RANGES
-                    + 2 * Limits::LOAD_INDEX_RANGES,
+                    + 2 * Limits::LOAD_INDEX_RANGES
+                    + Limits::CALL_INDEX_RANGES,
             ),
             (Metric::DocumentsWritten, Limits::REPLAY_DOCUMENTS_WRITTEN),
             (Metric::BytesWritten, Limits::REPLAY_BYTES_WRITTEN),
@@ -664,8 +667,7 @@ impl Meter {
     /// last's; for a mutation, its join's reads and writes, or the component's call in their
     /// place, the join's opening besides at the first, and the flush of what the calling run made
     /// since the last, a call itself when `nested`; and for one of the component's, the revision
-    /// it names. Every call starts only while the transaction holds a call free, as the
-    /// deployment's guard holds each it wraps (`Meter.guard`).
+    /// it names.
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -693,7 +695,6 @@ impl Meter {
                 (Metric::DocumentsWritten, takes),
             ])?;
         }
-        self.reserve(&[(Metric::DatabaseQueries, Limits::CALL_INDEX_RANGES as u64)])?;
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
