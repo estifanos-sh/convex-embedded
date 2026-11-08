@@ -360,7 +360,7 @@ export class Field {
           );
           Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
-          const bounds = this.#absorbing(slot, before.union(after));
+          const bounds = this.#absorbing(slot, before.union(after), rows);
           if (bounds !== undefined) this.tail.absorb(placing.absorbed(slot, ...bounds, this.state));
           break;
         }
@@ -422,11 +422,15 @@ export class Field {
     ];
   }
 
-  /** {@link AbsorbedLaw}: each own writer's rows a view of `named` absorbs, past what `slot` holds. */
-  #absorbing(slot: string, named: View): readonly [View, View] | undefined {
+  /** {@link AbsorbedLaw}: each writer's rows a view of `named` absorbs, past what `slot` holds. */
+  #absorbing(
+    slot: string,
+    named: View,
+    placed: readonly Logged[],
+  ): readonly [View, View] | undefined {
     const held = this.tail.absorbed.get(slot);
     const own = new Map<string, Map<number, Logged>>();
-    for (const logged of this.tail.own) {
+    for (const logged of this.tail.held) {
       const { hex } = logged.row.writer;
       const rows = own.get(hex) ?? new Map<number, Logged>();
       rows.set(logged.row.counter, logged);
@@ -435,15 +439,17 @@ export class Field {
     const after = held?.after.copy ?? new View();
     const through = held?.through.copy ?? new View();
     let moved = false;
+    const latest = new View();
+    for (const { row } of [...this.tail.held, ...placed]) latest.raise(row.writer.hex, row.counter);
     for (const [writer, rows] of own) {
-      const counters = [...rows.keys()];
-      if (after.get(writer) === 0) after.raise(writer, Math.min(...counters) - 1);
-      const cap = Math.min(Math.max(...counters) - 2, named.get(writer));
+      if (through.get(writer) === 0) after.raise(writer, Math.min(...rows.keys()) - 1);
+      const cap = Math.min(latest.get(writer) - 2, named.get(writer));
       let to = Math.max(after.get(writer), through.get(writer));
       for (; to < cap; to++) {
         const next = rows.get(to + 1);
         if (
           next === undefined ||
+          next.refused ||
           !next.row.ops.every((op) => Routes.of(this.kind, op)?.kind === "text")
         )
           break;
@@ -542,6 +548,14 @@ export class Field {
   }
 
   async #reachedAt(slot: string, rows: readonly Logged[], after: View): Promise<boolean> {
+    for (const [held, absorbed] of this.tail.absorbed) {
+      const keys = Routes.keys(held);
+      if (
+        keys.some((_, depth) => JSON.stringify(keys.slice(0, depth + 1)) === slot) &&
+        absorbed.past(this.state).reached(after.knows)
+      )
+        return true;
+    }
     for (const { row } of rows)
       if (
         after.knows(row.writer.hex, row.counter) &&
@@ -599,6 +613,7 @@ export class Field {
     const prefix = slot.slice(0, -1);
     const under = (held: string): boolean => held === slot || held.startsWith(`${prefix},`);
     if (rows.some(({ row }) => row.ops.some((op) => under(Routes.slot(op.path))))) return true;
+    if ([...this.tail.absorbed.keys()].some(under)) return true;
     if (this.root?.containers.some((held) => under(held.slot)) === true) return true;
     if (this.root?.counts.some((held) => under(held.slot)) === true) return true;
     const end = `${prefix}\uffff`;

@@ -239,8 +239,8 @@ export class Tail {
     };
   }
 
-  get own(): Logged[] {
-    return this.#all.filter(({ ts }) => ts === Log.OWN);
+  get held(): Logged[] {
+    return this.#all;
   }
 
   get rows(): Row[] {

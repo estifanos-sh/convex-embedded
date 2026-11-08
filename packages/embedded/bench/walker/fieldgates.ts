@@ -14,6 +14,7 @@ import { Writer } from "../../src/sequence/id";
 import { Author, FieldLog, type Spent } from "./fieldlog";
 import { TailCost } from "./tailcost";
 import type {
+  Absorbed,
   Adopted,
   Highest,
   Listed,
@@ -57,7 +58,7 @@ export class FieldGates {
       ["fabricated: a record naming a row no replay inserted", () => gates.fabricated()],
       ["closure: one writer's 32 and 256 records of one field in one push", () => gates.closure()],
       [
-        "tailrows: one writer's 3 and 30 records of a one-letter field in one push",
+        "tailrows: one writer's 30 and 300 records of a one-letter field in one push",
         () => gates.tailrows(),
       ],
       ["adopted: an outside edit, then two rendering inserts in one push", () => gates.adopted()],
@@ -681,34 +682,55 @@ export class FieldGates {
   }
 
   /**
-   * {@link Tail}: a push's tail bytes a record at 10N records, its value one letter throughout;
-   * 30 records' calls stay under the 256 log lines Convex keeps of a run.
+   * {@link Absorbed}: at N and 10N records of one letter throughout, the rows a record is
+   * handed, the units it is handed and the runs a slot holds, each counted the same
+   * at both; and the tail bytes a record gains per earlier record, from the push's one line.
    */
   async tailrows(): Promise<void> {
     const { gate } = this;
-    const each = new Map<number, number>();
-    let calls = 0;
-    for (const count of [3, 30]) {
+    const each = new Map<number, readonly number[]>();
+    for (const count of [30, 300]) {
       const a = await gate.note();
-      const records = Array.from({ length: count }, (_, at) => a.whole(at % 2 === 0 ? "a" : "b"));
-      const spent = await gate.spent(async () => {
+      const records = Array.from({ length: count }, (_, at) =>
+        a.whole(at % 2 === 0 ? "a" : "b", at === count - 1 ? "absorbgate-end" : "absorbgate"),
+      );
+      const events = await gate.traced(async () => {
         await a.send(records);
       });
-      const pushed = spent.get("embedded:push");
-      const tails = pushed?.tails ?? 0;
-      each.set(count, tails / count);
-      calls = pushed?.calls ?? 0;
+      const line = events
+        .flatMap((event) => (Array.isArray(event.logLines) ? event.logLines : []))
+        .map((held: unknown): unknown =>
+          typeof held === "object" && held !== null ? Reflect.get(held, "messages") : undefined,
+        )
+        .find(
+          (messages): messages is unknown[] =>
+            Array.isArray(messages) && String(messages[0]).includes("embedded-bench-absorb"),
+        );
+      const [calls = 0, tails = 0, views = 0, own = 0, runs = 0, units = 0] = (line ?? [])
+        .slice(1)
+        .map((held) => Number(String(held).replaceAll("'", "")));
+      gate.check(line !== undefined, `tailrows: ${count} records logged no absorb line`);
+      each.set(count, [tails / count, own, units / count, runs]);
       print(
-        `  ${count} records in ${pushed?.runs ?? 0} pushes, ${calls} calls: ${tails} tail bytes in nested arguments, ${(tails / count).toFixed(0)} a record; ${pushed?.arguments ?? 0} argument bytes in all`,
+        `  ${count} records, ${calls} calls, ${views} record runs: ${tails} tail bytes, ${(tails / count).toFixed(0)} a record; at most ${own} rows handed to a record, ${(units / count).toFixed(1)} units handed a record, at most ${runs} runs a slot; the last record's tail parts ${typeof line?.[7] === "string" ? line[7].replaceAll("'", "") : ""}`,
       );
     }
-    const ratio = (each.get(30) ?? 0) / (each.get(3) ?? 1);
-    print(`  tail bytes a record at 30 over 3: ${ratio.toFixed(2)}x`);
-    gate.check(calls >= 3 * 30, `tailrows: the push's log was cut at ${calls} calls`);
+    const [bytes30 = 0, own30 = 0, units30 = 0, runs30 = 0] = each.get(30) ?? [];
+    const [bytes300 = 0, own300 = 0, units300 = 0, runs300 = 0] = each.get(300) ?? [];
+    const slope = (bytes300 - bytes30) / 135;
+    print(
+      `  per earlier record: ${slope.toFixed(2)} tail bytes; units a record ${(units300 / Math.max(units30, 1)).toFixed(2)}x, runs a slot ${runs30} and ${runs300}`,
+    );
+    gate.check(own30 <= 2 && own300 <= 2, `tailrows: a record was handed ${own300} rows`);
+    gate.check(
+      units300 <= 1.5 * units30,
+      `tailrows: units a record at 300 are ${(units300 / Math.max(units30, 1)).toFixed(2)}x 30's`,
+    );
+    gate.check(runs300 <= runs30 + 2, `tailrows: a slot holds ${runs300} runs at 300`);
     gate.red(
       "dtailrows",
-      ratio <= 1.5,
-      `tailrows: tail bytes a record at 30 are ${ratio.toFixed(2)}x 3's`,
+      slope < 1,
+      `tailrows: a record's tail grows ${slope.toFixed(2)} bytes per earlier record (the chain's text)`,
     );
   }
 }

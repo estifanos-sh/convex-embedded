@@ -209,7 +209,7 @@ export class Placing {
     return placing;
   }
 
-  /** {@link AbsorbedLaw}: what this placing's own rows in `after` and `through` placed. */
+  /** {@link AbsorbedLaw}: what this placing's rows in `after` and `through` placed. */
   absorbed(slot: string, after: View, through: View, state: View): Absorbed {
     const { holds } = new Absorbed(slot, after, through, [], [], state);
     const low: Known = (writer, counter) =>
@@ -352,7 +352,9 @@ export class Placing {
       const held = this.intervals[at];
       const kind = item.unit?.op.form.kind;
       if (held === undefined) {
-        if (item.seated !== undefined || kind === "insert" || kind === "delete") this.skipped++;
+        if (item.seated !== undefined || kind === "insert" || kind === "delete") {
+          this.skipped++;
+        }
         continue;
       }
       const group = this.groups.find((candidate) => within(held, candidate));

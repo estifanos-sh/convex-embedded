@@ -58,10 +58,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 left?: string;
                 right?: string;
                 seq: number;
+                ts: bigint;
               }>;
               slot: string;
               through: ArrayBuffer;
-              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+              units: Array<{
+                index: number;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
             }>;
             covered: ArrayBuffer;
             digest?: string;
@@ -91,10 +97,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               left?: string;
               right?: string;
               seq: number;
+              ts: bigint;
             }>;
             slot: string;
             through: ArrayBuffer;
-            units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+            units: Array<{
+              index: number;
+              row: ArrayBuffer;
+              seq: number;
+              ts: bigint;
+            }>;
           }>;
           covered: ArrayBuffer;
           digest?: string;
@@ -263,10 +275,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 left?: string;
                 right?: string;
                 seq: number;
+                ts: bigint;
               }>;
               slot: string;
               through: ArrayBuffer;
-              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+              units: Array<{
+                index: number;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
             }>;
             covered: ArrayBuffer;
             digest?: string;
@@ -472,10 +490,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   left?: string;
                   right?: string;
                   seq: number;
+                  ts: bigint;
                 }>;
                 slot: string;
                 through: ArrayBuffer;
-                units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+                units: Array<{
+                  index: number;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
               }>;
               covered: ArrayBuffer;
               digest?: string;
@@ -579,10 +603,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   left?: string;
                   right?: string;
                   seq: number;
+                  ts: bigint;
                 }>;
                 slot: string;
                 through: ArrayBuffer;
-                units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+                units: Array<{
+                  index: number;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
               }>;
               covered: ArrayBuffer;
               digest?: string;
@@ -656,10 +686,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 left?: string;
                 right?: string;
                 seq: number;
+                ts: bigint;
               }>;
               slot: string;
               through: ArrayBuffer;
-              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+              units: Array<{
+                index: number;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
             }>;
             covered: ArrayBuffer;
             digest?: string;
@@ -761,10 +797,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 left?: string;
                 right?: string;
                 seq: number;
+                ts: bigint;
               }>;
               slot: string;
               through: ArrayBuffer;
-              units: Array<{ index: number; row: ArrayBuffer; seq: number }>;
+              units: Array<{
+                index: number;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
             }>;
             covered: ArrayBuffer;
             digest?: string;

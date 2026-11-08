@@ -5,10 +5,11 @@ import { Id } from "../../sequence/id";
 import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
 import { Fragment, type Known, type Run } from "./fragment";
-import { Log, type Past } from "./log";
+import type { Past } from "./log";
 import type { Unit } from "./placing";
 import { View } from "./view";
 import type { Absorbed as AbsorbedLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export const absorbedValidator = v.object({
   slot: v.string(),
@@ -20,10 +21,11 @@ export const absorbedValidator = v.object({
       first: v.string(),
       left: v.optional(v.string()),
       right: v.optional(v.string()),
+      ts: v.int64(),
       seq: v.number(),
     }),
   ),
-  units: v.array(v.object({ row: v.bytes(), index: v.number(), seq: v.number() })),
+  units: v.array(v.object({ row: v.bytes(), index: v.number(), ts: v.int64(), seq: v.number() })),
 });
 export type Absorbing = Infer<typeof absorbedValidator>;
 
@@ -66,14 +68,14 @@ export class Absorbed {
         run,
         left: parsed(origin.left),
         right: parsed(origin.right),
-        at: { ts: Log.OWN, seq: origin.seq },
+        at: { ts: origin.ts, seq: origin.seq },
       };
     });
-    const units = wire.units.map(({ row: bytes, index, seq }): Unit => {
+    const units = wire.units.map(({ row: bytes, index, ts, seq }): Unit => {
       const row = Row.decode(Bytes.of(bytes));
       const [op] = row.ops;
       if (op === undefined) throw broken("an absorbed range holds no op");
-      return { op, row, index, at: { ts: Log.OWN, seq } };
+      return { op, row, index, at: { ts, seq } };
     });
     return new Absorbed(wire.slot, View.decode(wire.after), View.decode(wire.through), runs, units);
   }
@@ -92,11 +94,13 @@ export class Absorbed {
         first: run.first.text,
         ...(left === undefined ? {} : { left: left.text }),
         ...(right === undefined ? {} : { right: right.text }),
+        ts: at.ts,
         seq: at.seq,
       })),
       units: this.units.map(({ row, index, at }) => ({
         row: Bytes.buffer(row.encode()),
         index,
+        ts: at.ts,
         seq: at.seq,
       })),
     };
@@ -105,6 +109,14 @@ export class Absorbed {
   readonly holds: Known = (writer, counter) =>
     counter > Math.max(this.after.get(writer), this.state.get(writer)) &&
     counter <= this.through.get(writer);
+
+  /** {@link Unwritten}: a row it absorbs that `knows` holds, by each writer's lowest. */
+  reached(knows: Known): boolean {
+    return this.through.held.some(([writer, through]) => {
+      const lowest = Math.max(this.after.get(writer), this.state.get(writer)) + 1;
+      return lowest <= through && knows(writer, lowest);
+    });
+  }
 
   /** {@link AbsorbedLaw} */
   past(state: View): Absorbed {

@@ -1,4 +1,21 @@
+import { Row } from "../../../src/sequence/fold/row";
 import { View } from "../../../src/component/sequenced/view";
+
+interface Absorbing {
+  calls: number;
+  tails: number;
+  views: number;
+  own: number;
+  runs: number;
+  units: number;
+}
+
+const bytes = (value: unknown): Uint8Array | undefined => {
+  const encoded = typeof value === "object" && value !== null ? Reflect.get(value, "$bytes") : "";
+  return typeof encoded === "string" && encoded !== ""
+    ? Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0))
+    : undefined;
+};
 
 /**
  * Bench-only: each call a deployment mutation makes into a component as a line of its function
@@ -20,6 +37,105 @@ export class Calls {
   static readonly SHOWN = "embedded-bench-shown";
   /** A join handed a device record's revision checkpoints, and how many. */
   static readonly HANDED = "embedded-bench-handed";
+  /** A push whose runs name {@link Calls.GATE} logs one line, at its `-end` record, so it fits Convex's 256 lines. */
+  static readonly ABSORB = "embedded-bench-absorb";
+  static readonly GATE = "absorbgate";
+  static #absorbing: Absorbing | undefined;
+
+  /** Each tail within `value`: its rows, their ops, and each slot's absorbed runs and ranges. */
+  static #handed(this: void, value: unknown, out: number[] = [0, 0, 0, 0]): number[] {
+    if (typeof value === "string" && /^[[{]/.test(value)) {
+      try {
+        return Calls.#handed(JSON.parse(value), out);
+      } catch {
+        return out;
+      }
+    }
+    if (typeof value !== "object" || value === null) return out;
+    for (const [key, held] of Object.entries(value)) {
+      if (key !== "tail" || typeof held !== "object" || held === null) {
+        Calls.#handed(held, out);
+        continue;
+      }
+      const rows: unknown = Reflect.get(held, "rows");
+      for (const listed of Array.isArray(rows) ? rows : []) {
+        const row = bytes(Reflect.get(listed, "row"));
+        out[0] = (out[0] ?? 0) + 1;
+        out[1] = (out[1] ?? 0) + (row === undefined ? 0 : Row.decode(row).ops.length);
+      }
+      const absorbed: unknown = Reflect.get(held, "absorbed");
+      for (const slot of Array.isArray(absorbed) ? absorbed : []) {
+        const body: unknown = Reflect.get(slot, "body");
+        const parsed: unknown = typeof body === "string" ? JSON.parse(body) : undefined;
+        const runs: unknown =
+          typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "r") : [];
+        const units: unknown = Reflect.get(slot, "units");
+        out[2] = Math.max(out[2] ?? 0, Array.isArray(runs) ? runs.length : 0);
+        out[3] =
+          (out[3] ?? 0) +
+          (Array.isArray(runs) ? runs.length : 0) +
+          (Array.isArray(units) ? units.length : 0);
+      }
+    }
+    return out;
+  }
+
+  static #parts(this: void, value: unknown, out: Record<string, number> = {}): string {
+    if (typeof value === "string" && /^[[{]/.test(value)) {
+      try {
+        return Calls.#parts(JSON.parse(value), out);
+      } catch {
+        return JSON.stringify(out);
+      }
+    }
+    if (typeof value !== "object" || value === null) return JSON.stringify(out);
+    for (const [key, held] of Object.entries(value)) {
+      if (key === "tail" && typeof held === "object" && held !== null)
+        for (const [part, inner] of Object.entries(held)) {
+          out[part] = (out[part] ?? 0) + JSON.stringify(inner).length;
+          if (part === "absorbed" && Array.isArray(inner))
+            for (const slot of inner)
+              for (const [sub, x] of Object.entries(slot))
+                out[`absorbed.${sub}`] = (out[`absorbed.${sub}`] ?? 0) + JSON.stringify(x).length;
+        }
+      else Calls.#parts(held, out);
+    }
+    return JSON.stringify(out);
+  }
+
+  static #absorb(
+    this: void,
+    target: string,
+    arg: string,
+    called: unknown,
+    result: unknown,
+  ): boolean {
+    const held = Calls.#absorbing;
+    if (held === undefined) return false;
+    held.calls += 1;
+    held.tails += Calls.#tails(called) + Calls.#tails(result);
+    if (target.includes("notes:setRun")) {
+      const [own = 0, ops = 0, runs = 0, units = 0] = Calls.#handed(called);
+      held.views += 1;
+      held.own = Math.max(held.own, own);
+      held.runs = Math.max(held.runs, runs);
+      held.units += ops + units;
+    }
+    if (target.includes("notes:setRun") && arg.includes(`${Calls.GATE}-end`)) {
+      console.log(
+        Calls.ABSORB,
+        held.calls,
+        held.tails,
+        held.views,
+        held.own,
+        held.runs,
+        held.units,
+        Calls.#parts(called),
+      );
+      Calls.#absorbing = undefined;
+    }
+    return true;
+  }
 
   static mark(this: void, target: string): string {
     return target.startsWith(Calls.COMPONENT) ? Calls.MARK : Calls.RUN;
@@ -130,6 +246,8 @@ export class Calls {
             ? (Reflect.get(called, "reference") ?? Reflect.get(called, "name"))
             : undefined;
         if (typeof target === "string" && (await mutating())) {
+          if (arg.includes(Calls.GATE))
+            Calls.#absorbing ??= { calls: 0, tails: 0, views: 0, own: 0, runs: 0, units: 0 };
           let result: unknown;
           try {
             result = await Reflect.apply(raw, syscalls, [op, arg]);
@@ -146,6 +264,7 @@ export class Calls {
             );
             throw error;
           }
+          if (Calls.#absorb(target, arg, called, result)) return result;
           console.log(
             Calls.mark(target),
             kind,

@@ -1,6 +1,17 @@
+import { Row } from "../../sequence/fold/row";
+import { Bytes } from "./bytes";
+import { Routes } from "./route";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
-import type { Delta } from "../../../../../docs/spec/fields/log.yaml";
+import type { Absorbed, Delta } from "../../../../../docs/spec/fields/log.yaml";
+
+type Listed = Tailed["rows"][number];
+
+interface Dot {
+  readonly writer: string;
+  readonly counter: number;
+  readonly slots: readonly string[];
+}
 
 /** {@link Delta}: the tail a push holds, which each call's answer raises and never replaces. */
 export class Handed {
@@ -8,6 +19,7 @@ export class Handed {
   readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
   readonly #ids = new Map<string, NonNullable<Tailed["ids"]>[number]>();
   readonly #absorbed = new Map<string, NonNullable<Tailed["absorbed"]>[number]>();
+  readonly #dots = new Map<string, Dot | undefined>();
   readonly #covered = new View();
   readonly #fixed = new View();
   readonly #shown = new View();
@@ -40,6 +52,46 @@ export class Handed {
     return this;
   }
 
+  /** {@link Absorbed}: the rows past what every slot they write absorbs. */
+  #kept(rows: readonly Listed[]): Listed[] {
+    if (this.#absorbed.size === 0) return [...rows];
+    const bounds = new Map(
+      [...this.#absorbed.values()].map(
+        ({ slot, after, through }) => [slot, [View.decode(after), View.decode(through)]] as const,
+      ),
+    );
+    return rows.filter((listed) => {
+      const dot = this.#dot(listed);
+      return (
+        dot === undefined ||
+        !dot.slots.every((slot) => {
+          const held = bounds.get(slot);
+          return (
+            held !== undefined &&
+            dot.counter > held[0].get(dot.writer) &&
+            dot.counter <= held[1].get(dot.writer)
+          );
+        })
+      );
+    });
+  }
+
+  #dot(listed: Listed): Dot | undefined {
+    const key = Tail.key(listed);
+    if (this.#dots.has(key)) return this.#dots.get(key);
+    const row = Row.decode(Bytes.of(listed.row));
+    const dot =
+      listed.refused === true || row.ops.length === 0
+        ? undefined
+        : {
+            writer: row.writer.hex,
+            counter: row.counter,
+            slots: row.ops.map(({ path }) => Routes.slot(path)),
+          };
+    this.#dots.set(key, dot);
+    return dot;
+  }
+
   get wire(): Tailed {
     return {
       covered: this.#covered.bytes,
@@ -47,7 +99,7 @@ export class Handed {
       shown: this.#shown.bytes,
       ...(this.#digest === undefined ? {} : { digest: this.#digest }),
       ...(this.#opened ? { opened: true as const } : {}),
-      rows: [...(this.base?.rows ?? []), ...this.#rows.values()],
+      rows: this.#kept([...(this.base?.rows ?? []), ...this.#rows.values()]),
       lists: [...(this.base?.lists ?? []), ...this.#lists.values()],
       ids: [...(this.base?.ids ?? []), ...this.#ids.values()],
       ...(this.#absorbed.size === 0 ? {} : { absorbed: [...this.#absorbed.values()] }),
