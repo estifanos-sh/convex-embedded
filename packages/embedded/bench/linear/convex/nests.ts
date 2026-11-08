@@ -2,7 +2,12 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/nests";
-import type { Join, Rollback, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type {
+  Join,
+  Random,
+  Rollback,
+  Serial,
+} from "../../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a
@@ -224,4 +229,93 @@ export const get = replicated.query({
       .query("nests")
       .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
       .unique(),
+});
+
+const drawing = makeFunctionReference<"mutation", Record<string, never>, number>("nests:draw");
+
+export const draw = replicated.internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: () => Math.random(),
+});
+
+/** `calls` nested calls, the caller drawing after each; each awaited first when `serial` ({@link Random}). */
+export const drawn = replicated.mutation({
+  args: { calls: v.number(), serial: v.boolean() },
+  handler: async (ctx, { calls, serial }) => {
+    const nested: Array<Promise<number>> = [];
+    const caller: number[] = [];
+    for (let n = 0; n < calls; n++) {
+      const call = ctx.runMutation(drawing, {});
+      if (serial) await call;
+      nested.push(call);
+      caller.push(Math.random());
+    }
+    return { nested: await Promise.all(nested), caller };
+  },
+});
+
+/** The caller inserting while each of `calls` throwing nested calls runs ({@link Rollback}). */
+export const pending = replicated.mutation({
+  args: { run: v.string(), calls: v.number() },
+  handler: async (ctx, { run, calls }) => {
+    for (let n = 0; n < calls; n++) {
+      const call = ctx.runMutation(shaped[1], { run, n });
+      await Promise.resolve();
+      await ctx.db.insert("nests", { run, n: calls + n, body: "caller" });
+      await call.catch(() => null);
+    }
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return rows.map(({ n, body }) => ({ n, body }));
+  },
+});
+
+const weighing = makeFunctionReference<"mutation", { run: string; rows: number; size: number }>(
+  "nests:heavy",
+);
+
+export const heavy = replicated.internalMutation({
+  args: { run: v.string(), rows: v.number(), size: v.number() },
+  handler: async (ctx, { run, rows, size }) => {
+    for (let n = 0; n < rows; n++) await ctx.db.insert("nests", { run, n, body: "x".repeat(size) });
+  },
+});
+
+/** A nested call whose writes fit but whose return crosses the transaction's limits, caught. */
+export const overflow = replicated.mutation({
+  args: { run: v.string(), rows: v.number(), size: v.number() },
+  handler: async (ctx, { run, rows, size }) =>
+    await ctx.runMutation(weighing, { run, rows, size }).then(
+      () => null,
+      (error: unknown) => String(error),
+    ),
+});
+
+export const size = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("nests")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .collect()
+    ).length,
+});
+
+/** A nested call refused for its arguments, caught, then one of a few bytes: its refusal or `null`. */
+export const poisoned = replicated.mutation({
+  args: { bytes: v.number() },
+  handler: async (ctx, { bytes }) => {
+    const parts = [];
+    for (let left = bytes; left > 0; left -= 1_000_000)
+      parts.push("x".repeat(Math.min(left, 1_000_000)));
+    await ctx.runMutation(carrying, { parts }).catch(() => null);
+    return await ctx.runMutation(carrying, { parts: ["x"] }).then(
+      () => null,
+      (error: unknown) => String(error),
+    );
+  },
 });

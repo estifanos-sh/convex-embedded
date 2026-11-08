@@ -8,6 +8,85 @@ use value::{Object, Value};
 use super::device::Driven;
 
 const TOGETHER: &str = "nests:together";
+const DRAWN: &str = "nests:drawn";
+const PENDING: &str = "nests:pending";
+const OVERFLOW: &str = "nests:overflow";
+
+fn answer(driven: &mut Driven, name: &str, args: Object) -> Result<Value, String> {
+    driven
+        .call(CallKind::Mutation, name, &Value::Object(args))?
+        .ok_or_else(|| format!("{name} did not settle"))
+}
+
+/// On a core of its own, so each run draws from the same seed (docs/spec/mutations/nested.yaml, Random).
+fn drawn(pack: &str, dir: &Path, calls: u32, serial: bool) -> Result<Vec<Value>, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("drawn-{calls}-{serial}")))?;
+    let mut args = Object::new();
+    args.insert("calls", Value::Float64(f64::from(calls)));
+    args.insert("serial", Value::Boolean(serial));
+    let run = answer(&mut driven, DRAWN, args)?;
+    let mut draws = Vec::new();
+    for key in ["nested", "caller"] {
+        let made = run.get(key).and_then(Value::as_array).unwrap_or_default();
+        if made.len() != calls as usize {
+            return Err(format!("{DRAWN} answered {run:?}"));
+        }
+        draws.extend_from_slice(made);
+    }
+    Ok(draws)
+}
+
+fn mismatched(pack: &str, dir: &Path, calls: u32) -> Result<u64, String> {
+    let (serial, spread) = (
+        drawn(pack, dir, calls, true)?,
+        drawn(pack, dir, calls, false)?,
+    );
+    Ok(serial.iter().zip(&spread).filter(|(a, b)| a != b).count() as u64)
+}
+
+/// docs/spec/mutations/nested.yaml, Rollback
+fn taken(pack: &str, dir: &Path, calls: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("pending-{calls}")))?;
+    let mut args = Object::new();
+    args.insert("run", Value::String("pending".to_owned()));
+    args.insert("calls", Value::Float64(f64::from(calls)));
+    let run = answer(&mut driven, PENDING, args)?;
+    let landed = listed(run.as_array().unwrap_or_default());
+    let kept: Vec<(u64, String)> = (calls..2 * calls)
+        .map(|n| (u64::from(n), "caller".to_owned()))
+        .collect();
+    println!(
+        "siblings: {calls} calls pending kept {} of the caller's rows",
+        landed.len()
+    );
+    Ok((landed.iter().filter(|row| !kept.contains(row)).count()
+        + kept.iter().filter(|row| !landed.contains(row)).count()) as u64)
+}
+
+/// docs/spec/mutations/nested.yaml, Rollback
+fn overflowed(pack: &str, dir: &Path) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join("overflow"))?;
+    let mut args = Object::new();
+    args.insert("run", Value::String("overflow".to_owned()));
+    args.insert("rows", Value::Float64(12.0));
+    args.insert("size", Value::Float64(800_000.0));
+    let run = answer(&mut driven, OVERFLOW, args)?;
+    let Value::String(refused) = run else {
+        return Err(format!("{OVERFLOW} was not refused: {run:?}"));
+    };
+    let mut args = Object::new();
+    args.insert("run", Value::String("overflow".to_owned()));
+    let Value::Float64(kept) = answer(&mut driven, "nests:size", args)? else {
+        return Err("nests:size did not answer a count".to_owned());
+    };
+    println!("siblings: an overflowing call refused ({refused}) left {kept} rows");
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count of rows"
+    )]
+    Ok(kept as u64)
+}
 
 fn together(driven: &mut Driven, run: &str, calls: u32, serial: bool) -> Result<Value, String> {
     let mut args = Object::new();
@@ -32,10 +111,15 @@ fn answered(n: u32) -> Value {
 }
 
 fn rows(run: &Value) -> Vec<(u64, String)> {
-    let mut rows: Vec<(u64, String)> = run
-        .get("rows")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    listed(
+        run.get("rows")
+            .and_then(Value::as_array)
+            .unwrap_or_default(),
+    )
+}
+
+fn listed(rows: &[Value]) -> Vec<(u64, String)> {
+    let mut rows: Vec<(u64, String)> = rows
         .iter()
         .filter_map(|row| {
             let Some(Value::Float64(n)) = row.get("n") else {
@@ -123,7 +207,36 @@ fn wrong(pack: &str, dir: &Path, calls: u32) -> Result<[u64; 3], String> {
 pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     let calls = 3;
     let [small, large] = [wrong(pack, dir, calls)?, wrong(pack, dir, 10 * calls)?];
-    let mut pass = true;
+    let mut pass = super::none(
+        "D20",
+        "sibling nested calls",
+        "draws unlike the calls each awaited first",
+        u64::from(calls),
+        mismatched(pack, dir, calls)?,
+        mismatched(pack, dir, 10 * calls)?,
+    );
+    pass &= super::none(
+        "D20",
+        "sibling nested calls",
+        "caller rows a pending call's rollback took",
+        u64::from(calls),
+        taken(pack, dir, calls)?,
+        taken(pack, dir, 10 * calls)?,
+    );
+    let left = overflowed(pack, dir)?;
+    pass &= left == 0;
+    println!(
+        "{}",
+        super::gate(
+            "D20",
+            "sibling nested calls",
+            "rows a call refused as it returned left",
+            (12, 12),
+            (left, left),
+            "= 0",
+            left == 0,
+        )
+    );
     for (at, unit) in [
         "answers a sibling's return validator checked",
         "rows a rollback left or took wrongly",

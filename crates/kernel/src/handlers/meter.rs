@@ -193,10 +193,6 @@ fn carried(checkpoint: &Checkpoint) -> usize {
         + field("table", string(checkpoint.table.len()))
         + field("rowId", string(checkpoint.row_id.len()))
         + checkpoint
-            .rev_id
-            .as_ref()
-            .map_or(0, |rev_id| field("revId", string(rev_id.len())))
-        + checkpoint
             .revision
             .as_ref()
             .map_or(0, |revision| field("revision", revision.size()))
@@ -673,6 +669,11 @@ impl Meter {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
+        let component = name.starts_with(COMPONENT);
+        let carried = arguments.saturating_add(replay.files);
+        if mutation && !component && carried > Limits::FUNCTION_ARGUMENT_BYTES {
+            return Err(too_large(name, carried));
+        }
         let load = if replay.loaded.insert(name.to_owned()) {
             Limits::CALL_INDEX_RANGES
         } else {
@@ -684,7 +685,7 @@ impl Meter {
         let opens = !replay.joined;
         replay.joined = true;
         let joins = if opens { 2 } else { 1 };
-        let component = usize::from(name.starts_with(COMPONENT));
+        let component = usize::from(component);
         replay.effects += component;
         let mut cost = [0_usize; COUNT];
         for (metric, added) in [
@@ -721,7 +722,7 @@ impl Meter {
         self.predict_all(cost)?;
         self.flush(nested)?;
         if component == 0 {
-            self.carries(name, arguments)?;
+            self.carries(name, carried);
         }
         Ok(())
     }
@@ -781,19 +782,17 @@ impl Meter {
         self.predict_all(cost)
     }
 
-    fn carries(&mut self, name: &str, arguments: usize) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
-        let carried = arguments.saturating_add(replay.files);
-        if replay
-            .carried
-            .as_ref()
-            .is_none_or(|(widest, _)| carried > *widest)
-        {
-            replay.carried = Some((carried, name.to_owned()));
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
+    fn carries(&mut self, name: &str, carried: usize) {
+        if let Some(replay) = &mut self.replay {
+            if replay
+                .carried
+                .as_ref()
+                .is_none_or(|(widest, _)| carried > *widest)
+            {
+                replay.carried = Some((carried, name.to_owned()));
+            }
         }
-        self.wider(0)
     }
 
     /// The revision checkpoints the run named since the meter last counted them.

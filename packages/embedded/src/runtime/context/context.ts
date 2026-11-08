@@ -6,6 +6,7 @@ import { Disclosing } from "./disclosing";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
+import { Turn } from "./turn";
 import { decodeValue } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 
@@ -19,11 +20,6 @@ interface NestedOptions {
 
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
 
-/** The nested call a run's handler began last, which its next one waits on ({@link Serial}). */
-interface Turn {
-  last: Promise<unknown>;
-}
-
 /** An action's call of another function: a `ConvexError` it threw is thrown here with its data. */
 async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
   try {
@@ -35,14 +31,9 @@ async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
   }
 }
 
-/** A `ctx`'s parts, made once: each run's `ctx` is new objects holding their functions. */
+/** A `ctx`'s parts made once: each run's `ctx` is new objects holding their functions. */
 interface Parts {
-  reader: Database;
-  writer: Writer;
-  storage: Storage;
-  storageWriter: StorageWriter;
   actionStorage: ActionStorage;
-  scheduler: Scheduler;
   actionScheduler: Scheduler;
   getUserIdentity: () => Promise<unknown>;
   signJwt: (options: unknown) => Promise<unknown>;
@@ -61,8 +52,7 @@ interface Parts {
  * calls are effects the core runs as runs of their own.
  *
  * Each run gets a `ctx` of new plain objects, as Convex's is, so a run that replaces a member
- * changes no later run's; the functions in them hold no run's state and are made once, but for
- * `runQuery` and `runMutation`, which hold the run's turn.
+ * changes no later run's; a query's or a mutation's reach the port through the run's own turn.
  */
 export class Context {
   private readonly parts: Parts;
@@ -74,24 +64,20 @@ export class Context {
    */
   disclosing: Disclosing | undefined;
   private readonly metas = new Map<string, () => Record<string, unknown>>();
+  private readonly disclosed = (): Disclosing | undefined => this.disclosing;
 
   constructor(
     private readonly port: Port,
     private readonly random: NativeRandom,
     private readonly registry: Registry,
-    commitTs: unknown,
+    private readonly commitTs: unknown,
   ) {
     const effect =
       (kind: Kind): Call =>
       async (reference, args) =>
         await nestedCall(port, { kind, ...address(reference), args: argsOf(args) });
     this.parts = {
-      reader: new Database(port, false, () => this.disclosing),
-      writer: new Writer(port, commitTs, () => this.disclosing),
-      storage: new Storage(port),
-      storageWriter: new StorageWriter(port),
       actionStorage: new ActionStorage(port),
-      scheduler: new Scheduler(port, false),
       actionScheduler: new Scheduler(port, true),
       getUserIdentity: async () => await port.read(Op.identity, {}),
       signJwt: async (options) => await port.read(Op.signJwt, options),
@@ -127,14 +113,26 @@ export class Context {
     const parts = this.parts;
     const meta = this.meta(kind, internal ? "internal" : "public");
     const auth = { getUserIdentity: parts.getUserIdentity };
-    const turn: Turn = { last: Promise.resolve() };
+    if (kind === "action") {
+      return {
+        auth,
+        storage: parts.actionStorage.surface(),
+        scheduler: parts.actionScheduler.surface(),
+        meta,
+        runQuery: parts.actionQuery,
+        runMutation: parts.actionMutation,
+        runAction: parts.actionAction,
+        vectorSearch: parts.vectorSearch,
+      };
+    }
+    const turn = new Turn(this.port);
     const runQuery: Call = (reference, args, options) =>
       this.nested(turn, "query", reference, args, options);
     if (kind === "query") {
       return {
-        db: parts.reader.surface(),
+        db: new Database(turn, false, this.disclosed).surface(),
         auth,
-        storage: parts.storage.surface(),
+        storage: new Storage(turn).surface(),
         meta,
         runQuery: (reference: unknown, args?: unknown, options?: NestedOptions) => {
           if (options?.useStaleSnapshot === true) {
@@ -144,27 +142,15 @@ export class Context {
         },
       };
     }
-    if (kind === "mutation") {
-      return {
-        db: parts.writer.surface(),
-        auth: { getUserIdentity: parts.getUserIdentity, signJwt: parts.signJwt },
-        storage: parts.storageWriter.surface(),
-        scheduler: parts.scheduler.surface(),
-        meta,
-        runQuery,
-        runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
-          this.nested(turn, "mutation", reference, args, options),
-      };
-    }
     return {
-      auth,
-      storage: parts.actionStorage.surface(),
-      scheduler: parts.actionScheduler.surface(),
+      db: new Writer(turn, this.commitTs, this.disclosed).surface(),
+      auth: { getUserIdentity: parts.getUserIdentity, signJwt: parts.signJwt },
+      storage: new StorageWriter(turn).surface(),
+      scheduler: new Scheduler(turn, false).surface(),
       meta,
-      runQuery: parts.actionQuery,
-      runMutation: parts.actionMutation,
-      runAction: parts.actionAction,
-      vectorSearch: parts.vectorSearch,
+      runQuery,
+      runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
+        this.nested(turn, "mutation", reference, args, options),
     };
   }
 
@@ -220,27 +206,30 @@ export class Context {
     args: unknown,
     options: NestedOptions | undefined,
   ): Promise<unknown> {
-    const call = turn.last.then(async () => await this.begun(kind, reference, args, options));
-    turn.last = call.then(
-      () => undefined,
-      () => undefined,
-    );
-    return call;
+    let where: Record<string, unknown>;
+    let checked: unknown;
+    try {
+      where = address(reference);
+      checked = argsOf(args);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const seed =
+      "name" in where ? new DataView(this.random.bytes(4)).getUint32(0, true) : undefined;
+    return turn.queue(async () => await this.begun(kind, where, checked, options, seed));
   }
 
   private async begun(
     kind: Kind,
-    reference: unknown,
+    where: Record<string, unknown>,
     args: unknown,
     options: NestedOptions | undefined,
+    seed: number | undefined,
   ): Promise<unknown> {
-    const where = address(reference);
-    if (!("name" in where)) return await this.call(kind, where, argsOf(args), options);
-    // An application function runs on a generator its caller's next draw seeds, as the
-    // deployment's replay of the caller seeds its nested call.
-    const caller = this.random.enter();
+    if (seed === undefined) return await this.call(kind, where, args, options);
+    const caller = this.random.enter(seed);
     try {
-      return await this.call(kind, where, argsOf(args), options);
+      return await this.call(kind, where, args, options);
     } finally {
       this.random.leave(caller);
     }

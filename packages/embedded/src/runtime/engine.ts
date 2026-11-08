@@ -34,10 +34,10 @@ export interface NativeRandom {
   bytes(count: number): ArrayBuffer;
   uuid(): string;
   /**
-   * Seeds a nested call's generator with the caller's next draw, answering the caller's state,
-   * which `leave` restores.
+   * Seeds a nested call's generator with `seed`, the word its caller drew at the call, answering
+   * the caller's state, which `leave` restores.
    */
-  enter(): number;
+  enter(seed: number): number;
   leave(state: number): void;
 }
 

@@ -170,14 +170,21 @@ export const embeddedManifest = {
   nests: {
     carry: { kind: "mutation", placement: "replicated", visibility: "internal" },
     counted: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    draw: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    drawn: { kind: "mutation", placement: "replicated", visibility: "public" },
     fan: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
+    heavy: { kind: "mutation", placement: "replicated", visibility: "internal" },
     large: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     named: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    overflow: { kind: "mutation", placement: "replicated", visibility: "public" },
+    pending: { kind: "mutation", placement: "replicated", visibility: "public" },
+    poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     sibling: { kind: "mutation", placement: "replicated", visibility: "internal" },
     siblings: { kind: "mutation", placement: "replicated", visibility: "public" },
+    size: { kind: "mutation", placement: "replicated", visibility: "public" },
     thrown: { kind: "mutation", placement: "replicated", visibility: "internal" },
     together: { kind: "mutation", placement: "replicated", visibility: "public" },
     wide: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -420,7 +427,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "a4bbe757dca97e22e97f1136719f5a75922d3b608c4f0f30160e4a2765dc9566";
+export const moduleGraphHash = "a594e770e067680545f51ac35dc31e86e845ab299c61f154d3da236e50366eb2";
 
 export const schemaHash = "e97115a153c7d3d944184c828d361350e8ceddc7e6b2ba9b7a3446c592cc38b2";
 

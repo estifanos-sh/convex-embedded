@@ -35,7 +35,10 @@ Serial:
     un-awaited runs before the run takes back its join, as Convex runs every pending syscall before
     a function returns. On the device a run's nested queries and mutations alike wait their turn
     the same way, so each call's result is checked against its own return validator, and its
-    rollback and meter mark are its own.
+    rollback and meter mark are its own; and a database, storage or scheduler call a run makes
+    while one of its own nested calls runs is made once that call settled, as the deployment's run
+    makes none while Convex runs a nested call, so it lands in the run's own frame and no rollback
+    but the run's takes it back.
   from: [Join, principles.Convex, principles.NoLoss]
   checked: [nested]
   source:
@@ -63,7 +66,8 @@ Rollback:
   rule: >-
     A nested call that throws rolls back on both sides (the device rewinds to the call's mark: staged
     rows, edits, effects, checkpoints; Convex drops the subtransaction, join rows included), so a
-    catching caller goes on as if it never wrote.
+    catching caller goes on as if it never wrote; so does one refused as it returns, a limit its
+    join's flush crosses.
   from: [principles.Convex]
 
 Returned:
@@ -74,9 +78,10 @@ Returned:
 
 Random:
   rule: >-
-    A nested call of an application function runs on a generator seeded by its caller's next draw
-    (convex-backend `start_nested_udf`), on the device and the replay alike, so later draws agree
-    whatever it drew or threw; a call of the embedded component draws nothing.
+    A nested call of an application function runs on a generator seeded by the draw its caller
+    makes as it calls it (convex-backend `start_nested_udf`), on the device and the replay alike,
+    before it waits its turn, so later draws agree whatever it drew or threw and however the caller
+    drew between calls started together; a call of the embedded component draws nothing.
   from: [principles.Convex, principles.Deterministic]
 
 Placements:

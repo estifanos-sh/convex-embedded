@@ -9,11 +9,11 @@
 use runtime::Kind;
 use value::{Object, Value};
 
-use super::meter::{Meter, COUNT, METRICS};
+use super::meter::{Mark, Meter, COUNT, METRICS};
 use super::registry::{canonical, component, scope_of, Placement};
 use super::revision::RESTORE;
 use super::session::{fault, invalid, text, typed, unsupported, Fault, Session};
-use super::state::Frame;
+use super::state::{EffectsMark, Frame};
 
 /// The component function that pages a row's revisions.
 const LIST: &str = "_component/embedded/rev:list";
@@ -276,11 +276,16 @@ impl Session<'_, '_> {
             self.state.meter.restore(limits);
         }
         self.leave(frame.stale);
-        if let Some((store, ..)) = frame.mark {
-            self.counted()?;
-            self.state.meter.answered().map_err(typed)?;
+        if let Some(mark) = frame.mark {
+            let answered = self
+                .counted()
+                .and_then(|()| self.state.meter.answered().map_err(typed));
+            if let Err(error) = answered {
+                self.rolled(mark)?;
+                return Err(error);
+            }
             if self.state.frames.iter().all(|held| held.mark.is_none()) {
-                self.env.store.run().release(store).map_err(typed)?;
+                self.env.store.run().release(mark.0).map_err(typed)?;
             }
         }
         if let Some(function) = self.env.registry.get(&frame.name) {
@@ -311,14 +316,23 @@ impl Session<'_, '_> {
             self.state.meter.restore(limits);
         }
         self.leave(frame.stale);
-        if let Some((store, meter, effects, checkpoints)) = frame.mark {
-            self.env.store.run().rewind(store).map_err(typed)?;
-            self.state.meter.rewind(meter);
-            self.state.effects.rewind(effects);
-            if let Some(replay) = &mut self.state.replay {
-                replay.checkpoints.truncate(checkpoints);
-            }
+        if let Some(mark) = frame.mark {
+            self.rolled(mark)?;
         }
         Ok(Value::Null)
+    }
+
+    /// docs/spec/mutations/nested.yaml, Rollback
+    fn rolled(
+        &mut self,
+        (store, meter, effects, checkpoints): (u32, Mark, EffectsMark, usize),
+    ) -> Result<(), Fault> {
+        self.env.store.run().rewind(store).map_err(typed)?;
+        self.state.meter.rewind(meter);
+        self.state.effects.rewind(effects);
+        if let Some(replay) = &mut self.state.replay {
+            replay.checkpoints.truncate(checkpoints);
+        }
+        Ok(())
     }
 }

@@ -16,10 +16,7 @@ export class Database {
   /** `ctx.db.system`: the same reader over the system tables. */
   readonly system: Database | undefined;
 
-  /**
-   * `disclosing` answers the disclosure of the run under way, so one reader serves every run and
-   * none makes a reader of its own: a reader holds the functions its surfaces share, which hold it.
-   */
+  /** `disclosing` answers the disclosure of the run under way. */
   constructor(
     protected readonly port: Port,
     protected readonly isSystem = false,
