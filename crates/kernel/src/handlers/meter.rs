@@ -732,7 +732,6 @@ impl Meter {
         let joins = if opens { 2 } else { 1 };
         let pending =
             replay.flushes || replay.rows > 0 || replay.effects > 0 || !replay.values.is_empty();
-        replay.flushes = component;
         let ranges = if component {
             Limits::COMPONENT_INDEX_RANGES
         } else {
@@ -769,6 +768,9 @@ impl Meter {
             cost[metric.at()] = added;
         }
         self.predict_all(cost)?;
+        if let Some(replay) = &mut self.replay {
+            replay.flushes = component != 0;
+        }
         self.flush(nested)?;
         if component == 0 {
             self.carries(name, carried);

@@ -10,7 +10,6 @@
       "@estifanos-sh/convex-embedded/browser": ["./src/browser.ts"],
       "@estifanos-sh/convex-embedded/internal/local": ["./src/local/generated.ts"],
       "@estifanos-sh/convex-embedded/internal/replicated": ["./src/server/module.ts"],
-      "@estifanos-sh/convex-embedded/internal/transport": ["./src/server/transports.ts"],
       "@estifanos-sh/convex-embedded/schema": ["./src/schema.ts"],
       "@estifanos-sh/convex-embedded/server": ["./src/server.ts"],
       "@estifanos-sh/convex-embedded/table": ["./src/table.ts"],
