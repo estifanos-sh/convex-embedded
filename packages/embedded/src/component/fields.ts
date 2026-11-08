@@ -30,6 +30,7 @@ import { Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
+import { Showing } from "./sequenced/showing";
 import { Tail, tailValidator } from "./sequenced/tail";
 import { View } from "./sequenced/view";
 import { stamp, Writing } from "./sequenced/writing";
@@ -761,15 +762,13 @@ export const feed = query({
     return await Promise.all(
       fields.map(async ({ field, cursor, cap, upTo, own }) => {
         const bound = capabilities.check(identity, field, upTo, cap);
-        let opened: Promise<View> | undefined;
-        const open = async (): Promise<View> =>
-          await (opened ??= Field.shown(ctx.db, field, ctx.meta.getSnapshotTs()));
+        const showing = new Showing(ctx.db, field, ctx.meta.getSnapshotTs());
         const { rows, past, more, values, diverged } = await Log.feed(
           ctx.db,
           field,
           cursor,
           bound,
-          open,
+          showing,
         );
         return {
           rows,
@@ -777,7 +776,7 @@ export const feed = query({
           more,
           named: await lineage.pairs(values),
           ...(diverged === undefined ? {} : { diverged }),
-          ...(own === undefined ? {} : { shown: (await open()).get(Writer.replica(own).hex) }),
+          ...(own === undefined ? {} : { shown: await showing.get(Writer.replica(own).hex) }),
         };
       }),
     );

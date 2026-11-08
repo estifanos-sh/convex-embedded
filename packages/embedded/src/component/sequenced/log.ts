@@ -3,6 +3,7 @@ import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
+import type { Showing } from "./showing";
 import { View } from "./view";
 import type {
   Born,
@@ -276,7 +277,7 @@ export class Log {
     field: string,
     cursor: Past | null,
     upTo: bigint,
-    open: () => Promise<View>,
+    showing: Showing,
   ): Promise<{
     rows: { row: ArrayBuffer; refused?: true }[];
     past: Past | null;
@@ -289,12 +290,10 @@ export class Log {
     let past = cursor;
     let holding = true;
     let bytes = 0;
-    let shown: View | undefined;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
       bytes += doc.row.byteLength;
       if ((rows.length > 0 || !holding) && bytes > SLICE_BYTES) return false;
-      shown ??= await open();
-      if (!shown.knows(doc.writer, doc.counter)) {
+      if (!(await showing.knows(doc))) {
         holding = false;
         return true;
       }

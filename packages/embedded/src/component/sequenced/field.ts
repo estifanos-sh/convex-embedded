@@ -29,7 +29,6 @@ import type {
   Highest,
   Listed,
   Removed,
-  Reread,
   Rendered as RenderedLaw,
   Bounded,
   Root as RootLaw,
@@ -124,20 +123,6 @@ export class Field {
       );
     }
     return field;
-  }
-
-  /** {@link Reread}, {@link Shown} */
-  static async shown(this: void, db: QueryCtx["db"], ref: string, snapshot: bigint): Promise<View> {
-    const rendered = await db
-      .query("fieldRendered")
-      .withIndex("by_field", (q) => q.eq("field", ref))
-      .unique();
-    if (rendered === null) return new View();
-    const shown = View.decode(rendered.shown);
-    const past = rendered.upTo === undefined ? ORIGIN : Log.past(rendered.upTo);
-    for (const { row } of await Log.shown(db, ref, past, snapshot))
-      shown.raise(row.writer.hex, row.counter);
-    return shown;
   }
 
   /** {@link Started} */

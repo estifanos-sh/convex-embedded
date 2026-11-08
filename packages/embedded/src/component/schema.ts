@@ -40,7 +40,8 @@ export default defineSchema({
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_dot", ["field", "writer", "counter"])
-    .index("by_rendered", ["field", "rendered", "ts", "seq"]),
+    .index("by_rendered", ["field", "rendered", "ts", "seq"])
+    .index("by_flagged", ["field", "rendered", "writer", "counter"]),
   fieldRoots: defineTable({
     field: v.string(),
     upTo: v.object({ ts: v.commitTs(), seq: v.number() }),

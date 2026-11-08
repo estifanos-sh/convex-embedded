@@ -54,8 +54,12 @@ Shown:
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A fold that
     writes `fieldRendered` names on it the root's cursor it commits, `upTo`; one that writes the
     root alone raises nothing shown, so the rendered document and the flagged rows past its `upTo`
-    read what is shown without the root. The digest and the snapshot `at` it stands at are the
-    root's, which no feed reads, so `fieldRendered` changes only when what is shown does. A rendering record,
+    read what is shown without the root. A flagged row at or below that `upTo` is in the rendered
+    document, so a feed asks of a row it reads its own flag, then the rendered document, then the
+    first row of its writer flagged at or past its counter, and of `own` the rendered document and
+    the writer's last flagged row, both by the index `["field", "rendered", "writer", "counter"]`:
+    it reads no flagged row it does not need, however far quiet folds leave `upTo` behind. The
+    digest and the snapshot `at` it stands at are the root's, which no feed reads, so `fieldRendered` changes only when what is shown does. A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
     on and writes the digest through `fields.shown`, the one push path to the root, stamped
@@ -491,8 +495,8 @@ Reread:
     it stood, a flip (Unmoved, Settled), so no page reruns and no bound reaches them. While a device
     is owed rows of a field (fields/sequencer.yaml, Lag) its feed read names its replica, `own`, and
     answers `shown`, the highest counter the field shows of the writer that replica hashes to
-    (fields/ids.yaml, Owner), on the rendered document and the rows flagged past the cursor it
-    names (Shown), never the root, as every feed read of what is shown reads it: a fold that writes
+    (fields/ids.yaml, Owner), on the rendered document and that writer's last flagged row
+    (Shown), never the root, as every feed read of what is shown reads it: a fold that writes
     the root alone, a digest it passes included, reruns no feed, and a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
     clamped to it: a count of the caller's own rows discloses no value, and a clamp would hide the
     very rows this rule exists to reach. The log names writers, never replicas, so no caller names
