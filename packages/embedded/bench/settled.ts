@@ -203,6 +203,11 @@ export class SettledCheck {
     );
 
     const ids = (decodeParents(await hosted.query(parents, { run })) ?? []).map((row) => row._id);
+    if (device.device instanceof Replica) {
+      let at = 0;
+      for (const id of ids) if (await device.device.holds("parents", id)) at += 1;
+      console.log(`settled ${host}: the parents held start with ${at} of ${ids.length} rows held`);
+    }
     const trace: string[] = [];
     const holding = async (at: string) => {
       const replica = device.device;
@@ -288,13 +293,15 @@ export class SettledCheck {
     // `minted`: a parent created, approved and noted offline; `held`: one created and approved
     // online, its notes held by a watch, then noted offline. Each read after an offline reload.
     const listed = (rows: unknown) => (Array.isArray(rows) ? rows.length : -1);
-    const first = async (parent: string) =>
-      listed(
+    const first = async (parent: string, keep = false) => {
+      if (keep) device.device.watch(notes, { parent }, () => {});
+      return listed(
         await settles(
           device.device.until(notes, { parent }, () => true),
           "the notes",
         ),
       );
+    };
     const children: Record<string, { before: number; after: number; hosted: number }> = {};
     for (const [at, kind] of (["minted", "held"] as const).entries()) {
       const n = ROWS + at;
@@ -314,7 +321,7 @@ export class SettledCheck {
         parent =
           (decodeParents(await hosted.query(parents, { run })) ?? []).find((row) => row.n === n)
             ?._id ?? parent;
-        await first(parent);
+        await first(parent, true);
         device.cut();
       }
       await device.device.mutation(note, { parent, body: kind });

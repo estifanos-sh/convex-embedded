@@ -211,7 +211,11 @@ retried on the application's row, a rendering fold against row-writing pushes, i
 write between a push and its fold adopts (`outside`; Adopted). A push's documents and a settle's
 documents per keystroke at 3,000 keystrokes fail past the log factor over those at 300 (load 19),
 and a push whose views read a log row logged before the last two folds it could see began fails,
-for a slice that starts at a shown row stops before the first unshown one (Slice): the rows and
+for a slice that starts at a shown row stops before the first unshown one (Slice), which holds
+while the burst fits one slice, 2 MiB or 2,048 commands (Bounded): a burst larger than a slice
+needs one slice more per 2 MiB or 2,048 commands, and a push may then legitimately read rows
+that many folds behind (the gate's two is the one slice of the 200 and 2,000 single-command
+records it sends): the rows and
 folds are counted, the function log only orders the commits (load 18, at 200 and 2,000 records;
 load 19 reports them with the peak settle backlog); each section prints what its
 functions read from the function log, and a row that differs from its state fails the race.

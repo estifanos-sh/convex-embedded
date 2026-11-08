@@ -33,6 +33,7 @@ const siblings = makeFunctionReference<"mutation">("nests:siblings");
 const keeps = makeFunctionReference<"mutation">("nests:keeps");
 const list = makeFunctionReference<"query">("nests:list");
 const get = makeFunctionReference<"query">("nests:get");
+const stored = makeFunctionReference<"query">("local/nests:held");
 
 type Nest = { n: number; body: string; spent?: Record<string, number> };
 
@@ -146,11 +147,27 @@ export class NestedCheck {
       ]);
       return stop;
     };
-    const held = (query: FunctionReference<"query">, args: Record<string, Value>) =>
-      Promise.race([
-        device.until(query, args, (answer) => answer !== null && answer !== undefined),
+    const held = async (
+      query: FunctionReference<"query">,
+      args: Record<string, Value>,
+    ): Promise<() => void> => {
+      let stop = () => {};
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          stop = device.watch(query, args, (answer) => {
+            if (answer !== null && answer !== undefined) resolve();
+          });
+        }),
         new Promise((resolve) => setTimeout(resolve, settleMs)),
       ]);
+      return stop;
+    };
+
+    const holds: Record<string, number> = {};
+    const counted = async (site: string, run: string) => {
+      holds[site] = Number(await device.query(stored, { run }));
+      console.log(`nested: ${site} starts with ${holds[site]} rows held`);
+    };
 
     const watcher = new ConvexClient(url);
     stage = "shown";
@@ -164,11 +181,14 @@ export class NestedCheck {
       const run = `siblings-${writes.map(Number).join("")}-${crypto.randomUUID().slice(0, 8)}`;
       stage = `siblings ${run}`;
       await hosted.mutation(seed, { run, from: 0, count: writes.length, body: "a" });
-      await held(list, { run });
+      const stopped = await held(list, { run });
+      await counted(`siblings ${writes.map(Number).join("")}`, run);
       try {
         await device.mutation(siblings, { run, writes });
       } catch (error) {
         failures.push(`siblings ${run}: the device's run threw ${String(error).slice(0, 400)}`);
+      } finally {
+        stopped();
       }
       const wanted = writes.filter(Boolean).length;
       const count = (rows: readonly Nest[] | undefined) => ({
@@ -342,13 +362,16 @@ export class NestedCheck {
     stage = "chained";
     const chain = `chained-${crypto.randomUUID().slice(0, 8)}`;
     await hosted.mutation(seed, { run: chain, from: 0, count: 2, body: "a" });
-    await held(list, { run: chain });
+    const chainStop = await held(list, { run: chain });
     await device.idle();
+    await counted("chained", chain);
     const before = device.pushes.error;
     try {
       await device.mutation(chained, { run: chain });
     } catch (error) {
       failures.push(`chained: the device's run threw ${String(error).slice(0, 400)}`);
+    } finally {
+      chainStop();
     }
     await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
     const wrote = (rows: readonly Nest[] | null | undefined) =>
@@ -369,13 +392,16 @@ export class NestedCheck {
     stage = "floating";
     const floated = `floating-${crypto.randomUUID().slice(0, 8)}`;
     await hosted.mutation(seed, { run: floated, from: 0, count: 1, body: "a" });
-    await held(list, { run: floated });
+    const floatStop = await held(list, { run: floated });
     await device.idle();
+    await counted("floating", floated);
     const sent = device.pushes.error;
     try {
       await device.mutation(floating, { run: floated });
     } catch (error) {
       console.log(`nested: floating: the device's run threw ${String(error).slice(0, 400)}`);
+    } finally {
+      floatStop();
     }
     await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
     const [floatedRow]: Nest[] = await hosted.query(list, { run: floated });
@@ -413,15 +439,20 @@ export class NestedCheck {
         });
       }
       stage = `large ${text} hold`;
-      for (let n = 0; n < ROWS; n++) await held(get, { run, n });
+      const stops: (() => void)[] = [];
+      for (let n = 0; n < ROWS; n++) stops.push(await held(get, { run, n }));
       await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
+      await counted(`large ${text}`, run);
       stage = `large ${text}`;
       const before = device.pushes.error;
       const since = Date.now() / 1000;
+      let threw: string | undefined;
       try {
         await device.mutation(large, { run, writes: WRITTEN });
       } catch (error) {
-        failures.push(`large ${text}: the device's run threw ${String(error).slice(0, 400)}`);
+        threw = String(error);
+      } finally {
+        for (const stop of stops) stop();
       }
       await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
       const rows: (Nest | null)[] = [];
@@ -430,6 +461,7 @@ export class NestedCheck {
       const row = text + 101;
       return {
         rows,
+        threw,
         error: device.pushes.error === before ? undefined : device.pushes.error,
         failed: device.pushes.failed,
         plain: (ROWS + WRITTEN + 2) * row,
@@ -442,18 +474,25 @@ export class NestedCheck {
     };
     const refused = await probe(TEXT);
     console.log(`nested: large ${TEXT} ${JSON.stringify({ ...refused, rows: undefined })}`);
-    if (refused.failed > 0 || refused.error?.startsWith(LIMITED) !== true)
-      failures.push(`large: the record was not refused as Convex refuses it; ${refused.error}`);
-    const reads = Math.floor(refused.read / refused.row);
-    const handed = Math.ceil((LIMITS.bytesRead - LIMITS.settleBytesRead) / refused.row);
-    if (reads < handed)
-      failures.push(
-        `large: refused at ${refused.read} B read, ${reads} of the handler's own reads, where its ${handed}th crosses the limit its push hands it`,
-      );
+    const ownRefusal = refused.threw?.includes(LIMITED.slice(LIMITED.indexOf("Too many"))) === true;
+    if (refused.threw !== undefined && !ownRefusal)
+      failures.push(`large: the device's run threw ${refused.threw.slice(0, 400)}`);
+    if (!ownRefusal) {
+      if (refused.failed > 0 || refused.error?.startsWith(LIMITED) !== true)
+        failures.push(`large: the record was not refused as Convex refuses it; ${refused.error}`);
+      const reads = Math.floor(refused.read / refused.row);
+      const handed = Math.ceil((LIMITS.bytesRead - LIMITS.settleBytesRead) / refused.row);
+      if (reads < handed)
+        failures.push(
+          `large: refused at ${refused.read} B read, ${reads} of the handler's own reads, where its ${handed}th crosses the limit its push hands it`,
+        );
+    }
     refused.rows.forEach((row, n) => {
       if (row?.body.endsWith("!") !== false) failures.push(`large: row ${n} was written`);
     });
     const landed = await probe(LANDING);
+    if (landed.threw !== undefined)
+      failures.push(`large ${LANDING}: the device's run threw ${landed.threw.slice(0, 400)}`);
     console.log(`nested: large ${LANDING} ${JSON.stringify({ ...landed, rows: undefined })}`);
     if (landed.error !== undefined || landed.rows[0]?.spent === undefined)
       failures.push(
@@ -492,6 +531,7 @@ export class NestedCheck {
       stats: {
         calls: [CALLS, 10 * CALLS],
         shown: shown.cases,
+        holds,
         spent,
         carried,
         ratios,

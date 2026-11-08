@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
+import { record } from "../src/lib/record";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -232,7 +233,7 @@ export class ForeignCheck {
     const heldUnstamped = await bounded(
       "the row written on A unstamped to reach the device's watch",
       held
-        .until(rows, { run: unstamped }, (answer) => texts(answer).includes("on unstamped a"))
+        .hold(rows, { run: unstamped }, (answer) => texts(answer).includes("on unstamped a"))
         .then(() => true),
     );
     await bounded(
@@ -243,6 +244,16 @@ export class ForeignCheck {
     if (unstampedTampered === 0)
       failures.push("unstamped: no identity answer on A was tampered to name no epoch");
     await held.online(false);
+    const unstampedRows = await onA.query(rows, { run: unstamped });
+    const unstampedIds = (Array.isArray(unstampedRows) ? unstampedRows : []).flatMap((row) => {
+      const id = record(row)?._id;
+      return typeof id === "string" ? [id] : [];
+    });
+    let unstampedHeld = 0;
+    for (const id of unstampedIds) if (await held.holds("kinds", id)) unstampedHeld += 1;
+    console.log(
+      `foreign: unstamped starts with ${unstampedHeld} of ${unstampedIds.length} rows held`,
+    );
     await held.mutation(edit, { run: unstamped, suffix: " edited offline" });
     for (const [n, text] of offline.entries())
       await held.mutation(seed, { run: unstamped, n: n + 1, text });
