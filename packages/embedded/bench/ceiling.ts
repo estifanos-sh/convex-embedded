@@ -37,6 +37,13 @@ const PLAIN = 4200;
 const PLAIN_SEEDED = 500;
 const KINDS = ["rich", "count", "set", "map", "nested", "page"];
 const MIXED = 4;
+/** `mixes` of the `deep` field: an item holding `width` items, or `width` holding `width` each. */
+const DEEP: [string, number][] = [
+  ["deep2", 1],
+  ["deep2", 8],
+  ["deep3", 1],
+  ["deep3", 4],
+];
 
 /** What a run of `ceilings:saves` had spent at its handler's end, and what was held past it. */
 type Spent = { queries: number; predicted: number };
@@ -254,7 +261,7 @@ export class CeilingCheck {
     stage = "nested spend";
     const spends: Record<string, unknown>[] = [below, at];
     for (const checkpoints of [false, true])
-      for (const calls of [4, admitted]) spends.push(await saved(calls, checkpoints));
+      for (const calls of [1, 2, 4, admitted]) spends.push(await saved(calls, checkpoints));
 
     stage = "plain";
     const control = `plain-${crypto.randomUUID().slice(0, 8)}`;
@@ -390,6 +397,21 @@ export class CeilingCheck {
       spends.push(await sent(mixes, { kinds: sorted, calls: MIXED, fields }));
     unlist();
 
+    stage = "deep";
+    for (const [field, width] of DEEP) {
+      const deep = `deep-${crypto.randomUUID().slice(0, 8)}`;
+      await sent(sorts, { run: deep, rows: MIXED });
+      let undeep = () => {};
+      await new Promise<void>((resolve) => {
+        undeep = device.watch(listed, { run: deep }, (rows) => {
+          if (Array.isArray(rows) && rows.length === MIXED) resolve();
+        });
+      });
+      await device.idle();
+      spends.push(await sent(mixes, { kinds: deep, calls: MIXED, fields: [field], width }));
+      undeep();
+    }
+
     stage = "keeps";
     for (const calls of [1, MIXED]) {
       const created = await sent(keeps, { calls, mode: "create", revIds: [] });
@@ -398,6 +420,24 @@ export class CeilingCheck {
       spends.push(await sent(keeps, { calls, mode: "restore", revIds }));
       spends.push(await sent(keeps, { calls, mode: "inserted", revIds: [] }));
     }
+    stage = "keeps ceiling";
+    let [kept, unkept] = [MIXED, admitted + 1];
+    let keptSpend: Record<string, unknown> | undefined;
+    while (unkept - kept > 1) {
+      const middle = Math.floor((kept + unkept) / 2);
+      const created = await sent(keeps, { calls: middle, mode: "create", revIds: [] });
+      if (created.outcome === "limit") unkept = middle;
+      else {
+        kept = middle;
+        keptSpend = created;
+        if (created.outcome !== "applied")
+          failures.push(
+            `keeps: the device ran ${middle} creates, which the deployment ${created.outcome}`,
+          );
+      }
+    }
+    if (keptSpend !== undefined) spends.push(keptSpend);
+    verdicts.keeps = { device: kept, under: String(keptSpend?.outcome), over: "limit" };
     for (const spend of spends) {
       const short = Undercount.of(spend);
       if (short !== undefined) failures.push(short);

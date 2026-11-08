@@ -147,17 +147,39 @@ export const sorts = replicated.mutation({
 
 const mixing = makeFunctionReference<
   "mutation",
-  { id: GenericId<"kinds">; fields: string[]; salt: number }
+  { id: GenericId<"kinds">; fields: string[]; salt: number; width: number }
 >("ceilings:mixed");
 
-/** The row's `fields` each written as its kind writes: `mixes`' nested call. */
+/**
+ * The row's `fields` each written as its kind writes: `mixes`' nested call. `deep2` appends to
+ * `deep` an item holding `width` items of its own, and `deep3` one whose `width` items each hold
+ * `width` more.
+ */
 export const mixed = replicated.internalMutation({
-  args: { id: v.id("kinds"), fields: v.array(v.string()), salt: v.number() },
-  handler: async (ctx, { id, fields, salt }) => {
+  args: { id: v.id("kinds"), fields: v.array(v.string()), salt: v.number(), width: v.number() },
+  handler: async (ctx, { id, fields, salt, width }) => {
     const row = await ctx.db.get(id);
     if (row === null) throw new ConvexError(`no kinds row ${id}`);
     const has = (field: string) => fields.includes(field);
+    const span = Array.from({ length: width }, (_, n) => n);
+    const deep = has("deep2") || has("deep3");
     await ctx.db.patch(id, {
+      ...(deep
+        ? {
+            deep: {
+              items: [
+                ...(row.deep?.items ?? []),
+                {
+                  n: salt,
+                  inner: span.map((n) => ({
+                    n,
+                    ...(has("deep3") ? { leaf: span.map((m) => ({ n: m })) } : {}),
+                  })),
+                },
+              ],
+            },
+          }
+        : {}),
       ...(has("text") ? { text: `${row.text}!` } : {}),
       ...(has("rich") ? { rich: { text: `${row.rich.text}!`, marks: [] } } : {}),
       ...(has("count") ? { count: row.count + 1 } : {}),
@@ -184,14 +206,20 @@ export const mixed = replicated.internalMutation({
  * run spent written to the `run` of `nests`' first row.
  */
 export const mixes = replicated.mutation({
-  args: { run: v.string(), kinds: v.string(), calls: v.number(), fields: v.array(v.string()) },
-  handler: async (ctx, { run, kinds, calls, fields }) => {
+  args: {
+    run: v.string(),
+    kinds: v.string(),
+    calls: v.number(),
+    fields: v.array(v.string()),
+    width: v.optional(v.number()),
+  },
+  handler: async (ctx, { run, kinds, calls, fields, width }) => {
     const rows = await ctx.db
       .query("kinds")
       .withIndex("by_run", (q) => q.eq("run", kinds))
       .take(calls);
     for (const [salt, row] of rows.entries())
-      await ctx.runMutation(mixing, { id: row._id, fields, salt });
+      await ctx.runMutation(mixing, { id: row._id, fields, salt, width: width ?? 1 });
     const spent = await spending(ctx);
     const first = await ctx.db
       .query("nests")

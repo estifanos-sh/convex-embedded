@@ -44,8 +44,19 @@ type Nest = { n: number; body: string; spent?: Record<string, number> };
 
 /** The nested calls of the smaller scale; the larger makes ten times as many. */
 const CALLS = Number(process.env.EMBEDDED_NESTED_CALLS ?? 4);
-/** `saves`' smaller scale, ten times which stays under the device's ceiling that `10 * CALLS` crosses. */
+/** `saves`' smaller scale, ten times which stays under the device's ceiling that `REFUSED` crosses. */
 const SAVES = Number(process.env.EMBEDDED_NESTED_SAVES ?? 3);
+/**
+ * Past the device's ceiling of `saves` calls: each call charges at least its join, its text's view
+ * and hold, and its revision's component call, whatever the record's fixed part.
+ */
+const REFUSED = Math.ceil(
+  LIMITS.indexRanges /
+    (LIMITS.joinIndexRanges +
+      LIMITS.viewIndexRanges +
+      LIMITS.bornIndexRanges +
+      LIMITS.componentIndexRanges),
+);
 /** Convex keeps a function execution's first 256 log lines. */
 const LINES = 256;
 /** What the deployment's run spends, counted as Convex counts it, at each scale. */
@@ -92,7 +103,7 @@ type Called = { target: string; args: number; result: number; bytes: number };
  *    `CALLS` and ten times as many, and `nests:saves` (a checkpoint of every row after its calls)
  *    at `SAVES` and ten times as many: every nested call's write lands, counted on the rows, `fan`'s
  *    spend grows at most `LINEAR` times and a nested call's argument and answer bytes, over the
- *    calls the capped log holds, a tenth of it, taken at the same call index at both scales and along the larger run. `nests:saves` at `10 * CALLS` crosses the device's
+ *    calls the capped log holds, a tenth of it, taken at the same call index at both scales and along the larger run. `nests:saves` at `REFUSED` calls crosses the device's
  *    ceiling and is refused `limitExceeded`, typed, writing nothing ({@link Predicted}, {@link Guarded}).
  * 3. `chained`: a nested call chained off an un-awaited one lands, or the record is refused
  *    `EMBEDDED_UNSUPPORTED` writing neither. `floating`: a nested call that throws, which the
@@ -309,7 +320,7 @@ export class NestedCheck {
     for (const [name, reference, scales] of [
       ["fan", fan, [CALLS, 10 * CALLS]],
       ["spread", spread, [CALLS, 10 * CALLS]],
-      ["saves", saves, [SAVES, 10 * SAVES, 10 * CALLS]],
+      ["saves", saves, [SAVES, 10 * SAVES, REFUSED]],
     ] as const)
       for (const [at, calls] of scales.entries()) {
         const run = `${name}-${calls}-${crypto.randomUUID().slice(0, 8)}`;

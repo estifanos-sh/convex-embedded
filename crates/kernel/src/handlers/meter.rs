@@ -732,11 +732,7 @@ impl Meter {
         let joins = if opens { 2 } else { 1 };
         let pending =
             replay.flushes || replay.rows > 0 || replay.effects > 0 || !replay.values.is_empty();
-        replay.flushes = if component {
-            replay.flushes || !nested
-        } else {
-            false
-        };
+        replay.flushes = component;
         let ranges = if component {
             Limits::COMPONENT_INDEX_RANGES
         } else {
@@ -782,6 +778,9 @@ impl Meter {
 
     /// A nested mutation's return, which hands its join what it made.
     pub(crate) fn answered(&mut self) -> Result<(), StorageError> {
+        if let Some(replay) = &mut self.replay {
+            replay.flushes = false;
+        }
         self.flush(true)
     }
 

@@ -238,6 +238,27 @@ export default defineEmbeddedSchema({
         ),
       }),
     ),
+    deep: v.optional(
+      e.doc(
+        v.object({
+          items: v.optional(
+            e.list(
+              v.object({
+                n: v.number(),
+                inner: v.optional(
+                  e.list(
+                    v.object({
+                      n: v.number(),
+                      leaf: v.optional(e.list(v.object({ n: v.number() }))),
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          ),
+        }),
+      ),
+    ),
   }).index("by_run", ["run"]),
   /** The `inserted` and `born` gates' rows (`linear/convex/borns.ts`): every field may be absent. */
   borns: replicatedTable({
