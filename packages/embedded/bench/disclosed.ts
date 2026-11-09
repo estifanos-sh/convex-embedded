@@ -168,7 +168,7 @@ export class DisclosedCheck {
       const fields = record(value);
       if (fields === undefined) return;
       const held = typeof fields.rowId === "string" ? seen.get(fields.rowId) : undefined;
-      if (held !== undefined && fields.withheld !== true) {
+      if (held !== undefined) {
         if (record(fields.fields)?.title !== undefined) held.carried += 1;
         if (Array.isArray(fields.caps))
           held.disclosed += fields.caps.filter((cap) => record(cap)?.field === "title").length;

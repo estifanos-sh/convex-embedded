@@ -264,9 +264,7 @@ impl Deployment {
             let body = self.body(*at);
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             if withheld.contains(at) {
-                changes.push(format!(
-                    r#"{{"table":"watch","rowId":"{id}","withheld":true}}"#
-                ));
+                changes.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
                 continue;
             }
             changes.push(format!(
@@ -2697,9 +2695,7 @@ impl Titled {
             .collect();
         members.push(format!(r#"{{"table":"titles","rowId":"{unreturned}"}}"#));
         let mut changes: Vec<String> = rows.iter().map(|at| self.row(*at)).collect();
-        changes.push(format!(
-            r#"{{"table":"titles","rowId":"{unreturned}","withheld":true}}"#
-        ));
+        changes.push(format!(r#"{{"table":"titles","rowId":"{unreturned}"}}"#));
         let spliced: Vec<String> = rows
             .iter()
             .enumerate()
@@ -2730,12 +2726,7 @@ impl Titled {
             Self::id(absent)
         ));
         let mut changes: Vec<String> = (0..self.present)
-            .map(|at| {
-                format!(
-                    r#"{{"table":"titles","rowId":"{}","withheld":true}}"#,
-                    Self::id(at)
-                )
-            })
+            .map(|at| format!(r#"{{"table":"titles","rowId":"{}"}}"#, Self::id(at)))
             .collect();
         changes.push(self.row(absent));
         let ns: Vec<String> = (0..self.present).map(|at| at.to_string()).collect();

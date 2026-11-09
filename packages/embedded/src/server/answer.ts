@@ -51,7 +51,6 @@ const pageFileValidator = v.object({
 const withheldValidator = v.object({
   table: v.string(),
   rowId: v.string(),
-  withheld: v.literal(true),
 });
 
 /** {@link Lean}, {@link Unreturned} */
@@ -196,7 +195,7 @@ export class Answer {
         : {}),
       changes: sent.map(({ row, files }) => {
         const { table, rowId } = row;
-        if (row.withheld === true) return { table, rowId, withheld: true as const };
+        if (row.withheld === true) return { table, rowId };
         const { _id: _named, ...body } = record(row.fields) ?? {};
         return {
           table,

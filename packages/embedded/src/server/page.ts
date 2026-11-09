@@ -721,7 +721,7 @@ export class Page {
   /** {@link Fingerprint}: the reduced answer's rows, each field the read renders sealed to the caller. */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
     const fields = changes.flatMap((row) =>
-      "withheld" in row
+      !("fields" in row)
         ? []
         : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
@@ -733,7 +733,7 @@ export class Page {
     let at = 0;
     return {
       changes: changes.map((row) => {
-        if ("withheld" in row) return row;
+        if (!("fields" in row)) return row;
         const { merged, ...change } = row;
         const held = (merged ?? []).flatMap((field) => {
           const cap = caps[at++];

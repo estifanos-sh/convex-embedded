@@ -34,7 +34,7 @@ impl PullChange {
         let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
-        if wire.optional_boolean("withheld")? == Some(true) {
+        if wire.peek("fields").is_none() {
             wire.only(&[])?;
             return Ok(Self {
                 row: RowChange {
@@ -120,7 +120,7 @@ pub fn hashes(
     changes
         .iter()
         .map(|change| {
-            if change.get("withheld") == Some(&Value::Boolean(true)) {
+            if change.get("fields").is_none() {
                 let (Some(Value::String(table)), Some(Value::String(row_id))) =
                     (change.get("table"), change.get("rowId"))
                 else {
