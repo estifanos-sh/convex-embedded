@@ -46,7 +46,7 @@ export const LIMITS = {
   lineageBytesRead: 512,
   joinDocumentsRead: 16,
   joinBytesRead: 4096,
-  joinIndexRanges: 17,
+  joinIndexRanges: 15,
   joinDocumentsWritten: 4,
   joinBytesWritten: 1024,
   joinRowBytes: 256,

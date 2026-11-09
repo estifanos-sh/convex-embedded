@@ -47,7 +47,7 @@ extension Wire {
     static let lineageBytesRead: Int = 512
     static let joinDocumentsRead: Int = 16
     static let joinBytesRead: Int = 4096
-    static let joinIndexRanges: Int = 17
+    static let joinIndexRanges: Int = 15
     static let joinDocumentsWritten: Int = 4
     static let joinBytesWritten: Int = 1024
     static let joinRowBytes: Int = 256

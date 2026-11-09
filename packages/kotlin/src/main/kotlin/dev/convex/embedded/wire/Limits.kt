@@ -50,7 +50,7 @@ object Limits {
   const val lineageBytesRead: Long = 512L
   const val joinDocumentsRead: Long = 16L
   const val joinBytesRead: Long = 4096L
-  const val joinIndexRanges: Long = 17L
+  const val joinIndexRanges: Long = 15L
   const val joinDocumentsWritten: Long = 4L
   const val joinBytesWritten: Long = 1024L
   const val joinRowBytes: Long = 256L

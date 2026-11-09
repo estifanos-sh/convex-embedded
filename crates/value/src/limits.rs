@@ -50,7 +50,7 @@ impl Limits {
     pub const LINEAGE_BYTES_READ: usize = 512;
     pub const JOIN_DOCUMENTS_READ: usize = 16;
     pub const JOIN_BYTES_READ: usize = 4_096;
-    pub const JOIN_INDEX_RANGES: usize = 17;
+    pub const JOIN_INDEX_RANGES: usize = 15;
     pub const JOIN_DOCUMENTS_WRITTEN: usize = 4;
     pub const JOIN_BYTES_WRITTEN: usize = 1_024;
     pub const JOIN_ROW_BYTES: usize = 256;

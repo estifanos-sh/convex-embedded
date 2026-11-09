@@ -102,7 +102,7 @@ export const LIMITS_DECLARATION = {
    * with collaborative fields the run reads or deletes; `join*`, each nested mutation call (its
    * join's rows, values and counters, and twice at the first, which opens the join; an application
    * call's `joinIndexRanges`, with its flush and its row's read, and its field's view, fold and
-   * hold, comes to the 42 a call the local backend's replay spends and holds for a nested call
+   * hold, comes to the 40 a call the local backend's replay spends and holds for a nested call
    * writing a text), and
    * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
    * value itself; `componentIndexRanges`, each call of the component's own functions, a
@@ -142,7 +142,7 @@ export const LIMITS_DECLARATION = {
   lineageBytesRead: 512,
   joinDocumentsRead: 16,
   joinBytesRead: 4096,
-  joinIndexRanges: 17,
+  joinIndexRanges: 15,
   joinDocumentsWritten: 4,
   joinBytesWritten: 1024,
   joinRowBytes: 256,
