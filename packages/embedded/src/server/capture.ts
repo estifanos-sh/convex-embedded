@@ -283,13 +283,12 @@ export class Capture implements HostedWriter {
     await this.writer().delete(table, id);
     this.#wrote(table, id, null);
     const fields = this.installation.kinds.get(table);
-    if (fields === undefined) return;
-    const { id: lineage } = await this.lineages.row(table, id, undefined);
-    this.dropped.push({
-      table,
-      rowId: id,
-      fields: [...fields.keys()].map((field) => Lineage.ref(table, lineage, field)),
-    });
+    if (fields !== undefined)
+      this.dropped.push({
+        table,
+        rowId: id,
+        fields: [...fields.keys()].map((field) => Lineage.ref(table, id, field)),
+      });
   }
 
   /** {@link Rendered} */

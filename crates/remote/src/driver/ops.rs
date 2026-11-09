@@ -48,6 +48,8 @@ pub(crate) enum Waiter {
     Stamp,
     /// docs/spec/sync/reset.md, Adopted
     Epoch,
+    /// docs/spec/sync/pages.yaml, Echo
+    Resolve,
 }
 
 impl Waiter {

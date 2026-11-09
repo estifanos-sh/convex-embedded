@@ -22,6 +22,7 @@ import { PagedCheck } from "./paged";
 import { Marks } from "./marks";
 import { RefusedCheck } from "./refused";
 import { RefileCheck } from "./refile";
+import { LineageCheck } from "./lineage";
 import { SwappedCheck } from "./swapped";
 import { RereadCheck } from "./reread";
 import { StaleCheck } from "./stale";
@@ -314,6 +315,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   online, offline and in a store reopened (`reread.ts`).
  * - `refile`: {@link Transition}: a device's outline and page of blocks never list different
  *   blocks in one update across the refile of the blocks it adds (`refile.ts`).
+ * - `lineage`: a plain page of 5,000 rows spends Convex's ranges, and a note another device
+ *   inserted offline is followed and written with no capability refused (`lineage.ts`).
  * - `swapped`: {@link Transition}: a device's rows and their file URLs never number different
  *   rows in one update while a turn's URLs mint under the next turn, and each turn's answers
  *   cross from the store's thread in one message (`swapped.ts`).
@@ -535,6 +538,7 @@ const SPECS: Record<string, Spec> = {
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
   refile: { devices: 1, notes: 0, into: one },
+  lineage: { devices: 2, notes: 0, into: one },
   swapped: { devices: 1, notes: 0, into: one },
   stale: { devices: 1, notes: 0, into: one },
   basezero: { devices: 2, notes: 0, into: one },
@@ -934,6 +938,8 @@ if (workload === "search") {
   await new LandedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reread") {
   await new RereadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "lineage") {
+  await new LineageCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refile") {
   await new RefileCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "swapped") {

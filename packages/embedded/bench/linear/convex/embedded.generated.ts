@@ -72,6 +72,7 @@ export const embeddedManifest = {
     shapePage: { kind: "query", placement: "remote", visibility: "public" },
     shapeSeed: { kind: "mutation", placement: "remote", visibility: "public" },
     shapeSet: { kind: "mutation", placement: "remote", visibility: "public" },
+    spent: { kind: "query", placement: "remote", visibility: "public" },
     window: { kind: "query", placement: "remote", visibility: "public" },
   },
   deferred: {
@@ -478,7 +479,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "55cebc385615553453a7e92156ee6710be89e12b34bf5a5cdc10be6415f2d41b";
+export const moduleGraphHash = "e6e9544f286580b726c3ddb11b430d41a1d3c00ef5cd94d0a7734d83ac07381f";
 
 export const schemaHash = "a856b353153f5505aa056f39a808da0b7eb40ce72fda127a90e60b2d0b176831";
 

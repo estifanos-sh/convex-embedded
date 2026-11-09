@@ -182,6 +182,7 @@ const CHECKS = [
   "raw",
   "reread",
   "refile",
+  "lineage",
   "swapped",
   "stale",
   "large",

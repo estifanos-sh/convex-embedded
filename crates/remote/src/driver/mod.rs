@@ -1353,6 +1353,7 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
+            Waiter::Resolve => self.pulls.answered_resolve(result)?,
             Waiter::Upload => {
                 let next = !self.fenced;
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);
@@ -1531,7 +1532,7 @@ impl RemoteDriver {
             }
             self.rows_fence_release();
             let echo = self.pushes.echo(&self.session, self.fenced);
-            let Some(applied) = self.pulls.write_next(&self.session, echo) else {
+            let Some(applied) = self.pulls.write_next(&mut self.session, echo)? else {
                 return Ok(tick);
             };
             tick.merge(self.complete_write(applied)?);

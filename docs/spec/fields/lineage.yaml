@@ -3,9 +3,13 @@
 
 FieldRef:
   rule: >-
-    A field is named for life by `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖
-    lp(field)))`, with no aliases (a reclaim's writer aliases live in its state); an inserting replica
-    names its row's fields in the inserting commit, any other only as a page discloses it.
+    A field is named by `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(id) ‖ lp(field)))`, with no
+    aliases (a reclaim's writer aliases live in its state), `id` its row's hosted id from the commit
+    inserting the row on: a replay's run writes the fields of the rows it inserts under their hosted
+    ids, and a page seals each field's capability over the hosted id it sends, reading nothing. Only
+    the inserting replica names its row's fields by the id it minted, until the insert's settlement
+    refiles them under the hosted id (storage/ids.md, Settled); any other names them only as a page
+    discloses them, so a follow or a write is checked against the capability as it was issued.
   from: []
 
 Row:
@@ -17,8 +21,10 @@ Row:
 Carried:
   rule: >-
     A replay carries each insert's minted id, recorded beside the hosted row in the transaction
-    inserting it, and every page change sending the row whole names it (sync/pages.yaml, Lean)
-    where it is not the row's id; a withheld row names none.
+    inserting it; a page names none (sync/pages.yaml, Stateless): the inserting device learns its
+    row's hosted id from the record's settlement, or, when a page past the record's commit comes
+    first, from a resolve of its minted ids (sync/pages.yaml, Echo), any other a minted id from the
+    pairs a feed answer or snapshot names (storage/ids.md, Named).
   from: []
 
 Rendered:

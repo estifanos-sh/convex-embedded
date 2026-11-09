@@ -159,8 +159,8 @@ Fingerprint:
 Lean:
   rule: >-
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
-    table, id, body without `_id` (which its id names), lineage, files and its fields' manifests,
-    each naming its `fieldRef` only where the row's table, lineage and field do not, or a withheld
+    table, id, body without `_id` (which its id names), files and its fields' manifests, each
+    naming its `fieldRef` only where the row's table, id and field do not, or a withheld
     row's table and id (Unreturned); the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
     fingerprint from what the change and its files carry, so no hash goes down
@@ -234,18 +234,19 @@ Stateless:
   rule: >-
     The deployment keeps no page of any replica: an open, a re-run and a `rows` read are each a
     query, answering what its run returns under the caller and writing nothing, and reading
-    no component state but the fields it renders, the keys its bounds are sealed under (Sealed) and
-    the lineage of the rows it sends (fields/lineage.yaml, Carried), so a page is the device's alone
-    and an answer sending rows, and every `rows` answer, makes one component call, for the rows'
-    lineages and capabilities, and an open or re-run sending none makes none. The device names its pages, keeps each one's span (Watch, Owed)
-    and runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
+    no component state but the fields it renders and the keys its bounds are sealed under (Sealed),
+    so a page is the device's alone; an answer sending a collaborative field makes one component
+    call for its capabilities, sealed over the row's hosted id (fields/lineage.yaml, FieldRef) and
+    reading nothing per row, as does every `rows` answer, and a plain open or re-run makes none, its
+    index ranges Convex's own run of its query's. The device names its pages, keeps each one's span
+    (Watch, Owed) and runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
     to close or collect, and a deployment restored from a backup is caught up by every watch its
     restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,
     an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and a
     read reads no identity of its own. An open and a re-run name no replica, so the same open or
     re-run from devices Convex answers alike (Caller) is one cached run, as the same query of Convex's clients is.
   from: [principles.Authorization, principles.Cost, principles.Convex]
-  checked: [open, withheld]
+  checked: [open, withheld, lineage]
 
 Withheld:
   rule: >-
@@ -386,36 +387,35 @@ Echo:
     wire, as Convex's client lands a transition whatever mutations are in flight: the device's
     pending writes stand over every row it lands, which becomes only their base
     (queries/watches.yaml, OwnWrites; mutations/replay.yaml, Based). The deployment may answer a
-    page read past a record's commit before the call carrying it is answered, or once the socket
-    that took the call closed or the device that sent it crashed, and that page can carry a row the
-    record inserted under a hosted id the device has yet to learn: its change names the row's
-    lineage, the id the device minted (fields/lineage.yaml, Carried), so the row lands as the one
-    the device minted and holds, never beside it, however the answer was lost, while the replay
-    fence holds pushes (Attempt) or the deployment refuses the session's tokens. A withheld row
-    names no lineage, and none is needed: it is a member that writes no row (Unreturned), so
-    nothing renders it beside the device's. A job a record
-    scheduled has no lineage, a job being named on the device only by the record's settlement
-    (storage/ids.md, Settled), so a page write waits, whole, while it holds a row of
-    `_scheduled_functions` (a member, a withheld row or a row its result splices in) and an
-    unsettled record of the call on the wire scheduled one, or, once a call carrying such a record
-    was handed to a socket that closed before its answer, while that record is queued or on the
-    wire, until it is answered or the deployment answers that it admitted nothing from its counter
-    on; the writes staged after it wait behind it, so pages land in the order they were read and
-    none in part. That wait never holds a page a push waits on: while the replay fence holds pushes
-    or the deployment refused the session's tokens, no record goes, and pages land. That is the one
-    window left in which a page can show a job a record scheduled, whose answer a closed socket or a
-    crash lost, beside the one the device holds, until a push names each job's local id and the
-    deployment files it as a row's lineage. Nor does it wait
-    on a page: a record a field's landing holds back (fields/log.yaml, Unlanded) waits on the
-    field's feed, read to the bound its own write or an `open` holds (fields/log.yaml, Seeded),
-    never to a page's, and a capability the deployment does not take ends that wait. A record
-    storing a file goes only once its upload filed the file under its hosted id (storage/ids.md,
-    Files).
+    page read past a record's commit before the call carrying it is answered, and a row that record
+    inserted, under a hosted id the device has yet to learn, would land beside the one the device
+    minted; a page names no lineage (Stateless), so the device asks. Once a page write holds a row
+    no id mapping names, of a table into which a record that may have committed inserted (one of the
+    call on the wire, of a call a socket that closed before its answer took, or, while the replay
+    fence holds pushes, any queued record, which a call before a crash may have taken), the device
+    sends one `embedded:pull` `resolve` naming those records' minted ids of those tables, and the
+    deployment answers each with the hosted id its replay filed it under (fields/lineage.yaml,
+    Carried), or `null`. The page write waits, whole, for that answer, and the writes staged after
+    it wait behind it, so pages land in the order they were read and none in part; it then lands
+    each answered row under the id the device minted. An answer covers the writes staged before the
+    resolve went: Convex answers a query added after a transition at a timestamp no earlier, so a
+    `null` there means the record had not committed when the page was read, and a write staged later
+    asks again while such a record is unsettled. A record's settlement maps its ids, after which its
+    rows hold none. A function a record scheduled waits instead: a page holding a row of
+    `_scheduled_functions` waits for the answer of the call on the wire carrying such a record, or,
+    unless the replay fence holds pushes or the deployment refused the session's tokens, of a call a
+    closed socket took, so the wait never holds a page a push waits on. Nor does it wait on a page:
+    a record a field's landing holds back (fields/log.yaml, Unlanded) waits on the field's feed,
+    read to the bound its own write or an `open` holds (fields/log.yaml, Seeded), never to a page's,
+    and a capability the deployment does not take ends that wait. A record writing only rows the
+    device files under their hosted ids holds none; one storing a file goes only once its upload
+    filed the file under its hosted id (storage/ids.md, Files).
   from:
     [
       Newer,
       Applied,
       Attempt,
+      Stateless,
       fields/lineage.Carried,
       queries/watches.OwnWrites,
       mutations/replay.Based,

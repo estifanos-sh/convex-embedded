@@ -958,6 +958,8 @@ pub(super) struct Deployment {
     /// A row a record inserted, as a member and a change, which the next open of the page `pg0`
     /// carries beside its own.
     pub(super) born: Option<(String, String)>,
+    /// The hosted id each minted id a resolve names is, once the record that minted it committed.
+    pub(super) mints: BTreeMap<String, String>,
 }
 
 impl Deployment {
@@ -1011,6 +1013,7 @@ impl Deployment {
             wide: 1,
             results: 0,
             born: None,
+            mints: BTreeMap::new(),
         }
     }
 
@@ -1434,6 +1437,24 @@ impl Deployment {
                             self.asked += 1;
                         }
                         Some("identity") => self.identity = Some(query),
+                        Some("resolve") => {
+                            let named = request["rows"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|row| {
+                                    row["lineage"]
+                                        .as_str()
+                                        .and_then(|lineage| self.mints.get(lineage))
+                                        .map_or_else(
+                                            || "null".to_owned(),
+                                            |hosted| format!(r#""{hosted}""#),
+                                        )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            updates.push((query, format!(r#"{{"named":[{named}]}}"#)));
+                        }
                         Some("rerun") => {
                             if self.reasked.contains(&query) {
                                 continue;

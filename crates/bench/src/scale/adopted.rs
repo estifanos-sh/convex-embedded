@@ -19,10 +19,8 @@ enum Window {
     Deleted,
 }
 
-fn born(hosted: &str, minted: &str) -> String {
-    format!(
-        r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"lineage":"{minted}"}}"#
-    )
+fn born(hosted: &str) -> String {
+    format!(r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}"#)
 }
 
 fn answer(hosted: &str) -> String {
@@ -123,7 +121,7 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
     }
     pushed(&mut deployment)?;
     let hosted = super::store::convex_id(HOSTED);
-    let row = born(&hosted, &minted);
+    let row = born(&hosted);
     let landed = match window {
         Window::Crashed => {
             let (store, pages) = deployment.close();
@@ -143,6 +141,7 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
                 .write(&page.subscription, &"f".repeat(64))
                 .map_err(|error| error.to_string())?;
             deployment = entered(store, value::Entropy::new(entropy.read()), n)?.holding(pages);
+            deployment.mints.insert(minted, hosted.clone());
             deployment.born = Some((format!(r#"{{"table":"notes","rowId":"{hosted}"}}"#), row));
             deployment.drain()?;
             if deployment.opens == 0 {
@@ -160,6 +159,7 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
                     return Err("the record did not go again".to_owned());
                 }
             }
+            deployment.mints.insert(minted, hosted.clone());
             let query = deployment.watch("pg0").ok_or("no watch of the page")?;
             let changed =
                 format!(r#"{{"pageId":"pg0","removed":[],"changes":[{row}],"files":[]}}"#);

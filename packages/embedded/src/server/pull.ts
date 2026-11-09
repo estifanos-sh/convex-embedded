@@ -27,14 +27,14 @@ import {
 import type { Feed } from "../../../../docs/spec/fields/log.yaml";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Watch } from "../../../../docs/spec/sync/pages.yaml";
+import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type {
   Epoch,
   Refused,
   Identity as ResetIdentity,
 } from "../../../../docs/spec/sync/reset.md";
 
-/** {@link Feed}, {@link Watch}, {@link Split}, {@link Diverged} */
+/** {@link Feed}, {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo} */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
@@ -53,6 +53,11 @@ const pullRequestValidator = v.union(
         own: v.optional(v.string()),
       }),
     ),
+  }),
+  v.object({
+    kind: v.literal("resolve"),
+    runtime: runtimeRequestValidator,
+    rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
   }),
   rowsRequestValidator,
   openValidator,
@@ -86,6 +91,7 @@ const pullReturnsValidator = v.union(
     }),
   }),
   v.object({ tails: v.array(feedValidator) }),
+  v.object({ named: v.array(v.union(v.string(), v.null())) }),
   rowsAnsweredValidator,
   readValidator,
 );
@@ -150,6 +156,8 @@ export class Pull {
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);
+    if (args.kind === "resolve")
+      return { named: await ctx.runQuery(component.fields.named, { rows: args.rows }) };
     const identity = await Identities.of(ctx);
     const tails = await ctx.runQuery(component.fields.feed, {
       fields: args.fields,

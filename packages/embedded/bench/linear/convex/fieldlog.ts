@@ -273,16 +273,10 @@ export const view = query({
 export const experimental_reuseContext = true;
 
 export const grant = mutation({
-  args: { table: v.string(), id: v.string(), field: v.string() },
-  handler: async (ctx, { table, id, field }) => {
+  args: { field: v.string() },
+  handler: async (ctx, { field }) => {
     const upTo = ctx.meta.getSnapshotTs();
-    const {
-      caps: [cap],
-    } = await ctx.runQuery(components.embedded.fields.caps, {
-      upTo,
-      stamped: false,
-      rows: [{ table, id, fields: [field] }],
-    });
+    const [cap] = await ctx.runQuery(components.embedded.fields.caps, { fields: [field], upTo });
     return { cap, upTo };
   },
 });

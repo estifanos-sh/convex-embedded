@@ -1,7 +1,7 @@
 //! The push lane (docs/spec/sync/push.yaml, Serial): the replica's queued mutations, each with the
 //! rows it logged, sent as one `embedded:push` batch call, and each answer settled in counter order.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -53,19 +53,34 @@ impl Call {
 #[derive(Default)]
 struct Born {
     counter: u64,
+    schedules: bool,
+    minted: BTreeSet<(String, String)>,
 }
 
 impl Born {
     fn of(sent: &VecDeque<Arc<PushEnvelope>>) -> Option<Self> {
-        sent.iter()
-            .rfind(|envelope| envelope.schedules())
-            .map(|envelope| Self {
-                counter: envelope.counter,
-            })
+        let mut born: Option<Self> = None;
+        for envelope in sent {
+            if envelope.inserts.is_empty() && !envelope.schedules() {
+                continue;
+            }
+            let held = born.get_or_insert_with(Self::default);
+            held.counter = envelope.counter;
+            held.schedules |= envelope.schedules();
+            held.minted.extend(
+                envelope
+                    .inserts
+                    .iter()
+                    .map(|insert| (insert.table.clone(), insert.local_id.clone())),
+            );
+        }
+        born
     }
 
     fn join(&mut self, other: &Self) {
         self.counter = self.counter.max(other.counter);
+        self.schedules |= other.schedules;
+        self.minted.extend(other.minted.iter().cloned());
     }
 }
 
@@ -74,11 +89,26 @@ impl Born {
 pub(crate) struct Echo<'a> {
     call: Option<&'a Born>,
     crossed: Option<&'a Born>,
+    waits: bool,
+    fenced: bool,
 }
 
 impl Echo<'_> {
     pub(crate) fn holds(&self, table: &str) -> bool {
-        table == storage::SCHEDULED_FUNCTIONS && (self.call.is_some() || self.crossed.is_some())
+        table == storage::SCHEDULED_FUNCTIONS
+            && (self.call.is_some_and(|born| born.schedules)
+                || (self.waits && self.crossed.is_some_and(|born| born.schedules)))
+    }
+
+    pub(crate) fn minted(&self) -> impl Iterator<Item = &(String, String)> {
+        [self.call, self.crossed]
+            .into_iter()
+            .flatten()
+            .flat_map(|born| born.minted.iter())
+    }
+
+    pub(crate) const fn fenced(&self) -> bool {
+        self.fenced
     }
 }
 
@@ -366,10 +396,9 @@ impl PushLane {
     pub(crate) fn echo(&self, session: &Session, fenced: bool) -> Echo<'_> {
         Echo {
             call: self.call.as_ref().and_then(Call::bearing),
-            crossed: self
-                .crossed
-                .as_ref()
-                .filter(|_| !fenced && !session.refused()),
+            crossed: self.crossed.as_ref(),
+            waits: !fenced && !session.refused(),
+            fenced,
         }
     }
 

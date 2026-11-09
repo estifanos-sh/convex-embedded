@@ -22,8 +22,6 @@ pub struct PullChange {
     pub caps: Vec<(String, String, i64)>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
-    /// docs/spec/fields/lineage.yaml, Carried
-    pub lineage: Option<String>,
 }
 
 impl PullChange {
@@ -50,7 +48,6 @@ impl PullChange {
                 files: Vec::new(),
                 caps: Vec::new(),
                 withheld: true,
-                lineage: None,
             });
         }
         let Value::Object(mut fields) = wire.required("fields")? else {
@@ -62,13 +59,6 @@ impl PullChange {
             Some(Value::Array(caps)) => each(caps, decode_grant)?,
             Some(_) => return Err(wire.invalid("caps", "an array")),
         };
-        let lineage = wire.optional_string("lineage")?;
-        if lineage
-            .as_deref()
-            .is_some_and(|lineage| !paired(&table, &row_id, lineage))
-        {
-            return Err(wire.invalid("lineage", "an id minted for the row's table"));
-        }
         Ok(Self {
             row: RowChange {
                 op: RowChangeOp::Write,
@@ -81,7 +71,6 @@ impl PullChange {
             files: strings(wire.optional("files"), "a row's files")?,
             caps,
             withheld: false,
-            lineage,
         })
     }
 }

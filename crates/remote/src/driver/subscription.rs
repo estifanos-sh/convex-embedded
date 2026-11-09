@@ -5,8 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::AuthoritativeRow;
 
-use super::{dispatch::Echo, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
-use crate::{pull, sync::Timestamp, ChangedRow, RemoteError, RemoteResult, RemoteTick};
+use super::{
+    dispatch::Echo, feeds::Feeds, ops::Waiter, scope::Scope, session::Session, RemoteSubscription,
+};
+use crate::{
+    codec::Object,
+    fields::Fields,
+    protocol, pull,
+    sync::{FunctionResult, Timestamp, Value},
+    ChangedRow, RemoteError, RemoteResult, RemoteTick,
+};
 
 pub(crate) struct PendingRemoteWrite {
     pub pull_changes: usize,
@@ -30,12 +38,26 @@ pub(crate) enum RemoteWrite {
 }
 
 impl RemoteWrite {
+    const fn page(&self) -> Option<&storage::RemotePageWrite> {
+        match self {
+            Self::Held(held) => Some(&held.page),
+            Self::Result(page) => Some(page),
+            Self::SubscriptionDelete | Self::Supersede { .. } => None,
+        }
+    }
+
+    const fn page_mut(&mut self) -> Option<&mut storage::RemotePageWrite> {
+        match self {
+            Self::Held(held) => Some(&mut held.page),
+            Self::Result(page) => Some(page),
+            Self::SubscriptionDelete | Self::Supersede { .. } => None,
+        }
+    }
+
     /// docs/spec/sync/pages.yaml, Echo
     fn echoes(&self, echo: Echo<'_>) -> bool {
-        let page = match self {
-            Self::Held(held) => &held.page,
-            Self::Result(page) => page,
-            Self::SubscriptionDelete | Self::Supersede { .. } => return false,
+        let Some(page) = self.page() else {
+            return false;
         };
         let members = match &page.members {
             storage::Membership::Whole(members) => members.as_slice(),
@@ -125,14 +147,14 @@ impl WriteQueue {
             .is_some_and(|(key, _)| key.starts_with(prefix))
     }
 
-    fn front(&mut self) -> Option<&PendingRemoteWrite> {
+    fn front(&mut self) -> Option<(u64, &PendingRemoteWrite)> {
         while let Some((subscription, generation)) = self.order.front() {
-            if let Some((_, pending)) = self
+            if let Some((staged, pending)) = self
                 .pending
                 .get(subscription)
                 .filter(|(staged, _)| staged == generation)
             {
-                return Some(pending);
+                return Some((*staged, pending));
             }
             self.order.pop_front();
         }
@@ -153,11 +175,22 @@ impl WriteQueue {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Echo
+#[derive(Default)]
+struct Resolve {
+    asked: Option<(u64, Vec<(String, String)>)>,
+    answered: Option<(u64, BTreeMap<String, String>)>,
+    /// The ids the records queued when the replay fence was set minted: no record goes while it
+    /// holds, so it is read once per fence.
+    queued: Option<BTreeSet<(String, String)>>,
+}
+
 #[derive(Default)]
 pub(crate) struct PullLane {
     pub scope: Scope,
     pub writes: WriteQueue,
     pub feeds: Feeds,
+    resolve: Resolve,
 }
 
 impl PullLane {
@@ -224,7 +257,7 @@ impl PullLane {
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,
                 row: change.row.row,
-                local_document_id: change.lineage,
+                local_document_id: None,
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
             });
@@ -279,12 +312,145 @@ impl PullLane {
         }
     }
 
-    /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo).
-    pub(crate) fn write_next(&mut self, session: &Session, echo: Echo<'_>) -> Option<Applied> {
-        if self.writes.front()?.write.echoes(echo) {
-            return None;
+    /// docs/spec/sync/pages.yaml, Echo
+    fn unknown(
+        resolve: &mut Resolve,
+        session: &Session,
+        page: &storage::RemotePageWrite,
+        echo: Echo<'_>,
+    ) -> RemoteResult<Vec<(String, String)>> {
+        if !echo.fenced() {
+            resolve.queued = None;
+        } else if resolve.queued.is_none() {
+            resolve.queued = Some(session.store.read(|store| {
+                let queue = store.remote().envelope();
+                let mut minted = BTreeSet::new();
+                let mut queued = queue.after(None)?;
+                while let Some(item) = queued.take() {
+                    minted.extend(
+                        item.push
+                            .inserts
+                            .iter()
+                            .map(|insert| (insert.table.clone(), insert.local_id.clone())),
+                    );
+                    queued = queue
+                        .after(Some((item.push.commit_seq, item.push.mutation_id.as_str())))?;
+                }
+                Ok(minted)
+            })?);
         }
-        let (generation, pending) = self.writes.next()?;
+        let tables: BTreeSet<&str> = page
+            .projections
+            .iter()
+            .map(|row| row.table.as_str())
+            .collect();
+        let minted: BTreeSet<(String, String)> = echo
+            .minted()
+            .chain(resolve.queued.iter().flatten())
+            .filter(|(table, _)| tables.contains(table.as_str()))
+            .cloned()
+            .collect();
+        if minted.is_empty() {
+            return Ok(Vec::new());
+        }
+        session.store.read(|store| {
+            for row in &page.projections {
+                let Some(id) = value::RowId::decode(&row.server_document_id) else {
+                    continue;
+                };
+                if store.id().mapping(&row.table, id)?.is_none() {
+                    return Ok(minted.into_iter().collect());
+                }
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo
+    fn resolved(
+        &mut self,
+        session: &mut Session,
+        generation: u64,
+        minted: Vec<(String, String)>,
+    ) -> RemoteResult<bool> {
+        if self
+            .resolve
+            .answered
+            .as_ref()
+            .is_some_and(|(through, _)| *through >= generation)
+        {
+            return Ok(true);
+        }
+        if self.resolve.asked.is_some() {
+            return Ok(false);
+        }
+        let rows = minted
+            .iter()
+            .map(|(table, lineage)| {
+                Object::default()
+                    .text("table", table)
+                    .text("lineage", lineage)
+                    .finish()
+            })
+            .collect();
+        let args = Object::default()
+            .text("kind", "resolve")
+            .value("runtime", session.config.runtime.value())
+            .value("rows", Value::Array(rows))
+            .request();
+        session.query(Waiter::Resolve, protocol::pull_function()?, args)?;
+        self.resolve.asked = Some((self.writes.generation, minted));
+        Ok(false)
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: a refused resolve pairs nothing.
+    pub(crate) fn answered_resolve(&mut self, result: FunctionResult) -> RemoteResult<()> {
+        let Some((through, asked)) = self.resolve.asked.take() else {
+            return Ok(());
+        };
+        let mut named = BTreeMap::new();
+        if let FunctionResult::Value(value) = result {
+            let hosted = Fields::exact(value, "resolve answer", &["named"])?.array("named")?;
+            for ((_, minted), hosted) in asked.into_iter().zip(hosted) {
+                if let Value::String(hosted) = hosted {
+                    named.insert(hosted, minted);
+                }
+            }
+        }
+        self.resolve.answered = Some((through, named));
+        Ok(())
+    }
+
+    /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo).
+    pub(crate) fn write_next(
+        &mut self,
+        session: &mut Session,
+        echo: Echo<'_>,
+    ) -> RemoteResult<Option<Applied>> {
+        let Some((generation, front)) = self.writes.front() else {
+            return Ok(None);
+        };
+        if front.write.echoes(echo) {
+            return Ok(None);
+        }
+        let minted = match front.write.page() {
+            Some(page) => Self::unknown(&mut self.resolve, session, page, echo)?,
+            None => Vec::new(),
+        };
+        let resolving = !minted.is_empty();
+        if resolving && !self.resolved(session, generation, minted)? {
+            return Ok(None);
+        }
+        let Some((generation, mut pending)) = self.writes.next() else {
+            return Ok(None);
+        };
+        if let (true, Some((_, named)), Some(page)) =
+            (resolving, &self.resolve.answered, pending.write.page_mut())
+        {
+            for row in &mut page.projections {
+                row.local_document_id = named.get(&row.server_document_id).cloned();
+            }
+        }
         let subscription = pending.subscription.clone();
         let kept = matches!(&pending.write, RemoteWrite::Held(held) if held.page.kept);
         let result = match pending.write {
@@ -322,14 +488,14 @@ impl PullLane {
                 .store
                 .apply(move |store| store.remote().held().supersede(&subscription)),
         };
-        Some(Applied {
+        Ok(Some(Applied {
             result,
             pull_changes: pending.pull_changes,
             read_at: pending.read_at,
             subscription: pending.subscription,
             generation,
             kept,
-        })
+        }))
     }
 
     /// The tick a page write's completion reports.

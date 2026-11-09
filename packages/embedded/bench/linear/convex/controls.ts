@@ -1,4 +1,5 @@
 import {
+  makeFunctionReference,
   mutationGeneric,
   paginationOptsValidator,
   queryGeneric,
@@ -13,6 +14,40 @@ import type schema from "./schema";
 type Model = DataModelFromSchemaDefinition<typeof schema>;
 const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
 const query: QueryBuilder<Model, "public"> = queryGeneric;
+
+const pull = makeFunctionReference<"query">("embedded:pull");
+const pulled = makeFunctionReference<"query">("pulled:rows");
+
+/**
+ * The index ranges and documents `embedded:pull` spends answering `request`, or, with none,
+ * Convex's own run of `pulled:rows` over `run`'s first `count`: the `lineage` check's page and
+ * its control.
+ */
+export const spent = query({
+  args: { run: v.string(), count: v.number(), request: v.optional(v.any()) },
+  handler: async (ctx, { run, count, request }) => {
+    const before = await ctx.meta.getTransactionMetrics();
+    const answer: unknown =
+      request === undefined
+        ? await ctx.runQuery(pulled, { run, paginationOpts: { numItems: count, cursor: null } })
+        : await ctx.runQuery(pull, { request });
+    const after = await ctx.meta.getTransactionMetrics();
+    const held = (value: unknown, key: string): unknown[] => {
+      const items: unknown = Object(value)[key];
+      return Array.isArray(items) ? items : [];
+    };
+    const rows =
+      request === undefined
+        ? held(answer, "page")
+        : held(answer, "pages").flatMap((page) => held(page, "changes"));
+    return {
+      ranges: after.databaseQueries.used - before.databaseQueries.used,
+      documents: after.documentsRead.used - before.documentsRead.used,
+      rows: rows.length,
+      lineages: rows.filter((row) => Object(row).lineage !== undefined).length,
+    };
+  },
+});
 
 export const seed = mutation({
   args: {
