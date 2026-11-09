@@ -37,6 +37,14 @@ Paged:
     so a first disclosure never hides a later rewrite of the row in the same turn.
   from: [Online, Kept, Rewritten, principles.Convex, principles.Cost, principles.Deterministic]
 
+Absent:
+  rule: >-
+    A run that reads by its id a row the store does not hold, or holds withheld, has read every
+    collaborative field of the row's table: the copy that lands the row answers the run (Kept,
+    Paged) with each of those fields as the store renders it, so a feed that later lands one of them
+    answers the watch again, as it does a run that read the row.
+  from: [Kept, Paged, fields/disclosure.Accessors, principles.Deterministic]
+
 Rewritten:
   rule: >-
     A page write that changes a row of a retained result answers every watch holding that result

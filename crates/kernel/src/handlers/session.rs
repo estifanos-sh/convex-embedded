@@ -736,6 +736,10 @@ impl<'a, 'e> Session<'a, 'e> {
         let stored = self.stored(def, id)?;
         self.state.tracker.read_point(stored.is_some(), Some(id));
         let Some(document) = stored else {
+            // docs/spec/queries/watches.yaml, Absent
+            for field in &def.merge_fields {
+                self.state.tracker.read(&def.name, &field.field);
+            }
             if self.unstored(&def.name, id)? {
                 self.withhold(&def.name, id)?;
             }
