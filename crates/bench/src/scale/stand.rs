@@ -2626,6 +2626,388 @@ fn shared(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass)
 }
 
+const CAP: &str = "00112233445566778899aabbccddeeff";
+
+/// A deployment of `titles`: a run `r` of `present` rows, and one row it names in no run, which a
+/// `titles:refs` read of every present row by id and of that row whole is answered over.
+struct Titled {
+    present: u32,
+    version: u64,
+    seen: u64,
+    socket: u32,
+    query_set: u64,
+    served: super::driver::Served,
+    refs: Vec<u64>,
+    windows: Vec<(u64, serde_json::Value)>,
+    edited: BTreeMap<u32, String>,
+    landed: u32,
+}
+
+impl Titled {
+    fn id(at: u32) -> String {
+        super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
+    }
+
+    fn row(&self, at: u32) -> String {
+        let title = self.edited.get(&at).cloned().unwrap_or_else(|| {
+            if at == self.present {
+                "s".to_owned()
+            } else {
+                format!("t{at}")
+            }
+        });
+        format!(
+            r#"{{"table":"titles","rowId":"{}","fields":{{"_creationTime":{at},"run":"r","n":{at},"title":"{title}"}},"caps":[{{"field":"title","cap":"{CAP}","upTo":0}}]}}"#,
+            Self::id(at)
+        )
+    }
+
+    fn window(&self, request: &serde_json::Value) -> String {
+        let args = &request["args"];
+        let (lo, hi) = (
+            args["lo"].as_f64().unwrap_or(0.0),
+            args["hi"].as_f64().unwrap_or(0.0),
+        );
+        let rows: Vec<u32> = (0..self.present)
+            .filter(|at| (lo..hi).contains(&f64::from(*at)))
+            .collect();
+        let members: Vec<String> = rows
+            .iter()
+            .map(|at| format!(r#"{{"table":"titles","rowId":"{}"}}"#, Self::id(*at)))
+            .collect();
+        let changes: Vec<String> = rows.iter().map(|at| self.row(*at)).collect();
+        let spliced: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, at)| {
+                format!(
+                    r#"{{"path":"/{index}","table":"titles","rowId":"{}"}}"#,
+                    Self::id(*at)
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w"}}],"spans":[{{"at":0}}]}}"#,
+            members.join(","),
+            changes.join(","),
+            vec!["null"; rows.len()].join(","),
+            spliced.join(",")
+        )
+    }
+
+    fn refs(&self) -> String {
+        let absent = self.present;
+        let mut members: Vec<String> = (0..self.present)
+            .map(|at| format!(r#"{{"table":"titles","rowId":"{}"}}"#, Self::id(at)))
+            .collect();
+        members.push(format!(
+            r#"{{"table":"titles","rowId":"{}"}}"#,
+            Self::id(absent)
+        ));
+        let mut changes: Vec<String> = (0..self.present)
+            .map(|at| {
+                format!(
+                    r#"{{"table":"titles","rowId":"{}","withheld":true}}"#,
+                    Self::id(at)
+                )
+            })
+            .collect();
+        changes.push(self.row(absent));
+        let ns: Vec<String> = (0..self.present).map(|at| at.to_string()).collect();
+        format!(
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"withheld":true,"result":{{"ns":[{}],"shown":null}},"resultRows":[{{"path":"/shown","table":"titles","rowId":"{}"}}],"resultHash":"refs:{}"}}],"spans":[{{"at":0}}]}}"#,
+            members.join(","),
+            changes.join(","),
+            ns.join(","),
+            Self::id(absent),
+            self.landed
+        )
+    }
+
+    fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
+        let frame: serde_json::Value =
+            serde_json::from_str(message).map_err(|error| error.to_string())?;
+        if frame["type"].as_str() != Some("ModifyQuerySet") {
+            return Ok(None);
+        }
+        let new = frame["newVersion"].as_u64().unwrap_or(0);
+        self.query_set = new;
+        let mut updates = Vec::new();
+        for add in frame["modifications"].as_array().into_iter().flatten() {
+            if add["type"] != "Add" {
+                continue;
+            }
+            let query = add["queryId"].as_u64().unwrap_or(0);
+            let request = &add["args"][0]["request"];
+            let value = match (request["kind"].as_str(), request["functionName"].as_str()) {
+                (Some("open"), Some("titles:window")) => {
+                    self.windows.push((query, request.clone()));
+                    self.window(request)
+                }
+                (Some("open"), Some("titles:refs")) => {
+                    self.refs.push(query);
+                    self.refs()
+                }
+                _ => match self.served.answer(query, request) {
+                    Some(answer) => answer?,
+                    None => continue,
+                },
+            };
+            self.served.keep(&value);
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+            ));
+        }
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{new},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            frame["baseVersion"].as_u64().unwrap_or(0),
+            super::driver::timestamp(self.seen),
+            super::driver::timestamp(self.version + 1),
+            updates.join(",")
+        );
+        self.version += 1;
+        self.seen = self.version;
+        Ok(Some(text))
+    }
+
+    fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
+        loop {
+            let mut replies = Vec::new();
+            for effect in std::mem::take(&mut driven.wire) {
+                match effect {
+                    CoreEffect::Connect { socket, .. } => {
+                        self.socket = socket;
+                        self.seen = 0;
+                        replies.push(CoreInput::Connected {
+                            socket,
+                            failure: None,
+                        });
+                    }
+                    CoreEffect::Send { message, .. } => {
+                        if let Some(text) = self.reply(&message)? {
+                            replies.push(CoreInput::Frame {
+                                socket: self.socket,
+                                text: text.into(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if replies.is_empty() {
+                return Ok(());
+            }
+            driven.drive(replies)?;
+        }
+    }
+
+    /// Sends `updates` as one transition and answers what the core sends back.
+    fn transition(&mut self, driven: &mut Driven, updates: &[String]) -> Result<(), String> {
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(self.seen),
+            super::driver::timestamp(self.version + 1),
+            updates.join(","),
+            set = self.query_set,
+        );
+        self.version += 1;
+        self.seen = self.version;
+        driven.drive(vec![CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        }])?;
+        self.answer(driven)
+    }
+
+    fn updated(query: u64, value: &str) -> String {
+        format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#)
+    }
+
+    /// Row `at` retitled `title` in the deployment's pages: every `titles:refs` read answered
+    /// again when it is the absent row, else every `titles:window` read.
+    fn retitle(&mut self, driven: &mut Driven, at: u32, title: &str) -> Result<(), String> {
+        self.edited.insert(at, title.to_owned());
+        let mut updates = Vec::new();
+        if at == self.present {
+            self.landed += 1;
+            let value = self.refs();
+            self.served.keep(&value);
+            updates.extend(self.refs.iter().map(|query| Self::updated(*query, &value)));
+        } else {
+            for (query, request) in self.windows.clone() {
+                let value = self.window(&request);
+                self.served.keep(&value);
+                updates.push(Self::updated(query, &value));
+            }
+        }
+        self.transition(driven, &updates)
+    }
+}
+
+/// The runs of `watch` the core took since `from` causes were recorded.
+fn ran(driven: &Driven, from: usize, watch: u32) -> u64 {
+    let runs = driven
+        .core
+        .watch_causes()
+        .iter()
+        .skip(from)
+        .filter(|(ran, _)| *ran == watch)
+        .count();
+    u64::try_from(runs).unwrap_or(u64::MAX)
+}
+
+struct Copies {
+    edit: u64,
+    window: u64,
+    landed: u64,
+    shown: String,
+    absent: u64,
+}
+
+const REFS: u32 = 2;
+const WINDOW: u32 = 1;
+
+/// docs/spec/queries/watches.yaml, Copied: a watch reading `count` held rows by id and one absent
+/// row, answered by the deployment's copy, beside a window of the held rows answered by theirs.
+fn copied(pack: &str, dir: &Path, count: u32) -> Result<Copies, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled {
+        present: count,
+        version: 0,
+        seen: 0,
+        socket: 0,
+        query_set: 0,
+        served: super::driver::Served::default(),
+        refs: Vec::new(),
+        windows: Vec::new(),
+        edited: BTreeMap::new(),
+        landed: 0,
+    };
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let window = object(vec![
+        ("run", Value::String("r".to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(f64::from(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: WINDOW,
+        provider: 0,
+        request: request(CallKind::Query, "titles:window", &window),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    let ids = Value::Array((0..count).map(|at| Value::String(Titled::id(at))).collect());
+    let refs = object(vec![
+        ("ids", ids),
+        ("shown", Value::String(Titled::id(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: REFS,
+        provider: 0,
+        request: request(CallKind::Query, "titles:refs", &refs),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    let title = |value: Option<Value>| match value {
+        Some(Value::String(title)) => title,
+        _ => "nothing".to_owned(),
+    };
+    let edit = |driven: &mut Driven, at: u32| {
+        driven.call(
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", Value::String(Titled::id(at))),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String("e".to_owned())),
+            ]),
+        )
+    };
+    let from = driven.core.watch_causes().len();
+    deployment.retitle(&mut driven, 0, "t0x")?;
+    let (edited, windowed) = (ran(&driven, from, REFS), ran(&driven, from, WINDOW));
+    let held = title(
+        answered(&driven, WINDOW)
+            .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
+            .and_then(|row| row.get("title").cloned()),
+    );
+    let from = driven.core.watch_causes().len();
+    deployment.retitle(&mut driven, count, "sx")?;
+    let landed = ran(&driven, from, REFS);
+    let shown = format!(
+        "{} {held}",
+        title(
+            answered(&driven, REFS)
+                .and_then(|answer| answer.get("shown").cloned())
+                .and_then(|row| row.get("title").cloned())
+        )
+    );
+    let from = driven.core.watch_causes().len();
+    edit(&mut driven, count)?;
+    deployment.answer(&mut driven)?;
+    Ok(Copies {
+        edit: edited,
+        window: windowed,
+        landed,
+        shown,
+        absent: ran(&driven, from, REFS),
+    })
+}
+
+/// docs/spec/queries/watches.yaml, Copied
+fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        copied(pack, &dir.join("copied-n"), n)?,
+        copied(pack, &dir.join("copied-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows read by id and one absent, answered by the copy: {} and {} watch runs when a page rewrites a read row it does not show, {} and {} when the copy of the absent row is retitled (then showing {} and {}), {} and {} when this device edits the absent row; the window of the read rows took {} and {} runs for the first rewrite",
+        10 * n,
+        few.edit,
+        many.edit,
+        few.landed,
+        many.landed,
+        few.shown,
+        many.shown,
+        few.absent,
+        many.absent,
+        few.window,
+        many.window
+    );
+    let item = "Copied";
+    let mut pass = true;
+    for (name, few, many) in [
+        (
+            "watch runs of a copy-answered watch reading rows by id when a page rewrites one it does not show",
+            few.edit,
+            many.edit,
+        ),
+        (
+            "watch runs of a copy-answered watch when the copy of its absent row is retitled",
+            few.landed,
+            many.landed,
+        ),
+        (
+            "watch runs of a copy-answered watch when this device edits its absent row",
+            few.absent,
+            many.absent,
+        ),
+        (
+            "watch runs of a copy-answered window when a page rewrites a row in it",
+            few.window,
+            many.window,
+        ),
+    ] {
+        pass &= super::one(item, name, "runs", u64::from(n), few, many);
+    }
+    let shown = "sx t0x";
+    Ok(pass && few.shown == shown && many.shown == shown)
+}
+
+#[expect(clippy::too_many_lines, reason = "one gate after another")]
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 40;
     for lists in [1, 3, 10] {
@@ -2719,6 +3101,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= positions(pack, dir, n)?;
     pass &= bumped(pack, dir, n)?;
     pass &= shared(pack, dir, n)?;
+    pass &= copies(pack, dir, 50)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",
