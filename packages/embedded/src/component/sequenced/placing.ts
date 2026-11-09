@@ -12,6 +12,7 @@ import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
 import type {
   Absorbed as AbsorbedLaw,
+  Asked,
   Dead,
   Forced,
   Intervals,
@@ -211,8 +212,14 @@ export class Placing {
     return placing;
   }
 
-  /** {@link AbsorbedLaw}: what this placing's rows in `after` and `through` placed. */
-  absorbed(slot: string, after: View, through: View, state: View): Absorbed {
+  /** {@link AbsorbedLaw}, {@link Asked}: what this placing's rows in `after` and `through` placed. */
+  absorbed(
+    slot: string,
+    [after, through]: readonly [View, View],
+    state: View,
+    shown: View,
+    own: string | undefined,
+  ): Absorbed {
     const { holds } = new Absorbed(slot, after, through, [], [], state);
     const low: Known = (writer, counter) =>
       counter <= Math.max(after.get(writer), state.get(writer));
@@ -244,7 +251,7 @@ export class Placing {
     const ranged = new Set<string>();
     for (const { fragment } of this.groups)
       for (const whole of fragment.runs)
-        for (const run of Fragment.cut(whole, [low, high])) {
+        for (const run of Fragment.cut(whole, [low, high, shown.knows])) {
           const deleters = run.deleters.filter(({ writer, counter }) => holds(writer, counter));
           const marks = run.marks.filter(({ writer, counter }) => holds(writer, counter));
           if (!holds(run.writer, run.counter)) {
@@ -261,7 +268,23 @@ export class Placing {
             : run.side === "right"
               ? [run.anchor, held.right]
               : [held.left, run.anchor];
-          runs.push({ run: { ...run, deleters, marks }, left, right, at: held.at });
+          const dead = run.dead
+            ? run.deleters
+            : deleters.filter(
+                ({ writer, counter }) =>
+                  writer === own &&
+                  run.writer === own &&
+                  shown.knows(writer, counter) === shown.knows(run.writer, run.counter),
+              );
+          runs.push({
+            run:
+              dead.length === 0
+                ? { ...run, deleters, marks }
+                : { ...run, text: "", deleters: dead.slice(0, 1), marks: [], dead: true },
+            left,
+            right,
+            at: held.at,
+          });
         }
     runs.sort((a, b) => Log.order(a.at, b.at) || a.run.first.clock - b.run.first.clock);
     const units = this.items.flatMap(({ unit }) =>

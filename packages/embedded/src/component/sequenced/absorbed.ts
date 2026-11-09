@@ -1,6 +1,6 @@
 import { type Infer, v } from "convex/values";
 
-import { hostedError } from "../../lib/error";
+import { EmbeddedInvariantError, hostedError } from "../../lib/error";
 import { Id } from "../../sequence/id";
 import { Row } from "../../sequence/fold/row";
 import { Bytes } from "./bytes";
@@ -8,7 +8,7 @@ import { Fragment, type Known, type Run } from "./fragment";
 import type { Past } from "./log";
 import type { Unit } from "./placing";
 import { View } from "./view";
-import type { Absorbed as AbsorbedLaw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Absorbed as AbsorbedLaw, Asked } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export const absorbedValidator = v.object({
@@ -122,6 +122,14 @@ export class Absorbed {
           run.marks.some(({ writer, counter }) => knows(writer, counter)),
       ) || this.units.some(({ row }) => knows(row.writer.hex, row.counter))
     );
+  }
+
+  /** {@link Asked} */
+  asked(view: View): void {
+    if (this.runs.some(({ run }) => run.dead && Fragment.shows(run, view.knows)))
+      throw new EmbeddedInvariantError(
+        "a view names a counter between what is shown and a frontier",
+      );
   }
 
   /** {@link AbsorbedLaw} */

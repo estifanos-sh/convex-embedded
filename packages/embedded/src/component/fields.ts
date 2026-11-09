@@ -157,7 +157,7 @@ export const view = query({
       return await answer([], { unstated: true });
     if (held.below(stated, decoded !== undefined && Log.ranged(decoded)))
       return await answer([], { below: true });
-    const cuts = await held.through(stated);
+    const cuts = await held.through(stated, undefined, pushed?.writer.hex);
     if (cuts === undefined) return await answer([], { below: true });
     if (pushed === undefined) return await answer(cuts);
     const past = stated.copy;

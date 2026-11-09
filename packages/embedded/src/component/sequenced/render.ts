@@ -42,7 +42,7 @@ export class Render {
     switch (kind.kind) {
       case "text":
       case "rich": {
-        const { fragment } = await field.whole(slot, this.#units(slot));
+        const { fragment } = await field.whole(slot, this.#units(slot), field.shown);
         const [text, stretches] = fragment?.render(knows) ?? ["", []];
         return kind.kind === "text"
           ? text

@@ -7,6 +7,7 @@ import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { record } from "../../lib/record";
+import type { Absorbed } from "./absorbed";
 import { Bytes } from "./bytes";
 import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
@@ -20,6 +21,7 @@ import { Tail } from "./tail";
 import { View } from "./view";
 import type {
   Absorbed as AbsorbedLaw,
+  Asked,
   Adopted,
   Born,
   Containers,
@@ -355,6 +357,7 @@ export class Field {
     after: View,
     stood = after,
     since?: bigint,
+    own?: string,
   ): Promise<Cut[]> {
     const out: Cut[] = [];
     const ids = (this.#viewing ??= this.#ids(this.tail.keys));
@@ -371,12 +374,13 @@ export class Field {
             this.#tree(slot),
             units,
             since,
-            this.tail.absorbed.get(slot)?.past(this.state),
+            this.#absorbed(slot, before, after),
           );
           Field.#placed(placing);
           out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
           const bounds = this.#absorbing(slot, before.union(after), rows);
-          if (bounds !== undefined) this.tail.absorb(placing.absorbed(slot, ...bounds, this.state));
+          if (bounds !== undefined)
+            this.tail.absorb(placing.absorbed(slot, bounds, this.state, this.shown, own));
           break;
         }
         case "count":
@@ -435,6 +439,13 @@ export class Field {
       ...(await this.#omitted(routes.values(), differing, writes, after)),
       ...(await this.#presence(differing, writes, after)),
     ];
+  }
+
+  /** {@link Asked} */
+  #absorbed(slot: string, ...views: readonly View[]): Absorbed | undefined {
+    const held = this.tail.absorbed.get(slot)?.past(this.state);
+    for (const view of views) held?.asked(view);
+    return held;
   }
 
   /** {@link AbsorbedLaw}: each writer's rows a view of `named` absorbs, past what `slot` holds. */
@@ -658,9 +669,9 @@ export class Field {
   }
 
   /** {@link Unplaced}: the view, or nothing where a row it names cannot be placed. */
-  async through(after: View, pending?: Row): Promise<Cut[] | undefined> {
+  async through(after: View, pending?: Row, own = pending?.writer.hex): Promise<Cut[] | undefined> {
     try {
-      return await this.view(after, pending);
+      return await this.view(after, pending, this.shown, own);
     } catch (error) {
       if (error instanceof UnplacedRow) return undefined;
       throw error;
@@ -702,7 +713,12 @@ export class Field {
   }
 
   /** {@link TailLaw} */
-  async view(after: View, pending?: Row, before = this.shown): Promise<Cut[]> {
+  async view(
+    after: View,
+    pending?: Row,
+    before = this.shown,
+    own = pending?.writer.hex,
+  ): Promise<Cut[]> {
     const { state } = this;
     if (before.same(after)) return [];
     const named = before.union(after);
@@ -741,7 +757,7 @@ export class Field {
     const stated = pending === undefined ? undefined : View.of(pending.frontier);
     const behind =
       pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
-    return await this.cuts(rows, regions, before, after, behind ? stated : after, since);
+    return await this.cuts(rows, regions, before, after, behind ? stated : after, since, own);
   }
 
   async #dots(
@@ -920,13 +936,13 @@ export class Field {
     );
   }
 
-  /** {@link Unplaced}, {@link Highest}: the slot's whole fragment past the tail `units`. */
-  async whole(slot: string, units: readonly Unit[]): Promise<Placing> {
+  /** {@link Unplaced}, {@link Highest}: the slot's whole fragment past the tail `units`, read at `view`. */
+  async whole(slot: string, units: readonly Unit[], view: View): Promise<Placing> {
     const placing = await Placing.whole(
       this.#ids(this.tail.keys),
       this.#tree(slot),
       units,
-      this.tail.absorbed.get(slot)?.past(this.state),
+      this.#absorbed(slot, view),
     );
     Field.#placed(placing);
     return placing;

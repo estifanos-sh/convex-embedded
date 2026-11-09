@@ -150,8 +150,8 @@ Tail:
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
     a logged row. A record's tail carries the rows the push logged before it but those a text's
     absorbed runs hold (Absorbed), so a view is handed each writer's last two rows and the runs, and a
-    push's tail bytes grow with its records squared only by the deleted text the runs keep (the
-    `tailrows` gate is red); each row is read at most once off the
+    push's tail bytes grow with its runs, never its records, for the runs keep no text of a scalar
+    its own rows inserted and deleted (Asked); each row is read at most once off the
     transaction and once in it, and each id its rows name once (Highest). A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
@@ -285,6 +285,17 @@ Absorbed:
     and every slot holding runs is placed; a row whose every op its slots' runs hold crosses no
     further, its slots reached by each writer's lowest absorbed counter (Unwritten).
   from: [Tail, Runs, Delta, Cursor, fields/conflicts.Seat, fields/kinds.Unwritten]
+
+Asked:
+  rule: >-
+    Every view a call of a push asks of the push's own rows, its writer's, is what the field shows,
+    which only rises, or a record's frontier, which knows every row its writer logged before it. So a
+    scalar an absorbed own row inserted and an absorbed own row deleted, both on one side of what is
+    shown when it is absorbed, is rendered by no view the push asks again: its run keeps its ids,
+    origins and that deleter and drops its text and marks, as a dead run does, and is placed as any
+    run. A view that would show a scalar of such a run names a counter between what is shown and a
+    frontier, and is `EMBEDDED_INVARIANT`.
+  from: [Absorbed, Shown, Unshown, Dead]
 
 Moved:
   rule: >-

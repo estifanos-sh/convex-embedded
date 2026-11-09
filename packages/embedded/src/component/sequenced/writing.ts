@@ -280,7 +280,8 @@ export class Writing {
     stated.raise(writer.hex, counter - 1);
     const stood =
       pushed !== undefined && field.below(stated, Log.ranged(pushed)) ? undefined : stated;
-    const placed = stood === undefined ? undefined : await field.through(stood);
+    const placed =
+      stood === undefined ? undefined : await field.through(stood, undefined, writer.hex);
     const read = placed === undefined ? undefined : stood;
     const based = placed === undefined ? head : Cuts.apply(head, placed);
     const compiled = await Compile.row(field, based, written, dot, this.now, read);

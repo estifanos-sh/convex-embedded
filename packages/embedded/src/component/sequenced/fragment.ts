@@ -9,7 +9,7 @@ import { Seat } from "./seat";
 import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Edges, Runs } from "../../../../../docs/spec/fields/log.yaml";
+import type { Asked, Edges, Runs } from "../../../../../docs/spec/fields/log.yaml";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -497,9 +497,18 @@ export class Fragment {
     }
   }
 
-  /** {@link Runs} */
+  /** {@link Asked} */
+  static shows(this: void, run: Run, knows: Known): boolean {
+    const [lo, hi] = Fragment.#seen(run, knows);
+    return hi > lo;
+  }
+
   static #shown(this: void, run: Run, knows: Known): readonly [number, number] {
-    if (run.dead) return [0, 0];
+    return run.dead ? [0, 0] : Fragment.#seen(run, knows);
+  }
+
+  /** {@link Runs} */
+  static #seen(this: void, run: Run, knows: Known): readonly [number, number] {
     let [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
     for (const { writer, counter, rise } of run.deleters) {
       const [from, to] = known(writer, counter, rise, run.len, knows);
@@ -628,11 +637,12 @@ export class Fragment {
       const part = points.length === 2 ? run : Fragment.#slice(run, lo, hi);
       if (!keep(part.writer, part.counter)) continue;
       const deleters = part.deleters.filter(({ writer, counter }) => keep(writer, counter));
-      const dead = part.dead || deleters.some(({ writer, counter }) => floor(writer, counter));
+      const buried = !part.dead && deleters.some(({ writer, counter }) => floor(writer, counter));
+      const dead = part.dead || buried;
       parts.push({
         ...part,
         text: dead ? "" : part.text,
-        deleters: dead ? [] : deleters,
+        deleters: buried ? [] : deleters,
         marks: dead ? [] : part.marks.filter(({ writer, counter }) => keep(writer, counter)),
         dead,
       });
