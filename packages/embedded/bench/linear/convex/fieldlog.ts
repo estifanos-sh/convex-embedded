@@ -34,12 +34,13 @@ export const kind = query({
   handler: (ctx, { id }) => ctx.db.get(id),
 });
 
-/** A page of the settles still pending or running, read a page at a time under Convex's read limit. */
+/** A page of the settles scheduled since `since` still pending or running: Convex keeps finished jobs for days. */
 export const busy = query({
-  args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { paginationOpts }) => {
+  args: { since: v.number(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { since, paginationOpts }) => {
     const { page, continueCursor, isDone } = await ctx.db.system
       .query("_scheduled_functions")
+      .withIndex("by_creation_time", (q) => q.gte("_creationTime", since))
       .paginate(paginationOpts);
     const count = page.filter(
       ({ name, state }) =>

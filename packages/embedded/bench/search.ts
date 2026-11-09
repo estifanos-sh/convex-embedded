@@ -331,6 +331,7 @@ export class SearchCheck {
       guardMs,
     );
     const run = crypto.randomUUID().slice(0, 8);
+    const since = Date.now();
     await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     stage = "seed";
@@ -433,7 +434,7 @@ export class SearchCheck {
     send({ go: "show" });
     const shown = await new Promise<string[][]>((resolve) => {
       let settling: number | undefined;
-      const pending = { paginationOpts: { numItems: 4096, cursor: null } };
+      const pending = { since, paginationOpts: { numItems: 4096, cursor: null } };
       live.onUpdate(busy, pending, (running) => {
         const { count, isDone } = Object(running);
         settling = isDone === true ? Number(count) : Number.POSITIVE_INFINITY;

@@ -80,6 +80,19 @@ export class PulledCheck {
     );
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
+    // A cloud deployment writes at most 8 MiB a second: a seed past it waits out the second.
+    const seeded = async (reference: typeof seed, args: Record<string, Value>): Promise<void> => {
+      while (
+        await hosted.mutation(reference, args).then(
+          () => false,
+          (error: unknown) => {
+            if (String(error).includes("TooManyWrites")) return true;
+            throw error;
+          },
+        )
+      )
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+    };
     const marks = new Marks(`${out}.backend.functions.jsonl`);
     const device = new Replica(join(stores, `pulled-${run}.db`), url, {
       taps: {
@@ -112,6 +125,14 @@ export class PulledCheck {
       await hosted.mutation(seed, { run: name, from: 0, count: 1, bytes: 0 });
     await hosted.mutation(set, { run: failing, n: 0, body: "spin" });
 
+    phase = "attach";
+    await device.open(true);
+    void device
+      .reach((state) => state.replication.status === "error")
+      .then((state) =>
+        verdict.fail(`at ${phase} replication ended: ${JSON.stringify(state).slice(0, 600)}`),
+      );
+    await device.idle();
     const failures: string[] = [];
     phase = "cost";
     const table = `${run}-table`;
@@ -119,12 +140,8 @@ export class PulledCheck {
       request: {
         kind: "open",
         runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
-        opens: [
-          {
-            functionName: "pulled:rows",
-            args: { run: table, paginationOpts: { numItems, cursor: null, id } },
-          },
-        ],
+        functionName: "pulled:rows",
+        args: { run: table, paginationOpts: { numItems, cursor: null, id } },
       },
     });
     const plainOf = (numItems: number, id: number) => ({
@@ -169,12 +186,12 @@ export class PulledCheck {
       return sorted[Math.floor(sorted.length / 2)] ?? samples[0]!;
     };
     const table_rows: Json[] = [];
-    let seeded = 0;
+    let filled = 0;
     for (const size of TABLES) {
       phase = `seed ${size}`;
-      for (; seeded < size; seeded += BATCH) {
-        await hosted.mutation(seed, { run: table, from: seeded, count: BATCH, bytes: BYTES });
-        await hosted.mutation(plainSeed, { run: table, count: BATCH, bytes: BYTES, from: seeded });
+      for (; filled < size; filled += BATCH) {
+        await seeded(seed, { run: table, from: filled, count: BATCH, bytes: BYTES });
+        await seeded(plainSeed, { run: table, count: BATCH, bytes: BYTES, from: filled });
       }
       for (const asked of ASKED) {
         phase = `cost ${size} ${asked}`;
@@ -217,14 +234,6 @@ export class PulledCheck {
     console.log(`check pulled: cost ${JSON.stringify(table_rows)}`);
     writeFileSync(`${out}.backend.${scale}.pulled-cost.json`, JSON.stringify(table_rows, null, 2));
 
-    phase = "attach";
-    await device.open(true);
-    void device
-      .reach((state) => state.replication.status === "error")
-      .then((state) =>
-        verdict.fail(`at ${phase} replication ended: ${JSON.stringify(state).slice(0, 600)}`),
-      );
-    await device.idle();
     const watching = (
       reference: typeof gated,
       args: Record<string, Value>,
@@ -380,7 +389,7 @@ export class PulledCheck {
     const split = `${run}-piece`;
     await hosted.mutation(seed, { run: `${split}:gate`, from: 0, count: 1, bytes: 0 });
     for (let from = 0; from < PIECE_ROWS; from += 4)
-      await hosted.mutation(seed, { run: split, from, count: 4, bytes: PIECE_BYTES });
+      await seeded(seed, { run: split, from, count: 4, bytes: PIECE_BYTES });
     const piece = watching(pieces, {
       run: split,
       paginationOpts: { numItems: PIECE_ROWS, cursor: null },

@@ -49,7 +49,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             with --host node, bun or browser: the store alone (default), or
                             replicating with a private local backend (scales are notes, default
                             200); in the browsers the product checks run on browser devices;
-                            cloud: the backend venue's workloads on Convex cloud previews
+                            cloud: the backend venue's workloads on Convex cloud previews, but
+                            those that dial a local hop or restart the backend
   --cloud URL,URL           with --venue cloud and --host node: the preview our application runs
                             on, then the one plain Convex's controls run on, each deployed first
   --scales N,...            issue counts (default 10000,100000)
@@ -229,9 +230,19 @@ const REPLICATION = [
   ...CHECKS,
 ];
 const NAMED = ["shapes"];
-// The workloads a cloud preview cannot run: each dials its deployment through `Hop`, a plain TCP
-// relay on loopback, and a preview answers only TLS under its own host name.
-const LOCAL_HOP = ["open", "paged", "reread", "settled", "unlanded", "written"];
+// The workloads a cloud preview cannot run, each with why: most dial their deployment through
+// `Hop`, a plain TCP relay on loopback, and a preview answers only TLS under its own host name.
+const HOP = "it dials through a loopback TCP hop";
+const LOCAL_HOP: Record<string, string> = {
+  handshake: HOP,
+  open: HOP,
+  paged: HOP,
+  reread: HOP,
+  settled: HOP,
+  unlanded: HOP,
+  written: HOP,
+  resumed: "it restarts the backend",
+};
 const SUBJECTS = ["embedded", "indexeddb", "lsm-engine", "turso", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
 const SEQUENTIAL = ["automerge-paper", "seph-blog1", "rustcode", "sveltecomponent"];
@@ -909,7 +920,9 @@ const backendRace = async (
   cloud?: readonly [Cloud, Cloud],
 ): Promise<void> => {
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
-  const names = list(values.workloads) ?? known;
+  const names =
+    list(values.workloads) ??
+    known.filter((name) => cloud === undefined || LOCAL_HOP[name] === undefined);
   const unknown = names.filter(
     (name) =>
       !known.includes(name) &&
@@ -919,10 +932,10 @@ const backendRace = async (
   if (unknown.length > 0) {
     throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${known.join(", ")}`);
   }
-  const hopped = cloud === undefined ? [] : names.filter((name) => LOCAL_HOP.includes(name));
+  const hopped = cloud === undefined ? [] : names.filter((name) => LOCAL_HOP[name] !== undefined);
   if (hopped.length > 0)
     throw new Error(
-      `a cloud preview cannot run ${hopped.join(", ")}: each dials through a loopback TCP hop; run it with --venue backend`,
+      `a cloud preview cannot run ${hopped.map((name) => `${name}: ${LOCAL_HOP[name]}`).join("; ")}; run it with --venue backend`,
     );
   const strange = browsers?.filter((browser) => browser !== "chromium" && browser !== "webkit");
   if (strange !== undefined && strange.length > 0)
