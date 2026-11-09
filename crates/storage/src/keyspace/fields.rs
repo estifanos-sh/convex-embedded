@@ -4,6 +4,7 @@
 //! - rows: `[FieldRows]…[ordinal]` → one row, in arrival order;
 //! - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
 //! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
+//! - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
 //!
 //! and per identity, the replica, `[FieldReplica]`.
 
@@ -15,7 +16,7 @@ use super::names::Kind;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::fields::{Deferred, Grant, Logged, Meta, Names, Replica, Typed};
+use crate::fields::{Deferred, Grant, Kept, Logged, Meta, Names, Replica, Typed};
 
 /// Where a field's rows sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -628,6 +629,68 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/pages.yaml, Paired
+    pub(crate) fn field_kept_write(
+        &mut self,
+        place: Place<'_>,
+        kept: &Kept,
+    ) -> Result<(), StorageError> {
+        let key = self.place(Table::FieldKept, place)?;
+        self.write(key, kept.encode());
+        Ok(())
+    }
+
+    pub(crate) fn field_kept_delete(&mut self, place: Place<'_>) -> Result<(), StorageError> {
+        let key = self.place(Table::FieldKept, place)?;
+        self.delete(key);
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Paired: each field of `table`'s row `row` and the grant kept.
+    pub(crate) fn field_kept_list(
+        &self,
+        identity: &str,
+        table: &str,
+        row: &str,
+    ) -> Result<Vec<(String, Kept)>, StorageError> {
+        let prefix = id_field(
+            self.table_named(self.scoped(Table::FieldKept, identity)?, table)?,
+            table,
+            row,
+        );
+        let mut kept = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut key, value| {
+                let field = self.named(Kind::Field, key.ordinal()?)?;
+                let grant =
+                    Kept::decode(value).map_err(|refusal| corrupt("a kept grant", &refusal))?;
+                kept.push((field, grant));
+                Ok(true)
+            },
+        )?;
+        Ok(kept)
+    }
+
+    pub(crate) fn field_kept_clear(
+        &mut self,
+        identity: &str,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        let prefix = id_field(
+            self.table_named(self.scoped(Table::FieldKept, identity)?, table)?,
+            table,
+            row,
+        );
+        let end = prefix.end();
+        self.delete_range(prefix.as_bytes().to_vec(), end);
+        Ok(())
+    }
+
     /// Everything the store keeps of `table`'s row `row`.
     pub(crate) fn fields_forget_row(
         &mut self,
@@ -641,6 +704,7 @@ impl Keys<'_> {
             Table::FieldPending,
             Table::FieldCaps,
             Table::FieldDeferred,
+            Table::FieldKept,
         ] {
             let prefix = id_field(
                 self.table_named(self.scoped(space, identity)?, table)?,
@@ -668,6 +732,7 @@ impl Keys<'_> {
             Table::FieldPending,
             Table::FieldCaps,
             Table::FieldDeferred,
+            Table::FieldKept,
         ] {
             let row = |keys: &Self, id: &str| -> Result<Key, StorageError> {
                 Ok(id_field(

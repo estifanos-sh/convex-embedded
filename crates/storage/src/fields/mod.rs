@@ -13,7 +13,7 @@ mod renames;
 )]
 pub use kinds::Kinds;
 pub use meta::{Cursor, Fed, Follow, Tail, TailRow};
-pub(crate) use meta::{Deferred, Grant, Logged, Meta, Refused, Replica, Typed, Unlanded};
+pub(crate) use meta::{Deferred, Grant, Kept, Logged, Meta, Refused, Replica, Typed, Unlanded};
 pub(crate) use names::Names;
 pub(crate) use renames::Renames;
 

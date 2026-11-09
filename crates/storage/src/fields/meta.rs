@@ -271,6 +271,35 @@ impl Grant {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Paired: a grant a page handed over a pending row, and the base it came with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub(crate) base: String,
+    pub(crate) grant: Grant,
+}
+
+impl Kept {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.str(&self.base);
+        out.str(&self.grant.cap);
+        out.i64(self.grant.up_to);
+        out.finish()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let base = reader.str()?;
+        let cap = reader.str()?;
+        let up_to = reader.i64()?;
+        reader.finish()?;
+        Ok(Self {
+            base,
+            grant: Grant { cap, up_to },
+        })
+    }
+}
+
 const SETTLED: u8 = 0;
 const HELD: u8 = 1;
 const SPENT: u8 = 2;

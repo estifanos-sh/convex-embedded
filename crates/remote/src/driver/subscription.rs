@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::AuthoritativeRow;
 
-use super::{dispatch::PushLane, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
+use super::{feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
 use crate::{pull, sync::Timestamp, ChangedRow, RemoteError, RemoteResult, RemoteTick};
 
 pub(crate) struct PendingRemoteWrite {
@@ -239,8 +239,8 @@ impl PullLane {
     }
 
     /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo).
-    pub(crate) fn write_next(&mut self, session: &Session, pushes: &PushLane) -> Option<Applied> {
-        if pushes.unsettled() {
+    pub(crate) fn write_next(&mut self, session: &Session, held: bool) -> Option<Applied> {
+        if held {
             return None;
         }
         let (generation, pending) = self.writes.next()?;

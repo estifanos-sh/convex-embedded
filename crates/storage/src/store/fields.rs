@@ -10,7 +10,7 @@ use value::{Domain, Hasher, Hex, Object, Value};
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
-    engine, Deferred, Fed, Follow, Grant, Logged, Meta, Names, Refused, Renames, Tail, Typed,
+    engine, Deferred, Fed, Follow, Grant, Kept, Logged, Meta, Names, Refused, Renames, Tail, Typed,
     Unlanded,
 };
 use crate::keyspace::fields::{FieldPlace, Place};
@@ -1391,6 +1391,9 @@ impl Txn<'_> {
         if !self.row_has_pending_edit(table, row)? {
             return self.fields_grants(table, row, caps);
         }
+        let base = self
+            .remote_doc_read(table, row)?
+            .and_then(|head| head.server_base);
         let identity = self.fields_identity();
         let mut landed = Vec::with_capacity(caps.len());
         for grant in caps {
@@ -1400,15 +1403,57 @@ impl Txn<'_> {
                 row,
                 field: &grant.0,
             };
-            if self
-                .driver
-                .keys(&mut |keys| keys.field_meta_read(at))?
-                .is_some_and(|meta| meta.landed)
-            {
+            let kept = self.driver.keys(&mut |keys| {
+                if keys.field_meta_read(at)?.is_some_and(|meta| meta.landed) {
+                    keys.field_kept_delete(at)?;
+                    return Ok(false);
+                }
+                if let Some(base) = &base {
+                    keys.field_kept_write(
+                        at,
+                        &Kept {
+                            base: base.clone(),
+                            grant: Grant {
+                                cap: grant.1.clone(),
+                                up_to: grant.2,
+                            },
+                        },
+                    )?;
+                }
+                Ok(true)
+            })?;
+            if !kept {
                 landed.push(grant.clone());
             }
         }
         self.fields_grants(table, row, &landed)
+    }
+
+    /// docs/spec/sync/pages.yaml, Paired
+    pub(super) fn fields_kept_write(&self, table: &str, row: &str) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let kept = self.driver.keys(&mut |keys| {
+            let kept = keys.field_kept_list(&identity, table, row)?;
+            if !kept.is_empty() {
+                keys.field_kept_clear(&identity, table, row)?;
+            }
+            Ok(kept)
+        })?;
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let Some(base) = self
+            .remote_doc_read(table, row)?
+            .and_then(|head| head.server_base)
+        else {
+            return Ok(());
+        };
+        let held = kept
+            .into_iter()
+            .filter(|(_, kept)| kept.base == base)
+            .map(|(field, kept)| (field, kept.grant.cap, kept.grant.up_to))
+            .collect::<Vec<_>>();
+        self.fields_grants(table, row, &held)
     }
 
     /// docs/spec/fields/log.yaml, Feed: what the page's row carried of each of its fields.

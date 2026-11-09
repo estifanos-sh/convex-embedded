@@ -728,6 +728,7 @@ impl Txn<'_> {
             return Ok(false);
         };
         self.clear_pending_row(table, local_id)?;
+        self.fields_kept_write(table, local_id)?;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.settled_write(&identity, at, table, &head.server_document_id)?;
@@ -1033,6 +1034,7 @@ impl Txn<'_> {
             self.origin_base_forget(table, local_id)?;
         }
         self.clear_pending_row(table, local_id)?;
+        self.fields_kept_write(table, local_id)?;
         Ok(restored)
     }
 
@@ -2023,6 +2025,7 @@ impl Txn<'_> {
         // row does not replace: one a newer pull already answered, or one the deployment's run
         // left as the device last pulled it. Each is written as the deployment holds it.
         let mut settled = Vec::new();
+        let mut cleared = Vec::new();
         let mut named = Vec::new();
         for projection in projections {
             self.store().def(&projection.table)?;
@@ -2044,6 +2047,7 @@ impl Txn<'_> {
             }
             if self.row_has_pending_edit(&projection.table, &local_id)? {
                 self.clear_pending_row(&projection.table, &local_id)?;
+                cleared.push((projection.table.as_str(), local_id.clone()));
                 let existing = self.remote_doc_read(&projection.table, &local_id)?;
                 if existing.is_some()
                     && !matches!(projection.order(existing.as_ref()), RecordOrder::Adopt)
@@ -2065,6 +2069,9 @@ impl Txn<'_> {
             result
                 .committed
                 .push(self.adopt_accepted_row(&table, &local_id, accepted, now_ms)?);
+        }
+        for (table, local_id) in cleared {
+            self.fields_kept_write(table, &local_id)?;
         }
         Ok(result)
     }

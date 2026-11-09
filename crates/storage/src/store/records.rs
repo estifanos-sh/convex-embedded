@@ -1011,7 +1011,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldReplica
         | Table::FieldPending
         | Table::FieldCaps
-        | Table::FieldDeferred => field_samples(keys)?,
+        | Table::FieldDeferred
+        | Table::FieldKept => field_samples(keys)?,
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
@@ -1070,6 +1071,19 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         &crate::fields::Grant {
             cap: "cap".to_owned(),
             up_to: 1,
+        },
+    )?;
+    keys.field_kept_write(
+        crate::keyspace::fields::Place {
+            field: "title",
+            ..place
+        },
+        &crate::fields::Kept {
+            base: "base".to_owned(),
+            grant: crate::fields::Grant {
+                cap: "kept".to_owned(),
+                up_to: 2,
+            },
         },
     )?;
     keys.field_deferred_write(

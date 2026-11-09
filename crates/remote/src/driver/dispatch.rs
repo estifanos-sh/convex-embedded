@@ -34,6 +34,19 @@ struct Call {
     result: Option<(FunctionResult, Option<Timestamp>)>,
     sent_at: u64,
     answers: Option<VecDeque<RecordAnswer>>,
+    /// docs/spec/sync/pages.yaml, Echo
+    born: Option<u64>,
+}
+
+impl Call {
+    /// docs/spec/sync/pages.yaml, Echo
+    fn bearing(&self) -> Option<u64> {
+        self.born.filter(|born| {
+            self.sent
+                .front()
+                .is_some_and(|front| front.counter <= *born)
+        })
+    }
 }
 
 /// One queued mutation the next call carries, and its entry of the call, written once as JSON.
@@ -288,12 +301,15 @@ impl PushLane {
 
     /// docs/spec/sync/push.yaml, Closed
     pub(crate) fn reopened(&mut self, session: &mut Session) {
-        if let Some(call) = self.call.as_ref().filter(|call| {
-            call.result.is_none() && call.answers.is_none() && session.base.handed(call.request)
-        }) {
-            self.crossed = self
-                .crossed
-                .max(call.sent.back().map(|envelope| envelope.counter));
+        if let Some(born) = self
+            .call
+            .as_ref()
+            .filter(|call| {
+                call.result.is_none() && call.answers.is_none() && session.base.handed(call.request)
+            })
+            .and_then(Call::bearing)
+        {
+            self.crossed = self.crossed.max(Some(born));
         }
         let Some(call) = self.call.take_if(|call| {
             call.sent.len() > 1
@@ -314,12 +330,11 @@ impl PushLane {
     }
 
     /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn unsettled(&self) -> bool {
-        self.crossed.is_some()
-            || self
-                .call
-                .as_ref()
-                .is_some_and(|call| call.result.is_some() || call.answers.is_some())
+    pub(crate) fn unsettled(&self, session: &Session, fenced: bool) -> bool {
+        self.call
+            .as_ref()
+            .is_some_and(|call| call.bearing().is_some())
+            || (self.crossed.is_some() && !fenced && !session.refused())
     }
 
     /// Settle what the call on the wire answered, in counter order. A settlement the store could
@@ -361,6 +376,7 @@ impl PushLane {
                 // answer of the call is the same, and the device sends them all again.
                 Outcome::OutOfOrder | Outcome::Unbound => {
                     self.unbound |= answer.outcome == Outcome::Unbound;
+                    self.crossed = None;
                     stopped = true;
                     break;
                 }
@@ -684,7 +700,13 @@ impl PushLane {
             .into_iter()
             .map(|ready| ready.envelope)
             .collect::<VecDeque<_>>();
+        let born = sent
+            .iter()
+            .rev()
+            .find(|envelope| envelope.mints())
+            .map(|envelope| envelope.counter);
         self.call = Some(Call {
+            born,
             request,
             carried: sent.len(),
             room: 0,

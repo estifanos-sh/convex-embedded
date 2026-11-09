@@ -380,37 +380,56 @@ Newer:
 
 Echo:
   rule: >-
-    A page write lands in the turn its answer is taken up, whatever push of the replica is on the
-    wire, as Convex's client lands a transition whatever mutations are in flight: an answer a
-    socket brings before a call's answer was read before that call's commit, since the deployment
-    answers a session's mutation before any transition past it, and the device's pending writes
-    stand over every row it lands, which becomes only their base (queries/watches.yaml, OwnWrites).
-    Page writes wait only while a record may have committed with no settlement on the device: one
-    handed to a socket that closed before its answer, until that record is answered, or one
-    answered whose settlement the store has yet to write; a page read meanwhile may hold its
-    commit, and an insert of it would land as a second row beside the one the device minted.
-  from: [Newer, Applied, queries/watches.OwnWrites, principles.Convex, principles.Deterministic]
+    A page write lands in the turn its answer is taken up whatever push of the replica is on the
+    wire, as Convex's client lands a transition whatever mutations are in flight: the device's
+    pending writes stand over every row it lands, which becomes only their base
+    (queries/watches.yaml, OwnWrites; mutations/replay.yaml, Based). The deployment may answer a
+    page read past a record's commit before the call carrying it is answered, and a row that record
+    inserted, under a hosted id the device has yet to learn, would land beside the one the device
+    minted. So page writes wait while the call on the wire carries an unsettled record that inserts
+    a row or schedules a function, and, once a call carrying such a record was handed to a socket
+    that closed before its answer, while that record is queued or on the wire, until it is answered
+    or the deployment answers that it admitted nothing from its counter on. That wait never holds a
+    page a push waits on: while the replay fence a lost page write set holds pushes until every
+    held page lands again, or the deployment refused the session's tokens, no record goes, and pages land. A record writing only
+    rows the device files under their hosted ids holds none; one storing a file goes only once its
+    upload filed the file under its hosted id (storage/ids.md, Files).
+  from:
+    [
+      Newer,
+      Applied,
+      queries/watches.OwnWrites,
+      mutations/replay.Based,
+      principles.Convex,
+      principles.Deterministic,
+    ]
   source:
     - name: Convex sync worker
       what: >-
-        a session's mutation response is polled ahead of its query transitions (`select_biased!`),
-        so no transition past a pending mutation reaches its client first
+        polls a session's mutation completion ahead of its query transitions (`select_biased!`), and
+        states beside it that nothing yet guarantees no transition past a pending mutation reaches
+        the client first
       url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
     - name: Convex client
       what: >-
-        a server transition replaces query results whatever mutations are in flight, their
-        optimistic updates applied over it until a transition reaches each one's commit
-      url: https://github.com/get-convex/convex-js/blob/main/src/browser/sync/optimistic_updates_impl.ts
+        keeps a mutation's optimistic update over every transition until one reaches the timestamp
+        its response named, so a transition arriving before the response shows both
+      url: https://github.com/get-convex/convex-js/blob/main/src/browser/sync/request_manager.ts
 
 Paired:
   rule: >-
     A field's bound moves with the value the device holds of it. A page landing over a row a
     pending write stands on moves only the row's base (mutations/replay.yaml, Based), so it moves
     the bounds of the row's fields whose log the device has landed, which its fold renders whatever
-    the bound, and no other: a write of a field the device has not landed stands on the row's value
-    under the bound that value came with, and its log lands only at a bound rendering that value
-    (fields/log.yaml, Unlanded). The next page landing over the row with no pending write moves both.
-  from: [Echo, mutations/replay.Based, fields/log.Unlanded, principles.Deterministic]
+    the bound, and keeps each other field's as its base's: a write of a field the device has not
+    landed stands on the row's value under the bound that value came with, and its log lands only at
+    a bound rendering that value (fields/log.yaml, Unlanded). Each kept bound names the base it came
+    with. The row's pending write ending moves, in the same transaction and once the row is written,
+    each kept bound whose base the row then stands on, so a page the deployment never sends again
+    for that row loses none; one whose base a newer settlement replaced, one of a row that left, and
+    one of a field whose log lands meanwhile are let go, the newer page moving the bound.
+  from:
+    [Echo, Applied, Rejected, mutations/replay.Based, fields/log.Unlanded, principles.Deterministic]
 
 Adopt:
   rule: >-
