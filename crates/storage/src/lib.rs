@@ -40,6 +40,7 @@ pub use fields::Kinds;
 pub use fields::{Cursor, Fed, Follow, Tail, TailRow};
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;
+pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;

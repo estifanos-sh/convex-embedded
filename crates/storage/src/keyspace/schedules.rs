@@ -20,7 +20,7 @@ use crate::types::{
 /// `convex-backend/crates/common/src/knobs.rs`).
 const EXPIRY_BATCH: usize = 100;
 
-const TABLE: &str = "_scheduled_functions";
+pub const SCHEDULED_FUNCTIONS: &str = "_scheduled_functions";
 
 #[cold]
 #[inline(never)]
@@ -272,7 +272,7 @@ impl Keys<'_> {
                 let key = queue.prefix.clone().int(*at).text(id).into_bytes();
                 self.queue_delete(&queue, key)?;
             }
-            self.id_mapping_delete(identity, TABLE, id)?;
+            self.id_mapping_delete(identity, SCHEDULED_FUNCTIONS, id)?;
         }
         Ok(expired.len() == EXPIRY_BATCH)
     }

@@ -62,6 +62,13 @@ impl PullChange {
             Some(Value::Array(caps)) => each(caps, decode_grant)?,
             Some(_) => return Err(wire.invalid("caps", "an array")),
         };
+        let lineage = wire.optional_string("lineage")?;
+        if lineage
+            .as_deref()
+            .is_some_and(|lineage| !paired(&table, &row_id, lineage))
+        {
+            return Err(wire.invalid("lineage", "an id minted for the row's table"));
+        }
         Ok(Self {
             row: RowChange {
                 op: RowChangeOp::Write,
@@ -74,7 +81,7 @@ impl PullChange {
             files: strings(wire.optional("files"), "a row's files")?,
             caps,
             withheld: false,
-            lineage: wire.optional_string("lineage")?,
+            lineage,
         })
     }
 }
@@ -176,6 +183,12 @@ pub fn hashes(
         .collect()
 }
 
+/// docs/spec/fields/lineage.yaml, Pair
+fn paired(table: &str, hosted: &str, lineage: &str) -> bool {
+    value::Minted::decode(lineage).is_some_and(|minted| minted.table == table)
+        && value::Hosted::decode(hosted).is_some()
+}
+
 /// The lineage pairs a feed answer names (docs/spec/storage/ids.md, Named): each a hosted id and
 /// the id another replica minted for its row.
 pub(crate) fn named(values: Vec<Value>) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
@@ -186,10 +199,11 @@ pub(crate) fn named(values: Vec<Value>) -> RemoteResult<Vec<storage::RemoteIdMap
             server_document_id: pair.string("id")?,
             local_document_id: pair.string("lineage")?,
         };
-        if value::Minted::decode(&named.local_document_id)
-            .is_none_or(|minted| minted.table != named.table)
-            || value::Hosted::decode(&named.server_document_id).is_none()
-        {
+        if !paired(
+            &named.table,
+            &named.server_document_id,
+            &named.local_document_id,
+        ) {
             return Err(RemoteError::protocol(
                 "a named row pairs no minted lineage with a hosted id",
             ));

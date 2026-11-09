@@ -271,7 +271,7 @@ export class Push {
       const authored = await lineages.bind(recordOf(args) ?? {});
       const fields = await lineages.bindFields(pushed.fields);
       const named = new Set(
-        fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
+        pushed.fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
       );
       const refs = new Set([...named, ...unnamed]);
       try {
@@ -340,7 +340,14 @@ export class Push {
           break;
         }
         await refuse(pushed, await Push.#refusal(ctx, error, limit));
-        await this.#gone(ctx, fields, written);
+        await this.#gone(
+          ctx,
+          fields.map((field, index) => ({
+            ...field,
+            lineage: pushed.fields[index]?.rowId ?? field.rowId,
+          })),
+          written,
+        );
       }
     }
     if (born.size > 0) {
@@ -396,11 +403,11 @@ export class Push {
   /** {@link Collected}, {@link Snapshot} */
   async #gone(
     ctx: Ctx,
-    fields: readonly { table: string; rowId: string }[],
+    fields: readonly { table: string; rowId: string; lineage: string }[],
     written: ReadonlyMap<string, unknown>,
   ): Promise<void> {
     const { component, kinds } = this.installation;
-    for (const { table, rowId } of fields) {
+    for (const { table, rowId, lineage } of fields) {
       if (written.has(`${table}\u0000${rowId}`)) continue;
       const id = ctx.db.normalizeId(table, rowId);
       if (
@@ -412,7 +419,7 @@ export class Push {
         table,
         rowId,
         fields: [...(kinds.get(table)?.keys() ?? [])].map((named) =>
-          Lineage.ref(table, rowId, named),
+          Lineage.ref(table, lineage, named),
         ),
       });
     }

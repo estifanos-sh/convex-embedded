@@ -78,7 +78,7 @@ pub(crate) struct Echo<'a> {
 
 impl Echo<'_> {
     pub(crate) fn holds(&self, table: &str) -> bool {
-        table == "_scheduled_functions" && (self.call.is_some() || self.crossed.is_some())
+        table == storage::SCHEDULED_FUNCTIONS && (self.call.is_some() || self.crossed.is_some())
     }
 }
 
