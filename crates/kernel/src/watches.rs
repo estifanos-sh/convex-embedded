@@ -225,6 +225,11 @@ impl Watches {
     }
 
     #[cfg(feature = "bench")]
+    pub(crate) const fn shown_refiled(&self) -> u64 {
+        self.readers.shown_refiled()
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn because(&mut self, watch: Watch, cause: Queued) {
         if self.watched.contains_key(&watch) && !self.queued.contains(&watch) {
             self.why.entry(watch).or_insert(cause);

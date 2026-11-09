@@ -2641,9 +2641,26 @@ struct Titled {
     windows: Vec<(u64, serde_json::Value)>,
     edited: BTreeMap<u32, String>,
     landed: u32,
+    skipped: Option<u32>,
 }
 
 impl Titled {
+    fn new(present: u32) -> Self {
+        Self {
+            present,
+            version: 0,
+            seen: 0,
+            socket: 0,
+            query_set: 0,
+            served: super::driver::Served::default(),
+            refs: Vec::new(),
+            windows: Vec::new(),
+            edited: BTreeMap::new(),
+            landed: 0,
+            skipped: None,
+        }
+    }
+
     fn id(at: u32) -> String {
         super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
     }
@@ -2669,7 +2686,7 @@ impl Titled {
             args["hi"].as_f64().unwrap_or(0.0),
         );
         let rows: Vec<u32> = (0..self.present)
-            .filter(|at| (lo..hi).contains(&f64::from(*at)))
+            .filter(|at| (lo..hi).contains(&f64::from(*at)) && self.skipped != Some(*at))
             .collect();
         let members: Vec<String> = rows
             .iter()
@@ -2687,11 +2704,12 @@ impl Titled {
             })
             .collect();
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w"}}],"spans":[{{"at":0}}]}}"#,
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0}}]}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; rows.len()].join(","),
-            spliced.join(",")
+            spliced.join(","),
+            self.skipped.map_or(0, |at| at + 1)
         )
     }
 
@@ -2727,6 +2745,9 @@ impl Titled {
     fn reply(&mut self, message: &str) -> Result<Option<String>, String> {
         let frame: serde_json::Value =
             serde_json::from_str(message).map_err(|error| error.to_string())?;
+        if frame["type"].as_str() == Some("Mutation") {
+            return Ok(self.mutated(&frame));
+        }
         if frame["type"].as_str() != Some("ModifyQuerySet") {
             return Ok(None);
         }
@@ -2744,6 +2765,10 @@ impl Titled {
                     self.windows.push((query, request.clone()));
                     self.window(request)
                 }
+                (Some("identity"), _) => format!(
+                    r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+                    storage::CURRENT_WIRE_CONTRACT_ID
+                ),
                 (Some("open"), Some("titles:refs")) => {
                     self.refs.push(query);
                     self.refs()
@@ -2768,6 +2793,31 @@ impl Titled {
         self.version += 1;
         self.seen = self.version;
         Ok(Some(text))
+    }
+
+    fn mutated(&self, frame: &serde_json::Value) -> Option<String> {
+        let records = frame["args"][0]["request"]["records"].as_array()?;
+        if !records
+            .iter()
+            .all(|record| record["functionName"] == "titles:seed")
+        {
+            return None;
+        }
+        let (at, id) = (self.present, Self::id(self.present));
+        let answers: Vec<String> = records
+            .iter()
+            .map(|record| {
+                let counter = record["counter"].as_i64().unwrap_or(-1);
+                format!(
+                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"s"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"titles","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                )
+            })
+            .collect();
+        Some(format!(
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}}}}"#,
+            frame["requestId"].as_u64().unwrap_or(0),
+            answers.join(",")
+        ))
     }
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -2801,7 +2851,6 @@ impl Titled {
         }
     }
 
-    /// Sends `updates` as one transition and answers what the core sends back.
     fn transition(&mut self, driven: &mut Driven, updates: &[String]) -> Result<(), String> {
         let text = format!(
             r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
@@ -2827,24 +2876,31 @@ impl Titled {
     /// again when it is the absent row, else every `titles:window` read.
     fn retitle(&mut self, driven: &mut Driven, at: u32, title: &str) -> Result<(), String> {
         self.edited.insert(at, title.to_owned());
-        let mut updates = Vec::new();
         if at == self.present {
             self.landed += 1;
             let value = self.refs();
             self.served.keep(&value);
-            updates.extend(self.refs.iter().map(|query| Self::updated(*query, &value)));
-        } else {
-            for (query, request) in self.windows.clone() {
-                let value = self.window(&request);
-                self.served.keep(&value);
-                updates.push(Self::updated(query, &value));
-            }
+            let updates: Vec<String> = self
+                .refs
+                .iter()
+                .map(|query| Self::updated(*query, &value))
+                .collect();
+            return self.transition(driven, &updates);
+        }
+        self.rewrite(driven)
+    }
+
+    fn rewrite(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let mut updates = Vec::new();
+        for (query, request) in self.windows.clone() {
+            let value = self.window(&request);
+            self.served.keep(&value);
+            updates.push(Self::updated(query, &value));
         }
         self.transition(driven, &updates)
     }
 }
 
-/// The runs of `watch` the core took since `from` causes were recorded.
 fn ran(driven: &Driven, from: usize, watch: u32) -> u64 {
     let runs = driven
         .core
@@ -2862,6 +2918,14 @@ struct Copies {
     landed: u64,
     shown: String,
     absent: u64,
+    joined: u64,
+    left: u64,
+}
+
+struct Minted {
+    rekeyed: u64,
+    edited: u64,
+    shown: String,
 }
 
 const REFS: u32 = 2;
@@ -2872,18 +2936,8 @@ const WINDOW: u32 = 1;
 fn copied(pack: &str, dir: &Path, count: u32) -> Result<Copies, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     started(&mut driven, &root, true)?;
-    let mut deployment = Titled {
-        present: count,
-        version: 0,
-        seen: 0,
-        socket: 0,
-        query_set: 0,
-        served: super::driver::Served::default(),
-        refs: Vec::new(),
-        windows: Vec::new(),
-        edited: BTreeMap::new(),
-        landed: 0,
-    };
+    let mut deployment = Titled::new(count);
+    deployment.skipped = Some(1);
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
     let window = object(vec![
@@ -2948,12 +3002,81 @@ fn copied(pack: &str, dir: &Path, count: u32) -> Result<Copies, String> {
     let from = driven.core.watch_causes().len();
     edit(&mut driven, count)?;
     deployment.answer(&mut driven)?;
+    let absent = ran(&driven, from, REFS);
+    let filed = driven.core.watch_shown_refiled();
+    deployment.skipped = None;
+    deployment.rewrite(&mut driven)?;
+    let joined = driven.core.watch_shown_refiled() - filed;
+    let filed = driven.core.watch_shown_refiled();
+    deployment.skipped = Some(1);
+    deployment.rewrite(&mut driven)?;
     Ok(Copies {
         edit: edited,
         window: windowed,
         landed,
         shown,
-        absent: ran(&driven, from, REFS),
+        absent,
+        joined,
+        left: driven.core.watch_shown_refiled() - filed,
+    })
+}
+
+/// docs/spec/queries/watches.yaml, Copied: a watch reading `count` held rows by id and an absent
+/// row, answered by the copy, when this device inserts that row and its push is answered under the
+/// id the copy named it by.
+fn minted(pack: &str, dir: &Path, count: u32) -> Result<Minted, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled::new(count);
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let ids = Value::Array((0..count).map(|at| Value::String(Titled::id(at))).collect());
+    let refs = object(vec![
+        ("ids", ids),
+        ("shown", Value::String(Titled::id(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: REFS,
+        provider: 0,
+        request: request(CallKind::Query, "titles:refs", &refs),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    let from = driven.core.watch_causes().len();
+    driven.call(
+        CallKind::Mutation,
+        "titles:seed",
+        &object(vec![
+            ("run", Value::String("r".to_owned())),
+            ("n", Value::Float64(f64::from(count))),
+            ("title", Value::String("s".to_owned())),
+        ]),
+    )?;
+    deployment.answer(&mut driven)?;
+    let rekeyed = ran(&driven, from, REFS);
+    let from = driven.core.watch_causes().len();
+    driven.call(
+        CallKind::Mutation,
+        "titles:edit",
+        &object(vec![
+            ("id", Value::String(Titled::id(count))),
+            ("pos", Value::Float64(99.0)),
+            ("remove", Value::Float64(0.0)),
+            ("text", Value::String("e".to_owned())),
+        ]),
+    )?;
+    deployment.answer(&mut driven)?;
+    let shown = match answered(&driven, REFS)
+        .and_then(|answer| answer.get("shown").cloned())
+        .and_then(|row| row.get("title").cloned())
+    {
+        Some(Value::String(title)) => title,
+        _ => "nothing".to_owned(),
+    };
+    Ok(Minted {
+        rekeyed,
+        edited: ran(&driven, from, REFS),
+        shown,
     })
 }
 
@@ -2977,8 +3100,55 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         few.window,
         many.window
     );
+    let (few_minted, many_minted) = (
+        minted(pack, &dir.join("minted-n"), n)?,
+        minted(pack, &dir.join("minted-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows: {} and {} copied entries re-filed when one row of the window's copy joins, {} and {} when it leaves; the absent row inserted here and answered under its hosted id took {} and {} watch runs, its later edit {} and {}, showing {} and {}",
+        10 * n,
+        few.joined,
+        many.joined,
+        few.left,
+        many.left,
+        few_minted.rekeyed,
+        many_minted.rekeyed,
+        few_minted.edited,
+        many_minted.edited,
+        few_minted.shown,
+        many_minted.shown
+    );
     let item = "Copied";
-    let mut pass = true;
+    let mut pass = few.joined > 0 && few.left > 0;
+    for (name, few, many) in [
+        (
+            "copied entries re-filed when one row joins the copy of a watch",
+            few.joined,
+            many.joined,
+        ),
+        (
+            "copied entries re-filed when one row leaves the copy of a watch",
+            few.left,
+            many.left,
+        ),
+    ] {
+        pass &= super::flat(item, name, "entries", u64::from(n), few, many);
+    }
+    for (name, few, many) in [
+        (
+            "watch runs of a copy-answered watch when the row it splices is inserted here and answered under its hosted id",
+            few_minted.rekeyed,
+            many_minted.rekeyed,
+        ),
+        (
+            "watch runs of a copy-answered watch when this device then edits that row",
+            few_minted.edited,
+            many_minted.edited,
+        ),
+    ] {
+        pass &= super::one(item, name, "runs", u64::from(n), few, many);
+    }
+    pass &= few_minted.shown == "se" && many_minted.shown == "se";
     for (name, few, many) in [
         (
             "watch runs of a copy-answered watch reading rows by id when a page rewrites one it does not show",

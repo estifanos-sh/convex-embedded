@@ -92,7 +92,6 @@ impl Copied {
     }
 }
 
-/// A row a copy of the deployment's spliced in, and the collaborative fields it showed of it.
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadShown {
     pub(crate) table: String,

@@ -732,6 +732,13 @@ impl Core {
         self.watches.causes()
     }
 
+    /// The copied rows' entries the readers re-filed so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_shown_refiled(&self) -> u64 {
+        self.watches.shown_refiled()
+    }
+
     /// The providers the core's identity admission and its session holder have examined, which
     /// the scale gates count.
     #[cfg(feature = "bench")]

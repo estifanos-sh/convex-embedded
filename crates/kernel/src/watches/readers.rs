@@ -133,6 +133,8 @@ pub(crate) struct Readers {
     unnamed: ByRow<Filers>,
     /// docs/spec/queries/watches.yaml, Copied
     shown: ByTable<ByRow<ByField>>,
+    #[cfg(feature = "bench")]
+    shown_refiled: u64,
 }
 
 impl Readers {
@@ -257,9 +259,19 @@ impl Readers {
             self.add_unnamed(reader, &came);
         }
         if old.shown != new.shown {
-            self.delete_shown(reader, &old.shown);
-            self.add_shown(reader, &new.shown);
+            let (gone, came) = differ_shown(&old.shown, &new.shown);
+            #[cfg(feature = "bench")]
+            {
+                self.shown_refiled += (gone.len() + came.len()) as u64;
+            }
+            self.delete_shown(reader, &gone);
+            self.add_shown(reader, &came);
         }
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn shown_refiled(&self) -> u64 {
+        self.shown_refiled
     }
 
     fn add_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
@@ -701,6 +713,45 @@ fn differ(old: &[Arc<str>], new: &[Arc<str>]) -> (Vec<Arc<str>>, Vec<Arc<str>>) 
                     right.next();
                 }
                 Ordering::Equal => {
+                    left.next();
+                    right.next();
+                }
+            },
+        }
+    }
+    (gone, came)
+}
+
+/// The rows only `old` holds and those only `new` holds, a row whose shown fields changed in both,
+/// all sorted by table and id.
+fn differ_shown(old: &[ReadShown], new: &[ReadShown]) -> (Vec<ReadShown>, Vec<ReadShown>) {
+    let (mut gone, mut came) = (Vec::new(), Vec::new());
+    let (mut left, mut right) = (old.iter().peekable(), new.iter().peekable());
+    loop {
+        match (left.peek(), right.peek()) {
+            (None, None) => break,
+            (Some(row), None) => {
+                gone.push((*row).clone());
+                left.next();
+            }
+            (None, Some(row)) => {
+                came.push((*row).clone());
+                right.next();
+            }
+            (Some(a), Some(b)) => match a.table.cmp(&b.table).then_with(|| a.id.cmp(&b.id)) {
+                Ordering::Less => {
+                    gone.push((*a).clone());
+                    left.next();
+                }
+                Ordering::Greater => {
+                    came.push((*b).clone());
+                    right.next();
+                }
+                Ordering::Equal => {
+                    if a != b {
+                        gone.push((*a).clone());
+                        came.push((*b).clone());
+                    }
                     left.next();
                     right.next();
                 }
