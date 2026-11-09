@@ -14,7 +14,6 @@ import { currentRuntime, stateRefused } from "../contract/wire";
 import { fingerprint, hashDocument, withheldPrint } from "../lib/hash";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
-import { Lineage } from "../component/sequenced/lineage";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
@@ -815,21 +814,17 @@ export class Page {
         ? [{ row, ...held }]
         : [];
     });
-    const fields = sent.flatMap(({ row }) =>
-      row.mergeFields.map((field) => Lineage.ref(row.table, row.rowId, field)),
-    );
     const rows = sent.flatMap(({ row }) =>
-      row.withheld === true ? [] : [{ table: row.table, id: row.rowId }],
+      row.withheld === true ? [] : [{ table: row.table, id: row.rowId, fields: row.mergeFields }],
     );
     const upTo = ctx.meta.getSnapshotTs();
     const identity = await Identities.of(ctx);
     const stamped = of === "rows";
     const { caps, lineages } =
-      fields.length === 0 && rows.length === 0 && !stamped
+      rows.length === 0 && !stamped
         ? { caps: [], lineages: [] }
         : await ctx.runQuery(this.installation.component.fields.caps, {
             ...(identity === undefined ? {} : { identity }),
-            fields,
             upTo,
             stamped,
             rows,

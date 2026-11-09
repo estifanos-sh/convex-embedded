@@ -182,7 +182,11 @@ export class Author {
 
   async grant(): Promise<void> {
     const { cap, upTo } = await (this.opener?.() ??
-      (this.gate.hosted.mutation(grant, { field: this.ref }) as Promise<{
+      (this.gate.hosted.mutation(grant, {
+        table: this.table,
+        id: this.id,
+        field: this.field,
+      }) as Promise<{
         cap?: string;
         upTo?: bigint;
       }>));

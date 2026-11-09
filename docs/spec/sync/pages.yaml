@@ -236,8 +236,9 @@ Stateless:
     query, answering what its run returns under the caller and writing nothing, and reading
     no component state but the fields it renders, the keys its bounds are sealed under (Sealed) and
     the lineage of the rows it sends (fields/lineage.yaml, Carried), so a page is the device's alone
-    and a plain page makes no component call but one. The device names its pages, keeps each one's span (Watch, Owed) and
-    runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
+    and an answer sending rows, and every `rows` answer, makes one component call, for the rows'
+    lineages and capabilities, and an open or re-run sending none makes none. The device names its pages, keeps each one's span (Watch, Owed)
+    and runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
     to close or collect, and a deployment restored from a backup is caught up by every watch its
     restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,
     an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and a
@@ -390,7 +391,9 @@ Echo:
     record inserted under a hosted id the device has yet to learn: its change names the row's
     lineage, the id the device minted (fields/lineage.yaml, Carried), so the row lands as the one
     the device minted and holds, never beside it, however the answer was lost, while the replay
-    fence holds pushes (Attempt) or the deployment refuses the session's tokens. A job a record
+    fence holds pushes (Attempt) or the deployment refuses the session's tokens. A withheld row
+    names no lineage, and none is needed: it is a member that writes no row (Unreturned), so
+    nothing renders it beside the device's. A job a record
     scheduled has no lineage, a job being named on the device only by the record's settlement
     (storage/ids.md, Settled), so a page write waits, whole, while it holds a row of
     `_scheduled_functions` (a member, a withheld row or a row its result splices in) and an
@@ -399,7 +402,10 @@ Echo:
     wire, until it is answered or the deployment answers that it admitted nothing from its counter
     on; the writes staged after it wait behind it, so pages land in the order they were read and
     none in part. That wait never holds a page a push waits on: while the replay fence holds pushes
-    or the deployment refused the session's tokens, no record goes, and pages land. Nor does it wait
+    or the deployment refused the session's tokens, no record goes, and pages land. That is the one
+    window left in which a page can show a job a record scheduled, whose answer a closed socket or a
+    crash lost, beside the one the device holds, until a push names each job's local id and the
+    deployment files it as a row's lineage. Nor does it wait
     on a page: a record a field's landing holds back (fields/log.yaml, Unlanded) waits on the
     field's feed, read to the bound its own write or an `open` holds (fields/log.yaml, Seeded),
     never to a page's, and a capability the deployment does not take ends that wait. A record

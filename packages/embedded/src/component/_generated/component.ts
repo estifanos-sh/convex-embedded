@@ -138,9 +138,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          fields: Array<string>;
           identity?: string;
-          rows: Array<{ id: string; table: string }>;
+          rows: Array<{ fields: Array<string>; id: string; table: string }>;
           stamped: boolean;
           upTo: bigint;
         },

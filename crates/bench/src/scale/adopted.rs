@@ -1,16 +1,11 @@
-//! `adopted`: a row a record inserted reaching the device in a page before the record's answer
-//! (docs/spec/sync/pages.yaml, Echo): the device holds one row a record, the one it minted, never
-//! the deployment's beside it. Each window is forced with `n` and `10n` held pages:
-//!
-//! - `crashed`: the store ended after handing the call, and a page write it lost fences replay,
-//!   so the reopened store's page lands while no record can go; then the record goes and settles.
-//! - `closed`: the socket closed before the call's answer; a page read past the commit lands on
-//!   the next socket while the record goes again; then it settles.
+//! `adopted`: docs/spec/sync/pages.yaml, Echo, each window at `n` and `10n` held pages.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use remote::{Command, Input};
+use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
+use value::{Object, Value};
 
 use super::driver::{entered, prepare, queue, report, store, Deployment};
 use crate::fixture::device::schema;
@@ -21,6 +16,7 @@ const HOSTED: usize = 900_003;
 enum Window {
     Crashed,
     Closed,
+    Deleted,
 }
 
 fn born(hosted: &str, minted: &str) -> String {
@@ -33,6 +29,46 @@ fn answer(hosted: &str) -> String {
     format!(
         r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     )
+}
+
+fn removed(hosted: &str) -> String {
+    format!(
+        r#"{{"outcome":"none","readyThrough":1,"rows":[{{"op":"del","table":"notes","rowId":"{hosted}","plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+    )
+}
+
+fn delete(store: &storage::EmbeddedStore, id: &str) -> Result<(), storage::StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: "deleted".to_owned(),
+            function: "notes:remove".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        }),
+    })?;
+    store.run().write(
+        &RunWrite::Delete {
+            table: "notes".to_owned(),
+            id: id.to_owned(),
+            root: true,
+        },
+        RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &[],
+    )?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
 }
 
 fn pushed(deployment: &mut Deployment) -> Result<(), String> {
@@ -73,15 +109,21 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
     let name = match window {
         Window::Crashed => format!("adopted-crashed-{n}"),
         Window::Closed => format!("adopted-closed-{n}"),
+        Window::Deleted => format!("adopted-deleted-{n}"),
     };
     let (store, mut entropy) = store(dir, &name)?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let mut deployment = entered(Arc::clone(&store), value::Entropy::new(entropy.read()), n)?;
     deployment.drain()?;
+    deployment.moved()?;
     queue(&store, "pushed", None).map_err(|error| error.to_string())?;
+    let minted = crate::fixture::minted("notes", 0);
+    if matches!(window, Window::Deleted) {
+        delete(&store, &minted).map_err(|error| error.to_string())?;
+    }
     pushed(&mut deployment)?;
     let hosted = super::store::convex_id(HOSTED);
-    let row = born(&hosted, &crate::fixture::minted("notes", 0));
+    let row = born(&hosted, &minted);
     let landed = match window {
         Window::Crashed => {
             let (store, pages) = deployment.close();
@@ -110,11 +152,13 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
             pushed(&mut deployment)?;
             landed
         }
-        Window::Closed => {
-            deployment.pushes.clear();
-            deployment.reconnect()?;
-            if deployment.pushes.is_empty() {
-                return Err("the record did not go again".to_owned());
+        Window::Closed | Window::Deleted => {
+            if matches!(window, Window::Closed) {
+                deployment.pushes.clear();
+                deployment.reconnect()?;
+                if deployment.pushes.is_empty() {
+                    return Err("the record did not go again".to_owned());
+                }
             }
             let query = deployment.watch("pg0").ok_or("no watch of the page")?;
             let changed =
@@ -124,7 +168,11 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
             [learned(&deployment, &hosted)?, rows(&deployment, n)?]
         }
     };
-    deployment.commit(&answer(&hosted));
+    let answers = match window {
+        Window::Deleted => format!("{},{}", answer(&hosted), removed(&hosted)),
+        Window::Crashed | Window::Closed => answer(&hosted),
+    };
+    deployment.commit(&answers);
     deployment.drain()?;
     Ok([landed[0], landed[1], rows(&deployment, n)?])
 }
@@ -132,16 +180,22 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 1;
     let mut held = true;
-    for (window, label) in [
-        (Window::Crashed, "crashed after handing, replay fenced"),
-        (Window::Closed, "socket closed before the answer"),
+    for (window, label, shown) in [
+        (Window::Crashed, "crashed after handing, replay fenced", 1),
+        (Window::Closed, "socket closed before the answer", 1),
+        (Window::Deleted, "a queued delete behind the insert", 0),
     ] {
         let at = adopted(dir, window, n)?;
         let at_m = adopted(dir, window, 10 * n)?;
-        for (step, unit, index) in [
-            ("the page past the commit landed first", "pages landed", 0),
-            ("then", "rows a record", 1),
-            ("the record settled", "rows a record", 2),
+        for (step, unit, index, bound) in [
+            (
+                "the page past the commit landed first",
+                "pages landed",
+                0,
+                1,
+            ),
+            ("then", "rows a record", 1, shown),
+            ("the records settled", "rows a record", 2, shown),
         ] {
             held &= report(
                 &format!("adopted: {label}: {step}"),
@@ -149,8 +203,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                 n,
                 at[index],
                 at_m[index],
-                "= 1",
-                at[index] == 1 && at_m[index] == 1,
+                &format!("= {bound}"),
+                at[index] == bound && at_m[index] == bound,
             );
         }
     }

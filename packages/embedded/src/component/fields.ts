@@ -57,7 +57,7 @@ import type {
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Carried, FieldRef, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
 
 const NOTHING = hashValue(Domain.PLAIN, null);
@@ -732,21 +732,23 @@ export const wedge = mutation({
   },
 });
 
-/** {@link Capability}, {@link Carried} */
+/** {@link Capability}, {@link Carried}, {@link FieldRef} */
 export const caps = query({
   args: {
     identity: v.optional(v.string()),
-    fields: v.array(v.string()),
     upTo: v.int64(),
     stamped: v.boolean(),
-    rows: v.array(v.object({ table: v.string(), id: v.string() })),
+    rows: v.array(v.object({ table: v.string(), id: v.string(), fields: v.array(v.string()) })),
   },
   returns: v.object({ caps: v.array(v.string()), lineages: v.array(v.string()) }),
-  handler: async (ctx, { identity, fields, upTo, stamped, rows }) => {
+  handler: async (ctx, { identity, upTo, stamped, rows }) => {
     const lineages = await new Lineage(ctx.db).of(rows);
-    if (!stamped && fields.length === 0) return { caps: [], lineages };
+    const refs = rows.flatMap(({ table, fields }, at) =>
+      fields.map((field) => Lineage.ref(table, lineages[at] ?? "", field)),
+    );
+    if (!stamped && refs.length === 0) return { caps: [], lineages };
     const capabilities = await Capabilities.open(ctx.db);
-    return { caps: fields.map((field) => capabilities.cap(identity, field, upTo)), lineages };
+    return { caps: refs.map((ref) => capabilities.cap(identity, ref, upTo)), lineages };
   },
 });
 

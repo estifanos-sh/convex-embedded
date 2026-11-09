@@ -167,7 +167,7 @@ export class FieldBorn {
     await gate.idle();
     const settled = await this.#row(id);
     this.#same(field, settled?.[field], last, `${label}: the row past a settle`);
-    const { cap, upTo } = (await gate.hosted.mutation(grant, { field: ref })) as {
+    const { cap, upTo } = (await gate.hosted.mutation(grant, { table: "borns", id, field })) as {
       cap: string;
       upTo: bigint;
     };
@@ -342,8 +342,7 @@ export class FieldBorn {
     }
     await gate.idle();
     const devices = [this.#author(id, field), this.#author(id, field)] as const;
-    const ref = Lineage.ref("borns", id, field);
-    const { cap, upTo } = (await gate.hosted.mutation(grant, { field: ref })) as {
+    const { cap, upTo } = (await gate.hosted.mutation(grant, { table: "borns", id, field })) as {
       cap: string;
       upTo: bigint;
     };

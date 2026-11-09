@@ -4,7 +4,6 @@ import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { Lineage } from "../../src/component/sequenced/lineage";
 import { Domain } from "../../src/lib/domain";
 import { canonicalJson, hashValue } from "../../src/lib/hash";
 import { Limit } from "../../src/lib/limit";
@@ -611,8 +610,11 @@ export class FieldHeads {
     const hostedId = answers[0]?.effects?.inserts[0]?.id;
     print(`  the insert answered ${answers[0]?.outcome}: minted ${lineage}, hosted ${hostedId}`);
     if (hostedId === undefined) return gate.fail("spelled: the insert named no row");
-    const ref = Lineage.ref("kinds", id, "nested");
-    const { cap, upTo } = (await gate.hosted.mutation(grant, { field: ref })) as {
+    const { cap, upTo } = (await gate.hosted.mutation(grant, {
+      table: "kinds",
+      id,
+      field: "nested",
+    })) as {
       cap: string;
       upTo: bigint;
     };
