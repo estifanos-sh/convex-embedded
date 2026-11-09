@@ -1128,7 +1128,7 @@ impl Txn<'_> {
             .as_ref()
             .and_then(|doc| at_path(doc, &place.2))
             .unwrap_or(&Value::Null);
-        Ok(digest_of(held))
+        self.fields_proved(place, held.clone())
     }
 
     /// Whether `push` names a field whose log has yet to land: it goes once it has, as a row.

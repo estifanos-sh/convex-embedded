@@ -55,13 +55,14 @@ impl Id<'_> {
     /// Named): the hosted id of a row another replica minted, so a value naming it renders that
     /// id whether or not the store holds the row. A lineage this replica minted names the row it
     /// holds under it (docs/spec/fields/lineage.yaml, Pair), so its pair is never filed. Answers
-    /// the lineage of each pair it filed.
+    /// the lineage of each pair it filed, and the commit that wrote the rows naming one
+    /// (docs/spec/storage/ids.md, Unnamed).
     pub fn name(
         &self,
         named: &[crate::types::RemoteIdMapping],
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
         if named.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -83,7 +84,8 @@ impl Id<'_> {
                         .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
                     filed.push(lineage.to_owned());
                 }
-                Ok(filed)
+                let commit = txn.refs_paired(&filed)?;
+                Ok((filed, commit))
             })
         })
     }

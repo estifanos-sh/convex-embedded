@@ -3,7 +3,8 @@
 //! minted id kept as its lineage (docs/spec/storage/ids.md, Settled). The rows that name the
 //! minted id meanwhile are recorded as they are written (`[Refs]`), so the settlement rewrites
 //! exactly those, in its own transaction; a queued push keeps the ids its mutation ran with and
-//! is read through their lineage.
+//! is read through their lineage. A row naming an id another replica minted, its pair not yet
+//! filed, is recorded alike, and filing the pair rewrites it (docs/spec/storage/ids.md, Unnamed).
 
 use value::{Minted, Value};
 
@@ -56,9 +57,9 @@ impl Txn<'_> {
 
     /// Before a batch writes its rows, names each id they hold of a row or file whose settlement
     /// filed it under its hosted id by that hosted id, and records each they hold of one filed
-    /// under its minted id still: a row with a mapping, a file whose upload has not completed (a
-    /// hosted file's alias stays): a stale id an application kept, or a deployment's row that
-    /// names one, is never stored. A collaborative value keeps its ids as written
+    /// under its minted id still: a row with a mapping or none yet, a file whose upload has not
+    /// completed (a hosted file's alias stays): a stale id an application kept, or a deployment's
+    /// row that names one, is never stored. A collaborative value keeps its ids as written
     /// (docs/spec/fields/lineage.yaml, Row), so only what it holds still filed is recorded.
     pub(super) fn refs_note(&self, batch: &mut WriteBatch<'_>) -> Result<(), StorageError> {
         let mut held = Vec::new();
@@ -113,11 +114,11 @@ impl Txn<'_> {
             .map(|mapping| (mapping.table.as_str(), mapping.local_id.as_str()))
             .collect::<FxHashSet<_>>();
         for (table, id, holder, holder_id) in &held {
-            if fresh.contains(&(table.as_str(), id.as_str()))
-                || self
-                    .id_read(table, id)?
-                    .is_some_and(|mapping| table != STORAGE || mapping.convex_id().is_none())
-            {
+            let unsettled = match self.id_read(table, id)? {
+                Some(mapping) => table != STORAGE || mapping.convex_id().is_none(),
+                None => table != STORAGE,
+            };
+            if unsettled || fresh.contains(&(table.as_str(), id.as_str())) {
                 let identity = self.identity_key.read();
                 self.driver
                     .keys(&mut |keys| keys.ref_write(&identity, table, id, holder, holder_id))?;
@@ -248,6 +249,44 @@ impl Txn<'_> {
         for (runtime, id, doc) in moved {
             self.doc_renamed(&runtime, id, &doc, &rename, true)?;
         }
+        self.refs_renamed(named, &renamed, &mut rows)?;
+        self.refs_commit(rows).map(Some)
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) fn refs_paired(
+        &self,
+        lineages: &[String],
+    ) -> Result<Option<CommitResult>, StorageError> {
+        let mut renamed: FxHashMap<String, String> = FxHashMap::default();
+        let mut named = FxHashSet::default();
+        for lineage in lineages {
+            let Some(minted) = Minted::decode(lineage) else {
+                continue;
+            };
+            let Some(hosted) = self.lineage_read(minted.table, lineage)? else {
+                continue;
+            };
+            named.extend(self.refs_take(minted.table, lineage)?);
+            renamed.insert(lineage.clone(), hosted);
+        }
+        let mut rows = Vec::new();
+        self.refs_renamed(named, &renamed, &mut rows)?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        self.refs_commit(rows).map(Some)
+    }
+
+    /// Writes each row of `named` still held, under the id it is filed by now, with every id
+    /// `renamed` holds named by its hosted id.
+    fn refs_renamed(
+        &self,
+        named: FxHashSet<(String, String)>,
+        renamed: &FxHashMap<String, String>,
+        rows: &mut Vec<RowKey>,
+    ) -> Result<(), StorageError> {
+        let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
         for (table, id) in named {
             let id = match renamed.get(&id) {
                 Some(hosted) => hosted.clone(),
@@ -269,10 +308,14 @@ impl Txn<'_> {
                 document_id: id,
             });
         }
+        Ok(())
+    }
+
+    fn refs_commit(&self, rows: Vec<RowKey>) -> Result<CommitResult, StorageError> {
         let mut tables: Vec<String> = rows.iter().map(|row| row.table.clone()).collect();
         tables.sort_unstable();
         tables.dedup();
-        let commit = self.write_commit(
+        self.write_commit(
             tables,
             rows,
             Vec::new(),
@@ -280,8 +323,7 @@ impl Txn<'_> {
                 source: CommitSource::Remote,
                 ..CommitOptions::default()
             },
-        )?;
-        Ok(Some(commit))
+        )
     }
 
     /// Files `row` under its hosted id, all but its document, which it answers taken out of the

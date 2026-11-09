@@ -639,11 +639,13 @@ impl Feeds {
             }
         }
         if !pairs.is_empty() {
-            tick.named.extend(
-                session
-                    .store
-                    .write(move |store| Ok(store.id().name(&pairs)?))?,
-            );
+            let (filed, commit) = session
+                .store
+                .write(move |store| Ok(store.id().name(&pairs)?))?;
+            tick.named.extend(filed);
+            if let Some(commit) = commit {
+                tick.committed(&commit);
+            }
         }
         self.apply(session, tick, name, tail, up_to)
     }

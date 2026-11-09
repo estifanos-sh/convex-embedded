@@ -1,6 +1,7 @@
 //! What holds an id this device minted for a row or file whose insert or upload has not settled
-//! (docs/spec/storage/ids.md, Settled): `[Refs][identity][table][id][holder table][holder id]` →
-//! empty, each id as a document key holds it ([`super::documents::id_field`]). A local write keeps
+//! (docs/spec/storage/ids.md, Settled), or another replica minted for a row whose pair is not
+//! filed (Unnamed): `[Refs][identity][table][id][holder table][holder id]` →
+//! empty, each id as a document key holds it ([`super::documents::id_field`]). A write keeps
 //! one for each such id its row holds, so the settlement that answers the hosted id rewrites
 //! exactly the rows that name it, never scanning a table. A queued push names its ids as its
 //! mutation ran and is read through their lineage, so it keeps none.
@@ -10,7 +11,8 @@ use super::Keys;
 use crate::error::StorageError;
 
 impl Keys<'_> {
-    /// Records that `holder`'s row `row` holds the id `id` of `table`'s unsettled row or file.
+    /// Records that `holder`'s row `row` holds the id `id` of `table`'s unsettled or unpaired row
+    /// or file.
     pub(crate) fn ref_write(
         &mut self,
         identity: &str,

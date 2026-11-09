@@ -625,6 +625,7 @@ impl Txn<'_> {
         }
         let mut projection =
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+        projection.committed.extend(self.refs_paired(&named)?);
         projection.named.extend(named);
         projection.committed.extend(self.remote_settle_uncarried(
             settlement,
@@ -1243,6 +1244,7 @@ impl Txn<'_> {
                 committed.push(commit);
             }
         }
+        committed.extend(self.refs_paired(&named)?);
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,
@@ -2060,6 +2062,7 @@ impl Txn<'_> {
         }
         let mut result =
             self.remote_doc_page_write(applicable.into_iter().map(Cow::Borrowed).collect(), false)?;
+        result.committed.extend(self.refs_paired(&named)?);
         result.named.extend(named);
         for (table, local_id, now_ms) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {
