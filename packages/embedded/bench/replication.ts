@@ -12,6 +12,9 @@ import type { Memory } from "./linear/probe";
 import { Replica } from "./linear/replica";
 import { Wire } from "./linear/wire";
 
+import type { Withheld } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
+
 /**
  * The replication workloads in a Node process: a device on the addon an application loads,
  * replicating with the private backend `run.ts --venue backend` started and deployed the
@@ -24,8 +27,12 @@ import { Wire } from "./linear/wire";
  *   keystrokes into every note, and the device comes back; timed until its list shows them all.
  *   `EMBEDDED_CATCHUP_RESTARTS` closes and reopens its store that many times on the way, each
  *   once an equal share more of the keystrokes shows.
- * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
- *   coming back online until the deployment holds them all.
+ * - `push`: the device holds every note whole, as only a page that returns a row lets it write
+ *   that row offline ({@link Unreturned}, {@link Withheld}), goes offline and types `operations`
+ *   keystrokes round the notes; timed from coming back online until the deployment holds them
+ *   all. With `EMBEDDED_BENCH_PLAIN_URL`, plain Convex's own client then sends the same
+ *   keystrokes at once to a plain table there, as it sends what it queued offline, timed until
+ *   each is answered (`plain`).
  * - `remote-edits-hidden`: as `remote-edits`, the device holding a list that reads no
  *   collaborative field; timed until a note the second client inserts after its edits shows.
  * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
@@ -43,6 +50,7 @@ import { Wire } from "./linear/wire";
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
+const plainUrl = env.EMBEDDED_BENCH_PLAIN_URL;
 const workload = env.EMBEDDED_LINEAR_PHASE;
 const notes = Number(env.EMBEDDED_LINEAR_SCALES ?? 200);
 const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
@@ -63,6 +71,9 @@ const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
 const remove = makeFunctionReference<"mutation">("notes:remove");
 const idList = makeFunctionReference<"query">("notes:ids");
 const list = makeFunctionReference<"query">("notes:list");
+const rows = makeFunctionReference<"query">("notes:rows");
+const plainSeed = makeFunctionReference<"mutation">("controls:seed");
+const plainSet = makeFunctionReference<"mutation">("controls:set");
 
 interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
@@ -116,11 +127,12 @@ stage.at = "open";
 await replica.open(true);
 stage.at = "held";
 // The hidden workload holds no list of the notes' text: only its own list of their ids.
+const offline = workload === "push" || workload === "push-refused";
 const held =
   workload === "remote-edits-hidden"
     ? ({ page: [] } satisfies Listed)
-    : await replica.hold<Listed>(
-        list,
+    : await replica.hold<{ page: { _id: GenericId<"notes"> }[] }>(
+        offline ? rows : list,
         listArgs,
         (answer) => answer.page.length === (single ? 1 : notes),
       );
@@ -137,6 +149,22 @@ const begin = () => {
 };
 /** Seconds since the epoch, as the backend's logs stamp each execution. */
 const epoch = (at: number) => (performance.timeOrigin + at) / 1000;
+const plainPush = async (at: string): Promise<{ ms: number }> => {
+  stage.at = "push: plain";
+  const ids: string[] = await new ConvexHttpClient(at).mutation(plainSeed, { run, count: notes });
+  const client = new ConvexClient(at);
+  const sent: Promise<unknown>[] = [];
+  const began = performance.now();
+  for (let typed = 0; typed < operations; typed += 1) {
+    const id = ids[typed % ids.length];
+    const body = "d".repeat(1 + Math.floor(typed / ids.length));
+    if (id !== undefined) sent.push(client.mutation(plainSet, { id, body }));
+  }
+  await Promise.all(sent);
+  const ms = performance.now() - began;
+  await client.close();
+  return { ms };
+};
 if (workload === "remote-edits") {
   begin();
   const device = replica.mutation(type, { id: first!, text: "d" });
@@ -275,6 +303,7 @@ if (workload === "remote-edits") {
 }
 const ended = performance.now();
 const ms = ended - started;
+const plain = workload === "push" && plainUrl !== undefined ? await plainPush(plainUrl) : undefined;
 const memory: Memory = {
   process: Footprint.read(),
   ...(counter === undefined ? {} : { heap: counter.read() }),
@@ -305,10 +334,13 @@ if (out !== undefined) {
     timed,
     wire: { sent: wire.sent, received: wire.received },
     ...(sorted.length === 0 ? {} : { latency: { p50: quantile(0.5), p90: quantile(0.9) } }),
+    ...(plain === undefined ? {} : { plain }),
   };
   await writeFile(path, JSON.stringify(report, null, 2));
 }
 const split = [...replica.split].filter(([key, value]) => value !== 0 && !key.startsWith("queued"));
 console.info(`replication split ${workload}: ${JSON.stringify(Object.fromEntries(split))}`);
 console.info(`replication bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits`);
+if (plain !== undefined)
+  console.info(`replication bench ${workload} plain: ${plain.ms.toFixed(1)} ms over ${operations}`);
 clearTimeout(guard);

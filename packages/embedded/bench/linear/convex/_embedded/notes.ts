@@ -24,6 +24,7 @@ export const { replicated, revisions } = new Module({
       pad: "mutation",
       removals: "query",
       remove: "mutation",
+      rows: "query",
       seed: "mutation",
       set: "mutation",
       setRun: "mutation",

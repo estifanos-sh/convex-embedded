@@ -305,6 +305,16 @@ export const titled = replicated.query({
   },
 });
 
+/** The notes of `run`, each whole, a page at a time: the rows a device then writes offline. */
+export const rows = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
 /** The ids of the notes of `run`, a page at a time: a list that reads no collaborative field. */
 export const ids = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },
