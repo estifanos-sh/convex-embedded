@@ -2073,7 +2073,7 @@ impl Txn<'_> {
             .filter(|(by, at, _)| *by == writer && *at > counter)
             .map(|(_, at, ordinal)| (*at, *ordinal))
             .collect();
-        if !later.is_empty() && matches!(logged, Logged::Settled(_)) {
+        if !later.is_empty() && !matches!(logged, Logged::Spent(..)) {
             self.fields_replaced(place, (writer, counter), false, None)?;
         }
         let mut rows = Vec::with_capacity(later.len());
