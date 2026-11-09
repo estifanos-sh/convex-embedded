@@ -382,14 +382,15 @@ export class Kotlin {
         .map(([name, value]) => `  const val ${name}: Long = ${value}L\n`)
         .join("");
     return (
-      `${header}package dev.convex.embedded.wire\n\n` + `object Limits {\n${constants(declared)}}\n`
+      `${header}package dev.convex.embedded.wire\n\n` +
+      `internal object Limits {\n${constants(declared)}}\n`
     );
   }
 
   static contract(header: string, ids: { wire: string; storage: string; host: string }): string {
     return (
       `${header}package dev.convex.embedded.wire\n\n` +
-      "object Contract {\n" +
+      "internal object Contract {\n" +
       `  const val BRIDGE: String = ${ids.host}\n` +
       `  const val WIRE: String = ${ids.wire}\n` +
       `  const val STORAGE: String = ${ids.storage}\n` +

@@ -3,7 +3,7 @@
 
 package dev.convex.embedded.wire
 
-object Limits {
+internal object Limits {
   const val documentBytes: Long = 1048576L
   const val documentNesting: Long = 16L
   const val valueNesting: Long = 64L
