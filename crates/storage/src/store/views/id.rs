@@ -167,6 +167,23 @@ impl Hosted<'_> {
         })
     }
 
+    /// The hosted spelling of the minted id `minted` of `table`, the id the deployment answers for
+    /// a row no replay inserted (docs/spec/storage/ids.md, Normalize), or `None` while `table`'s
+    /// number is unlearned.
+    pub fn behind(
+        &self,
+        table: &str,
+        minted: &value::Minted<'_>,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(self.number(table)?.map(|number| {
+            crate::keyspace::hosted::Hosted {
+                table: number,
+                internal: minted.bits,
+            }
+            .text()
+        }))
+    }
+
     /// `table`'s deployment table number, once a page or settlement carried one of its rows.
     pub fn number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         self.store.snapshot(|txn| {

@@ -54,9 +54,13 @@ until the pull files the row.
 
 ## Normalize
 
-`normalizeId` answers a minted spelling of a deployment table (`_storage`, `_scheduled_functions`
-included) only if this device minted it, else `null`, and a hosted id unless its table number, or the
-table another number names, says another table; existence is never checked.
+`normalizeId` answers a minted spelling of a replicated table as written, or as the id its row is
+filed under, and one this device never minted as the `Behind` id the deployment answers (the hosted
+spelling of its bytes; while the number is unlearned the spelling answers as written, and a query
+reruns once it is learned), whether or not the row exists; a minted
+spelling of `_storage` or `_scheduled_functions` only if this run minted it, else `null`; and a
+hosted id unless its table number, or the table another number names, says another table. Existence
+is never checked.
 
 ## Decoded
 

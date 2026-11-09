@@ -397,8 +397,9 @@ export class StoredCheck {
     // Each answer the device's run gave, offline and then online, against the deployment's replay
     // of the same push: an id the device minted while its file or row is filed under it answers
     // that minted id there and the hosted id here, a minted spelling of a table row it never
-    // minted null there and an id naming no row here (storage/ids.md, Behind), and every other
-    // answer is the same string.
+    // minted answers its hosted spelling there and, once the table's number is learned, here (storage/ids.md,
+    // Normalize; the first normalize runs before any folders row has been carried), and every
+    // other answer is the same string.
     const answered = (n: number) =>
       (nestedThere.find((row) => row.n === n)?.held ?? []).map(({ value }) =>
         value === "null" ? null : value,
@@ -412,7 +413,7 @@ export class StoredCheck {
     ];
     if (
       JSON.stringify(pendingThere) !== JSON.stringify(pendingWanted) ||
-      JSON.stringify(pending) !== JSON.stringify([null, ids[0], null, pending[3]]) ||
+      JSON.stringify(pending) !== JSON.stringify([null, ids[0], strangerRow, pending[3]]) ||
       pending[3] === null ||
       !pending[3].startsWith("folders|") ||
       pendingThere[2] === null ||
@@ -455,7 +456,8 @@ export class StoredCheck {
       null,
     ];
     if (
-      JSON.stringify(settled.slice(0, -1)) !== JSON.stringify(settledWanted(null)) ||
+      JSON.stringify(settled.slice(0, -1)) !==
+        JSON.stringify(settledWanted(pendingThere[2] ?? null)) ||
       JSON.stringify(settledThere?.slice(0, -1)) !==
         JSON.stringify(settledWanted(pendingThere[2] ?? null))
     )
