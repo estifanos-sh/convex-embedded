@@ -56,6 +56,7 @@ struct Deployment {
     asked: Vec<(u64, serde_json::Value)>,
     deleted: BTreeSet<u32>,
     edited: BTreeMap<u32, String>,
+    mints: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -417,6 +418,7 @@ impl Deployment {
                             r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
                             storage::CURRENT_WIRE_CONTRACT_ID
                         ),
+                        Some("resolve") => self.resolve(request),
                         Some("open") => {
                             let mut pinned = request.clone();
                             if pinned.get("end").is_none() {
@@ -471,6 +473,9 @@ impl Deployment {
                             );
                         };
                         let id = Self::id(at);
+                        if let Some(minted) = record["inserts"][0]["localId"].as_str() {
+                            self.mints.insert(minted.to_owned(), id.clone());
+                        }
                         format!(
                             r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
                         )
@@ -484,6 +489,23 @@ impl Deployment {
             }
             _ => Ok(None),
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo
+    fn resolve(&self, request: &serde_json::Value) -> String {
+        let named = request["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                row["lineage"]
+                    .as_str()
+                    .and_then(|lineage| self.mints.get(lineage))
+                    .map_or_else(|| "null".to_owned(), |hosted| format!(r#""{hosted}""#))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"named":[{named}]}}"#)
     }
 
     fn patched(&mut self, record: &serde_json::Value, counter: i64) -> Option<String> {
@@ -901,6 +923,7 @@ fn identified(
         asked: Vec::new(),
         deleted: BTreeSet::new(),
         edited: BTreeMap::new(),
+        mints: BTreeMap::new(),
     };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
