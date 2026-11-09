@@ -121,7 +121,9 @@ impl StorageError {
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Closed => "EMBEDDED_CLOSED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
-            Self::Inadmissible(..) | Self::Exceeded(_) => "EMBEDDED_INADMISSIBLE",
+            Self::Inadmissible(..) | Self::Exceeded(_) | Self::Engine(lsm::Error::Limit { .. }) => {
+                "EMBEDDED_INADMISSIBLE"
+            }
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::IncompatibleStore(_)
@@ -137,7 +139,9 @@ impl StorageError {
     pub const fn refusal(&self) -> Option<&'static str> {
         match self {
             Self::Inadmissible(refusal, _) => Some(refusal.code()),
-            Self::Exceeded(_) => Some(crate::types::Refusal::LimitExceeded.code()),
+            Self::Exceeded(_) | Self::Engine(lsm::Error::Limit { .. }) => {
+                Some(crate::types::Refusal::LimitExceeded.code())
+            }
             _ => None,
         }
     }

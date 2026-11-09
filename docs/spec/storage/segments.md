@@ -92,6 +92,13 @@ The version's mutex is held only to clone or swap its `Arc`, the replaced one dr
 The memtable has one writer and readers on any thread (LevelDB's contract) and holds its values, at
 most about three backlogs of log (the live one and the frozen one while it folds), so no read touches the log.
 
+## Lengths
+
+A commit's keys and range bounds are under 2^24 bytes, its values under 2^31 and its frame's payload
+under 4 GiB, the lengths the memtable's 32-bit arena words and the log's header hold (as Pebble's
+`arenaskl` bounds its 32-bit offsets); a commit past any is refused whole, `limitExceeded`, and writes
+nothing. Convex's 1 MiB document keeps every key and value the store writes far inside them.
+
 ## Retired
 
 A replaced segment is deleted once no pinned version reads it.

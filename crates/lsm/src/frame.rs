@@ -14,6 +14,24 @@ const WRITE: u8 = 1;
 const DELETE: u8 = 2;
 const RANGE: u8 = 3;
 
+/// One field of an operation, its bytes below `most` (docs/spec/storage/segments.md, Lengths).
+struct Field {
+    most: usize,
+    what: &'static str,
+    bound: &'static str,
+}
+
+const KEY: Field = Field {
+    most: 1 << 24,
+    what: "a key",
+    bound: "2^24 bytes",
+};
+const VALUE: Field = Field {
+    most: 1 << 31,
+    what: "a value",
+    bound: "2^31 bytes",
+};
+
 /// One operation of a commit, applied in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -89,16 +107,31 @@ impl<'a, I: Iterator<Item = Result<Item<'a>, Error>>> Iterator for Plain<I> {
 
 impl<'a, I: Iterator<Item = Result<Item<'a>, Error>>> Cursor<'a> for Plain<I> {}
 
-/// The payload bytes `ops` encode to.
-pub(crate) fn size(ops: &[Op]) -> usize {
-    ops.iter()
-        .map(|op| match op {
-            Op::Write(key, value) | Op::Range(key, value) => {
-                1 + width(key.len()) + key.len() + width(value.len()) + value.len()
-            }
-            Op::Delete(key) => 1 + width(key.len()) + key.len(),
-        })
-        .sum()
+/// The payload bytes `ops` encode to, or the refusal of the first length past its bound
+/// (docs/spec/storage/segments.md, Lengths).
+pub(crate) fn size(ops: &[Op]) -> Result<usize, Error> {
+    let mut size = 0usize;
+    for op in ops {
+        size = size.saturating_add(match op {
+            Op::Write(key, value) => 1 + KEY.take(key)? + VALUE.take(value)?,
+            Op::Range(lower, upper) => 1 + KEY.take(lower)? + KEY.take(upper)?,
+            Op::Delete(key) => 1 + KEY.take(key)?,
+        });
+    }
+    if u32::try_from(size).is_err() {
+        return Err(Error::limit("a commit", "4 GiB"));
+    }
+    Ok(size)
+}
+
+impl Field {
+    /// The bytes `field` takes in a payload.
+    fn take(&self, field: &[u8]) -> Result<usize, Error> {
+        if field.len() >= self.most {
+            return Err(Error::limit(self.what, self.bound));
+        }
+        Ok(width(field.len()) + field.len())
+    }
 }
 
 /// The header of a frame whose payload is `size` bytes and carries `sequence` and `synced`, its
@@ -183,7 +216,8 @@ pub(crate) fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok((field, &bytes[end..]))
 }
 
-/// A length as the formats store it. Callers bound every key, value, and block far below 4 GiB.
+/// A length as the formats store it, far below 4 GiB once each commit is within its bounds
+/// (docs/spec/storage/segments.md, Lengths).
 pub(crate) fn length(size: usize) -> u32 {
     u32::try_from(size).unwrap_or(u32::MAX)
 }

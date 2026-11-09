@@ -9,12 +9,13 @@
 //! costs the search and one step, however often the key was rewritten. Range deletions are kept
 //! beside it, in the engine's version (`Ranged`).
 //!
-//! Nodes, links, keys and versions with their values lie in an arena of word chunks that are made
-//! once and never move, every word an atomic. The writer fills a record's words with relaxed
-//! stores and publishes it by a release store of the link or chain head that reaches it; a
-//! reader's acquire load of that word sees everything written before. So nothing here is
-//! `unsafe`, and a key costs its bytes rounded up to words and three words beside its links, about
-//! one and a third, and a version its value so rounded and three words.
+//! Nodes, links, keys and versions with their values lie in an arena of 32-bit word chunks that
+//! are made once and never move, every word an atomic and every address one word, as Pebble's
+//! `arenaskl` offsets are. The writer fills a record's words with relaxed stores and publishes it
+//! by a release store of the link or chain head that reaches it; a reader's acquire load of that
+//! word sees everything written before. So nothing here is `unsafe`, and a key costs its bytes
+//! rounded up to words and three words beside its links, about one and a third, and a version
+//! its value so rounded and four words.
 //!
 //! Each node also links back to the node before it at the bottom level, so a descending walk
 //! steps by one link as an ascending one does. The writer sets a node's back link before linking
@@ -24,12 +25,14 @@
 
 use std::cmp::Ordering as Order;
 use std::ops::Bound;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+/// Bits of an address that name a word in its chunk; the rest name the chunk.
+const OFFSET: u32 = 14;
 /// Words an arena chunk is made with, unless a record needs more: it then gets a chunk of its
 /// own. A chunk never grows, so each full chunk leaves less than one record unused.
-const CHUNK: usize = 8 * 1024;
+const CHUNK: usize = 1 << OFFSET;
 /// Chunks a directory holds, and directories a memtable may make: 65,536 chunks, past what
 /// three backlogs hold.
 const SPAN: usize = 256;
@@ -37,26 +40,27 @@ const SPAN: usize = 256;
 /// four, so the top level is about `log4` of the keys and 16 index any memtable addressable.
 const LEVELS: usize = 16;
 /// The address that names no record.
-const NIL: u64 = u64::MAX;
+const NIL: u32 = u32::MAX;
 /// The head node, the arena's first record: before every key, at every level.
-const HEAD: u64 = 0;
+const HEAD: u32 = 0;
 
-/// A node's words: its key's length and its height, its chain's head, its back link, then one
-/// link a level and its key.
+/// A node's words: its key's length (docs/spec/storage/segments.md, Lengths) and its height, its
+/// chain's head, its back link, then one link a level and its key.
 const NODE_SHAPE: usize = 0;
 const NODE_CHAIN: usize = 1;
 const NODE_BACK: usize = 2;
 const NODE_LINKS: usize = 3;
-/// A version's words: its stamp, its value's length and whether it writes, the next older
-/// version, then its value.
+/// A version's words: its stamp's high and low halves, its value's length
+/// (docs/spec/storage/segments.md, Lengths) and whether it writes, the next older version, then
+/// its value.
 const VERSION_STAMP: usize = 0;
-const VERSION_SHAPE: usize = 1;
-const VERSION_OLDER: usize = 2;
-const VERSION_VALUE: usize = 3;
+const VERSION_SHAPE: usize = 2;
+const VERSION_OLDER: usize = 3;
+const VERSION_VALUE: usize = 4;
 
-const WRITE: u64 = 1 << 32;
+const WRITE: u32 = 1 << 31;
 
-type Directory = Box<[OnceLock<Box<[AtomicU64]>>]>;
+type Directory = Box<[OnceLock<Box<[AtomicU32]>>]>;
 
 /// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
 /// generator that draws heights, and its finger: at each level, the last node before or at the key
@@ -69,7 +73,7 @@ struct Cursor {
     /// Words of the chunks made.
     words: usize,
     seed: u64,
-    finger: [u64; LEVELS],
+    finger: [u32; LEVELS],
 }
 
 pub(crate) struct Memtable {
@@ -115,19 +119,19 @@ impl Default for Memtable {
 
 /// One version a reader found: its address.
 #[derive(Clone, Copy)]
-pub(crate) struct Spot(u64);
+pub(crate) struct Spot(u32);
 
 impl Memtable {
     /// Bytes of the chunks it holds its versions in.
     pub(crate) fn bytes(&self) -> usize {
-        self.writer().words * size_of::<AtomicU64>()
+        self.writer().words * size_of::<AtomicU32>()
     }
 
     fn writer(&self) -> MutexGuard<'_, Cursor> {
         self.cursor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn chunk(&self, chunk: usize) -> Option<&[AtomicU64]> {
+    fn chunk(&self, chunk: usize) -> Option<&[AtomicU32]> {
         Some(
             self.chunks
                 .get(chunk / SPAN)?
@@ -138,30 +142,30 @@ impl Memtable {
     }
 
     /// The words from the record at `address` to its chunk's end.
-    fn record(&self, address: u64) -> &[AtomicU64] {
-        let chunk = usize::try_from(address >> 32).unwrap_or(usize::MAX);
-        let word = usize::try_from(address & u64::from(u32::MAX)).unwrap_or(usize::MAX);
+    fn record(&self, address: u32) -> &[AtomicU32] {
+        let chunk = usize::try_from(address >> OFFSET).unwrap_or(usize::MAX);
+        let word = usize::try_from(address).unwrap_or(usize::MAX) & (CHUNK - 1);
         self.chunk(chunk)
             .and_then(|chunk| chunk.get(word..))
             .unwrap_or_default()
     }
 
     /// The word `at` words into the record at `address`.
-    fn word(&self, address: u64, at: usize) -> Option<&AtomicU64> {
+    fn word(&self, address: u32, at: usize) -> Option<&AtomicU32> {
         self.record(address).get(at)
     }
 
-    fn load(&self, address: u64, at: usize) -> u64 {
+    fn load(&self, address: u32, at: usize) -> u32 {
         self.word(address, at)
             .map_or(0, |word| word.load(Ordering::Relaxed))
     }
 
     /// Takes `words` fresh words of the arena; answers their address.
-    fn take(&self, cursor: &mut Cursor, words: usize) -> u64 {
+    fn take(&self, cursor: &mut Cursor, words: usize) -> u32 {
         if cursor.room - cursor.used >= words {
-            let address = ((cursor.chunk as u64) << 32) | cursor.used as u64;
+            let address = (cursor.chunk << OFFSET) | cursor.used;
             cursor.used += words;
-            return address;
+            return u32::try_from(address).unwrap_or(NIL);
         }
         let room = words.max(CHUNK);
         let made = cursor.chunks;
@@ -170,7 +174,7 @@ impl Memtable {
                 .get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect())
                 .get(made % SPAN);
             if let Some(slot) = slot {
-                slot.get_or_init(|| (0..room).map(|_| AtomicU64::new(0)).collect());
+                slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());
             }
         }
         cursor.chunks += 1;
@@ -182,21 +186,21 @@ impl Memtable {
             cursor.used = words;
             cursor.room = room;
         }
-        (made as u64) << 32
+        u32::try_from(made << OFFSET).unwrap_or(NIL)
     }
 
     /// Writes each of `words` into the words of `record` from `at`, in order.
-    fn fill(record: &[AtomicU64], at: usize, words: impl Iterator<Item = u64>) {
+    fn fill(record: &[AtomicU32], at: usize, words: impl Iterator<Item = u32>) {
         for (word, value) in record.get(at..).unwrap_or_default().iter().zip(words) {
             word.store(value, Ordering::Relaxed);
         }
     }
 
-    /// `bytes` as words of eight, the last padded with zeros, each read by `word`.
-    fn words(bytes: &[u8], word: fn([u8; 8]) -> u64) -> impl Iterator<Item = u64> + '_ {
-        let (whole, rest) = bytes.as_chunks::<8>();
+    /// `bytes` as words of four, the last padded with zeros, each read by `word`.
+    fn words(bytes: &[u8], word: fn([u8; 4]) -> u32) -> impl Iterator<Item = u32> + '_ {
+        let (whole, rest) = bytes.as_chunks::<4>();
         let last = (!rest.is_empty()).then(|| {
-            let mut padded = [0u8; 8];
+            let mut padded = [0u8; 4];
             padded[..rest.len()].copy_from_slice(rest);
             word(padded)
         });
@@ -204,44 +208,47 @@ impl Memtable {
     }
 
     /// Appends the `len` bytes held from word `at` of the record at `address` to `out`.
-    fn copy(&self, address: u64, at: usize, len: usize, out: &mut Vec<u8>) {
+    fn copy(&self, address: u32, at: usize, len: usize, out: &mut Vec<u8>) {
         out.reserve(len);
         let words = self.record(address).get(at..).unwrap_or_default();
-        let whole = words.get(..len / 8).unwrap_or_default();
+        let whole = words.get(..len / 4).unwrap_or_default();
         for word in whole {
             out.extend_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
         }
-        if let Some(last) = words.get(len / 8).filter(|_| !len.is_multiple_of(8)) {
-            out.extend_from_slice(&last.load(Ordering::Relaxed).to_le_bytes()[..len % 8]);
+        if let Some(last) = words.get(len / 4).filter(|_| !len.is_multiple_of(4)) {
+            out.extend_from_slice(&last.load(Ordering::Relaxed).to_le_bytes()[..len % 4]);
         }
     }
 
     /// A node of `height` levels for `key` whose chain starts at `chain`, linked nowhere yet.
-    fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u64) -> u64 {
-        let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(8));
+    fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u32) -> u32 {
+        let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(4));
         let record = self.record(address);
-        let head = [((key.len() as u64) << 8) | height as u64, chain, NIL];
-        Self::fill(record, NODE_SHAPE, head.into_iter());
+        let shape = u32::try_from((key.len() << 8) | height).unwrap_or(u32::MAX);
+        Self::fill(record, NODE_SHAPE, [shape, chain, NIL].into_iter());
         Self::fill(record, NODE_LINKS, std::iter::repeat_n(NIL, height));
         Self::fill(
             record,
             NODE_LINKS + height,
-            Self::words(key, u64::from_be_bytes),
+            Self::words(key, u32::from_be_bytes),
         );
         address
     }
 
     /// A version stamped `stamp` writing `value`, or deleting, before `older`.
-    fn version(&self, cursor: &mut Cursor, value: Option<&[u8]>, stamp: u64, older: u64) -> u64 {
+    fn version(&self, cursor: &mut Cursor, value: Option<&[u8]>, stamp: u64, older: u32) -> u32 {
         let bytes = value.unwrap_or_default();
-        let address = self.take(cursor, VERSION_VALUE + bytes.len().div_ceil(8));
+        let address = self.take(cursor, VERSION_VALUE + bytes.len().div_ceil(4));
         let record = self.record(address);
-        let shape = bytes.len() as u64 | if value.is_some() { WRITE } else { 0 };
-        Self::fill(record, VERSION_STAMP, [stamp, shape, older].into_iter());
+        let shape = u32::try_from(bytes.len()).unwrap_or(u32::MAX) & !WRITE
+            | if value.is_some() { WRITE } else { 0 };
+        let high = u32::try_from(stamp >> 32).unwrap_or(u32::MAX);
+        let low = u32::try_from(stamp & u64::from(u32::MAX)).unwrap_or(0);
+        Self::fill(record, VERSION_STAMP, [high, low, shape, older].into_iter());
         Self::fill(
             record,
             VERSION_VALUE,
-            Self::words(bytes, u64::from_le_bytes),
+            Self::words(bytes, u32::from_le_bytes),
         );
         address
     }
@@ -257,7 +264,7 @@ impl Memtable {
         (1 + drawn.trailing_zeros() as usize / 2).min(LEVELS)
     }
 
-    fn shape(&self, node: u64) -> (usize, usize) {
+    fn shape(&self, node: u32) -> (usize, usize) {
         let shape = self.load(node, NODE_SHAPE);
         (
             usize::try_from(shape >> 8).unwrap_or(0),
@@ -265,31 +272,32 @@ impl Memtable {
         )
     }
 
-    fn next(&self, node: u64, level: usize) -> u64 {
+    fn next(&self, node: u32, level: usize) -> u32 {
         self.word(node, NODE_LINKS + level)
             .map_or(NIL, |link| link.load(Ordering::Acquire))
     }
 
-    fn link(&self, node: u64, level: usize, to: u64) {
+    fn link(&self, node: u32, level: usize, to: u32) {
         if let Some(link) = self.word(node, NODE_LINKS + level) {
             link.store(to, Ordering::Release);
         }
     }
 
     /// The node before `node` at the bottom level, as its back link reads.
-    fn back(&self, node: u64) -> u64 {
+    fn back(&self, node: u32) -> u32 {
         self.word(node, NODE_BACK)
             .map_or(NIL, |back| back.load(Ordering::Acquire))
     }
 
-    fn link_back(&self, node: u64, to: u64) {
+    fn link_back(&self, node: u32, to: u32) {
         if let Some(back) = self.word(node, NODE_BACK) {
             back.store(to, Ordering::Release);
         }
     }
 
     /// Up to eight bytes of a key as a big-endian word, zeros past them: words compare as the
-    /// bytes do, and keys equal over their words by length, so a key compares a word at a time.
+    /// bytes do, and keys equal over their words by length, so a key compares eight bytes at a
+    /// time.
     fn piece(bytes: &[u8]) -> u64 {
         let mut word = [0u8; 8];
         word[..bytes.len()].copy_from_slice(bytes);
@@ -297,33 +305,34 @@ impl Memtable {
     }
 
     /// Node `node`'s key against `key`.
-    fn compare(&self, node: u64, key: &[u8]) -> Order {
+    fn compare(&self, node: u32, key: &[u8]) -> Order {
         Self::against(self.record(node), key)
     }
 
-    /// The key of the node whose record is `record` against `key`: whole words read straight from
-    /// the key, only its last partial word assembled.
-    fn against(record: &[AtomicU64], key: &[u8]) -> Order {
+    /// The key of the node whose record is `record` against `key`, eight bytes at a time: two of
+    /// its words, the second zero past its last, against whole pieces read straight from the key,
+    /// only its last partial piece assembled.
+    fn against(record: &[AtomicU32], key: &[u8]) -> Order {
         let shape = record
             .get(NODE_SHAPE)
             .map_or(0, |word| word.load(Ordering::Relaxed));
         let len = usize::try_from(shape >> 8).unwrap_or(0);
         let height = usize::try_from(shape & 0xff).unwrap_or(0);
         let words = record
-            .get(NODE_LINKS + height..NODE_LINKS + height + len.div_ceil(8))
+            .get(NODE_LINKS + height..NODE_LINKS + height + len.div_ceil(4))
             .unwrap_or_default();
+        let half = |at: usize| {
+            words
+                .get(at)
+                .map_or(0, |word| u64::from(word.load(Ordering::Relaxed)))
+        };
         let (whole, rest) = key.as_chunks::<8>();
-        for (word, piece) in words.iter().zip(whole) {
-            match word
-                .load(Ordering::Relaxed)
-                .cmp(&u64::from_be_bytes(*piece))
-            {
-                Order::Equal => {}
-                other => return other,
-            }
-        }
-        if let (false, Some(word)) = (rest.is_empty(), words.get(whole.len())) {
-            match word.load(Ordering::Relaxed).cmp(&Self::piece(rest)) {
+        let pieces = whole
+            .iter()
+            .map(|piece| u64::from_be_bytes(*piece))
+            .chain((!rest.is_empty()).then(|| Self::piece(rest)));
+        for (at, piece) in (0..len.div_ceil(8)).zip(pieces) {
+            match ((half(2 * at) << 32) | half(2 * at + 1)).cmp(&piece) {
                 Order::Equal => {}
                 other => return other,
             }
@@ -334,7 +343,7 @@ impl Memtable {
     /// The last node whose key is less than `key`, or at most it with `inclusive`, the head when
     /// none is; the node after it as the search read it, the first past it in that order but
     /// for one the writer links between them afterwards.
-    fn search(&self, key: &[u8], inclusive: bool) -> (u64, u64) {
+    fn search(&self, key: &[u8], inclusive: bool) -> (u32, u32) {
         let mut node = HEAD;
         let mut links = self.record(HEAD);
         let mut after = NIL;
@@ -367,9 +376,9 @@ impl Memtable {
     /// holds at every level above it too, so the search descends from there and costs the
     /// distance from the key written last, not the memtable's size. Answers the node after the
     /// found one at the bottom level.
-    fn seek(&self, key: &[u8], preds: &mut [u64; LEVELS]) -> u64 {
+    fn seek(&self, key: &[u8], preds: &mut [u32; LEVELS]) -> u32 {
         let top = self.top.load(Ordering::Relaxed);
-        let before = |node: u64| node == HEAD || self.compare(node, key) == Order::Less;
+        let before = |node: u32| node == HEAD || self.compare(node, key) == Order::Less;
         let mut level = top;
         let mut node = HEAD;
         for (at, &pred) in preds.iter().enumerate().take(top) {
@@ -459,12 +468,12 @@ impl Memtable {
     }
 
     /// Node `node`'s newest version stamped at or before `stamp`.
-    fn at(&self, node: u64, stamp: u64) -> Option<Spot> {
+    fn at(&self, node: u32, stamp: u64) -> Option<Spot> {
         let mut version = self
             .word(node, NODE_CHAIN)
             .map_or(NIL, |chain| chain.load(Ordering::Acquire));
         while version != NIL {
-            if self.load(version, VERSION_STAMP) <= stamp {
+            if self.stamped(version) <= stamp {
                 return Some(Spot(version));
             }
             version = self.load(version, VERSION_OLDER);
@@ -484,9 +493,14 @@ impl Memtable {
     /// The version at `spot`: its stamp, and whether it writes a value rather than deleting.
     pub(crate) fn stamp(&self, spot: Spot) -> (u64, bool) {
         (
-            self.load(spot.0, VERSION_STAMP),
+            self.stamped(spot.0),
             self.load(spot.0, VERSION_SHAPE) & WRITE != 0,
         )
+    }
+
+    fn stamped(&self, version: u32) -> u64 {
+        (u64::from(self.load(version, VERSION_STAMP)) << 32)
+            | u64::from(self.load(version, VERSION_STAMP + 1))
     }
 
     /// Appends the value at `spot` to `out`; a deletion appends nothing.
@@ -496,10 +510,10 @@ impl Memtable {
 
     /// The bytes of the value at `spot`.
     pub(crate) fn value_len(&self, spot: Spot) -> usize {
-        usize::try_from(self.load(spot.0, VERSION_SHAPE) & u64::from(u32::MAX)).unwrap_or(0)
+        usize::try_from(self.load(spot.0, VERSION_SHAPE) & !WRITE).unwrap_or(0)
     }
 
-    fn key(&self, node: u64, out: &mut Vec<u8>) {
+    fn key(&self, node: u32, out: &mut Vec<u8>) {
         let (len, height) = self.shape(node);
         out.reserve(len);
         let words = self
@@ -511,14 +525,14 @@ impl Memtable {
             if left == 0 {
                 break;
             }
-            let take = left.min(8);
+            let take = left.min(4);
             out.extend_from_slice(&word.load(Ordering::Relaxed).to_be_bytes()[..take]);
             left -= take;
         }
     }
 
     /// The last node, or the head when there is none.
-    fn last(&self) -> u64 {
+    fn last(&self) -> u32 {
         let mut node = HEAD;
         for level in (0..self.top.load(Ordering::Relaxed)).rev() {
             loop {
@@ -593,7 +607,7 @@ impl Memtable {
 pub(crate) struct Entries<'a> {
     memtable: &'a Memtable,
     /// The next node to take, `NIL` once the walk ends.
-    node: u64,
+    node: u32,
     lower: Bound<&'a [u8]>,
     upper: Bound<&'a [u8]>,
     descending: bool,

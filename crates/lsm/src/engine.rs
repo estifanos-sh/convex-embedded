@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
 use crate::filter;
-use crate::frame::{Framed, Op};
+use crate::frame::{self, Framed, Op};
 use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
@@ -634,6 +634,7 @@ impl Engine {
     /// remaining), so the work owed is accrued by the time the log reaches its backlog and no
     /// commit owes the late rest at once. Answers the budget the commit pays at once, if any.
     fn append(&self, batch: Batch, durable: bool) -> Result<Option<usize>, Error> {
+        let size = frame::size(&batch.ops)?;
         let mut state = self.state()?;
         if state.phase != Phase::Open {
             return Err(Error::Closing);
@@ -642,7 +643,7 @@ impl Engine {
         state.commits += 1;
         let before = state.log.size();
         let deleted = state.live.memtable.deleted();
-        if let Err(error) = state.log.append(&batch.ops, durable) {
+        if let Err(error) = state.log.append(&batch.ops, size, durable) {
             if error == Error::Indeterminate {
                 self.end(&mut state);
             }

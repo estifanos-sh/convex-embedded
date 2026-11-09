@@ -154,10 +154,9 @@ impl Log {
         Ok(frame::decode(bytes, failed + 1).is_some_and(|(_, _, synced)| synced > failed))
     }
 
-    /// Appends `ops` as one frame. A failed write answers `Withdrawn` once its frame is cut, and
+    /// Appends `ops`, whose payload is `size` bytes, as one frame. A failed write answers `Withdrawn` once its frame is cut, and
     /// a failed sync or cut `Indeterminate`.
-    pub(crate) fn append(&mut self, ops: &[Op], durable: bool) -> Result<(), Error> {
-        let size = frame::size(ops);
+    pub(crate) fn append(&mut self, ops: &[Op], size: usize, durable: bool) -> Result<(), Error> {
         if self.write(ops, size).is_err() {
             // A write that reports failure may have landed in part or whole, and a later sync
             // would make it durable behind the caller's back: cut it, or end the engine when even
