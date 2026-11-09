@@ -114,7 +114,7 @@ const table = async (name: string): Promise<Record<string, unknown>[]> => {
     admin.setAdminAuth(key);
     admin.subscribe(
       "_system/cli/tableData",
-      { table: name, order: "asc", paginationOpts: { cursor, numItems: 10000 } },
+      { table: name, order: "asc", paginationOpts: { cursor, numItems: 8000 } },
       { componentPath: "embedded" },
     );
     const answer = await arrived.promise;
