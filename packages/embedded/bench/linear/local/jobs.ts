@@ -62,3 +62,18 @@ export const jobsRanged = local.query({
     return counts;
   },
 });
+
+/** Schedules `local/shapes:overwrite` of row `n` of `run` at once, its body stamped `7:`. */
+export const jobsOverwrite = local.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    await ctx.scheduler.runAfter(0, "local/shapes:overwrite", {
+      run,
+      n,
+      times: 1,
+      stamp: 7,
+      bytes: 8,
+    });
+    return null;
+  },
+});

@@ -257,6 +257,29 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    pub(crate) fn withheld_pages(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Vec<u64>, StorageError> {
+        let prefix = self
+            .tabled(Table::WithheldByRow, identity, table)?
+            .packed(server_document_id);
+        let mut pages = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                pages.push(fields.ordinal()?);
+                Ok(true)
+            },
+        )?;
+        Ok(pages)
+    }
+
     pub(crate) fn withheld_row_held(
         &mut self,
         identity: &str,

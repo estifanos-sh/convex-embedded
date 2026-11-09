@@ -112,9 +112,9 @@ pub struct RemoteMutationSettlement {
     pub hosted_ms: u64,
     /// The rows the deployment's answer carried, each as its run left it.
     pub rows: usize,
-    /// Each row this mutation inserted that the settlement mapped to its hosted id, by table and
-    /// local id: the event a reader waiting for that row's hosted id waits on.
-    pub mapped: Vec<(String, String)>,
+    /// Each row this mutation inserted that the settlement mapped to its hosted id, by table, local
+    /// id and hosted id: the event a reader waiting for that row's hosted id waits on.
+    pub mapped: Vec<(String, String, String)>,
 }
 
 /// A replicated query refused on its own, or cleared of its refusal: reported on that query's

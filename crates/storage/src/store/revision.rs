@@ -752,15 +752,6 @@ impl Txn<'_> {
         Ok(Some(commit))
     }
 
-    pub(super) fn dirty_since(
-        &self,
-        since: Option<i64>,
-    ) -> Result<(i64, Vec<RowKey>), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.dirty_since(&identity, since))
-    }
-
     pub(super) fn row_has_pending_edit(
         &self,
         table: &str,

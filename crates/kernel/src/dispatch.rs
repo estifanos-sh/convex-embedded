@@ -14,7 +14,7 @@ use crate::calls::{Calls, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
-    Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
+    Advanced, Call, Commit, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
 };
 use crate::outbox::On;
 use crate::schedule::Outcome;
@@ -364,11 +364,7 @@ impl Core {
             commits,
         } = advanced;
         for commit in commits {
-            if commit.scheduled {
-                self.schedule.stale();
-            }
-            self.replication.owe();
-            self.watches.commit(&commit.change, &mut self.outbox);
+            self.landed(&commit);
         }
         for wait in waits {
             self.wait(&wait);
@@ -376,6 +372,14 @@ impl Core {
         for settled in settled {
             self.settled(now, settled.call, settled.ran);
         }
+    }
+
+    fn landed(&mut self, commit: &Commit) -> u64 {
+        if commit.scheduled {
+            self.schedule.stale();
+        }
+        self.replication.owe();
+        self.watches.commit(&commit.change, &mut self.outbox)
     }
 
     fn wait(&mut self, wait: &Wait) {
@@ -390,6 +394,9 @@ impl Core {
 
     fn settled(&mut self, now: Time, call: u32, ran: Ran) {
         if call == JOB {
+            if let Some(commit) = &ran.commit {
+                self.landed(commit);
+            }
             self.job_ended(now, &ran);
             return;
         }
@@ -402,11 +409,7 @@ impl Core {
         let answer = answer_of(done);
         match commit {
             Some(commit) => {
-                if commit.scheduled {
-                    self.schedule.stale();
-                }
-                self.replication.owe();
-                let at = self.watches.commit(&commit.change, &mut self.outbox);
+                let at = self.landed(&commit);
                 self.outbox
                     .settle_at(call, answer, at, On::Device(commit.pushed));
                 #[cfg(feature = "bench")]

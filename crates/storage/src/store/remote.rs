@@ -1534,31 +1534,25 @@ impl Txn<'_> {
         })
     }
 
-    pub(super) fn row_withheld(
+    pub(super) fn row_withholding(
         &self,
         table: &str,
         local_document_id: &str,
-        pages: &[u64],
-    ) -> Result<bool, StorageError> {
-        if pages.is_empty() {
-            return Ok(false);
-        }
-        let Some(head) = self.remote_doc_read(table, local_document_id)? else {
-            return Ok(false);
+    ) -> Result<Vec<u64>, StorageError> {
+        let Some(
+            IdMappingContent::Mapped { convex_id: hosted }
+            | IdMappingContent::Deleted {
+                convex_id: Some(hosted),
+            },
+        ) = self
+            .id_read(table, local_document_id)?
+            .map(|held| held.mapping)
+        else {
+            return Ok(Vec::new());
         };
         let identity = self.identity_key.read();
-        let member = RemoteMember {
-            table: table.to_owned(),
-            server_document_id: head.server_document_id,
-        };
-        self.driver.keys(&mut |keys| {
-            for page in pages {
-                if keys.withheld_holds(&identity, *page, &member)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        self.driver
+            .keys(&mut |keys| keys.withheld_pages(&identity, table, &hosted))
     }
 
     pub(super) fn remote_doc_id_read(

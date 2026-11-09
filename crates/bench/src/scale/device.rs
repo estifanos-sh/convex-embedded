@@ -761,6 +761,45 @@ fn write_stab(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     bump(&mut driven, "r", "0:bbbbbb")
 }
 
+/// The answers of the watch of row 0 among `n` watched rows that show the write of a job the device
+/// ran: `local/jobs:jobsOverwrite` schedules `local/shapes:overwrite` of row 0 at once.
+fn job_reran(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("job-{n}")))?;
+    driven.call(
+        CallKind::Mutation,
+        "local/shapes:insert",
+        &watch_args(
+            "j",
+            &[("from", 0.0), ("count", f64::from(n)), ("bytes", 8.0)],
+        ),
+    )?;
+    for at in 0..n {
+        let args = watch_args("j", &[("n", f64::from(at))]);
+        watch_query(&mut driven, at + 1, "local/shapes:point", &args)?;
+    }
+    driven.published = Some(Vec::new());
+    driven.call(
+        CallKind::Mutation,
+        "local/jobs:jobsOverwrite",
+        &watch_args("j", &[("n", 0.0)]),
+    )?;
+    let shown = driven
+        .published
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|publication| publication.subscribers.contains(&1))
+        .filter(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => matches!(
+                Value::decode(value),
+                Ok(Value::Object(row)) if matches!(row.get("body"), Some(Value::String(body)) if body.starts_with("7:"))
+            ),
+            _ => false,
+        })
+        .count();
+    Ok(u64::try_from(shown).unwrap_or(u64::MAX))
+}
+
 /// The allocations a rerun of one watch of `p` point reads takes when one of them moves, beyond
 /// those of a rerun that moves none.
 fn point_refile(pack: &str, dir: &Path, p: u32) -> Result<u64, String> {
@@ -875,6 +914,14 @@ fn watch_laws(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let (small, large) = (
         point_insert(pack, dir, points)?,
         point_insert(pack, dir, 10 * points)?,
+    );
+    pass &= super::one(
+        "Unreplicated",
+        "job write reruns its watch",
+        "answers of the written row's watch showing the job's write",
+        u64::from(n),
+        job_reran(pack, dir, n)?,
+        job_reran(pack, dir, 10 * n)?,
     );
     pass &= super::flat(
         "D15",

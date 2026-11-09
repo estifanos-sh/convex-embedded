@@ -416,7 +416,7 @@ impl Core {
                     TickEvent::Settlement(settlement) => {
                         self.authors.remove(&settlement.mutation_id);
                         self.hosted.settled();
-                        for (table, id) in &settlement.mapped {
+                        for (table, id, _) in &settlement.mapped {
                             self.hosted.mapped(table, id);
                         }
                         let at = self.watches.sequence();

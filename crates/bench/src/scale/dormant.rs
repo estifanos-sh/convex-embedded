@@ -1,6 +1,7 @@
 //! `dormant <pack> [dir]` (docs/spec/queries/watches.yaml, Upgraded): `n` rows held whole by a
 //! `watch:window` page and withheld by `watch:body` pages, reopened with the window dormant: online
-//! no body answer is the store's, offline each is, at `n` and `10n`.
+//! no body answer is the store's, offline each is, and a write of one row costs the store the
+//! same at `n` and `10n` (docs/spec/queries/watches.yaml, Unreturned).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -183,6 +184,27 @@ impl Deployment {
         }
     }
 
+    fn inserted(&self, counter: i64, args: &serde_json::Value) -> String {
+        let from = args["from"].as_f64().and_then(row).unwrap_or(0);
+        let count = args["count"].as_f64().and_then(row).unwrap_or(0);
+        let (mut inserts, mut rows) = (Vec::new(), Vec::new());
+        for (ordinal, at) in (from..from + count).enumerate() {
+            let id = Self::id(at);
+            inserts.push(format!(
+                r#"{{"ordinal":{ordinal},"table":"watch","id":"{id}"}}"#
+            ));
+            rows.push(format!(
+                r#"{{"op":"put","table":"watch","rowId":"{id}","fields":{},"plainHash":"h{id}"}}"#,
+                self.fields(at)
+            ));
+        }
+        format!(
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{}],"effects":{{"inserts":[{}],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+            rows.join(","),
+            inserts.join(",")
+        )
+    }
+
     fn applied(&mut self, frame: &serde_json::Value) -> Vec<String> {
         let request = &frame["args"][0]["request"];
         let mut moved = Vec::new();
@@ -192,6 +214,9 @@ impl Deployment {
             .flatten()
             .map(|record| {
                 let counter = record["counter"].as_i64().unwrap_or(-1);
+                if record["functionName"] == "watch:seed" {
+                    return self.inserted(counter, &record["args"]);
+                }
                 let Some(at) = record["args"]["n"]
                     .as_f64()
                     .and_then(row)
@@ -404,6 +429,27 @@ impl Device {
         Ok(())
     }
 
+    fn call(
+        &mut self,
+        name: &str,
+        args: Vec<(&str, Value)>,
+        deployment: &mut Deployment,
+    ) -> Result<(), String> {
+        let call = self.next();
+        let mut object = Object::new();
+        object.insert("run", Value::String(RUN.to_owned()));
+        for (name, value) in args {
+            object.insert(name, value);
+        }
+        self.drive(
+            vec![CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, name, &Value::Object(object)),
+            }],
+            deployment,
+        )
+    }
+
     fn bump(&mut self, at: usize, deployment: &mut Deployment) -> Result<(), String> {
         let call = self.next();
         let mut args = Object::new();
@@ -437,6 +483,7 @@ struct Counted {
     unsettled: u64,
     work: u64,
     phases: [u64; 3],
+    steps: u64,
     writes_ran: u64,
     named: Vec<String>,
 }
@@ -491,9 +538,11 @@ fn reopened(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Counted, S
     let opened = device.core.store_operations() - before;
     deployment.holding = online;
     let ran = device.core.watch_runs();
+    let stepped = device.core.store_steps();
     for at in 0..n {
         device.bump(at, &mut deployment)?;
     }
+    let steps = device.core.store_steps() - stepped;
     let written = device.core.store_operations() - before - opened;
     let writes_ran = device.core.watch_runs() - ran;
     let mut stand_ins = 0;
@@ -557,9 +606,85 @@ fn reopened(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Counted, S
         unsettled,
         work,
         phases,
+        steps,
         writes_ran,
         named,
     })
+}
+
+/// How many of `n` body watches answer the deployment's body offline once each withheld row's
+/// insert settles to its hosted id while a move of it out of the run's reads is pending
+/// (docs/spec/queries/watches.yaml, Unreturned).
+fn rekeyed(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
+    let path = dir.join(format!("rekeyed-{n}"));
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let placed = place(pack, &path.join("pack"))?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut deployment = Deployment::new(n);
+    let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
+    device.bodies(n, &mut deployment)?;
+    deployment.holding = true;
+    device.call(
+        "watch:seed",
+        vec![
+            ("count", Value::Float64(count(n))),
+            ("bytes", Value::Float64(4.0)),
+        ],
+        &mut deployment,
+    )?;
+    for at in 0..n {
+        device.call(
+            "watch:move",
+            vec![
+                ("n", Value::Float64(count(at))),
+                ("into", Value::String(RUN.to_owned())),
+                ("to", Value::Float64(count(n + at))),
+            ],
+            &mut deployment,
+        )?;
+    }
+    if deployment.held.is_empty() {
+        return Err("the insert was never pushed".to_owned());
+    }
+    let frame = deployment.held.remove(0);
+    let inputs = deployment
+        .applied(&frame)
+        .into_iter()
+        .map(|text| CoreInput::Frame {
+            socket: deployment.socket,
+            text: text.into(),
+        })
+        .collect();
+    device.drive(inputs, &mut deployment)?;
+    device.drive(vec![CoreInput::Network { online: false }], &mut deployment)?;
+    let standing = (0..n)
+        .filter(|at| {
+            device
+                .shown
+                .get(&body_watch(*at))
+                .and_then(|shown| shown.last().cloned().flatten())
+                == Some(format!("{at}:old"))
+        })
+        .count();
+    Ok(u64::try_from(standing).unwrap_or(u64::MAX))
+}
+
+fn rekeyed_gate(pack: &str, dir: &Path) -> bool {
+    match (rekeyed(pack, dir, 2), rekeyed(pack, dir, 20)) {
+        (Ok(small), Ok(large)) => super::none(
+            "Unreturned",
+            "dormant rekeyed rows offline",
+            "body watches still answering the deployment's body",
+            2,
+            small,
+            large,
+        ),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("dormant rekeyed: {error}");
+            false
+        }
+    }
 }
 
 fn verdict(
@@ -644,6 +769,32 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         online_small.work,
         online_large.work,
     );
+    pass &= rekeyed_gate(pack, &dir);
+    let size = |small: bool| if small { n } else { 10 * n };
+    for (name, unit, pick) in [
+        (
+            "store operations",
+            "store lookups and scans",
+            (|counted: &Counted| counted.phases[1]) as fn(&Counted) -> u64,
+        ),
+        ("scan steps", "entries stepped", |counted: &Counted| {
+            counted.steps
+        }),
+    ] {
+        for (online, small, large) in [
+            ("online", online_small, online_large),
+            ("offline", offline_small, offline_large),
+        ] {
+            pass &= super::flat(
+                "Unreturned",
+                &format!("dormant {name} per write {online}"),
+                unit,
+                n,
+                pick(small) / size(true),
+                pick(large) / size(false),
+            );
+        }
+    }
     if pass {
         ExitCode::SUCCESS
     } else {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use binding::Scalar;
 use remote::{QueryRefusal, RemoteCursor, RemoteSubscription, RemoteTick, TickEvent};
-use storage::{ColValue, ResultEntry, StorageError};
+use storage::{ColValue, EmbeddedStore, ResultEntry, StorageError};
 use value::{Digest, Domain, Object, Value};
 
 use crate::client::Client;
@@ -17,6 +17,7 @@ use crate::handlers::tracker::{Copied, Paged, ReadEnd};
 use crate::handlers::{stood, Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
+use super::heard::{Filed, Heard, Inbox};
 use super::retained::{Edits, Hold, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
 use super::Watches;
@@ -120,6 +121,8 @@ pub(super) struct View {
     unnamed: Vec<Arc<str>>,
     /// docs/spec/queries/watches.yaml, Copied
     copied: Copied,
+    pub(super) inbox: Inbox,
+    pub(super) heard: Filed,
 }
 
 impl View {
@@ -177,7 +180,41 @@ impl View {
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
             copied: Copied::default(),
+            inbox: Inbox::default(),
+            heard: Filed::default(),
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(super) fn hear(&mut self, watch: Watch, heard: &mut Heard, store: &EmbeddedStore) {
+        heard.edits(watch, self.edits.filed());
+        let Some((entry, reading)) = self
+            .retained
+            .as_mut()
+            .and_then(|kept| Some((&kept.entry, kept.reading.as_mut()?)))
+        else {
+            heard.results(watch, &mut self.heard, Vec::new());
+            heard.pages(watch, &mut self.heard, Vec::new());
+            return;
+        };
+        if let Some(ids) = reading.heard() {
+            heard.results(watch, &mut self.heard, ids);
+        }
+        if !entry.withheld {
+            heard.pages(watch, &mut self.heard, Vec::new());
+            return;
+        }
+        let mut pages = Err(StorageError::Ended);
+        let ran = store.job(&mut |store| {
+            pages = store.remote().doc().pages(&entry.key);
+        });
+        if let Ok(pages) = ran.and(pages) {
+            heard.pages(watch, &mut self.heard, pages);
+        }
+    }
+
+    pub(super) fn unhear(&mut self, watch: Watch, heard: &mut Heard) {
+        heard.unfile(watch, &mut self.heard, self.edits.heard());
     }
 
     /// docs/spec/queries/watches.yaml, Reconnected
@@ -429,7 +466,7 @@ impl Watches {
                     self.moves(&revision.table, Some(&revision.local_document_id));
                 }
                 TickEvent::Settlement(settlement) => {
-                    for (table, id) in &settlement.mapped {
+                    for (table, id, _) in &settlement.mapped {
                         self.moves(table, Some(id));
                     }
                 }
@@ -1331,14 +1368,17 @@ impl Watches {
             return Ok(false);
         };
         let view = &mut entry.view;
-        let moved = view.edits.refresh(&store, lens.partition)?;
+        let Inbox { moved, withheld } = std::mem::take(&mut view.inbox);
+        let moved: Vec<_> = moved.into_iter().collect();
+        let withheld: Vec<_> = withheld.into_iter().collect();
+        view.edits.refresh(lens.partition, &moved);
         if let Some(Kept {
             entry,
             reading: Some(reading),
             ..
         }) = view.retained.as_mut()
         {
-            reading.touch(entry, &store, &moved)?;
+            reading.touch(entry, &store, (&moved, &withheld))?;
         }
         let own = match view.edits.read(&store, &reads.set.docs)? {
             Hold::Edit => true,

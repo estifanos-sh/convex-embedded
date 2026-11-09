@@ -541,13 +541,6 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// The rows a write of this device left pending since the commit `since`, by table and local
-    /// id, and the commit to ask from next, which with no `since` is the last any pending write
-    /// took (docs/spec/principles.yaml, Cost).
-    pub fn dirtied(&self, since: Option<i64>) -> Result<(i64, Vec<RowKey>), StorageError> {
-        self.store.read(|txn| txn.dirty_since(since))
-    }
-
     /// docs/spec/queries/watches.yaml, Unreturned: the rows a write of this device left pending
     /// that a page of the result at `key` withholds.
     pub fn withheld(&self, key: &str) -> Result<Vec<RowKey>, StorageError> {
@@ -570,18 +563,19 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// Of `rows`, those a page of the result at `key` withholds.
-    pub fn withheld_of(&self, key: &str, rows: &[RowKey]) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| {
-            let pages = txn.result_withholding(key)?;
-            let mut withheld = Vec::new();
-            for row in rows {
-                if txn.row_withheld(&row.table, &row.document_id, &pages)? {
-                    withheld.push(row.document_id.clone());
-                }
-            }
-            Ok(withheld)
-        })
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub fn pages(&self, key: &str) -> Result<Vec<u64>, StorageError> {
+        self.store.read(|txn| txn.result_withholding(key))
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub fn withholding(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Vec<u64>, StorageError> {
+        self.store
+            .read(|txn| txn.row_withholding(table, local_document_id))
     }
 
     pub fn named(&self, table: &str, hosted_id: &str) -> Result<bool, StorageError> {

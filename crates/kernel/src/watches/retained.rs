@@ -47,6 +47,7 @@ pub(super) struct Reading {
     unmapped: usize,
     /// docs/spec/queries/watches.yaml, Unreturned
     edited: BTreeSet<String>,
+    fresh: bool,
 }
 
 fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
@@ -75,6 +76,7 @@ impl Reading {
             deleted: BTreeSet::new(),
             unmapped: 0,
             edited: BTreeSet::new(),
+            fresh: true,
         };
         if entry.withheld {
             reading.edited = store
@@ -160,11 +162,10 @@ impl Reading {
         &mut self,
         entry: &ResultEntry,
         store: &EmbeddedStore,
-        moved: &[RowKey],
+        (moved, withheld): (&[RowKey], &[String]),
     ) -> Result<(), StorageError> {
-        if entry.withheld && !moved.is_empty() {
-            self.edited
-                .extend(store.remote().doc().withheld_of(&entry.key, moved)?);
+        if entry.withheld {
+            self.edited.extend(withheld.iter().cloned());
         }
         let mut reached = Vec::new();
         for row in moved {
@@ -182,8 +183,22 @@ impl Reading {
         }
         if !reached.is_empty() {
             self.index();
+            self.fresh = true;
         }
         Ok(())
+    }
+
+    /// The local ids its rows map to, once they changed since last asked.
+    pub(super) fn heard(&mut self) -> Option<Vec<Arc<str>>> {
+        if !std::mem::take(&mut self.fresh) {
+            return None;
+        }
+        Some(
+            self.locals
+                .iter()
+                .filter_map(|local| local.as_ref().map(|local| Arc::from(local.id.as_str())))
+                .collect(),
+        )
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
@@ -242,15 +257,17 @@ impl Reading {
 /// Whether each row a watch's runs read or returned is a local edit ([`edited`]), kept between its
 /// runs: a row is asked of the store once, then again only once a write of this device reaches it,
 /// or while it is an edit, so a rerun that reads R rows of which Δ were written asks of those Δ
-/// and the edits standing, never of all R.
+/// and the edits standing, never of all R; the rows it starts or stops holding are filed with the
+/// watches as they change, never as a copy of all R.
 #[derive(Default)]
 pub(super) struct Edits {
-    /// The partition the answers were read in, and the last commit whose writes they saw.
+    /// The partition the answers were read in.
     partition: Option<String>,
-    since: Option<i64>,
     /// By local id: what the store answered, and whether the current run returned it.
-    rows: FxHashMap<String, Edit>,
+    rows: FxHashMap<Arc<str>, Edit>,
     pass: u32,
+    /// The rows it started (`true`) or stopped holding since the watches last filed them, in order.
+    filings: Vec<(Arc<str>, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -261,25 +278,27 @@ struct Edit {
 }
 
 impl Edits {
-    /// Starts a run's reading in `partition`: forgets what a write since reached, and answers
-    /// those rows.
-    pub(super) fn refresh(
-        &mut self,
-        store: &EmbeddedStore,
-        partition: &str,
-    ) -> Result<Vec<RowKey>, StorageError> {
+    /// Starts a run's reading in `partition`, forgetting what the rows `moved` held.
+    pub(super) fn refresh(&mut self, partition: &str, moved: &[RowKey]) {
         if self.partition.as_deref() != Some(partition) {
             self.partition = Some(partition.to_owned());
-            self.since = None;
-            self.rows.clear();
+            self.filings
+                .extend(self.rows.drain().map(|(id, _)| (id, false)));
         }
-        let (since, moved) = store.remote().doc().dirtied(self.since)?;
-        self.since = Some(since);
-        for row in &moved {
-            self.rows.remove(&row.document_id);
+        for row in moved {
+            if let Some((id, _)) = self.rows.remove_entry(row.document_id.as_str()) {
+                self.filings.push((id, false));
+            }
         }
         self.pass = self.pass.wrapping_add(1);
-        Ok(moved)
+    }
+
+    pub(super) fn heard(&self) -> impl Iterator<Item = &str> {
+        self.rows.keys().map(|id| &**id)
+    }
+
+    pub(super) fn filed(&mut self) -> std::vec::Drain<'_, (Arc<str>, bool)> {
+        self.filings.drain(..)
     }
 
     /// How the device holds the row `id`, `output` when the run returned it.
@@ -302,11 +321,12 @@ impl Edits {
             return Ok(Hold::Free);
         }
         let hold = hold(store, id)?;
-        match self.rows.get_mut(id) {
-            Some(edit) => edit.hold = hold,
-            None => {
-                self.rows.insert(id.to_owned(), Edit { hold, pass, output });
-            }
+        if let Some(edit) = self.rows.get_mut(id) {
+            edit.hold = hold;
+        } else {
+            let id: Arc<str> = Arc::from(id);
+            self.filings.push((Arc::clone(&id), true));
+            self.rows.insert(id, Edit { hold, pass, output });
         }
         Ok(hold)
     }
@@ -383,7 +403,14 @@ impl Edits {
     /// Drops every row the run neither returned nor asked of.
     fn forget(&mut self) {
         let pass = self.pass;
-        self.rows.retain(|_, edit| edit.pass == pass);
+        let filings = &mut self.filings;
+        self.rows.retain(|id, edit| {
+            let keep = edit.pass == pass;
+            if !keep {
+                filings.push((Arc::clone(id), false));
+            }
+            keep
+        });
     }
 }
 

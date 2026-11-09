@@ -4,6 +4,7 @@
 //! deployment's copy of what it read (`hosted`), and publishes it through the outbox, behind
 //! which the commit's own `Settle` waits.
 
+mod heard;
 mod hosted;
 mod intervals;
 mod order;
@@ -16,12 +17,13 @@ use std::sync::Arc;
 
 use binding::{CallRequest, CoreInput, WatchChange, WatchedDoc};
 use remote::{ChangedRow, RemoteTick, TickEvent};
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, RowKey, StorageError};
 use value::Value;
 
 use crate::handlers::{Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
+use self::heard::Heard;
 use self::hosted::{Hosts, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
@@ -54,6 +56,7 @@ pub(crate) struct Watches {
     /// nodes would sit half full of it.
     watched: BTreeMap<Watch, Box<Watched>>,
     readers: Readers,
+    heard: Heard,
     /// The watches that owe a run.
     queued: BTreeSet<Watch>,
     hosts: Hosts,
@@ -91,6 +94,7 @@ impl Watches {
             version: 0,
             watched: BTreeMap::new(),
             readers: Readers::default(),
+            heard: Heard::default(),
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
             runs: 0,
@@ -152,9 +156,10 @@ impl Watches {
 
     fn unwatch(&mut self, watch: Watch, left: bool, outbox: &mut Outbox) {
         self.retire(watch, left);
-        let Some(gone) = self.watched.remove(&watch) else {
+        let Some(mut gone) = self.watched.remove(&watch) else {
             return;
         };
+        gone.view.unhear(watch, &mut self.heard);
         self.queued.remove(&watch);
         self.readers.delete(watch, &gone.reads);
         outbox.pay(watch);
@@ -348,6 +353,7 @@ impl Watches {
             }
             entry.reads = reads;
         }
+        entry.view.hear(watch, &mut self.heard, &self.store);
         if !(awaits && self.holds(watch, &shown)) {
             let publication = self.publication(watch, signed(self.version), shown);
             outbox.answer(watch, publication);
@@ -361,6 +367,12 @@ impl Watches {
         if change.tables.is_empty() && change.rows.is_empty() {
             return self.version;
         }
+        self.deliver(
+            change
+                .rows
+                .iter()
+                .map(|row| (row.table.as_str(), row.id.as_str())),
+        );
         self.reach(change, outbox)
     }
 
@@ -368,6 +380,24 @@ impl Watches {
     /// whole, so a write that moves it into a window a watch read reaches that watch; a change to
     /// some collaborative fields travels without one, since it moves none of the row's keys.
     pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
+        self.deliver(tick.events.iter().flat_map(|event| {
+            match event {
+                TickEvent::Revision(revision) => {
+                    vec![(revision.table.as_str(), revision.local_document_id.as_str())]
+                }
+                TickEvent::Settlement(settlement) => settlement
+                    .mapped
+                    .iter()
+                    .flat_map(|(table, minted, hosted)| {
+                        [
+                            (table.as_str(), minted.as_str()),
+                            (table.as_str(), hosted.as_str()),
+                        ]
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }));
         self.turned(tick);
         self.named(&tick.named, outbox);
         if self.watched.is_empty() {
@@ -462,6 +492,45 @@ impl Watches {
             self.again(watch);
         }
         at
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    fn deliver<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) {
+        let Self {
+            heard,
+            watched,
+            store,
+            ..
+        } = self;
+        for (table, id) in rows {
+            for watch in heard.row(id) {
+                if let Some(entry) = watched.get_mut(&watch) {
+                    entry.view.inbox.moved.insert(RowKey {
+                        table: table.to_owned(),
+                        document_id: id.to_owned(),
+                    });
+                }
+            }
+            if !heard.withholds() {
+                continue;
+            }
+            let mut pages = Err(StorageError::Ended);
+            let ran = store.job(&mut |store| {
+                pages = store.remote().doc().withholding(table, id);
+            });
+            let mut withhold = |watch: Watch| {
+                if let Some(entry) = watched.get_mut(&watch) {
+                    entry.view.inbox.withheld.insert(id.to_owned());
+                }
+            };
+            match ran.and(pages) {
+                Ok(pages) => pages
+                    .iter()
+                    .flat_map(|page| heard.page(*page))
+                    .for_each(&mut withhold),
+                Err(_) => heard.holders().for_each(withhold),
+            }
+        }
     }
 
     /// Adds the row to `change`, its image read back for the readers whose windows it may move.

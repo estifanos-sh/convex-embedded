@@ -693,6 +693,13 @@ impl Core {
         self.store.maintenance().counters().operations
     }
 
+    /// The entries the store's scans stepped onto so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_steps(&self) -> u64 {
+        self.store.maintenance().steps()
+    }
+
     /// How many times the store's folds rendered a field's value, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]
