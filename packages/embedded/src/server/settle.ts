@@ -326,14 +326,6 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     const lineages = new Lineages(ctx, installation);
     const declared = fields.filter(({ table, field }) => installation.kinds.get(table)?.has(field));
     const identity = await Identities.of(ctx);
-    await ctx.runQuery(installation.component.fields.check, {
-      ...(identity === undefined ? {} : { identity }),
-      writes: declared.map(({ table, rowId, field, cap, upTo }) => ({
-        field: Lineage.ref(table, rowId, field),
-        ...(cap === undefined ? {} : { cap }),
-        ...(upTo === undefined ? {} : { upTo }),
-      })),
-    });
     const writes = [];
     for (const { table, rowId, field, digest, cap, upTo } of declared) {
       const kind = installation.kinds.get(table)?.get(field);

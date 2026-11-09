@@ -36,6 +36,7 @@ export type Entry = Omit<Written, "written">;
 
 export interface Hosting {
   readonly field: string;
+  readonly owner: { readonly table: string; readonly rowId: string; readonly name: string };
   readonly kind: Kind | undefined;
   readonly head?: Value;
   readonly headDigest?: string;
@@ -119,13 +120,14 @@ export class Writes {
 
   /** {@link Unhosted} */
   async hosting(entry: Entry): Promise<Hosting> {
-    const { table, field, ref, kind, value } = entry;
+    const { table, rowId, field, ref, kind, value } = entry;
     const { lineages } = this.capture;
     const head = await this.#held(entry);
     const based = head === undefined ? undefined : lineages.placed(table, field, head);
     const written = value === undefined ? undefined : lineages.placed(table, field, value);
     return {
       field: ref,
+      owner: { table, rowId, name: field },
       kind,
       ...(head === undefined || based === undefined
         ? {}

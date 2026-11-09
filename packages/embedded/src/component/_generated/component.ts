@@ -134,16 +134,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<string>,
         Name
       >;
-      check: FunctionReference<
-        "query",
-        "internal",
-        {
-          identity?: string;
-          writes: Array<{ cap?: string; field: string; upTo?: bigint }>;
-        },
-        null,
-        Name
-      >;
       collect: FunctionReference<
         "mutation",
         "internal",
@@ -316,6 +306,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               table: string;
             }>;
             kind: any;
+            owner: { name: string; rowId: string; table: string };
             written?: any;
           }>;
         },

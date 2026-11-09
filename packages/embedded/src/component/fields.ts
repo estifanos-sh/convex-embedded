@@ -33,7 +33,7 @@ import { Secret } from "./sequenced/secret";
 import { Showing } from "./sequenced/showing";
 import { Tail, tailValidator } from "./sequenced/tail";
 import { View } from "./sequenced/view";
-import { stamp, Writing } from "./sequenced/writing";
+import { type Compiled, stamp, Writing } from "./sequenced/writing";
 import type {
   Adopted,
   Answered,
@@ -427,6 +427,7 @@ export const born = mutation({
 
 const hostingValidator = v.object({
   field: v.string(),
+  owner: ownerValidator,
   kind: v.any(),
   head: v.optional(v.any()),
   headDigest: v.optional(v.string()),
@@ -445,6 +446,7 @@ const compiledValidator = v.object({
       written: v.optional(stepValidator),
       cuts: v.array(cutValidator),
       named: v.optional(v.array(namedValidator)),
+      unstarted: v.optional(v.literal(true)),
     }),
   ),
   read: readValidator,
@@ -500,10 +502,24 @@ export const hosted = mutation({
     const writing = new Writing(ctx.db, snapshot);
     for (const row of bump) await writing.bump(row);
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
-    const named = compiled.flatMap((step) => step.named ?? []);
+    const hosting = new Map(writes.map((write) => [write.field, write]));
+    const woken = new Set<string>();
+    const steps: (Compiled & { field: string })[] = [];
+    for (const step of compiled) {
+      const write = hosting.get(step.field);
+      if (step.unstarted !== true) steps.push(step);
+      else if (write !== undefined && (write.head !== undefined || write.written !== undefined)) {
+        const started = await writing.start(
+          { field: write.field, owner: write.owner, kind: write.kind, started: false },
+          write,
+        );
+        woken.add(write.field);
+        if (started !== undefined) steps.push({ field: write.field, ...started });
+      }
+    }
+    const named = steps.flatMap((step) => step.named ?? []);
     const hostedOf = new Map(named.map(({ id, lineage }) => [lineage, id]));
-    const woken: string[] = [];
-    for (const { field, adopted, written, cuts } of compiled) {
+    for (const { field, adopted, written, cuts } of steps) {
       if (adopted?.row !== undefined)
         await writing.hosted(field, Row.decode(Bytes.of(adopted.row)), adopted.digest);
       else if (adopted !== undefined) await writing.shown(field, adopted.digest, snapshot);
@@ -515,27 +531,9 @@ export const hosted = mutation({
         const log = await writing.hosted(field, Row.decode(Bytes.of(written.row)), digest);
         logged.push({ field, log, digest, cuts });
       } else if (written !== undefined) await writing.shown(field, written.digest);
-      if (adopted?.row !== undefined || written?.row !== undefined) woken.push(field);
+      if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
     }
-    return { logged, named, read, woken };
-  },
-});
-
-/** {@link Seeded}, {@link Capability} */
-export const check = query({
-  args: {
-    identity: v.optional(v.string()),
-    writes: v.array(
-      v.object({ field: v.string(), cap: v.optional(v.string()), upTo: v.optional(v.int64()) }),
-    ),
-  },
-  returns: v.null(),
-  handler: async (ctx, { identity, writes }) => {
-    const secret = await Secret.find(ctx.db);
-    if (secret === undefined) return null;
-    const capabilities = new Capabilities(secret);
-    for (const { field, cap, upTo } of writes) capabilities.check(identity, field, upTo, cap);
-    return null;
+    return { logged, named, read, woken: [...woken] };
   },
 });
 

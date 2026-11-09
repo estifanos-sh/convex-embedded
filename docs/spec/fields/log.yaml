@@ -559,9 +559,18 @@ Hosted:
     this one and meets the log read, or this one logs first. A settle past the first of those
     commits may already have moved a seed past this stamp over the other's row, and then this row
     undercuts that seed, which no fold of it starts from (Listed); a seed that took a row at or
-    below its snapshot is one its row is folded as naming. Its fence moves as any plain write's does. An insert starts no field and writes no component document, and a
-    patch of a field not started stores the row alone: Seeded starts it from the row when a holder
-    first opens it. While a reset runs every field is such a field and no fence moves
+    below its snapshot is one its row is folded as naming. Its fence moves as any plain write's does. An insert starts no field and writes no component document. A
+    patch of a field not started that held a value or writes one starts it in its own transaction
+    from what the row held before the handler wrote, the deployment's first row as Seeded's, and
+    logs its row past it: a device that paged the row before the patch opens on that first row and
+    its writes land (Unlanded), where a row stored alone would leave no log rendering what the
+    device holds and every write of it let go, which plain Convex, each mutation running on the row
+    the last one left, never does. A first value that is the kind's empty value compiles no row,
+    and a device holding it lands on the empty log with no open (Unlanded). A removal of a field
+    that held no value starts nothing (Removed). A plain write of a field not started, which no
+    replicated function runs (a plain mutation, a dashboard edit, a migration), still moves the row
+    with no log, so a device's records on the value it moved from go as `rejected` revisions
+    (Unlanded). While a reset runs a patch starts no field and stores the row alone, and no fence moves
     (sync/reset.md, Hosted). A row logged stores the view through it, as a rendering record's does, so the
     items it placed stand stamped in the transaction that placed them: a later run reads their ids
     and re-places none, and the settle finds the row already there and leaves it.
@@ -663,9 +672,10 @@ Seeded:
     covering it, whatever rows others logged after it: such a row takes the empty value to the
     digest it names, seed, adoption or hosted write alike, the device proved it holds what that row
     renders, so the bound discloses nothing, and a row past the seed need never reach the row, so
-    no page rerun would. An open whose capability is absent or does
-    not verify is refused `capabilityMissing` or `capabilityForeign`, before the row is read, and
-    starts nothing; one whose capability verifies but whose digest neither the row nor its seed
+    no page rerun would. An open is one call: the application
+    reads the row, writing nothing, and hands its proof, and an open whose capability is absent or
+    does not verify is refused `capabilityMissing` or `capabilityForeign` before the proof or the
+    log is read, and starts nothing; one whose capability verifies but whose digest neither the row nor its seed
     renders starts
     nothing and answers no capability for that field; a later bound over a later row comes only from
     a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the secret and answers no capability, so the device
@@ -753,9 +763,8 @@ Exit:
 Woken:
   rule: >-
     A push wakes each field it logs rows to once a call, however many of its records wrote it, a
-    field it folds whole (Born) not at all, and a run no device made wakes each field it logged a
-    row to, never a field not started, whose patch stores the row alone (Hosted) and leaves no row
-    to fold: the job names the field's ref alone, and the
+    field it folds whole (Born) not at all, and a run no device made wakes each field it started or
+    logged a row to (Hosted): the job names the field's ref alone, and the
     control document, which names the row and field its value renders into from the field's start,
     gives the settle the rest. A wake is never skipped, for only a read in the push's own read set
     could order it against a settle's idle commit, and that read is a push-side conflict (Idle).

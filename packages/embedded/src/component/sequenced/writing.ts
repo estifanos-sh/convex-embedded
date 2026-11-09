@@ -84,6 +84,7 @@ export interface Compiled {
   readonly cuts: Cut[];
   /** {@link Unhosted} */
   readonly named?: Pair[];
+  readonly unstarted?: true;
 }
 
 /** {@link Stamped} */
@@ -313,11 +314,12 @@ export class Writing {
     db: QueryCtx["db"],
     snapshot: bigint,
     hosting: Hosting,
+    tail = new Tail(),
+    entered = false,
   ): Promise<Compiled | undefined> {
     const { field: ref, kind, headDigest, digest } = hosting;
-    const tail = new Tail();
-    const opened = await Field.open(db, ref, kind, snapshot, tail, false);
-    if (opened.root === null) return undefined;
+    const opened = await Field.open(db, ref, kind, snapshot, tail, entered);
+    if (opened.root === null) return { cuts: [], unstarted: true };
     const now = stamp(snapshot);
     const seen = headDigest ?? NOTHING;
     const current = seen === (opened.digest ?? NOTHING);
@@ -329,7 +331,7 @@ export class Writing {
     );
     const adopted = current ? undefined : await Writing.adoption(opened, head, seen, now);
     const field =
-      adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, false);
+      adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, entered);
     const stepped = {
       ...(adopted === undefined ? {} : { adopted }),
       ...(named.length === 0 ? {} : { named }),
@@ -376,6 +378,15 @@ export class Writing {
         return of === id ? [] : [{ table, id, lineage: of }];
       }),
     };
+  }
+
+  /** {@link Hosted}, {@link Seeded} */
+  async start(named: Named, hosting: Hosting): Promise<Compiled | undefined> {
+    const tail = new Tail();
+    const empty = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
+    const { head } = await Writing.#lineaged(this.db, empty, false, hosting);
+    await this.adopt(named, head, hosting.headDigest ?? NOTHING, tail);
+    return await Writing.compile(this.db, this.snapshot, hosting, tail, true);
   }
 
   /** {@link Adopted}, {@link Snapshot} */
