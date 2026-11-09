@@ -30,8 +30,8 @@ import { Writer } from "../../src/lib/writer";
  *   none of, which it refuses `EMBEDDED_INVALID_ARGUMENT`, and a new reservation cures (the
  *   `stored` check).
  * - `named`: each feed answer and opened snapshot arrives without the lineage pairs it carries
- *   beside its bytes, so the device files a pair only from the row its page delivers, as it did
- *   after a reset whose snapshot it rendered before the rows (the `minted` check).
+ *   beside its bytes, so the ids its entries introduce stay unnamed until a later entry naming
+ *   them carries their pairs (the `minted` check).
  */
 export type Breaks =
   | "rows"

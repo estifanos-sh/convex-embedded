@@ -38,8 +38,8 @@ Rendered:
 
 Pair:
   rule: >-
-    For a pulled row whose lineage another replica minted, or one a feed answer or snapshot names
-    (storage/ids.md, Named), the device keeps the pair, one entry each way, rendering the lineage as
+    For a lineage another replica minted that a feed answer or snapshot names (storage/ids.md,
+    Named), the device keeps the pair, one entry each way, rendering the lineage as
     the hosted id and authoring it back; a lineage this device minted names the row it holds under
     it.
   from: [Rendered]

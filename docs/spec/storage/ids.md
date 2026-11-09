@@ -118,7 +118,7 @@ A run's render, and the deployment's copy a watch reads back over the store, nam
 collaborative value alike: one another replica minted by the hosted id its pair names (Named). One
 left as it is, no pair naming it yet, is recorded among what the query read, as a `get` that misses
 it is, and a row stored naming it is recorded through its `[Refs]` entry, as an unsettled minted id
-is (Settled); filing its pair, from a feed answer, a snapshot, a row's lineage or a settlement,
+is (Settled); filing its pair, from a feed answer, a snapshot or a settlement (a page names no lineage),
 rewrites in the same transaction exactly the rows recorded as naming it, each changing for every
 read of it, and runs again exactly the queries that recorded it, whether they answered or are kept.
 A read records one key per such id, a stored row one per id it names, and a pair raises one change:

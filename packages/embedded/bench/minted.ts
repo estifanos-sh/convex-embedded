@@ -56,8 +56,9 @@ const minted = (id: string) => id.includes("|");
  * each crossing once with the entry that introduced its id. Last, a fresh device C holds the
  * second paper and its outline and inserts a block first in it, landing the paper's log with A's
  * pairs; then, its feed answers and snapshots arriving without their pairs (`tamper.ts`, `named`),
- * A inserts a block last, so C's outline answers the id A minted ({@link Unnamed}); once C holds a
- * page of the paper's blocks, whose rows file the pairs, its watch must answer the deployment's
+ * A inserts a block last, so C's outline answers the id A minted ({@link Unnamed}); a page names
+ * no lineage and a move places no id, so once the tamper is lifted A takes that block out and
+ * places it first, whose feed entry carries its pair, and C's watch must answer the deployment's
  * outline. The log renders the value a write stood on only once the pairs naming its ids are filed,
  * so a device the pairs never reach lets its write go ({@link Unlanded}). A fresh device E holding
  * the first paper's outline alone, which withholds the paper, inserts into it by the deployment's
@@ -363,13 +364,21 @@ export class MintedCheck {
     const unpaired = outlined.at(-1)?.filter(minted).length ?? 0;
     if (unpaired === 0)
       failures.push(`${stage}: device C's outline, its pairs left out, named no minted id`);
-    c.watch(page, { paper: second, paginationOpts: { numItems: 100, cursor: null } }, () => {});
+    const tampered = await c.tamper(null);
+    const moved = (await hosted.query(outline, { paper: second })) as string[];
+    for (const ids of [moved.slice(0, -1), [...moved.slice(-1), ...moved.slice(0, -1)]]) {
+      await a.mutation(arrange, { paper: second, ids });
+      writes += 1;
+      await bounded(
+        "device A to read online and idle",
+        a.idle().then(() => true),
+      );
+    }
     const deployment = JSON.stringify(await hosted.query(outline, { paper: second }));
     const renamed = await bounded(
-      "device C's watch to answer the deployment's outline once its rows filed their pairs",
+      "device C's watch to answer the deployment's outline once a feed entry filed the pair",
       answered((order) => JSON.stringify(order) === deployment),
     );
-    const tampered = await c.tamper(null);
     report.push({
       paper: 1,
       landed: landed !== undefined,
