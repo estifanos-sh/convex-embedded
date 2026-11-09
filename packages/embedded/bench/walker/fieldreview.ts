@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
 import type { Value } from "convex/values";
-import { ConvexHttpClient } from "convex/browser";
+import { BaseConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { canonicalJson } from "../../src/lib/hash";
@@ -80,27 +77,52 @@ const folded = (events: readonly Record<string, unknown>[]): Folds => {
   return out;
 };
 
+interface Tabled {
+  readonly page: Record<string, unknown>[];
+  readonly isDone: boolean;
+  readonly continueCursor: string;
+}
+
+interface Admin {
+  setAdminAuth(token: string): void;
+  subscribe(name: string, args: Record<string, unknown>, options: { componentPath: string }): void;
+  localQueryResultByToken(token: string): Tabled | undefined;
+}
+
 const table = async (name: string): Promise<Record<string, unknown>[]> => {
-  const { stdout } = await promisify(execFile)(
-    process.env.FIELDLOG_CONVEX ?? "convex",
-    [
-      "data",
-      name,
-      "--component",
-      "embedded",
-      "--format",
-      "jsonLines",
-      "--limit",
-      "100000",
-      "--order",
-      "asc",
-    ],
-    { cwd: process.env.FIELDLOG_PROJECT, env: process.env, maxBuffer: 1 << 30 },
-  );
-  return stdout
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const url = process.env.CONVEX_SELF_HOSTED_URL ?? "";
+  const key = process.env.CONVEX_SELF_HOSTED_ADMIN_KEY ?? "";
+  const rows: Record<string, unknown>[] = [];
+  let cursor: string | null = null;
+  for (let done = false; !done;) {
+    const arrived = Promise.withResolvers<Tabled>();
+    const base = new BaseConvexClient(
+      url,
+      (tokens) => {
+        for (const token of tokens) {
+          try {
+            const result = admin.localQueryResultByToken(token);
+            if (result !== undefined) arrived.resolve(result);
+          } catch (cause) {
+            arrived.reject(cause);
+          }
+        }
+      },
+      { unsavedChangesWarning: false },
+    );
+    const admin = base as unknown as Admin;
+    admin.setAdminAuth(key);
+    admin.subscribe(
+      "_system/cli/tableData",
+      { table: name, order: "asc", paginationOpts: { cursor, numItems: 10000 } },
+      { componentPath: "embedded" },
+    );
+    const answer = await arrived.promise;
+    await base.close();
+    rows.push(...answer.page);
+    ({ isDone: done, continueCursor: cursor } = answer);
+  }
+  return rows;
 };
 
 interface Keys {
