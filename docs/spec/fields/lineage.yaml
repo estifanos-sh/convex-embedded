@@ -16,8 +16,9 @@ Row:
 
 Carried:
   rule: >-
-    A replay carries each insert's minted id, recorded beside the hosted row and disclosed by every
-    pull.
+    A replay carries each insert's minted id, recorded beside the hosted row in the transaction
+    inserting it, and every page change sending the row whole names it (sync/pages.yaml, Lean)
+    where it is not the row's id; a withheld row names none.
   from: []
 
 Rendered:

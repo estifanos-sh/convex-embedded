@@ -955,6 +955,9 @@ pub(super) struct Deployment {
     pub(super) allocated: u64,
     pub(super) wide: usize,
     pub(super) results: usize,
+    /// A row a record inserted, as a member and a change, which the next open of the page `pg0`
+    /// carries beside its own.
+    pub(super) born: Option<(String, String)>,
 }
 
 impl Deployment {
@@ -1007,6 +1010,7 @@ impl Deployment {
             allocated: 0,
             wide: 1,
             results: 0,
+            born: None,
         }
     }
 
@@ -1288,6 +1292,12 @@ impl Deployment {
                     Self::page(None, *at, hash, "x")
                 }
                 .replace(r#""table":"notes""#, table);
+                let page = match self.born.take_if(|_| *at == 0) {
+                    Some((member, change)) => page
+                        .replacen(r#""members":["#, &format!(r#""members":[{member},"#), 1)
+                        .replacen(r#""changes":["#, &format!(r#""changes":[{change},"#), 1),
+                    None => page,
+                };
                 self.keep(*at, &page);
                 self.answered.push(format!("pg{at}"));
                 page
@@ -3016,6 +3026,7 @@ pub(crate) fn run() -> ExitCode {
         let committed = super::commits::run(&dir)?;
         let kept = super::remoteloss::run(&dir)?;
         let blind = super::blind::run(&dir)?;
+        let adopted = super::adopted::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3029,7 +3040,8 @@ pub(crate) fn run() -> ExitCode {
             && refused
             && committed
             && kept
-            && blind)
+            && blind
+            && adopted)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

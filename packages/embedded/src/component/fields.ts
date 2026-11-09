@@ -732,13 +732,21 @@ export const wedge = mutation({
   },
 });
 
-/** {@link Capability} */
+/** {@link Capability}, {@link Carried} */
 export const caps = query({
-  args: { identity: v.optional(v.string()), fields: v.array(v.string()), upTo: v.int64() },
-  returns: v.array(v.string()),
-  handler: async (ctx, { identity, fields, upTo }) => {
+  args: {
+    identity: v.optional(v.string()),
+    fields: v.array(v.string()),
+    upTo: v.int64(),
+    stamped: v.boolean(),
+    rows: v.array(v.object({ table: v.string(), id: v.string() })),
+  },
+  returns: v.object({ caps: v.array(v.string()), lineages: v.array(v.string()) }),
+  handler: async (ctx, { identity, fields, upTo, stamped, rows }) => {
+    const lineages = await new Lineage(ctx.db).of(rows);
+    if (!stamped && fields.length === 0) return { caps: [], lineages };
     const capabilities = await Capabilities.open(ctx.db);
-    return fields.map((field) => capabilities.cap(identity, field, upTo));
+    return { caps: fields.map((field) => capabilities.cap(identity, field, upTo)), lineages };
   },
 });
 

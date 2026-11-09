@@ -1,7 +1,7 @@
 //! The push lane (docs/spec/sync/push.yaml, Serial): the replica's queued mutations, each with the
 //! rows it logged, sent as one `embedded:push` batch call, and each answer settled in counter order.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -53,27 +53,19 @@ impl Call {
 #[derive(Default)]
 struct Born {
     counter: u64,
-    tables: BTreeSet<String>,
 }
 
 impl Born {
     fn of(sent: &VecDeque<Arc<PushEnvelope>>) -> Option<Self> {
-        let mut born: Option<Self> = None;
-        for envelope in sent {
-            let mut tables = envelope.born().peekable();
-            if tables.peek().is_none() {
-                continue;
-            }
-            let held = born.get_or_insert_with(Self::default);
-            held.counter = envelope.counter;
-            held.tables.extend(tables.map(str::to_owned));
-        }
-        born
+        sent.iter()
+            .rfind(|envelope| envelope.schedules())
+            .map(|envelope| Self {
+                counter: envelope.counter,
+            })
     }
 
     fn join(&mut self, other: &Self) {
         self.counter = self.counter.max(other.counter);
-        self.tables.extend(other.tables.iter().cloned());
     }
 }
 
@@ -86,10 +78,7 @@ pub(crate) struct Echo<'a> {
 
 impl Echo<'_> {
     pub(crate) fn holds(&self, table: &str) -> bool {
-        [self.call, self.crossed]
-            .into_iter()
-            .flatten()
-            .any(|born| born.tables.contains(table))
+        table == "_scheduled_functions" && (self.call.is_some() || self.crossed.is_some())
     }
 }
 

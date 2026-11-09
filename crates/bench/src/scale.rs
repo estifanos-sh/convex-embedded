@@ -20,8 +20,9 @@
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a
 //!   reopened store's held pages watched again (`rewatch.rs`), a reopened store's first turns
 //!   (`launch.rs`), a write applied beside a page the store refused (`refusal.rs`), a write
-//!   committed nanoseconds after the time every page answered at (`commits.rs`), and a write its
-//!   answer does not carry (`blind.rs`, alone as `blind`);
+//!   committed nanoseconds after the time every page answered at (`commits.rs`), a write its
+//!   answer does not carry (`blind.rs`, alone as `blind`), and a record's insert a page carries
+//!   before its answer (`adopted.rs`, alone as `adopted`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -48,6 +49,8 @@
 //!   through the host crate's C ABI, a deployment played in process (`floor.rs`, the `device`
 //!   feature); a table, not a gate.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod adopted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
 #[cfg(not(target_arch = "wasm32"))]
@@ -368,6 +371,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(
                 launch::run(dir).map_err(storage::StorageError::Invariant),
                 "a relaunched driver costs what the store holds",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("adopted") => stores(args, &|dir| {
+            verdict(
+                adopted::run(dir).map_err(storage::StorageError::Invariant),
+                "a record's insert a page carries is held beside the device's",
             )
         }),
         #[cfg(not(target_arch = "wasm32"))]

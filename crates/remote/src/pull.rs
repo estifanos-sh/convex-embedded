@@ -22,6 +22,8 @@ pub struct PullChange {
     pub caps: Vec<(String, String, i64)>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
+    /// docs/spec/fields/lineage.yaml, Carried
+    pub lineage: Option<String>,
 }
 
 impl PullChange {
@@ -48,6 +50,7 @@ impl PullChange {
                 files: Vec::new(),
                 caps: Vec::new(),
                 withheld: true,
+                lineage: None,
             });
         }
         let Value::Object(mut fields) = wire.required("fields")? else {
@@ -71,6 +74,7 @@ impl PullChange {
             files: strings(wire.optional("files"), "a row's files")?,
             caps,
             withheld: false,
+            lineage: wire.optional_string("lineage")?,
         })
     }
 }

@@ -137,8 +137,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       caps: FunctionReference<
         "query",
         "internal",
-        { fields: Array<string>; identity?: string; upTo: bigint },
-        Array<string>,
+        {
+          fields: Array<string>;
+          identity?: string;
+          rows: Array<{ id: string; table: string }>;
+          stamped: boolean;
+          upTo: bigint;
+        },
+        { caps: Array<string>; lineages: Array<string> },
         Name
       >;
       check: FunctionReference<

@@ -39,6 +39,7 @@ import { Bounds } from "./bounds";
 import { Identities } from "./identities";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
+import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Fingerprint,
   Lean,
@@ -798,8 +799,8 @@ export class Page {
   }
 
   /**
-   * {@link Fingerprint}, {@link Unreturned}; a page's answer sends its withheld rows whole, and a
-   * rows answer's caps read the stamp ({@link Reset}).
+   * {@link Fingerprint}, {@link Unreturned}, {@link Carried}; a page's answer sends its withheld
+   * rows whole, and a rows answer's caps read the stamp ({@link Reset}).
    */
   private async answer(
     ctx: Reader,
@@ -817,17 +818,24 @@ export class Page {
     const fields = sent.flatMap(({ row }) =>
       row.mergeFields.map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
+    const rows = sent.flatMap(({ row }) =>
+      row.withheld === true ? [] : [{ table: row.table, id: row.rowId }],
+    );
     const upTo = ctx.meta.getSnapshotTs();
     const identity = await Identities.of(ctx);
-    const caps =
-      fields.length === 0 && of === "page"
-        ? []
+    const stamped = of === "rows";
+    const { caps, lineages } =
+      fields.length === 0 && rows.length === 0 && !stamped
+        ? { caps: [], lineages: [] }
         : await ctx.runQuery(this.installation.component.fields.caps, {
             ...(identity === undefined ? {} : { identity }),
             fields,
             upTo,
+            stamped,
+            rows,
           });
     let at = 0;
+    let returned = 0;
     return {
       changes: sent.map(({ row, files }) => {
         const { table, rowId } = row;
@@ -837,10 +845,12 @@ export class Page {
           const cap = caps[at++];
           return cap === undefined ? [] : [{ field, cap, upTo }];
         });
+        const lineage = lineages[returned++];
         return {
           table,
           rowId,
           fields: body,
+          ...(lineage === undefined || lineage === rowId ? {} : { lineage }),
           ...(files.length === 0 ? {} : { files }),
           ...(held.length === 0 ? {} : { caps: held }),
         };

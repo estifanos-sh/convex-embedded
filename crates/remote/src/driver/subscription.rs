@@ -224,7 +224,7 @@ impl PullLane {
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,
                 row: change.row.row,
-                local_document_id: None,
+                local_document_id: change.lineage,
                 logical_clock: authoritative_at.map(i64::from),
                 received_time: pulled_at,
             });

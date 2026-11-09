@@ -276,7 +276,14 @@ export const grant = mutation({
   args: { field: v.string() },
   handler: async (ctx, { field }) => {
     const upTo = ctx.meta.getSnapshotTs();
-    const [cap] = await ctx.runQuery(components.embedded.fields.caps, { fields: [field], upTo });
+    const {
+      caps: [cap],
+    } = await ctx.runQuery(components.embedded.fields.caps, {
+      fields: [field],
+      upTo,
+      stamped: false,
+      rows: [],
+    });
     return { cap, upTo };
   },
 });

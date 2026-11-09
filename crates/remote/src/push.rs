@@ -89,11 +89,8 @@ pub struct PushEnvelope {
 
 impl PushEnvelope {
     /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn born(&self) -> impl Iterator<Item = &str> {
-        self.inserts
-            .iter()
-            .map(|insert| insert.table.as_str())
-            .chain((!self.local_schedule_ids.is_empty()).then_some("_scheduled_functions"))
+    pub(crate) fn schedules(&self) -> bool {
+        !self.local_schedule_ids.is_empty()
     }
 
     pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
