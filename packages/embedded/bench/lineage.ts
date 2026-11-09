@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
@@ -12,6 +12,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { FieldRef } from "../../../docs/spec/fields/lineage.yaml";
+import type { Deferred } from "../../../docs/spec/fields/log.yaml";
 import type { Stateless } from "../../../docs/spec/sync/pages.yaml";
 
 const seedRows = makeFunctionReference<"mutation">("pulled:seed");
@@ -27,7 +28,7 @@ const SEED_STEP = 1000;
 
 type Spent = { ranges: number; documents: number; rows: number; lineages: number };
 
-/** {@link FieldRef}, {@link Stateless} */
+/** {@link FieldRef}, {@link Stateless}, {@link Deferred} */
 export class LineageCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -106,7 +107,19 @@ export class LineageCheck {
     await bounded(b.idle(), "B's keystroke settled");
     await a.mutation(type, { id, text: "c" });
     await bounded(a.idle(), "A's keystroke settled");
-    const deployment = text(await hosted.query(whole, { id }));
+    const live = new ConvexClient(url);
+    let unwatch = () => {};
+    const deployment =
+      (await bounded(
+        new Promise<string>((resolve) => {
+          unwatch = live.onUpdate(whole, { id }, (row) => {
+            if (text(row).length === 3) resolve(text(row));
+          });
+        }),
+        "the deployment renders B's deferred keystroke",
+      )) ?? text(await hosted.query(whole, { id }));
+    unwatch();
+    await live.close();
     if (deployment.length !== 3 || !["a", "b", "c"].every((typed) => deployment.includes(typed)))
       failures.push(`the deployment holds ${JSON.stringify(deployment)}, not all three keystrokes`);
     const shown = { a: "", b: "" };

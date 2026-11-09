@@ -238,14 +238,13 @@ impl RemoteTick {
         self.events.push(TickEvent::Row(row));
     }
 
-    /// What a page or settlement wrote: its commits' rows, and the lineage pairs it filed.
+    /// What a page or settlement wrote: its commits' rows.
     pub(crate) fn projected(
         &mut self,
         projection: &storage::AuthoritativeApplyResult,
         paged: bool,
     ) {
         self.rows_applied += projection.committed.len();
-        self.named.extend(projection.named.iter().cloned());
         let disclosed = paged.then_some(projection);
         for commit in &projection.committed {
             self.events
