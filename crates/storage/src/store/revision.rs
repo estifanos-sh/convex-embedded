@@ -711,6 +711,7 @@ impl Txn<'_> {
             }
         }
         self.rev_delete_current(&record.table, stale_id)?;
+        self.fields_kept_clear(&record.table, stale_id)?;
         self.origin_base_forget(&record.table, stale_id)
     }
 

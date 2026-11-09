@@ -1430,7 +1430,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Paired
-    pub(super) fn fields_kept_write(&self, table: &str, row: &str) -> Result<(), StorageError> {
+    pub(super) fn fields_kept_apply(&self, table: &str, row: &str) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let kept = self.driver.keys(&mut |keys| {
             let kept = keys.field_kept_list(&identity, table, row)?;
@@ -1454,6 +1454,13 @@ impl Txn<'_> {
             .map(|(field, kept)| (field, kept.grant.cap, kept.grant.up_to))
             .collect::<Vec<_>>();
         self.fields_grants(table, row, &held)
+    }
+
+    /// docs/spec/sync/pages.yaml, Paired
+    pub(super) fn fields_kept_clear(&self, table: &str, row: &str) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        self.driver
+            .keys(&mut |keys| keys.field_kept_clear(&identity, table, row))
     }
 
     /// docs/spec/fields/log.yaml, Feed: what the page's row carried of each of its fields.

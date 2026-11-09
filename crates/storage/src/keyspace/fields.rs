@@ -686,6 +686,9 @@ impl Keys<'_> {
             table,
             row,
         );
+        if !self.held(&prefix)? {
+            return Ok(());
+        }
         let end = prefix.end();
         self.delete_range(prefix.as_bytes().to_vec(), end);
         Ok(())

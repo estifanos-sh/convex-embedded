@@ -728,7 +728,7 @@ impl Txn<'_> {
             return Ok(false);
         };
         self.clear_pending_row(table, local_id)?;
-        self.fields_kept_write(table, local_id)?;
+        self.fields_kept_apply(table, local_id)?;
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             keys.settled_write(&identity, at, table, &head.server_document_id)?;
@@ -893,6 +893,7 @@ impl Txn<'_> {
         if !self.row_has_pending_edit(table, local_id)? {
             // No device row carries the write (an outbox replay ran nothing here): its revision
             // is its after-image alone.
+            self.fields_kept_apply(table, local_id)?;
             let reroot = if retain {
                 self.archive_after_image(mutation_id, table, local_id, now_ms, settling)?
             } else {
@@ -1034,7 +1035,7 @@ impl Txn<'_> {
             self.origin_base_forget(table, local_id)?;
         }
         self.clear_pending_row(table, local_id)?;
-        self.fields_kept_write(table, local_id)?;
+        self.fields_kept_apply(table, local_id)?;
         Ok(restored)
     }
 
@@ -2071,7 +2072,7 @@ impl Txn<'_> {
                 .push(self.adopt_accepted_row(&table, &local_id, accepted, now_ms)?);
         }
         for (table, local_id) in cleared {
-            self.fields_kept_write(table, &local_id)?;
+            self.fields_kept_apply(table, &local_id)?;
         }
         Ok(result)
     }
