@@ -23,7 +23,7 @@ import { Reads } from "./reads";
 import type { Bases } from "./bases";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
-import { Bounds } from "./bounds";
+import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
@@ -114,10 +114,11 @@ export class Capture implements HostedWriter {
     private readonly writes?: HostedWriter,
     /** Whether a query's run records its paginated read: a page's run does. */
     paging = false,
+    keys?: Keyring,
   ) {
     this.real = ctx.db;
     this.meter = new Meter(ctx);
-    this.bounds = new Bounds(ctx, installation.component.rows.span);
+    this.bounds = new Bounds(ctx, installation.component.rows.span, keys);
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;

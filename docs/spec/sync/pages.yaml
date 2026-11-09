@@ -81,8 +81,9 @@ Sealed:
     and opens its cursors itself, so a handler sees only the sealed text, as on Convex. A page's
     read reads the keys before its runs, with the key its capabilities are sealed under
     (fields/disclosure.yaml, Capability), in the one component call that also refuses a state of
-    another contract (sync/reset.md, Refused), and each run that seals or opens a bound reads the
-    keys once, so a deployment holding no secret refuses the read itself, never a page of it, and
+    another contract (sync/reset.md, Refused), and hands them to the runs it makes, nested ones
+    too, so a read reads them once; any other run that seals or opens a bound reads the keys once.
+    So a deployment holding no secret refuses the read itself, never a page of it, and
     its identity read answers `resetting`, whose `reset` makes the secret; one sealed under
     another key's id, before `contracts:rotate` drew another secret, is refused so, never read as
     a span, and the rotation's epoch empties the store holding it (sync/reset.md, Epoch). A

@@ -327,7 +327,7 @@ export class Page {
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
     const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
-    return await this.tile(ctx, span, count, pin ?? undefined);
+    return await this.tile(ctx, bounds, span, count, pin ?? undefined);
   }
 
   /** Each piece's answer, its rows the device holds (`known`) named and not sent. */
@@ -411,7 +411,7 @@ export class Page {
       }
     } else {
       const covered = Page.covered(await bounds.open(request));
-      pieces = await this.tile(ctx, covered, request.rows, request.pin);
+      pieces = await this.tile(ctx, bounds, covered, request.rows, request.pin);
       pages = await this.answers(ctx, bounds, pieces, Page.known(request.known));
     }
     const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
@@ -457,6 +457,7 @@ export class Page {
    */
   private async tile(
     ctx: Reader,
+    bounds: Bounds,
     span: Span,
     rows: number | undefined,
     pin?: Boundary,
@@ -467,7 +468,7 @@ export class Page {
     let next: Rest | undefined = { span, rows, pin };
     while (next !== undefined) {
       const before = await meter.used();
-      const { tiled, rest, run } = await this.step(ctx, next.span, next.rows, next.pin);
+      const { tiled, rest, run } = await this.step(ctx, bounds, next.span, next.rows, next.pin);
       if (tiled !== undefined) {
         const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.minted);
         const named = await this.named(ctx, tiled.run.rows);
@@ -494,12 +495,13 @@ export class Page {
   /** One run over `span`: the piece it holds, if any, and the rest of the span past it. */
   private async step(
     ctx: Reader,
+    bounds: Bounds,
     span: Span,
     rows: number | undefined,
     pin: Boundary | undefined,
   ): Promise<{ tiled?: Tiled; rest?: Rest; run: Run }> {
     if (span.end !== undefined) {
-      const run = await this.run(ctx, span, undefined);
+      const run = await this.run(ctx, bounds, span, undefined);
       const { paged, continueCursor } = run;
       if (
         run.refused !== undefined ||
@@ -523,7 +525,7 @@ export class Page {
     const asked = record(span.args.paginationOpts)?.numItems;
     const numItems =
       typeof asked === "number" ? Math.min(asked, Math.max(rows ?? asked, 1)) : undefined;
-    const run = await this.run(ctx, span, numItems, pin);
+    const run = await this.run(ctx, bounds, span, numItems, pin);
     let pinned = pin;
     const { paged, continueCursor, measured } = run;
     if (pinned !== undefined) {
@@ -617,7 +619,7 @@ export class Page {
   > {
     currentRuntime(request.runtime);
     const covered = Page.covered(await bounds.open(request));
-    const pieces = await this.tile(ctx, covered, request.rows, request.pin);
+    const pieces = await this.tile(ctx, bounds, covered, request.rows, request.pin);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { split: true };
     const { run, named, part } = only;
@@ -657,6 +659,7 @@ export class Page {
    */
   private async run(
     ctx: Reader,
+    bounds: Bounds,
     span: Span,
     numItems: number | undefined,
     measure?: Boundary,
@@ -708,6 +711,7 @@ export class Page {
       true,
       span.boundary,
       measure,
+      await bounds.ring(),
     );
     const rows = disclosed(ran.result, joined);
     const answered = record(ran.result);

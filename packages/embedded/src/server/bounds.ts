@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Infer, v } from "convex/values";
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
@@ -15,6 +15,10 @@ interface Bounded {
   hi?: ArrayBuffer | undefined;
   edge?: ArrayBuffer | null | undefined;
 }
+
+/** {@link Sealed}: the keys a page's read reads once and hands its runs. */
+export const keysValidator = v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
+export type Keyring = Infer<typeof keysValidator>;
 
 interface Keys {
   id: Uint8Array;
@@ -33,11 +37,15 @@ const TAG = 16;
  */
 export class Bounds {
   #keys: Promise<Keys> | undefined;
+  #ring: Promise<Keyring> | undefined;
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
     private readonly keys: EmbeddedComponent["rows"]["span" | "page"],
-  ) {}
+    ring?: Keyring,
+  ) {
+    this.#ring = ring === undefined ? undefined : Promise.resolve(ring);
+  }
 
   async seal<T extends Bounded>(span: T): Promise<T> {
     return { ...span, ...(await this.#each(span, async (bound) => await this.#seal(bound))) };
@@ -108,8 +116,13 @@ export class Bounds {
     }
   }
 
+  ring(): Promise<Keyring> {
+    this.#ring ??= this.ctx.runQuery(this.keys, {});
+    return this.#ring;
+  }
+
   read(): Promise<Keys> {
-    this.#keys ??= this.ctx.runQuery(this.keys, {}).then(async ({ mac, key, caps }) => {
+    this.#keys ??= this.ring().then(async ({ mac, key, caps }) => {
       const hasher = Hasher.keyed(Keyed.SPAN, new Uint8Array(mac));
       return {
         caps: Seal.hasher(new Uint8Array(caps)),

@@ -32,6 +32,7 @@ import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
 import { pointerPart } from "../schema/id";
 import { fieldValue } from "../schema/field";
+import { keysValidator, type Keyring } from "./bounds";
 import { Capture, memberKey } from "./capture";
 import { Lineages } from "./lineage";
 import { boundaryValidator, readValidator } from "../component/pages";
@@ -117,6 +118,7 @@ const transportValidator = v.object({
   boundary: v.optional(boundaryValidator),
   /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
   measure: v.optional(boundaryValidator),
+  keys: v.optional(keysValidator),
 });
 
 /** {@link Stand} */
@@ -352,7 +354,14 @@ class QueryRun {
     const { installation } = this;
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
-    const capture = new Capture(ctx, installation, undefined, undefined, transport !== undefined);
+    const capture = new Capture(
+      ctx,
+      installation,
+      undefined,
+      undefined,
+      transport !== undefined,
+      transport?.keys,
+    );
     if (transport?.boundary !== undefined) capture.seek = transport.boundary;
     if (transport?.measure !== undefined) capture.measure = transport.measure;
     const appCtx = {
@@ -383,6 +392,7 @@ class QueryRun {
                     installation: transport.installation,
                     stack,
                     ...(transport.page === undefined ? {} : { page: transport.page }),
+                    ...(transport.keys === undefined ? {} : { keys: transport.keys }),
                   }),
                   options,
                 ),
@@ -465,6 +475,7 @@ export async function invokeQueryCapture(
   page = false,
   boundary?: Boundary,
   measure?: Boundary,
+  keys?: Keyring,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -486,6 +497,7 @@ export async function invokeQueryCapture(
         ...(page ? { page } : {}),
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
+        ...(keys === undefined ? {} : { keys }),
       }),
       { transactionLimits: limits },
     ),
