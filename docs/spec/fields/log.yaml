@@ -237,8 +237,14 @@ Split:
     the fold would, a few documents more per page, each within its own call. A fold never starts
     while a key is moving, so a split moves only ids filed at its own page, and a moved id no row
     files there is `EMBEDDED_INVARIANT` when its key is filed; no row flips while a key is moving,
-    so a step that fails is Wedged, never narrowed onto a row. Only a fold splits, and a settle or a field's birth runs it, never a push between its
-    records, so a key a push keeps (Highest) names the page holding its id for the whole push.
+    so a step that fails is Wedged, never narrowed onto a row. Only a fold splits, and a settle or a
+    field's birth runs it, never a push between its records, so a key a push keeps (Highest) names
+    the page holding its id for the whole push. A split moves only runs a page already held, and a
+    field's birth holds no page, so a birth's fold files every run it places and never names a key
+    moving. A step reads the rows at its key whole: no run leaves a page but by a split, which files
+    its rows with it, and a page holds at most twice a chunk's runs, so those rows are about as many.
+    A step that follows an adopt takes no tail, for the tail holds only what its fold re-reads from
+    the committed rows (Shown).
   from: [Paged, Highest, Filed, Snapshot, principles.Cost]
 
 Runs:

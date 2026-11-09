@@ -897,7 +897,7 @@ export class Field {
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
       ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
       ...(digest === undefined ? {} : { digest }),
-      ...(ids.split.length === 0 ? {} : { moving: ids.split }),
+      ...(ids.split.length === 0 ? {} : { moving: [...ids.split] }),
     });
     const shows = !after.same(before);
     if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });
