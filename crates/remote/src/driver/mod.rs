@@ -1530,8 +1530,8 @@ impl RemoteDriver {
                 Err(error) => return Err(error),
             }
             self.rows_fence_release();
-            let held = self.pushes.unsettled(&self.session, self.fenced);
-            let Some(applied) = self.pulls.write_next(&self.session, held) else {
+            let echo = self.pushes.echo(&self.session, self.fenced);
+            let Some(applied) = self.pulls.write_next(&self.session, echo) else {
                 return Ok(tick);
             };
             tick.merge(self.complete_write(applied)?);

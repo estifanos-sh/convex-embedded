@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use storage::AuthoritativeRow;
 
-use super::{feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
+use super::{dispatch::Echo, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
 use crate::{pull, sync::Timestamp, ChangedRow, RemoteError, RemoteResult, RemoteTick};
 
 pub(crate) struct PendingRemoteWrite {
@@ -27,6 +27,33 @@ pub(crate) enum RemoteWrite {
     Supersede {
         subscription: String,
     },
+}
+
+impl RemoteWrite {
+    /// docs/spec/sync/pages.yaml, Echo
+    fn echoes(&self, echo: Echo<'_>) -> bool {
+        let page = match self {
+            Self::Held(held) => &held.page,
+            Self::Result(page) => page,
+            Self::SubscriptionDelete | Self::Supersede { .. } => return false,
+        };
+        let members = match &page.members {
+            storage::Membership::Whole(members) => members.as_slice(),
+            storage::Membership::Changed { .. } => &[],
+        };
+        page.projections
+            .iter()
+            .map(|row| row.table.as_str())
+            .chain(members.iter().map(|member| member.table.as_str()))
+            .chain(page.withheld.iter().map(|member| member.table.as_str()))
+            .chain(
+                page.results
+                    .iter()
+                    .flat_map(|part| &part.rows)
+                    .map(|row| row.table.as_str()),
+            )
+            .any(|table| echo.holds(table))
+    }
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
@@ -96,6 +123,20 @@ impl WriteQueue {
             ))
             .next()
             .is_some_and(|(key, _)| key.starts_with(prefix))
+    }
+
+    fn front(&mut self) -> Option<&PendingRemoteWrite> {
+        while let Some((subscription, generation)) = self.order.front() {
+            if let Some((_, pending)) = self
+                .pending
+                .get(subscription)
+                .filter(|(staged, _)| staged == generation)
+            {
+                return Some(pending);
+            }
+            self.order.pop_front();
+        }
+        None
     }
 
     fn next(&mut self) -> Option<(u64, PendingRemoteWrite)> {
@@ -239,8 +280,8 @@ impl PullLane {
     }
 
     /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo).
-    pub(crate) fn write_next(&mut self, session: &Session, held: bool) -> Option<Applied> {
-        if held {
+    pub(crate) fn write_next(&mut self, session: &Session, echo: Echo<'_>) -> Option<Applied> {
+        if self.writes.front()?.write.echoes(echo) {
             return None;
         }
         let (generation, pending) = self.writes.next()?;

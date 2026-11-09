@@ -1,7 +1,7 @@
 //! The push lane (docs/spec/sync/push.yaml, Serial): the replica's queued mutations, each with the
 //! rows it logged, sent as one `embedded:push` batch call, and each answer settled in counter order.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -35,17 +35,61 @@ struct Call {
     sent_at: u64,
     answers: Option<VecDeque<RecordAnswer>>,
     /// docs/spec/sync/pages.yaml, Echo
-    born: Option<u64>,
+    born: Option<Born>,
 }
 
 impl Call {
     /// docs/spec/sync/pages.yaml, Echo
-    fn bearing(&self) -> Option<u64> {
-        self.born.filter(|born| {
+    fn bearing(&self) -> Option<&Born> {
+        self.born.as_ref().filter(|born| {
             self.sent
                 .front()
-                .is_some_and(|front| front.counter <= *born)
+                .is_some_and(|front| front.counter <= born.counter)
         })
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Echo
+#[derive(Default)]
+struct Born {
+    counter: u64,
+    tables: BTreeSet<String>,
+}
+
+impl Born {
+    fn of(sent: &VecDeque<Arc<PushEnvelope>>) -> Option<Self> {
+        let mut born: Option<Self> = None;
+        for envelope in sent {
+            let mut tables = envelope.born().peekable();
+            if tables.peek().is_none() {
+                continue;
+            }
+            let held = born.get_or_insert_with(Self::default);
+            held.counter = envelope.counter;
+            held.tables.extend(tables.map(str::to_owned));
+        }
+        born
+    }
+
+    fn join(&mut self, other: &Self) {
+        self.counter = self.counter.max(other.counter);
+        self.tables.extend(other.tables.iter().cloned());
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Echo
+#[derive(Clone, Copy)]
+pub(crate) struct Echo<'a> {
+    call: Option<&'a Born>,
+    crossed: Option<&'a Born>,
+}
+
+impl Echo<'_> {
+    pub(crate) fn holds(&self, table: &str) -> bool {
+        [self.call, self.crossed]
+            .into_iter()
+            .flatten()
+            .any(|born| born.tables.contains(table))
     }
 }
 
@@ -209,7 +253,7 @@ impl Answers {
 pub(crate) struct PushLane {
     call: Option<Call>,
     /// docs/spec/sync/pages.yaml, Echo
-    crossed: Option<u64>,
+    crossed: Option<Born>,
     /// docs/spec/sync/push.yaml, Durable
     acked: Option<u64>,
     answers: Answers,
@@ -309,7 +353,7 @@ impl PushLane {
             })
             .and_then(Call::bearing)
         {
-            self.crossed = self.crossed.max(Some(born));
+            self.crossed.get_or_insert_with(Born::default).join(born);
         }
         let Some(call) = self.call.take_if(|call| {
             call.sent.len() > 1
@@ -330,11 +374,14 @@ impl PushLane {
     }
 
     /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn unsettled(&self, session: &Session, fenced: bool) -> bool {
-        self.call
-            .as_ref()
-            .is_some_and(|call| call.bearing().is_some())
-            || (self.crossed.is_some() && !fenced && !session.refused())
+    pub(crate) fn echo(&self, session: &Session, fenced: bool) -> Echo<'_> {
+        Echo {
+            call: self.call.as_ref().and_then(Call::bearing),
+            crossed: self
+                .crossed
+                .as_ref()
+                .filter(|_| !fenced && !session.refused()),
+        }
     }
 
     /// Settle what the call on the wire answered, in counter order. A settlement the store could
@@ -415,7 +462,7 @@ impl PushLane {
             reclaimed = reclaimed.max(Self::through(&answer));
             first = false;
             self.failure.settled(wire);
-            self.crossed = self.crossed.filter(|crossed| wire < *crossed);
+            self.crossed.take_if(|crossed| wire >= crossed.counter);
             self.answers.settled(fences, wire);
             call.sent.pop_front();
         }
@@ -700,13 +747,8 @@ impl PushLane {
             .into_iter()
             .map(|ready| ready.envelope)
             .collect::<VecDeque<_>>();
-        let born = sent
-            .iter()
-            .rev()
-            .find(|envelope| envelope.mints())
-            .map(|envelope| envelope.counter);
         self.call = Some(Call {
-            born,
+            born: Born::of(&sent),
             request,
             carried: sent.len(),
             room: 0,
