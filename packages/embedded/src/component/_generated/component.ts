@@ -87,43 +87,189 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             shown: ArrayBuffer;
           };
           value?: any;
+          view?: { after: ArrayBuffer; row?: ArrayBuffer };
         },
         {
-          absorbed?: Array<{
-            after: ArrayBuffer;
-            body: string;
-            origins: Array<{
-              first: string;
-              left?: string;
-              right?: string;
-              seq: number;
-              ts: bigint;
+          tail: {
+            absorbed?: Array<{
+              after: ArrayBuffer;
+              body: string;
+              origins: Array<{
+                first: string;
+                left?: string;
+                right?: string;
+                seq: number;
+                ts: bigint;
+              }>;
+              slot: string;
+              through: ArrayBuffer;
+              units: Array<{
+                index: number;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
             }>;
-            slot: string;
-            through: ArrayBuffer;
-            units: Array<{
-              index: number;
+            covered: ArrayBuffer;
+            digest?: string;
+            fixed: ArrayBuffer;
+            ids?: Array<{ id: string; key?: string }>;
+            lists?: Array<{
+              rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+              slot: string;
+            }>;
+            opened?: true;
+            rows: Array<{
+              refused?: true;
               row: ArrayBuffer;
               seq: number;
               ts: bigint;
             }>;
-          }>;
-          covered: ArrayBuffer;
-          digest?: string;
-          fixed: ArrayBuffer;
-          ids?: Array<{ id: string; key?: string }>;
-          lists?: Array<{
-            rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-            slot: string;
-          }>;
-          opened?: true;
-          rows: Array<{
-            refused?: true;
-            row: ArrayBuffer;
-            seq: number;
-            ts: bigint;
-          }>;
-          shown: ArrayBuffer;
+            shown: ArrayBuffer;
+          };
+          view?: {
+            below: boolean;
+            cuts: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
+            >;
+            digest?: string;
+            full: boolean;
+            lagged: boolean;
+            read?: {
+              bytesRead: number;
+              databaseQueries: number;
+              documentsRead: number;
+            };
+            rendered?: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
+            >;
+            started: boolean;
+            tail: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                  ts: bigint;
+                }>;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{
+                  index: number;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+              }>;
+              covered: ArrayBuffer;
+              digest?: string;
+              fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
+              opened?: true;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+              shown: ArrayBuffer;
+            };
+            through?: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
+            >;
+            unstated: boolean;
+          };
         },
         Name
       >;

@@ -21,18 +21,19 @@ import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
  * bench's application to, and a second client writing through that backend's HTTP API. Each runs
  * in a process of its own, so its `maxRSS` is its own, over notes of a run of its own:
  *
- * - `remote-edits`: the device holds a list of every note while the second client edits each once
- *   and the device edits one; timed until the device's list shows every edit.
- * - `catch-up`: the device goes offline holding the list, the second client types `operations`
- *   keystrokes into every note, and the device comes back; timed until its list shows them all.
+ * Every workload but `remote-edits-hidden` holds the notes whole, as only a page that returns a row
+ * keeps it on the device and lets the device write it ({@link Unreturned}, {@link Withheld}):
+ *
+ * - `remote-edits`: the device holds every note while the second client edits each once and the
+ *   device edits one; timed until the device's page shows every edit.
+ * - `catch-up`: the device goes offline holding the notes, the second client types `operations`
+ *   keystrokes into every note, and the device comes back; timed until its page shows them all.
  *   `EMBEDDED_CATCHUP_RESTARTS` closes and reopens its store that many times on the way, each
  *   once an equal share more of the keystrokes shows.
- * - `push`: the device holds every note whole, as only a page that returns a row lets it write
- *   that row offline ({@link Unreturned}, {@link Withheld}), goes offline and types `operations`
- *   keystrokes round the notes; timed from coming back online until the deployment holds them
- *   all. With `EMBEDDED_BENCH_PLAIN_URL`, plain Convex's own client then sends the same
- *   keystrokes at once to a plain table there, as it sends what it queued offline, timed until
- *   each is answered (`plain`).
+ * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
+ *   coming back online until the deployment holds them all. With `EMBEDDED_BENCH_PLAIN_URL`, plain
+ *   Convex's own client then sends the same keystrokes at once to a plain table there, as it sends
+ *   what it queued offline, timed until each is answered (`plain`).
  * - `remote-edits-hidden`: as `remote-edits`, the device holding a list that reads no
  *   collaborative field; timed until a note the second client inserts after its edits shows.
  * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
@@ -79,6 +80,10 @@ interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
 }
 
+interface Whole {
+  page: { _id: GenericId<"notes">; body: { text: string } }[];
+}
+
 /**
  * Notes one hosted mutation types into: each patch of a collaborative field reads index ranges and
  * runs nested component calls, so a batch stays within Convex's 4,096 ranges and its 1 s of
@@ -104,6 +109,8 @@ const hosted = new ConvexHttpClient(url);
 const single = workload === "keystrokes" || workload === "text-catch-up";
 const listArgs = { run, paginationOpts: { numItems: single ? 1 : notes, cursor: null } };
 const typed = (answer: Listed) => answer.page.reduce((total, note) => total + note.length, 0);
+const whole = (answer: Whole) =>
+  answer.page.reduce((total, note) => total + note.body.text.length, 0);
 const wire = new Wire();
 const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url, {
   taps: wire.taps,
@@ -127,12 +134,11 @@ stage.at = "open";
 await replica.open(true);
 stage.at = "held";
 // The hidden workload holds no list of the notes' text: only its own list of their ids.
-const offline = workload === "push" || workload === "push-refused";
 const held =
   workload === "remote-edits-hidden"
-    ? ({ page: [] } satisfies Listed)
-    : await replica.hold<{ page: { _id: GenericId<"notes"> }[] }>(
-        offline ? rows : list,
+    ? ({ page: [] } satisfies Whole)
+    : await replica.hold<Whole>(
+        rows,
         listArgs,
         (answer) => answer.page.length === (single ? 1 : notes),
       );
@@ -171,7 +177,7 @@ if (workload === "remote-edits") {
   for (const id of hostedIds) await hosted.mutation(type, { id, text: "h" });
   await device;
   expected = notes + 1;
-  await replica.until<Listed>(list, listArgs, (answer) => typed(answer) === expected);
+  await replica.until<Whole>(rows, listArgs, (answer) => whole(answer) === expected);
 } else if (workload === "catch-up") {
   await replica.close();
   for (let at = 0; at < operations; at += 1) {
@@ -185,17 +191,17 @@ if (workload === "remote-edits") {
   await replica.open(true);
   for (let restart = 1; restart <= restarts; restart++) {
     const shown = Math.floor((expected * restart) / (restarts + 1));
-    await replica.hold<Listed>(list, listArgs, (answer) => {
-      stage.at = `catch-up: ${typed(answer)} of ${shown} shown before restart ${restart}`;
-      return typed(answer) >= shown;
+    await replica.hold<Whole>(rows, listArgs, (answer) => {
+      stage.at = `catch-up: ${whole(answer)} of ${shown} shown before restart ${restart}`;
+      return whole(answer) >= shown;
     });
     await replica.close();
     stage.at = `catch-up: reopened after restart ${restart}`;
     await replica.open(true);
   }
-  await replica.until<Listed>(list, listArgs, (answer) => {
-    stage.at = `catch-up: ${typed(answer)} of ${expected} shown`;
-    return typed(answer) === expected;
+  await replica.until<Whole>(rows, listArgs, (answer) => {
+    stage.at = `catch-up: ${whole(answer)} of ${expected} shown`;
+    return whole(answer) === expected;
   });
 } else if (workload === "push") {
   const ids = held.page.map((note) => note._id);
@@ -257,8 +263,8 @@ if (workload === "remote-edits") {
   await replica.open(true);
   await replica.idle();
 } else if (workload === "keystrokes") {
-  // The device holds its list while it types, so the note stays among the rows it keeps.
-  void replica.until<Listed>(list, listArgs, () => false);
+  // The device holds its note while it types, so the note stays among the rows it keeps.
+  void replica.until<Whole>(rows, listArgs, () => false);
   const watcher = new ConvexClient(url);
   let shown = 0;
   let waiting: { length: number; resolve: () => void } | undefined;
@@ -295,7 +301,7 @@ if (workload === "remote-edits") {
   expected = operations;
   begin();
   await replica.open(true);
-  await replica.until<Listed>(list, listArgs, (answer) => typed(answer) === expected);
+  await replica.until<Whole>(rows, listArgs, (answer) => whole(answer) === expected);
 } else {
   throw new Error(
     `unknown replication workload ${workload}; one of remote-edits, remote-edits-hidden, catch-up, push, push-refused, keystrokes, text-catch-up`,

@@ -175,7 +175,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         let folded = await fold();
         if (folded.moved === true) {
           await ctx.db.get(table, id);
-          const tail = await ctx.runMutation(component.fields.adopt, {
+          const { tail } = await ctx.runMutation(component.fields.adopt, {
             field: ref,
             owner: { table, rowId, name: field },
             kind,

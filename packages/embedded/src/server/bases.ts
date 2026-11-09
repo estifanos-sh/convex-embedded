@@ -351,13 +351,13 @@ export class Bases {
         ...(value === undefined ? {} : { value: await this.lineage(table, field, value, ref) }),
         digest,
         tail: viewed,
+        view: { after, ...(row === undefined ? {} : { row }) },
       });
       this.#adopted.push({ table, rowId, field, ref });
-      view = await this.ctx.runQuery(component.fields.view, {
-        ...args,
-        tail: this.#take(ref, adopted),
-        entered: true,
-      });
+      this.#take(ref, adopted.tail);
+      if (adopted.view === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "an adopt asked for its view answered none");
+      view = adopted.view;
       this.#take(ref, view.tail);
     }
     if (view.full && ranged)
