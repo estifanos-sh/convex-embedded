@@ -14,7 +14,7 @@ import { Ids } from "./ids";
 import { Registers, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
 import { Log, type Logged, type Past } from "./log";
-import { Placing, type Unit } from "./placing";
+import { PAGE_SCALARS, Placing, type Unit } from "./placing";
 import { Routes, type Route } from "./route";
 import { type Container, Tree } from "./tree";
 import { Tail } from "./tail";
@@ -32,6 +32,7 @@ import type {
   Highest,
   Listed,
   Moved,
+  Released,
   Removed,
   Rendered as RenderedLaw,
   Bounded,
@@ -59,8 +60,6 @@ export interface Owner {
 /** {@link Bounded} */
 export const STATE_SCALARS = 2_097_152;
 
-/** {@link Dead} */
-const BURY_SCALARS = 16_384;
 const BURY_PAGES = 64;
 
 interface Routed {
@@ -213,20 +212,25 @@ export class Field {
     );
   }
 
-  /** {@link Dead} */
+  /** {@link Dead}, {@link Released} */
   get burying(): boolean {
     const { root } = this;
     return (
       root !== null &&
-      (root.purging !== undefined || this.#deleted >= 2 * (root.remainder ?? 0) + BURY_SCALARS)
+      (root.purging !== undefined ||
+        this.#deleted >= 2 * (root.remainder ?? 0) + PAGE_SCALARS ||
+        (root.pinned !== undefined &&
+          root.pinners?.length === 0 &&
+          (root.remainder ?? 0) >= PAGE_SCALARS))
     );
   }
 
-  /** {@link FloorLaw} */
-  async #meet(): Promise<View> {
+  /** {@link FloorLaw}, {@link Released} */
+  async #meet(): Promise<{ floor: View; pinners: string[] }> {
     const { state } = this;
     const deployment = Writer.deployment().hex;
     let floor: View | undefined;
+    const pinners: string[] = [];
     for (const [writer] of this.shown.held) {
       if (writer === deployment) continue;
       const counter = state.get(writer);
@@ -241,21 +245,27 @@ export class Field {
         .first();
       if (doc === null) continue;
       const authored = View.authored(Row.decode(Bytes.of(doc.row)));
+      if (state.past(authored).length > 0) pinners.push(writer);
       floor =
         floor === undefined
           ? authored
           : new View(floor.held.map(([named, at]) => [named, Math.min(at, authored.get(named))]));
     }
-    return new View(
-      (floor?.held ?? []).map(([named, at]) => [named, Math.min(at, state.get(named))] as const),
-    );
+    return {
+      floor:
+        floor === undefined
+          ? state
+          : new View(floor.held.map(([named, at]) => [named, Math.min(at, state.get(named))])),
+      pinners,
+    };
   }
 
-  /** {@link Dead} */
+  /** {@link Dead}, {@link Released} */
   async bury(db: MutationCtx["db"]): Promise<boolean> {
     const { root } = this;
     if (root === null) return false;
-    const floor = root.purging === undefined ? this.floor.union(await this.#meet()) : this.floor;
+    const met = root.purging === undefined ? await this.#meet() : undefined;
+    const floor = met === undefined ? this.floor : this.floor.union(met.floor);
     const { knows: keep } = this.state;
     const containers = new Map(root.containers.map((held) => [held.slot, held]));
     const order = [...containers.keys()].sort();
@@ -279,20 +289,31 @@ export class Field {
     await Promise.all(garbage.flatMap((id) => Field.#gone(db, id)));
     const held = [...containers.values()];
     const { purging: _purging, ...rest } = root;
+    const { pinned: _pinned, pinners: _pinners, ...unpinned } = rest;
+    const remainder =
+      next === undefined
+        ? held.reduce(
+            (sum, { entries }) =>
+              sum + entries.reduce((part, { n, live, vis }) => part + (live ?? n) - vis, 0),
+            0,
+          )
+        : (root.remainder ?? 0);
+    const pinners =
+      next !== undefined || remainder < PAGE_SCALARS
+        ? undefined
+        : (met ?? (await this.#meet())).pinners;
+    const pins =
+      pinners === undefined || (pinners.length === 0 && this.state.past(floor).length === 0)
+        ? undefined
+        : { pinned: this.state.bytes, pinners };
     await db.replace("fieldRoots", root._id, {
-      ...rest,
+      ...(next === undefined ? unpinned : rest),
+      ...pins,
       containers: held,
       floor: floor.bytes,
       ...(floor.same(this.floor) ? {} : { floored: db.vars.commitTs }),
       ...(next === undefined ? {} : { purging: next }),
-      remainder:
-        next === undefined
-          ? held.reduce(
-              (sum, { entries }) =>
-                sum + entries.reduce((part, { n, live, vis }) => part + (live ?? n) - vis, 0),
-              0,
-            )
-          : (root.remainder ?? 0),
+      remainder,
     });
     return next !== undefined;
   }
@@ -797,7 +818,7 @@ export class Field {
       .sort((a, b) => Log.order(a, b));
   }
 
-  /** {@link RootLaw}, {@link Shown}, {@link Born} */
+  /** {@link RootLaw}, {@link Shown}, {@link Born}, {@link Released} */
   async fold(
     db: MutationCtx["db"],
     slice: readonly Logged[],
@@ -811,8 +832,15 @@ export class Field {
     const before = this.shown;
     const keep = this.state;
     const clocks = View.decode(root.clocks);
+    const pinned = root.pinned === undefined ? undefined : View.decode(root.pinned);
+    const pinners = new Set(root.pinners);
+    const deployment = Writer.deployment().hex;
     for (const { row } of slice) {
       keep.raise(row.writer.hex, row.counter);
+      if (pinned !== undefined && row.writer.hex !== deployment) {
+        if (pinned.past(View.authored(row)).length === 0) pinners.delete(row.writer.hex);
+        else pinners.add(row.writer.hex);
+      }
       for (const op of row.ops)
         if (op.form.kind === "insert" && op.form.first.writer.bytes[0] === 0x01)
           clocks.raise(
@@ -914,6 +942,7 @@ export class Field {
       ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
       ...(digest === undefined ? {} : { digest }),
       ...(ids.split.length === 0 ? {} : { moving: [...ids.split] }),
+      ...(pinned === undefined ? {} : { pinners: [...pinners] }),
     });
     const shows = !after.same(before);
     if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });

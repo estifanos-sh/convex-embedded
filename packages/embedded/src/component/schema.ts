@@ -54,6 +54,8 @@ export default defineSchema({
     floored: v.optional(v.commitTs()),
     seeded: v.optional(v.bytes()),
     remainder: v.optional(v.number()),
+    pinned: v.optional(v.bytes()),
+    pinners: v.optional(v.array(v.string())),
     purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
     moving: v.optional(v.array(v.string())),
     containers: v.array(containerValidator),

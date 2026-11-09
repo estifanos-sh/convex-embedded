@@ -210,8 +210,9 @@ Intervals:
 Paged:
   rule: >-
     A text's state is pages of runs in the engine's order, read by the interval a view names, each a
-    document of at most half Convex's limit, split as it grows; a page holds its own writers, so a page
-    costs what its runs hold.
+    document of at most half Convex's limit, split as it grows: past 32,768 scalars or 256 runs into
+    pages of at most 16,384 scalars and 128 runs; a page holds its own writers, so a page costs what
+    its runs hold.
   from: [principles.Cost]
 
 Filed:
@@ -844,14 +845,32 @@ Dead:
     costs follows what is live and never the field's lifetime. Dead pages are written by any
     fold that rewrites them and by a bury step, a settle's whole work, one slice of 64 pages past a
     cursor on the root, which hands a successor (Control), started when the scalars deleted but not dead are twice what the last pass
-    left plus a page, counted as the fold that deleted them leaves them, so a floor a silent writer
-    pins costs a linear total. A row whose frontier does not cover the floor is not read at its
+    left plus a page, counted as the fold that deleted them leaves them, or when a pin on what it
+    left is released (Released). A pass walks every page holding a scalar deleted but not dead, so
+    the doubling pays each walk of a pinned page with the deletions after it and a floor a silent
+    writer pins costs a linear total; a page is the 16,384 scalars a split page holds at most
+    (Paged), so no pass starts to bury less than one page's rewrite. A row whose frontier does not cover the floor is not read at its
     frontier: its write is a Head. The floor stands on the root, raised only by a bury, meeting the
-    frontier of each device writer's latest logged row with the state; the deployment's writer reads
-    head and pins nothing.
+    frontier of each device writer's latest logged row with the state, the state itself where no
+    device has written; the deployment's writer reads head and pins nothing.
     A writer that never returns pins the floor, and what it pins counts toward Bounded: nothing ends
     its pin but a reset, for no event says a device is gone and elapsed time decides nothing.
-  from: [fields/merge.Floor, Bounded, Control, principles.Cost]
+  from: [fields/merge.Floor, Bounded, Control, Paged, principles.Cost]
+
+Released:
+  rule: >-
+    A pass that leaves a page or more deleted but not dead records on the root the state its last
+    step ran at, which every scalar it left was deleted at or below, and its pinners, the device
+    writers whose latest logged row does not cover that state; a pass that leaves less records
+    neither. A fold drops a pinner whose row covers it and adds a writer whose row does not,
+    frontiers only rising, so the pinners are always exactly the writers holding the meet below it,
+    and the fold that drops the last one is the event that releases the pin: the settle it ends in
+    starts a pass. A pass of several steps applies the floor its first step met, so where every
+    writer covered the state by its last step its pinners are already none and the next settle
+    starts that pass at once. Either pass frees at least what the last one left, so it walks less
+    than three times what it frees. No count of writers or elapsed time decides it, and a writer
+    that never returns keeps the pin as Dead says.
+  from: [Dead, fields/merge.Floor, principles.Events, principles.Cost]
 
 Listed:
   rule: >-

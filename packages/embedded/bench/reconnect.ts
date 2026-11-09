@@ -55,8 +55,7 @@ const count = (text: string, char: string) => text.split(char).length - 1;
  * and reopens it online, its screen holding the note again as a relaunched app's does
  * ({@link CatchUp}); `dormant` reopens it holding nothing of it whole ({@link Upgraded}); `logged` is a note a third device started, typed into by a hosted client
  * while they are away. `plain` is a note no device started, typed into by a hosted client while
- * they are away: the log holds no value they wrote on, so their writes run at head, each
- * archived, and only its text is held. `floored` rewrites a logged note while they are away and
+ * they are away, its text held once and its archived writes reported. `floored` rewrites a logged note while they are away and
  * the third device writes on the rewrite, so the floor passes what they hold: no snapshot holds
  * their base, so their writes run at head, each archived, and only the text is held. `first` runs first, on a
  * deployment no device has pushed to, whose pages hold no capability: its writes too run at head.
@@ -162,9 +161,10 @@ export class ReconnectCheck {
         await hosted.mutation(edit, { id, pos: 0, remove: baseText.length, text: "" });
       let floorPassed = false;
       if (name === "floored" && kept !== undefined) {
-        const text = `${"h".repeat(KEYS)}${"f".repeat(BULK)}`;
+        let text = "";
         for (let at = 0; at < REWRITES; at += 1) {
           const held = (await hosted.query(get, { id })) as Shape;
+          text = `${"h".repeat(KEYS)}${(at % 2 === 0 ? "f" : "g").repeat(BULK)}`;
           await hosted.mutation(edit, {
             id,
             pos: 0,
@@ -249,6 +249,10 @@ export class ReconnectCheck {
         archived.some((held) => held > 0)
       )
         failures.push(`${name}: ${archived.join(" and ")} writes ran at head and were archived`);
+      if (name === "floored" && archived.some((held) => held === 0))
+        failures.push(
+          `${name}: ${archived.join(" and ")} writes archived: the floor never passed what they hold`,
+        );
       await kept?.destroy();
       cases[name] = {
         feedsBeforeTyping,

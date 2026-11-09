@@ -17,6 +17,7 @@ import type {
   Forced,
   Intervals,
   Moved,
+  Paged,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Edges, Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
@@ -25,7 +26,8 @@ const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
 const EMPTY_PAGE = '{"w":[],"r":[]}';
 const RUNS = 128;
-const TEXT = 16_384;
+/** {@link Paged} */
+export const PAGE_SCALARS = 16_384;
 
 export interface Unit {
   readonly op: Op;
@@ -598,7 +600,7 @@ export class Placing {
   static #chunks(this: void, runs: readonly Run[]): Run[][] {
     let scalars = 0;
     for (const run of runs) if (!run.dead) scalars += run.len;
-    if (runs.length <= 2 * RUNS && scalars <= 2 * TEXT) return [[...runs]];
+    if (runs.length <= 2 * RUNS && scalars <= 2 * PAGE_SCALARS) return [[...runs]];
     const chunks: Run[][] = [];
     let chunk: Run[] = [];
     let held = 0;
@@ -609,8 +611,8 @@ export class Placing {
     };
     for (const whole of runs) {
       let run = whole;
-      while (!run.dead && held + run.len > TEXT && run.len > 1) {
-        const take = TEXT - held;
+      while (!run.dead && held + run.len > PAGE_SCALARS && run.len > 1) {
+        const take = PAGE_SCALARS - held;
         if (take <= 0) {
           close();
           continue;
@@ -621,7 +623,7 @@ export class Placing {
       }
       chunk.push(run);
       if (!run.dead) held += run.len;
-      if (chunk.length >= RUNS || held >= TEXT) close();
+      if (chunk.length >= RUNS || held >= PAGE_SCALARS) close();
     }
     if (chunk.length > 0) close();
     return chunks;
