@@ -6,6 +6,7 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/replicated";
 import * as $app from "../../watch.js";
 
 const $transports = Transport.of($app, "watch", [
+  "body",
   "boxed",
   "bump",
   "drop",
@@ -24,6 +25,7 @@ const $transports = Transport.of($app, "watch", [
 ]);
 
 export const {
+  body,
   boxed,
   bump,
   drop,

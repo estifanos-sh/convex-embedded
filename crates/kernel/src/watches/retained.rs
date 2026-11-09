@@ -80,7 +80,7 @@ impl Reading {
             reading.edited = store
                 .remote()
                 .doc()
-                .withheld()?
+                .withheld(&entry.key)?
                 .into_iter()
                 .map(|row| row.document_id)
                 .collect();
@@ -162,16 +162,9 @@ impl Reading {
         store: &EmbeddedStore,
         moved: &[RowKey],
     ) -> Result<(), StorageError> {
-        if entry.withheld {
-            for row in moved {
-                if store
-                    .remote()
-                    .doc()
-                    .is_withheld(&row.table, &row.document_id)?
-                {
-                    self.edited.insert(row.document_id.clone());
-                }
-            }
+        if entry.withheld && !moved.is_empty() {
+            self.edited
+                .extend(store.remote().doc().withheld_of(&entry.key, moved)?);
         }
         let mut reached = Vec::new();
         for row in moved {

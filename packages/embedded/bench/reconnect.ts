@@ -12,6 +12,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Unlanded } from "../../../docs/spec/fields/log.yaml";
+import type { Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { CatchUp } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -52,7 +53,7 @@ const count = (text: string, char: string) => text.split(char).length - 1;
  * note with no text and `written` one a hosted write gave text before they opened it, no log
  * started on either, so the two devices meet at the seed; `reopened` also closes a store offline
  * and reopens it online, its screen holding the note again as a relaunched app's does
- * ({@link CatchUp}); `logged` is a note a third device started, typed into by a hosted client
+ * ({@link CatchUp}); `dormant` reopens it holding nothing of it whole ({@link Upgraded}); `logged` is a note a third device started, typed into by a hosted client
  * while they are away. `plain` is a note no device started, typed into by a hosted client while
  * they are away: the log holds no value they wrote on, so their writes run at head, each
  * archived, and only its text is held. `floored` rewrites a logged note while they are away and
@@ -89,6 +90,7 @@ export class ReconnectCheck {
       "fresh",
       "written",
       "reopened",
+      "dormant",
       "logged",
       "plain",
       "cleared",
@@ -189,10 +191,10 @@ export class ReconnectCheck {
       }
       for (const stop of stops.splice(0)) stop();
       const from = performance.now();
-      if (name === "reopened") {
+      if (name === "reopened" || name === "dormant") {
         await a.close();
         await a.open(true);
-        stops.push(a.watch(whole, { id }, () => {}));
+        if (name === "reopened") stops.push(a.watch(whole, { id }, () => {}));
       } else await a.online(true);
       await b.online(true);
       for (let key = 0; key < LATE; key += 1) {

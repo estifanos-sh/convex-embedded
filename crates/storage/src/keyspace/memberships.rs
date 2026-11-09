@@ -347,16 +347,39 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Whether any subscription holds `table`'s row `server_document_id`.
+    /// Whether any subscription holds `table`'s row `server_document_id`, of those `live` names.
     pub(crate) fn membership_row_held(
         &mut self,
         identity: &str,
         table: &str,
         server_document_id: &str,
+        live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
         let prefix = self
             .tabled(Table::MembershipsByRow, identity, table)?
             .packed(server_document_id);
-        self.held(&prefix)
+        let Some(live) = live else {
+            return self.held(&prefix);
+        };
+        let mut pages = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                pages.push(fields.ordinal()?);
+                Ok(true)
+            },
+        )?;
+        for page in pages {
+            let key = self.subscription_ordinal_key(identity, page)?;
+            if let Some(bytes) = self.read(key)? {
+                if live(&Values::new(&bytes).text()?) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 }

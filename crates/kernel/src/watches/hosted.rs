@@ -30,6 +30,7 @@ pub(crate) struct Lens<'a> {
     pub(crate) registry: Option<&'a Registry>,
     pub(crate) partition: &'a str,
     pub(crate) hashes: (&'a str, &'a str),
+    pub(crate) client: Option<&'a Client>,
 }
 
 /// Whether the deployment is reachable, as the replication supervisor derives it. A store that
@@ -1293,7 +1294,7 @@ impl Watches {
             let key = self.scoping(watch, lens);
             let own = !reads.waiting && self.own(watch, reads, (key.as_deref(), lens))?;
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
-                self.unreturned(watch, key, own)?;
+                self.unreturned(watch, (key, lens), own)?;
             }
             if own && !reads.unpinned() {
                 return Ok(Ok(Served {
@@ -1361,9 +1362,15 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
-    fn unreturned(&mut self, watch: Watch, key: &str, own: bool) -> Result<bool, StorageError> {
+    fn unreturned(
+        &mut self,
+        watch: Watch,
+        (key, lens): (&str, &Lens<'_>),
+        own: bool,
+    ) -> Result<bool, StorageError> {
         let store = Arc::clone(&self.store);
-        let spans = (!self.online()).then_some(self.hosts.turns);
+        let online = self.online();
+        let spans = (!online).then_some(self.hosts.turns);
         if !self.current(key) {
             return Ok(false);
         }
@@ -1377,7 +1384,9 @@ impl Watches {
         let Some(kept) = view.retained.as_mut().filter(|kept| kept.entry.withheld) else {
             return Ok(false);
         };
-        kept.withheld = store.result().withheld(&kept.entry.key)?;
+        let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
+        let live: Option<&dyn Fn(&str) -> bool> = online.then_some(&awake);
+        kept.withheld = store.result().withheld(&kept.entry.key, live)?;
         if !kept.withheld {
             return Ok(false);
         }
@@ -1508,7 +1517,7 @@ impl Watches {
             return Ok(Ok(Landed::Run(true)));
         };
         let own = self.own(watch, reads, (Some(&key), lens))?;
-        let withheld = self.unreturned(watch, &key, own)?;
+        let withheld = self.unreturned(watch, (&key, lens), own)?;
         if own && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }

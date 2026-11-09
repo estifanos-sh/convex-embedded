@@ -189,7 +189,11 @@ impl Txn<'_> {
     }
 
     /// docs/spec/queries/watches.yaml, Upgraded
-    pub(crate) fn result_withheld(&self, key: &str) -> Result<bool, StorageError> {
+    pub(crate) fn result_withheld(
+        &self,
+        key: &str,
+        live: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             for subscription in keys.result_withheld(&identity, key)? {
@@ -201,6 +205,7 @@ impl Txn<'_> {
                         &identity,
                         &member.table,
                         &member.server_document_id,
+                        live,
                     )? {
                         return Ok(true);
                     }

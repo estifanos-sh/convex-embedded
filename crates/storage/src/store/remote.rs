@@ -1503,7 +1503,34 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.membership_row_held(&identity, &member.table, &member.server_document_id)
+            keys.membership_row_held(&identity, &member.table, &member.server_document_id, None)
+        })
+    }
+
+    pub(super) fn result_withheld_members(
+        &self,
+        key: &str,
+    ) -> Result<Vec<RemoteMember>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let mut members = Vec::new();
+            for subscription in keys.result_withheld(&identity, key)? {
+                if let Some(page) = keys.membership_page(&identity, &subscription)? {
+                    members.extend(keys.withheld(&identity, page)?);
+                }
+            }
+            Ok(members)
+        })
+    }
+
+    pub(super) fn result_withholding(&self, key: &str) -> Result<Vec<u64>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let mut pages = Vec::new();
+            for subscription in keys.result_withheld(&identity, key)? {
+                pages.extend(keys.membership_page(&identity, &subscription)?);
+            }
+            Ok(pages)
         })
     }
 
@@ -1511,13 +1538,27 @@ impl Txn<'_> {
         &self,
         table: &str,
         local_document_id: &str,
+        pages: &[u64],
     ) -> Result<bool, StorageError> {
+        if pages.is_empty() {
+            return Ok(false);
+        }
         let Some(head) = self.remote_doc_read(table, local_document_id)? else {
             return Ok(false);
         };
         let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.withheld_row_held(&identity, table, &head.server_document_id))
+        let member = RemoteMember {
+            table: table.to_owned(),
+            server_document_id: head.server_document_id,
+        };
+        self.driver.keys(&mut |keys| {
+            for page in pages {
+                if keys.withheld_holds(&identity, *page, &member)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
     }
 
     pub(super) fn remote_doc_id_read(

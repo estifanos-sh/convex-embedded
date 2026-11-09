@@ -11,6 +11,7 @@ export const { replicated, revisions } = new Module({
   schema,
   manifest: {
     watch: {
+      body: "query",
       boxed: "query",
       bump: "mutation",
       drop: "mutation",

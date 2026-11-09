@@ -1420,6 +1420,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core fresh install", bench, ["scale", "fresh", pack, join(stores, "fresh")]],
     ["core page keystroke", bench, ["scale", "typing", pack, join(stores, "typing")]],
     ["core list after delete", bench, ["scale", "deleted", pack, join(stores, "deleted")]],
+    ["core dormant page", bench, ["scale", "dormant", pack, join(stores, "dormant")]],
     ["core sealed pages", bench, ["scale", "stand", pack, join(stores, "stand")]],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],

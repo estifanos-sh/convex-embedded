@@ -174,6 +174,10 @@ impl Client {
         std::mem::take(&mut self.report)
     }
 
+    pub(crate) fn awake(&self, key: &str) -> bool {
+        self.driver.awake(key)
+    }
+
     pub(crate) fn ended(&self) -> bool {
         matches!(self.state, State::Ended | State::Stopped)
     }

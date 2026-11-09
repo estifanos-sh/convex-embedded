@@ -190,12 +190,23 @@ Upgraded:
   rule: >-
     A row any held query returns whole is a stored row, whatever other pages withhold it, so a held
     result every withheld member of which a held page returns reads as any other query's: it runs
-    again offline, it is covered, and a device's own write reads back in it. Its last such page
-    dropped and the row released, the result is withheld again at its next run. Whether it is
-    withheld is asked at each run, one probe of a member's memberships, ending at the first member
-    no page returns.
-  from: [sync/pages.Held, sync/pages.Release, principles.Convex, principles.Cost]
-  checked: [disclose]
+    again offline, it is covered, and a device's own write reads back in it. Online only a page a
+    scope written this session names counts, never a dormant one (sync/pages.yaml, CatchUp), whose
+    row no feed or watch keeps current: a result whose withheld member only dormant pages return is
+    withheld, so it answers the deployment's copy, loading until it lands; offline the store,
+    dormant pages included, is the device's whole truth. Its last such page dropped and the row
+    released, the result is withheld again at its next run. Whether it is withheld is asked at each
+    run, one probe of a member's memberships, ending at the first member no counted page returns.
+  from:
+    [
+      sync/pages.Held,
+      sync/pages.Release,
+      sync/pages.CatchUp,
+      principles.Convex,
+      principles.Deterministic,
+      principles.Cost,
+    ]
+  checked: [disclose, reconnect]
 
 Named:
   rule: >-

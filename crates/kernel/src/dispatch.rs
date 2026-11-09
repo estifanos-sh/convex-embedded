@@ -11,6 +11,7 @@ use runtime::Kind;
 use value::{Time, Value};
 
 use crate::calls::{Calls, Ready};
+use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
     Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
@@ -484,7 +485,7 @@ impl Core {
             } else {
                 None
             };
-            let lens = lens(self.handlers.as_ref(), &self.calls);
+            let lens = lens(self.handlers.as_ref(), &self.calls, self.client.active());
             self.watches
                 .ran(due.watch, due.run, outcome, &lens, &mut self.outbox);
         }
@@ -568,11 +569,16 @@ impl Core {
 }
 
 /// What the watches read an answer with.
-pub(crate) fn lens<'a>(handlers: Option<&'a Handlers>, calls: &'a Calls) -> Lens<'a> {
+pub(crate) fn lens<'a>(
+    handlers: Option<&'a Handlers>,
+    calls: &'a Calls,
+    client: Option<&'a Client>,
+) -> Lens<'a> {
     Lens {
         registry: handlers.map(Handlers::registry),
         partition: calls.partition(),
         hashes: handlers.map_or(("", ""), Handlers::hashes),
+        client,
     }
 }
 

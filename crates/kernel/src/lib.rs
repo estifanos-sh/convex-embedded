@@ -268,6 +268,15 @@ impl Default for ClientState {
     }
 }
 
+impl ClientState {
+    const fn active(&self) -> Option<&Client> {
+        match self {
+            Self::Idle(_) => None,
+            Self::Active(client) => Some(client),
+        }
+    }
+}
+
 fn operations(client: &mut ClientState) -> &mut Operations {
     match client {
         ClientState::Idle(operations) => operations,
@@ -560,9 +569,10 @@ impl Core {
                     self.keep(frames);
                 }
                 ClientState::Active(client) => {
-                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
+                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
                     self.watches.write(&lens, client);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
+                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
                     self.watches.took(&lens, &mut self.outbox);
                     self.watches.report(&mut self.outbox);
                     let report = client.report();
@@ -1859,7 +1869,7 @@ impl Core {
     /// is closed by the next session (docs/spec/sync/pages.yaml, Held).
     fn close_client(&mut self) {
         if let ClientState::Active(client) = &mut self.client {
-            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
+            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
             self.watches.write(&lens, client);
             client.close();
         }
@@ -1869,7 +1879,7 @@ impl Core {
     /// (docs/spec/sync/pages.yaml, Held).
     pub(crate) fn stop_client(&mut self, call: u64) {
         if let ClientState::Active(client) = &mut self.client {
-            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
+            let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
             self.watches.write(&lens, client);
             client.stop(call);
         }

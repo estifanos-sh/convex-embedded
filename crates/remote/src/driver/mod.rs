@@ -507,6 +507,12 @@ impl RemoteDriver {
         operations
     }
 
+    /// docs/spec/sync/pages.yaml, `CatchUp`
+    #[must_use]
+    pub fn awake(&self, key: &str) -> bool {
+        self.rows.awake(key)
+    }
+
     /// Whether the driver has granted `socket` a frame that no frame has taken yet.
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {

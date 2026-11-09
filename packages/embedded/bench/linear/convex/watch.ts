@@ -39,6 +39,18 @@ export const drop = replicated.mutation({
   },
 });
 
+/** Row `n` of `run`'s body alone, which returns none of the row whole. */
+export const body = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    return row?.body ?? null;
+  },
+});
+
 /** The rows of `run` with `lo <= n < hi`. */
 export const window = replicated.query({
   args: { run: v.string(), lo: v.number(), hi: v.number() },

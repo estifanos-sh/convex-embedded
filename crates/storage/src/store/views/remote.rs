@@ -548,21 +548,40 @@ impl RemoteDoc<'_> {
         self.store.read(|txn| txn.dirty_since(since))
     }
 
-    /// docs/spec/sync/pages.yaml, Unreturned
-    pub fn withheld(&self) -> Result<Vec<RowKey>, StorageError> {
+    /// docs/spec/queries/watches.yaml, Unreturned: the rows a write of this device left pending
+    /// that a page of the result at `key` withholds.
+    pub fn withheld(&self, key: &str) -> Result<Vec<RowKey>, StorageError> {
         self.store.read(|txn| {
             let mut withheld = Vec::new();
-            for row in txn.dirty_since(Some(0))?.1 {
-                if txn.row_withheld(&row.table, &row.document_id)? {
-                    withheld.push(row);
+            for member in txn.result_withheld_members(key)? {
+                let Some(document_id) =
+                    txn.local_id_for_server(&member.table, &member.server_document_id)?
+                else {
+                    continue;
+                };
+                if txn.row_has_pending_edit(&member.table, &document_id)? {
+                    withheld.push(RowKey {
+                        table: member.table,
+                        document_id,
+                    });
                 }
             }
             Ok(withheld)
         })
     }
 
-    pub fn is_withheld(&self, table: &str, document_id: &str) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.row_withheld(table, document_id))
+    /// Of `rows`, those a page of the result at `key` withholds.
+    pub fn withheld_of(&self, key: &str, rows: &[RowKey]) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| {
+            let pages = txn.result_withholding(key)?;
+            let mut withheld = Vec::new();
+            for row in rows {
+                if txn.row_withheld(&row.table, &row.document_id, &pages)? {
+                    withheld.push(row.document_id.clone());
+                }
+            }
+            Ok(withheld)
+        })
     }
 
     pub fn named(&self, table: &str, hosted_id: &str) -> Result<bool, StorageError> {
@@ -587,7 +606,7 @@ impl RemoteDoc<'_> {
             let identity = txn.identity_key.read();
             let held = txn.driver.keys(&mut |keys| {
                 Ok(keys.withheld_row_held(&identity, table, &convex_id)?
-                    && !keys.membership_row_held(&identity, table, &convex_id)?)
+                    && !keys.membership_row_held(&identity, table, &convex_id, None)?)
             })?;
             Ok(held && !txn.row_has_pending_edit(table, local_document_id)?)
         })

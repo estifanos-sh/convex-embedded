@@ -71,6 +71,8 @@ mod costs;
 mod deleted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod device;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod dormant;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -392,6 +394,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("deleted") => deleted::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("dormant") => dormant::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("reopen") => reopen::run_alone(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("fan") => device::fan(&args[1..]),
@@ -419,7 +423,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("rows") => rows::run(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
             );
             ExitCode::FAILURE
         }
