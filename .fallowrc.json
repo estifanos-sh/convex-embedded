@@ -11,6 +11,7 @@
     "packages/embedded/src/component/contracts.ts",
     "packages/embedded/src/component/fields.ts",
     "packages/embedded/src/component/receipts.ts",
+    "packages/embedded/src/component/replays.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/steps.ts",
