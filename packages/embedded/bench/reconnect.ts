@@ -16,6 +16,7 @@ import type { Unlanded } from "../../../docs/spec/fields/log.yaml";
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const get = makeFunctionReference<"query">("history:get");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const below = makeFunctionReference<"query">("fieldlog:below");
 
@@ -107,6 +108,7 @@ export class ReconnectCheck {
       if (name === "logged" || name === "floored") {
         const starter = new Replica(join(stores, `reconnect-${run}-c`, "store.db"), url);
         await starter.open(true);
+        await starter.hold(whole, { id }, (note) => note !== null);
         let stopStarter = () => {};
         await new Promise<void>((resolve) => {
           stopStarter = starter.watch<Shape | null>(get, { id }, (answer) => {
@@ -127,6 +129,7 @@ export class ReconnectCheck {
       const stops: (() => void)[] = [];
       for (const device of devices) {
         await device.open(true);
+        await device.hold(whole, { id }, (note) => note !== null);
         await new Promise<void>((resolve) => {
           stops.push(
             device.watch<Shape | null>(get, { id }, (answer) => {

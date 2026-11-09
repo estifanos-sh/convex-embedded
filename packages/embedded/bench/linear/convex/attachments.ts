@@ -2,6 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/attachments";
+import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 /** Row `n` of `run`, naming `file` when it is given. */
 export const attach = replicated.mutation({
@@ -40,7 +41,10 @@ export const renumber = replicated.mutation({
   },
 });
 
-/** The rows of `run`, by `n`, each with what `_storage` holds of its file. */
+/**
+ * The rows of `run`, by `n`, each whole with what `_storage` holds of its file, so a device holds
+ * the rows and the files they name ({@link Unreturned}).
+ */
 export const list = replicated.query({
   args: { run: v.string() },
   handler: async (ctx, { run }) => {
@@ -49,11 +53,12 @@ export const list = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .collect();
     return await Promise.all(
-      rows.map(async ({ n, file }) => {
-        const stored = file === undefined ? null : await ctx.db.system.get("_storage", file);
+      rows.map(async (row) => {
+        const stored =
+          row.file === undefined ? null : await ctx.db.system.get("_storage", row.file);
         return {
-          n,
-          file: file ?? null,
+          ...row,
+          file: row.file ?? null,
           sha256: stored?.sha256 ?? null,
           size: stored?.size ?? null,
         };

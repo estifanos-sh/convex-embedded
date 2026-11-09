@@ -229,6 +229,9 @@ const REPLICATION = [
   ...CHECKS,
 ];
 const NAMED = ["shapes"];
+// The workloads a cloud preview cannot run: each dials its deployment through `Hop`, a plain TCP
+// relay on loopback, and a preview answers only TLS under its own host name.
+const LOCAL_HOP = ["open", "paged", "reread", "settled", "unlanded", "written"];
 const SUBJECTS = ["embedded", "indexeddb", "lsm-engine", "turso", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
 const SEQUENTIAL = ["automerge-paper", "seph-blog1", "rustcode", "sveltecomponent"];
@@ -916,6 +919,11 @@ const backendRace = async (
   if (unknown.length > 0) {
     throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${known.join(", ")}`);
   }
+  const hopped = cloud === undefined ? [] : names.filter((name) => LOCAL_HOP.includes(name));
+  if (hopped.length > 0)
+    throw new Error(
+      `a cloud preview cannot run ${hopped.join(", ")}: each dials through a loopback TCP hop; run it with --venue backend`,
+    );
   const strange = browsers?.filter((browser) => browser !== "chromium" && browser !== "webkit");
   if (strange !== undefined && strange.length > 0)
     throw new Error(`browser devices run in chromium or webkit, not ${strange.join(", ")}`);

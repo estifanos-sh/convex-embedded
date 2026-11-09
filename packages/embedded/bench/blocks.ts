@@ -13,6 +13,7 @@ import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { Named } from "../../../docs/spec/storage/ids.md";
+import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { Settles } from "../../../docs/spec/sync/push.yaml";
 import type { Epoch } from "../../../docs/spec/sync/reset.md";
 
@@ -21,6 +22,7 @@ const insert = makeFunctionReference<"mutation">("papers:insert");
 const type = makeFunctionReference<"mutation">("papers:type");
 const split = makeFunctionReference<"mutation">("papers:split");
 const outline = makeFunctionReference<"query">("papers:outline");
+const get = makeFunctionReference<"query">("papers:get");
 const page = makeFunctionReference<"query">("papers:page");
 
 type Block = { _id: string; content: { text: string }; stamp?: number };
@@ -35,7 +37,8 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * (`linear/convex/papers.ts`, shaped as `demos/notes/convex/blocks.ts`). Two devices on the addon
  * in this process against the private backend `run.ts --venue backend` deployed the bench's
  * application to. Device B holds the paper's outline and its first page of blocks as a watch, as
- * the demos' editors do. Device A, as a typist presses Enter and types on, inserts a first block
+ * the demos' editors do, and device A the paper itself too, as a screen showing its title does
+ * ({@link Unreturned}). Device A, as a typist presses Enter and types on, inserts a first block
  * and types into it a keystroke at a time, splits it, types into the block the split answered,
  * splits that, inserts an empty block after the last and types into it, never waiting for the
  * deployment. Once A reads `online` and `idle`, the deployment must hold every block A shows with
@@ -74,6 +77,8 @@ export class BlocksCheck {
     const paper = String(await hosted.mutation(create, { run }));
 
     stage = "watch";
+    a.watch(get, { paper }, () => {});
+    await a.until(get, { paper }, (held) => held !== null);
     a.watch(outline, { paper }, () => {});
     a.watch(page, { paper, paginationOpts: { numItems: 100, cursor: null } }, () => {});
     await a.until(outline, { paper }, () => true);

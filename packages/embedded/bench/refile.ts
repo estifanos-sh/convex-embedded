@@ -16,6 +16,7 @@ const create = makeFunctionReference<"mutation">("structured:create");
 const add = makeFunctionReference<"mutation">("structured:add");
 const outline = makeFunctionReference<"query">("structured:outline");
 const page = makeFunctionReference<"query">("structured:page");
+const whole = makeFunctionReference<"query">("structured:held");
 
 /** The blocks the device adds in each round: online, each settling before the next, and offline. */
 const BLOCKS = 8;
@@ -78,6 +79,7 @@ export class RefileCheck {
     await new ConvexHttpClient(url).mutation(create, { run, name: run });
     const device = new Replica(join(stores, `refile-${run}`, "store.db"), url);
     await device.open(true);
+    await device.hold(whole, { run }, (held) => held !== null);
     const counts = { updates: 0, shown: 0, split: 0, mixed: 0 };
     const examples: Shown[] = [];
     const stop = device.together(

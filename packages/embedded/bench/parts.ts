@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import { convexToJson, type Value } from "convex/values";
+import { ConvexError, convexToJson, type Value } from "convex/values";
 
 import { DocumentSize } from "../src/lib/size";
 import { LIMITS } from "../src/lib/limits";
@@ -12,6 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Bounded } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("parts:seed");
 const grow = makeFunctionReference<"mutation">("parts:grow");
@@ -30,12 +31,12 @@ const POKES = 20;
 type Parts = { doc: { items?: { n: number[] }[] } };
 
 /**
- * The `parts` product check: a list field whose value crosses a Convex document's 1 MiB while its
- * JSON stays inside the field bounds (`fits`), against the private backend `run.ts --venue
- * backend` deployed the bench's application to. The deployment appends `WRITES` runs of items
- * through a replicated mutation run by no device; each places in its own transaction, which
- * rewrites the field's rendered nodes, so a value no document could hold fails a write untyped
- * unless the nodes hold it. A hosted read must answer every item, and a device holding the row
+ * The `parts` product check: a list field grown toward a value past 1 MiB while its JSON stays
+ * inside the field bounds (`fits`), against the private backend `run.ts --venue backend` deployed
+ * the bench's application to. The deployment appends `WRITES` runs of items through a replicated
+ * mutation run by no device; each places in its own transaction, and the write whose value would
+ * pass 1 MiB is refused `limitExceeded`, writing nothing ({@link Bounded}), the appends after it
+ * not sent. A hosted read must answer every item the applied writes appended, and a device holding the row
  * (on the addon, in this process) must show the same value, after `POKES` one-item edits that
  * each write what they change. `EMBEDDED_PARTS_WIDTH` narrows the items, for a list a document
  * holds. Every wait is bounded by
@@ -59,27 +60,33 @@ export class PartsCheck {
     const started = performance.now();
     stage = "seed";
     await hosted.mutation(seed, { run });
+    let applied = 0;
     for (let write = 0; write < WRITES; write++) {
       stage = `write ${write + 1} of ${WRITES}`;
       // A second apart, under the local backend's 4 MiB a second of writes.
       if (write > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
       try {
         await hosted.mutation(grow, { run, count: COUNT, width: WIDTH });
+        applied += 1;
       } catch (error) {
-        failures.push(`hosted write ${write + 1}: ${String(error).slice(0, 400)}`);
+        const data: unknown = error instanceof ConvexError ? error.data : undefined;
+        const refusal =
+          typeof data === "object" && data !== null ? Reflect.get(data, "refusal") : undefined;
+        if (refusal !== "limitExceeded")
+          failures.push(`hosted write ${write + 1}: ${String(error).slice(0, 400)}`);
         break;
       }
     }
+    if (applied === WRITES && WIDTH === 500)
+      failures.push(`every write applied: the list never reached a value past 1 MiB`);
     stage = "hosted read";
     const read = (await hosted.query(get, { run })) as Parts | null;
     const items = read?.doc.items?.length ?? 0;
-    if (items !== WRITES * COUNT)
-      failures.push(`the deployment reads ${items} items of ${WRITES * COUNT}`);
+    if (items !== applied * COUNT)
+      failures.push(`the deployment reads ${items} items of the ${applied * COUNT} applied`);
     const value: Value = read?.doc.items ?? [];
     const json = JSON.stringify(convexToJson(value)).length;
     const bytes = DocumentSize.measure({ items: value }, LIMITS.shortestId);
-    if (bytes <= LIMITS.documentBytes && WIDTH === 500)
-      failures.push(`the list is ${bytes} bytes as a document, inside one`);
     stage = "pokes";
     const poked = performance.now();
     for (let at = 0; at < POKES && items > 0; at++)

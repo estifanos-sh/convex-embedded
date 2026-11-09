@@ -16,6 +16,7 @@ const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const flag = makeFunctionReference<"mutation">("notes:flag");
 const get = makeFunctionReference<"query">("history:get");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 
 const SIZES = [16, 160];
@@ -86,6 +87,7 @@ export class MidrunCheck {
         await hosted.mutation(flag, { run });
         const device = new Replica(join(stores, `thrown-${run}`, "store.db"), url);
         await device.open(true);
+        await device.hold(whole, { id }, (note) => note !== null);
         let stop = () => {};
         await new Promise<void>((resolve) => {
           stop = device.watch<Shape | null>(get, { id }, (answer) => {

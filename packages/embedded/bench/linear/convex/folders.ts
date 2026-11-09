@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/folders";
+import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 const folder = {
   values: v.record(v.string(), v.union(v.string(), v.id("_storage"))),
@@ -35,7 +36,10 @@ export const nestLoose = replicated.mutation({
   },
 });
 
-/** The rows of `run`, by `n`, each with every value it holds at a nested position and what `_storage` holds of it. */
+/**
+ * The rows of `run`, by `n`, each whole with every value it holds at a nested position and what
+ * `_storage` holds of it, so a device holds the rows and the files they name ({@link Unreturned}).
+ */
 export const list = replicated.query({
   args: { run: v.string() },
   handler: async (ctx, { run }) => {
@@ -44,7 +48,8 @@ export const list = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .collect();
     return await Promise.all(
-      rows.map(async ({ n, values, pages, cover }) => {
+      rows.map(async (row) => {
+        const { values, pages, cover } = row;
         const held: [string, string][] = [
           ...Object.entries(values).map(([key, value]): [string, string] => [
             `values/${key}`,
@@ -54,7 +59,7 @@ export const list = replicated.query({
           ...(cover?.file === undefined ? [] : [["cover", cover.file] as [string, string]]),
         ];
         return {
-          n,
+          ...row,
           held: await Promise.all(
             held.map(async ([at, value]) => {
               const id = ctx.db.system.normalizeId("_storage", value);

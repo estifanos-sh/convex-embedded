@@ -18,6 +18,7 @@ import type { Elsewhere, Raw } from "../../../docs/spec/sync/drift.yaml";
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const get = makeFunctionReference<"query">("history:get");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kept = makeFunctionReference<"query">("sequencer:kept");
 
@@ -137,6 +138,7 @@ export class RawCheck {
       const [note] = (await hosted.mutation(seed, { run: at, count: 1 })) as [GenericId<"notes">];
       const fields = FIELDS.map((field) => Lineage.ref("notes", note, field));
       await device.open(true);
+      await device.hold(whole, { id: note }, (row) => row !== null);
       let stop = () => {};
       await new Promise<void>((resolve) => {
         stop = device.watch<Shape | null>(get, { id: note }, (answer) => {

@@ -16,6 +16,7 @@ import type { Untyped } from "../../../docs/spec/sync/push.yaml";
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
 const text = makeFunctionReference<"query">("notes:text");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 
 /** Keystrokes typed offline, and the one of them whose record fails every call carrying it. */
@@ -87,6 +88,7 @@ export class UntypedCheck {
 
     stage = "hold";
     await device.open(true);
+    await device.hold(whole, { id }, (note) => note !== null);
     await new Promise<void>((resolve) => {
       device.watch<string | null>(text, { id, plain: true }, (answer) => {
         if (answer !== null) resolve();

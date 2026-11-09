@@ -18,8 +18,9 @@ const edit = makeFunctionReference<"mutation">("notes:edit");
 const flag = makeFunctionReference<"mutation">("notes:flag");
 const pad = makeFunctionReference<"mutation">("notes:pad");
 const move = makeFunctionReference<"mutation">("notes:move");
-const list = makeFunctionReference<"query">("notes:list");
+const list = makeFunctionReference<"query">("notes:rows");
 const text = makeFunctionReference<"query">("notes:text");
+const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const attachments = makeFunctionReference<"query">("attachments:list");
@@ -51,7 +52,7 @@ type Attached = { n: number }[];
  * application to. The device's store is read directly and continually (`Replica.holds`), as
  * devtools reads it, so a row that leaves and comes back between two writes is seen.
  *
- * 1. `swap`: the device's watch of its run's notes stops while a watch of one note's text starts,
+ * 1. `swap`: the device's watch of its run's notes stops while a watch of one note starts,
  *    as an application moving from a list to a detail does: the note never leaves the store.
  * 2. `pending`: offline, the device stores a file and names it in a row, then types into six
  *    notes (three through a handler the deployment runs slowly, three through one it refuses),
@@ -102,7 +103,7 @@ export class HeldCheck {
     const ids = listed.page.map((note) => note._id);
     const control = ids[NOTES - 1]!;
     let detailed = false;
-    const stopText = device.watch<string | null>(text, { id: control }, (answer) => {
+    const stopText = device.watch<unknown>(whole, { id: control }, (answer) => {
       if (answer !== null) detailed = true;
     });
     const swap = await HeldCheck.#spin(settleMs, () => detailed, [control], device);

@@ -21,6 +21,7 @@ const add = makeFunctionReference<"mutation">("structured:add");
 const place = makeFunctionReference<"mutation">("structured:place");
 const block = makeFunctionReference<"query">("structured:block");
 const snapshot = makeFunctionReference<"query">("structured:snapshot");
+const whole = makeFunctionReference<"query">("structured:held");
 
 type Sheet = { name: string; title: string; blocks: (string | null)[] } | null;
 
@@ -68,7 +69,15 @@ export class PlainCheck {
     const renamer = new Replica(join(stores, `plain-${run}-renamer`, "store.db"), url);
     await editor.open(true);
     await renamer.open(true);
-    const held = (device: Replica) => device.watch(snapshot, { run }, () => {});
+    const held = (device: Replica) => {
+      const stops = [
+        device.watch(whole, { run }, () => {}),
+        device.watch(snapshot, { run }, () => {}),
+      ];
+      return () => {
+        for (const stop of stops) stop();
+      };
+    };
     let stopEditor = held(editor);
     held(renamer);
 
