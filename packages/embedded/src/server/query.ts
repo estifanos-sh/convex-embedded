@@ -141,7 +141,7 @@ const trackedRowValidator = v.object({
 const transportResultValidator = v.union(
   v.object({
     embeddedResult: v.literal("answered"),
-    answered: answeredValidator,
+    answered: v.optional(answeredValidator),
     continueCursor: v.union(v.string(), v.null()),
     isDone: v.boolean(),
     reads: v.array(readValidator),
@@ -221,7 +221,30 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       if (componentIdentity(installation.component) !== transport.installation)
         return ineligible("foreign");
       const stack = [...transport.stack, name];
-      const ran = await run.carried(ctx, authored, transport, stack);
+      let ran = await run.carried(ctx, authored, transport, stack);
+      let answered: Answered | undefined;
+      if (
+        ran.kind === "returned" &&
+        transport.ask !== undefined &&
+        !QueryRun.discards(ran, transport)
+      ) {
+        try {
+          answered = await Answer.of(
+            ctx,
+            installation,
+            ran.value,
+            ran.capture.read(ran.value),
+            ran.capture.minted,
+            transport.ask,
+          );
+        } catch (thrown) {
+          ran = {
+            kind: "thrown",
+            error: (await new Meter(ctx).refuse(thrown)) ?? thrown,
+            capture: ran.capture,
+          };
+        }
+      }
       if (ran.kind === "thrown") {
         if (transport.page !== true) throw ran.error;
         // A query cannot read its request's id, so its redaction names none.
@@ -239,14 +262,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         const result = record(ran.value);
         return {
           embeddedResult: "answered",
-          answered: await Answer.of(
-            ctx,
-            installation,
-            ran.value,
-            capture.read(ran.value),
-            capture.minted,
-            transport.ask,
-          ),
+          ...(answered === undefined ? {} : { answered }),
           continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
           isDone: result?.isDone !== false,
           reads: capture.reads?.list() ?? [],
@@ -382,6 +398,14 @@ class QueryRun {
       // A run past a Convex limit is refused typed, naming the limit, as a write is.
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
     }
+  }
+
+  /** {@link Reduced}: a run the page's tiling drops answers its cursor and reads alone. */
+  static discards(this: void, ran: Extract<Ran, { kind: "returned" }>, transport: QueryTransport) {
+    const { measured } = ran.capture;
+    if (transport.measure === undefined || measured === undefined) return false;
+    if (measured.rows === 0) return transport.ask?.past === true;
+    return measured.rows < (ran.capture.reads?.list().at(-1)?.page.rows ?? 0);
   }
 
   /** {@link PageLimits} */

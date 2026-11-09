@@ -15,7 +15,3 @@ const $transports = Transport.of($app, "files", [
 ]);
 
 export const { attach, generateUploadUrl, list, read, remove, resolve } = $transports;
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;

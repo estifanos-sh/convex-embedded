@@ -15,7 +15,3 @@ const $transports = Transport.of($app, "deferred", [
 ]);
 
 export const { cancel, defer, logged, plain, read, state } = $transports;
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;

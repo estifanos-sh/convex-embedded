@@ -40,5 +40,3 @@ export const refuse = mutation({
     return { ...(await replicas.settle(outcome, undefined, args.error)), admitted: true };
   },
 });
-
-export const experimental_reuseContext = true;

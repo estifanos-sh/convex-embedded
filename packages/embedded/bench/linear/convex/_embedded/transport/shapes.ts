@@ -8,7 +8,3 @@ import * as $app from "../../shapes.js";
 const $transports = Transport.of($app, "shapes", ["page", "seed", "set"]);
 
 export const { page, seed, set } = $transports;
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;

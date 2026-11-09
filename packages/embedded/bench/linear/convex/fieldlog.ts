@@ -272,8 +272,6 @@ export const view = query({
     await ctx.runQuery(components.embedded.fields.view, { ...args, entered: true }),
 });
 
-export const experimental_reuseContext = true;
-
 export const grant = mutation({
   args: { field: v.string() },
   handler: async (ctx, { field }) => {

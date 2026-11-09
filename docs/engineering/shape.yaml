@@ -63,9 +63,10 @@ Lifecycle:
 
 State:
   rule: >-
-    No module-level state or side table: what belongs to a value is its field; every component
-    function module exports `experimental_reuseContext`, so a warm call evaluates no module, sound
-    only because none keeps state.
+    No module-level state or side table: what belongs to a value is its field. A component
+    function module does not export `experimental_reuseContext`: on Playground it saves no time
+    (12.7 ms against a 12.8 ms floor a call) and reads 9 index ranges a call against 5
+    (sboundary/analysis.txt).
   from: []
 
 Root:

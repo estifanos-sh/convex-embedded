@@ -193,5 +193,3 @@ export const take = mutation({
   returns: v.union(checkpointValidator, v.null()),
   handler: (ctx, { id, key, place }) => new Replays(ctx.db).take(id, { key, place }),
 });
-
-export const experimental_reuseContext = true;

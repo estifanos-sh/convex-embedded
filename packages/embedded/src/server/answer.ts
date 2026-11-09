@@ -13,6 +13,7 @@ import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { fingerprint, hashDocument, hashValue, withheldPrint } from "../lib/hash";
 import { record } from "../lib/record";
+import { refusal } from "../runtime/context/values";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
@@ -101,6 +102,8 @@ export const askValidator = v.object({
   known: v.bytes(),
   whole: v.boolean(),
   result: v.optional(v.string()),
+  /** The span starts past a row, so a measured run that read none of the pin's rows is no piece. */
+  past: v.optional(v.literal(true)),
 });
 export type Ask = Infer<typeof askValidator>;
 
@@ -158,6 +161,8 @@ export class Answer {
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
+    const crossed = refusal(value);
+    if (crossed !== undefined) throw crossed;
     const rows = disclosed(value, joined);
     const stored = new Map<string, StoredFile | null>();
     const prints = new Uint8Array(rows.length * 8);

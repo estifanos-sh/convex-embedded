@@ -15,7 +15,3 @@ const $transports = Transport.of($app, "unlanded", [
 ]);
 
 export const { blind, refuse, row, shown, stamp, touch } = $transports;
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;

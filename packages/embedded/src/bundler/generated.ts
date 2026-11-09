@@ -149,10 +149,6 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/replicated";
 import * as $app from "${Generated.#specifier(at, file)}";
 
 ${exported.join("\n\n")}
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;
 `,
       );
     }
@@ -202,8 +198,6 @@ export const { run, fold, row, driving } = new Settle({
   component: ${mount.reference},
   schema,
 });
-
-export const experimental_reuseContext = true;
 `,
       );
     return sources;

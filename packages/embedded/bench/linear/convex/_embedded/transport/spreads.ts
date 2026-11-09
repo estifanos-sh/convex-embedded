@@ -8,7 +8,3 @@ import * as $app from "../../spreads.js";
 const $transports = Transport.of($app, "spreads", ["place", "rows", "seed", "spread"]);
 
 export const { place, rows, seed, spread } = $transports;
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;

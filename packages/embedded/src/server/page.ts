@@ -181,7 +181,12 @@ interface Span {
 }
 
 /** One run of a page's handler over its span: its reduced answer ({@link Reduced}) or its error. */
-type Run = Ran & ({ answered: Answered; refused?: undefined } | { refused: Refused });
+type Run = Ran &
+  (
+    | { answered: Answered; refused?: undefined }
+    | { answered?: undefined; refused: Refused }
+    | { answered?: undefined; refused?: undefined }
+  );
 
 interface Ran {
   span: Span;
@@ -301,10 +306,16 @@ export class Page {
           ? { pending: true }
           : run.refused !== undefined
             ? Page.refused(run.refused)
-            : await this.paged(ctx, bounds, run.answered),
+            : await this.paged(ctx, bounds, Page.answeredBy(run)),
       );
     }
     return results;
+  }
+
+  private static answeredBy({ answered }: Run): Answered {
+    if (answered === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A page kept a run its tiling dropped.");
+    return answered;
   }
 
   /** {@link Lean} */
@@ -546,7 +557,7 @@ export class Page {
     if (request.owed === true) return { split: true };
     if (run.continueCursor !== request.endCursor && request.endCursor !== null)
       return { split: true };
-    return run.answered;
+    return Page.answeredBy(run);
   }
 
   /** The span a held page covers. */
@@ -581,7 +592,7 @@ export class Page {
     bounds: Bounds,
     span: Span,
     numItems: number | undefined,
-    ask: Ask,
+    asking: Ask,
     measure?: Boundary,
   ): Promise<Run> {
     // A query the deployment does not place as a replicated one (a deployment older or newer than
@@ -597,6 +608,12 @@ export class Page {
         isDone: true,
         refused: missing,
       };
+    const ask = {
+      ...asking,
+      ...(measure !== undefined && span.cursor !== null && span.near !== undefined
+        ? { past: true as const }
+        : {}),
+    };
     const pagination = record(span.args.paginationOpts);
     const { endCursor: _asked, ...options } = pagination ?? {};
     const args =
@@ -649,9 +666,7 @@ export class Page {
       ...(journaled === undefined ? {} : { journaled }),
     };
     if (refused !== undefined) return { ...ran, refused };
-    if (answered === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A page's run answered neither rows nor a refusal.");
-    return { ...ran, answered };
+    return answered === undefined ? ran : { ...ran, answered };
   }
 
   /** {@link Owed} */

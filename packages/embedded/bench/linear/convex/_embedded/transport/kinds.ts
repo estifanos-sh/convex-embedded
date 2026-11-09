@@ -56,7 +56,3 @@ export const {
   spread,
   write,
 } = $transports;
-
-// Convex keeps this module's evaluated context for the next call it serves; the module keeps no
-// state.
-export const experimental_reuseContext = true;

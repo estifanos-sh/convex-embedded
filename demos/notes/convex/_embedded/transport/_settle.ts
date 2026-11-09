@@ -10,5 +10,3 @@ export const { run, fold, row, driving } = new Settle({
   component: components.embedded,
   schema,
 });
-
-export const experimental_reuseContext = true;

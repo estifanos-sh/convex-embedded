@@ -908,5 +908,3 @@ export const named = query({
   returns: v.array(v.union(v.string(), v.null())),
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
 });
-
-export const experimental_reuseContext = true;

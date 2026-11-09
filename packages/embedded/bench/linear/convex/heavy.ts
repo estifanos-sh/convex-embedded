@@ -10,5 +10,3 @@ export const set = internalMutationGeneric({
     await ctx.db.patch(id, { body });
   },
 });
-
-export const experimental_reuseContext = true;

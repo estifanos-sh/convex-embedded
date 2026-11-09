@@ -64,7 +64,3 @@ export const read = replicated.query({
     url: await ctx.storage.getUrl(args.storageId),
   }),
 });
-
-// Convex keeps this module's evaluated context for the next call it serves, so a warm call
-// evaluates no module; the module keeps no state.
-export const experimental_reuseContext = true;

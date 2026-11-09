@@ -163,7 +163,3 @@ function hasFileExtension(path: string): boolean {
 function isHashedAsset(path: string): boolean {
   return /-[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9]+$/.test(path);
 }
-
-// Convex keeps this module's evaluated context for the next call it serves, so a warm call
-// evaluates no module; the module keeps no state.
-export const experimental_reuseContext = true;

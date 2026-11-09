@@ -31,7 +31,3 @@ export const reset = internalMutation({
     return null;
   },
 });
-
-// Convex keeps this module's evaluated context for the next call it serves; the component keeps
-// no module state.
-export const experimental_reuseContext = true;
