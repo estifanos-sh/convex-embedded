@@ -31,9 +31,7 @@ import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
  *   `EMBEDDED_CATCHUP_RESTARTS` closes and reopens its store that many times on the way, each
  *   once an equal share more of the keystrokes shows.
  * - `push`: the device goes offline and types `operations` keystrokes round the notes; timed from
- *   coming back online until the deployment holds them all. With `EMBEDDED_BENCH_PLAIN_URL`, plain
- *   Convex's own client then sends the same keystrokes at once to a plain table there, as it sends
- *   what it queued offline, timed until each is answered (`plain`).
+ *   coming back online until the deployment holds them all.
  * - `remote-edits-hidden`: as `remote-edits`, the device holding a list that reads no
  *   collaborative field; timed until a note the second client inserts after its edits shows.
  * - `push-refused`: as `push`, with every other note deleted meanwhile, so half the replays are
@@ -44,6 +42,10 @@ import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
  *   counted.
  * - `text-catch-up`: the device goes offline holding one note, the second client types
  *   `operations` keystrokes into it, and the device comes back; timed until it shows them all.
+ *
+ * With `EMBEDDED_BENCH_PLAIN_URL`, `push`, `remote-edits`, `remote-edits-hidden`, `keystrokes` and
+ * `catch-up` then run plain Convex's control there: its own clients over plain rows doing the same,
+ * timed the same way (`plain`).
  *
  * It writes `PREFIX.backend.NOTES.WORKLOAD.json`, rows as the Linear race writes them with the
  * timed part's bounds in epoch seconds (`timed`), which the backend's logs are read by, and logs
@@ -75,6 +77,9 @@ const list = makeFunctionReference<"query">("notes:list");
 const rows = makeFunctionReference<"query">("notes:rows");
 const plainSeed = makeFunctionReference<"mutation">("controls:seed");
 const plainSet = makeFunctionReference<"mutation">("controls:set");
+const plainKeyed = makeFunctionReference<"mutation">("controls:keyed");
+const plainRows = makeFunctionReference<"query">("controls:rows");
+const plainHeads = makeFunctionReference<"query">("controls:heads");
 
 interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
@@ -83,6 +88,46 @@ interface Listed {
 interface Whole {
   page: { _id: GenericId<"notes">; body: { text: string } }[];
 }
+
+interface Bodies {
+  page: { body: string }[];
+}
+
+const typedBy = (texts: readonly string[]) =>
+  texts.reduce((total, text) => total + text.split("h").length - 1, 0);
+
+/** Each edit's lag: from its send until a subscriber's answer first shows it. */
+class Lag {
+  readonly #sent: number[] = [];
+  readonly latencies: number[] = [];
+  #waiting: { count: number; resolve: () => void } | undefined;
+
+  send(): void {
+    this.#sent.push(performance.now());
+  }
+
+  show(count: number): void {
+    const now = performance.now();
+    for (let at = this.latencies.length; at < Math.min(count, this.#sent.length); at += 1)
+      this.latencies.push(now - this.#sent[at]!);
+    if (this.#waiting !== undefined && this.latencies.length >= this.#waiting.count)
+      this.#waiting.resolve();
+  }
+
+  until(count: number): Promise<void> {
+    if (this.latencies.length >= count) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#waiting = { count, resolve };
+    });
+  }
+}
+
+const spread = (latencies: readonly number[]) => {
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const quantile = (q: number) =>
+    sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
+  return sorted.length === 0 ? undefined : { p50: quantile(0.5), p90: quantile(0.9) };
+};
 
 /**
  * Notes one hosted mutation types into: each patch of a collaborative field reads index ranges and
@@ -112,10 +157,20 @@ const typed = (answer: Listed) => answer.page.reduce((total, note) => total + no
 const whole = (answer: Whole) =>
   answer.page.reduce((total, note) => total + note.body.text.length, 0);
 const wire = new Wire();
+/** When the device last received a transition: an edit's lag splits there. */
+let transitioned = 0;
 const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url, {
-  taps: wire.taps,
+  taps: {
+    sent: wire.taps.sent,
+    received: (text) => {
+      wire.taps.received(text);
+      if (text.includes('"Transition"')) transitioned = performance.now();
+    },
+  },
 });
 const latencies: number[] = [];
+/** Of `remote-edits`' lag: each hosted mutation's round trip, and each answer's turn on the device. */
+const parts: { written: number[]; applied: number[] } = { written: [], applied: [] };
 
 const hostedIds = (await hosted.mutation(seed, {
   run,
@@ -155,7 +210,12 @@ const begin = () => {
 };
 /** Seconds since the epoch, as the backend's logs stamp each execution. */
 const epoch = (at: number) => (performance.timeOrigin + at) / 1000;
-const plainPush = async (at: string): Promise<{ ms: number }> => {
+interface Control {
+  ms: number;
+  latency?: { p50: number; p90: number } | undefined;
+}
+
+const plainPush = async (at: string): Promise<Control> => {
   stage.at = "push: plain";
   const ids: string[] = await new ConvexHttpClient(at).mutation(plainSeed, { run, count: notes });
   const client = new ConvexClient(at);
@@ -171,13 +231,137 @@ const plainPush = async (at: string): Promise<{ ms: number }> => {
   await client.close();
   return { ms };
 };
+
+const plainEdits = async (at: string): Promise<Control> => {
+  stage.at = "remote-edits: plain";
+  const writer = new ConvexHttpClient(at);
+  await writer.mutation(plainSeed, { run, count: notes });
+  const client = new ConvexClient(at);
+  const lag = new Lag();
+  const args = { run, paginationOpts: { numItems: notes, cursor: null } };
+  const loaded = new Promise<void>((resolve) => {
+    client.onUpdate(plainRows, args, (answer: Bodies) => {
+      lag.show(typedBy(answer.page.map((row) => row.body)));
+      if (answer.page.length === notes) resolve();
+    });
+  });
+  await loaded;
+  const began = performance.now();
+  const own = client.mutation(plainKeyed, { rows: [{ run, n: 0 }], text: "d" });
+  for (let n = 0; n < notes; n += 1) {
+    lag.send();
+    await writer.mutation(plainKeyed, { rows: [{ run, n }], text: "h" });
+  }
+  await own;
+  await lag.until(notes);
+  const ms = performance.now() - began;
+  await client.close();
+  return { ms, latency: spread(lag.latencies) };
+};
+
+const plainHidden = async (at: string): Promise<Control> => {
+  stage.at = "remote-edits-hidden: plain";
+  const writer = new ConvexHttpClient(at);
+  await writer.mutation(plainSeed, { run, count: notes });
+  const client = new ConvexClient(at);
+  const lag = new Lag();
+  const args = { run, paginationOpts: { numItems: notes + 1, cursor: null } };
+  const loaded = new Promise<void>((resolve) => {
+    client.onUpdate(plainHeads, args, (answer: { page: unknown[] }) => {
+      lag.show(answer.page.length - notes);
+      if (answer.page.length === notes) resolve();
+    });
+  });
+  await loaded;
+  const began = performance.now();
+  for (let n = 0; n < notes; n += 1)
+    await writer.mutation(plainKeyed, { rows: [{ run, n }], text: "h" });
+  lag.send();
+  await writer.mutation(plainSeed, { run, count: 1, from: notes });
+  await lag.until(1);
+  const ms = performance.now() - began;
+  await client.close();
+  return { ms, latency: spread(lag.latencies) };
+};
+
+const plainKeystrokes = async (at: string): Promise<Control> => {
+  stage.at = "keystrokes: plain";
+  await new ConvexHttpClient(at).mutation(plainSeed, { run, count: 1, bytes: prefill });
+  const typist = new ConvexClient(at);
+  const watcher = new ConvexClient(at);
+  const lag = new Lag();
+  let base: number | undefined;
+  const args = { run, paginationOpts: { numItems: 1, cursor: null } };
+  const loaded = new Promise<void>((resolve) => {
+    watcher.onUpdate(plainRows, args, (answer: Bodies) => {
+      const length = answer.page[0]?.body.length;
+      if (length === undefined) return;
+      base ??= length;
+      lag.show(length - base);
+      resolve();
+    });
+  });
+  await loaded;
+  const began = performance.now();
+  for (let typed = 1; typed <= operations; typed += 1) {
+    lag.send();
+    await typist.mutation(plainKeyed, { rows: [{ run, n: 0 }], text: "d" });
+    await lag.until(typed);
+  }
+  const ms = performance.now() - began;
+  await typist.close();
+  await watcher.close();
+  return { ms, latency: spread(lag.latencies) };
+};
+
+const plainCatchUp = async (at: string): Promise<Control> => {
+  stage.at = "catch-up: plain";
+  const writer = new ConvexHttpClient(at);
+  await writer.mutation(plainSeed, { run, count: notes });
+  const all = Array.from({ length: notes }, (_, n) => ({ run, n }));
+  for (let typed = 0; typed < operations; typed += 1)
+    await writer.mutation(plainKeyed, { rows: all, text: "h" });
+  const began = performance.now();
+  const client = new ConvexClient(at);
+  const args = { run, paginationOpts: { numItems: notes, cursor: null } };
+  await new Promise<void>((resolve) => {
+    client.onUpdate(plainRows, args, (answer: Bodies) => {
+      if (typedBy(answer.page.map((row) => row.body)) === notes * operations) resolve();
+    });
+  });
+  const ms = performance.now() - began;
+  await client.close();
+  return { ms };
+};
+
+const controls: Partial<Record<string, (at: string) => Promise<Control>>> = {
+  push: plainPush,
+  "remote-edits": plainEdits,
+  "remote-edits-hidden": plainHidden,
+  keystrokes: plainKeystrokes,
+  "catch-up": plainCatchUp,
+};
+
 if (workload === "remote-edits") {
+  const lag = new Lag();
+  const stop = replica.watch<Whole>(rows, listArgs, (answer) => {
+    const shown = lag.latencies.length;
+    lag.show(typedBy(answer.page.map((note) => note.body.text)));
+    if (lag.latencies.length > shown) parts.applied.push(performance.now() - transitioned);
+  });
   begin();
   const device = replica.mutation(type, { id: first!, text: "d" });
-  for (const id of hostedIds) await hosted.mutation(type, { id, text: "h" });
+  for (const id of hostedIds) {
+    lag.send();
+    const sent = performance.now();
+    await hosted.mutation(type, { id, text: "h" });
+    parts.written.push(performance.now() - sent);
+  }
   await device;
   expected = notes + 1;
   await replica.until<Whole>(rows, listArgs, (answer) => whole(answer) === expected);
+  stop();
+  latencies.push(...lag.latencies);
 } else if (workload === "catch-up") {
   await replica.close();
   for (let at = 0; at < operations; at += 1) {
@@ -238,6 +422,7 @@ if (workload === "remote-edits") {
   await replica.hold<{ page: string[] }>(idList, listed, (answer) => answer.page.length === notes);
   begin();
   for (const id of hostedIds) await hosted.mutation(type, { id, text: "h" });
+  const sent = performance.now();
   await hosted.mutation(seed, { run, count: 1 });
   expected = notes;
   await replica.until<{ page: string[] }>(
@@ -245,6 +430,7 @@ if (workload === "remote-edits") {
     listed,
     (answer) => answer.page.length === notes + 1,
   );
+  latencies.push(performance.now() - sent);
 } else if (workload === "push-refused") {
   // As `push`, but the second client deletes every other note while the device is offline, so
   // half the replays are refused: each settles through `embedded:push` after its direct call.
@@ -309,13 +495,15 @@ if (workload === "remote-edits") {
 }
 const ended = performance.now();
 const ms = ended - started;
-const plain = workload === "push" && plainUrl !== undefined ? await plainPush(plainUrl) : undefined;
 const memory: Memory = {
   process: Footprint.read(),
   ...(counter === undefined ? {} : { heap: counter.read() }),
 };
 await replica.destroy();
+const control = controls[workload];
+const plain = plainUrl === undefined || control === undefined ? undefined : await control(plainUrl);
 
+const latency = spread(latencies);
 const row: Row = {
   browser: "node",
   scale: notes,
@@ -331,15 +519,15 @@ if (out !== undefined) {
   const path = `${out}.backend.${notes}.${workload}.json`;
   await mkdir(dirname(path), { recursive: true });
   const timed = [epoch(started), epoch(ended)];
-  const sorted = [...latencies].sort((a, b) => a - b);
-  const quantile = (q: number) =>
-    sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
   const report = {
     browser: "node",
     rows: [row],
     timed,
     wire: { sent: wire.sent, received: wire.received },
-    ...(sorted.length === 0 ? {} : { latency: { p50: quantile(0.5), p90: quantile(0.9) } }),
+    ...(latency === undefined ? {} : { latency }),
+    ...(parts.written.length === 0
+      ? {}
+      : { parts: { written: spread(parts.written), applied: spread(parts.applied) } }),
     ...(plain === undefined ? {} : { plain }),
   };
   await writeFile(path, JSON.stringify(report, null, 2));
@@ -347,6 +535,16 @@ if (out !== undefined) {
 const split = [...replica.split].filter(([key, value]) => value !== 0 && !key.startsWith("queued"));
 console.info(`replication split ${workload}: ${JSON.stringify(Object.fromEntries(split))}`);
 console.info(`replication bench ${workload}: ${ms.toFixed(1)} ms over ${expected} edits`);
+if (latency !== undefined)
+  console.info(
+    `replication lag ${workload}: p50 ${latency.p50.toFixed(1)} ms, p90 ${latency.p90.toFixed(1)} ms over ${latencies.length}`,
+  );
+if (parts.written.length > 0)
+  console.info(
+    `replication parts ${workload}: ${JSON.stringify({ written: spread(parts.written), applied: spread(parts.applied), answers: parts.applied.length })}`,
+  );
 if (plain !== undefined)
-  console.info(`replication bench ${workload} plain: ${plain.ms.toFixed(1)} ms over ${operations}`);
+  console.info(
+    `replication bench ${workload} plain: ${plain.ms.toFixed(1)} ms${plain.latency === undefined ? "" : `, lag p50 ${plain.latency.p50.toFixed(1)} ms, p90 ${plain.latency.p90.toFixed(1)} ms`}`,
+  );
 clearTimeout(guard);
