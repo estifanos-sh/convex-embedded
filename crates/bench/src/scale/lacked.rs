@@ -182,10 +182,11 @@ fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
 fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
     let error = |error: storage::StorageError| error.to_string();
     let mut device = unlanded_device(dir, "lacked-newer", "base").map_err(error)?;
-    device.write(Some("basex")).map_err(error)?;
+    let sent = device.write(Some("basex")).map_err(error)?;
     page(&device, Some("basex"), Some(("newer", 9)))?;
     let other = seed("other")?;
     device.fed_under(vec![&other], 5).map_err(error)?;
+    device.merged(&sent).map_err(error)?;
     let (table, row, field) = device.place();
     let bound = device
         .store

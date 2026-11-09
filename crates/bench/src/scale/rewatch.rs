@@ -27,8 +27,9 @@
 //! `torn`: a crash between the write that carries a split's parts and the discard of a piece the
 //! store refused leaves the piece's part cleared and the piece to be read again.
 //!
-//! `untaken`: a `rows` answer the store takes nothing of, then the next; the page lands whole,
-//! held once, in the session and reopened (docs/spec/sync/pages.yaml, Untaken).
+//! `untaken`: a `rows` answer read before a delete whose settlement arrives first, which the store
+//! takes nothing of, then the next; the page lands whole, held once, in the session and reopened
+//! (docs/spec/sync/pages.yaml, Untaken).
 //!
 //! `left`: `n` watched queries left, then held again: no page closes or opens, each watch stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
@@ -769,14 +770,6 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
     if deployment.pushes.is_empty() {
         return Err("the driver sent no push".to_owned());
     }
-    for answer in [
-        change(&[one, three], &[], &["r0", one, three], "a"),
-        change(&[], &[one], &["r0", three], "b"),
-    ] {
-        let query = deployment.watch("pg0").ok_or("the page is not watched")?;
-        deployment.transition(query_set, &[(query, answer)]);
-        deployment.drain()?;
-    }
     deployment.rerunning = true;
     deployment.serving = true;
     deployment.answered.clear();
@@ -784,6 +777,13 @@ fn untaken(dir: &Path) -> Result<Untaken, String> {
     deployment.commit(&format!(
         r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"del","table":"notes","rowId":"{one}","plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     ));
+    let query = deployment.watch("pg0").ok_or("the page is not watched")?;
+    for answer in [
+        change(&[one, three], &[], &["r0", one, three], "a"),
+        change(&[], &[one], &["r0", three], "b"),
+    ] {
+        deployment.transition(query_set, &[(query, answer)]);
+    }
     deployment.drain()?;
     deployment.transition(query_set, &[]);
     deployment.drain()?;
