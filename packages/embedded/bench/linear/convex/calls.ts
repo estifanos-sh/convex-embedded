@@ -2,12 +2,7 @@ import { Row } from "../../../src/sequence/fold/row";
 import { View } from "../../../src/component/sequenced/view";
 
 interface Absorbing {
-  calls: number;
   tails: number;
-  views: number;
-  own: number;
-  runs: number;
-  units: number;
 }
 
 const bytes = (value: unknown): Uint8Array | undefined => {
@@ -37,7 +32,7 @@ export class Calls {
   static readonly SHOWN = "embedded-bench-shown";
   /** A join handed a device record's revision checkpoints, and how many. */
   static readonly HANDED = "embedded-bench-handed";
-  /** A push whose runs name {@link Calls.GATE} logs one line, at its `-end` record, so it fits Convex's 256 lines. */
+  /** A push whose runs name {@link Calls.GATE} logs a line a record. */
   static readonly ABSORB = "embedded-bench-absorb";
   static readonly GATE = "absorbgate";
   /** Only under `EMBEDDED_BENCH_PULLS=1`: a pull's lines ride in its answer and defeat Convex's dedup. */
@@ -125,7 +120,7 @@ export class Calls {
   }
 
   /** Each tail within `value`: its rows, their ops, and each slot's absorbed runs and ranges. */
-  static #handed(this: void, value: unknown, out: number[] = [0, 0, 0, 0]): number[] {
+  static #handed(this: void, value: unknown, out: number[] = [0, 0, 0, 0, 0]): number[] {
     if (typeof value === "string" && /^[[{]/.test(value)) {
       try {
         return Calls.#handed(JSON.parse(value), out);
@@ -152,6 +147,7 @@ export class Calls {
         const runs: unknown =
           typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "r") : [];
         const units: unknown = Reflect.get(slot, "units");
+        out[4] = Math.max(out[4] ?? 0, Calls.#sum(Reflect.get(slot, "after")));
         out[2] = Math.max(out[2] ?? 0, Array.isArray(runs) ? runs.length : 0);
         out[3] =
           (out[3] ?? 0) +
@@ -194,28 +190,21 @@ export class Calls {
   ): boolean {
     const held = Calls.#absorbing;
     if (held === undefined) return false;
-    held.calls += 1;
     held.tails += Calls.#tails(called) + Calls.#tails(result);
-    if (target.includes("notes:setRun")) {
-      const [own = 0, ops = 0, runs = 0, units = 0] = Calls.#handed(called);
-      held.views += 1;
-      held.own = Math.max(held.own, own);
-      held.runs = Math.max(held.runs, runs);
-      held.units += ops + units;
-    }
-    if (target.includes("notes:setRun") && arg.includes(`${Calls.GATE}-end`)) {
-      console.log(
-        Calls.ABSORB,
-        held.calls,
-        held.tails,
-        held.views,
-        held.own,
-        held.runs,
-        held.units,
-        Calls.#parts(called),
-      );
-      Calls.#absorbing = undefined;
-    }
+    if (!target.includes("notes:setRun")) return true;
+    const [own = 0, ops = 0, runs = 0, units = 0, after = 0] = Calls.#handed(called);
+    const end = arg.includes(`${Calls.GATE}-end`);
+    console.log(
+      Calls.ABSORB,
+      held.tails,
+      own,
+      runs,
+      ops + units,
+      after,
+      ...(end ? [Calls.#parts(called)] : []),
+    );
+    held.tails = 0;
+    if (end) Calls.#absorbing = undefined;
     return true;
   }
 
@@ -332,8 +321,7 @@ export class Calls {
             ? (Reflect.get(called, "reference") ?? Reflect.get(called, "name"))
             : undefined;
         if (typeof target === "string" && (await mutating())) {
-          if (arg.includes(Calls.GATE))
-            Calls.#absorbing ??= { calls: 0, tails: 0, views: 0, own: 0, runs: 0, units: 0 };
+          if (arg.includes(Calls.GATE)) Calls.#absorbing ??= { tails: 0 };
           let result: unknown;
           try {
             result = await Reflect.apply(raw, syscalls, [op, arg]);

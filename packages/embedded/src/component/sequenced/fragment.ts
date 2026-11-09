@@ -367,6 +367,11 @@ export class Fragment {
     return { ...low, len: low.len + high.len, text: a.text + b.text, down: !up, rise, deleters };
   }
 
+  /** {@link Runs}: `a` and `b`, the run after it in the text, as one run. */
+  static joined(this: void, a: Run, b: Run): Run | undefined {
+    return Fragment.#joined(a, b, false);
+  }
+
   #join(at: number): void {
     const [a, b] = [this.runs[at], this.runs[at + 1]];
     if (a === undefined || b === undefined) return;

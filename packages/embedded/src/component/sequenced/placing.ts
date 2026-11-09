@@ -1,4 +1,4 @@
-import type { Id } from "../../sequence/id";
+import { Id } from "../../sequence/id";
 import { hostedError } from "../../lib/error";
 import { type Op, Row } from "../../sequence/fold/row";
 import type { MutationCtx } from "../server";
@@ -286,7 +286,8 @@ export class Placing {
             at: held.at,
           });
         }
-    runs.sort((a, b) => Log.order(a.at, b.at) || a.run.first.clock - b.run.first.clock);
+    const joined = Placing.#joined(runs);
+    joined.sort((a, b) => Log.order(a.at, b.at) || a.run.first.clock - b.run.first.clock);
     const units = this.items.flatMap(({ unit }) =>
       unit !== undefined &&
       unit.op.form.kind !== "insert" &&
@@ -302,7 +303,31 @@ export class Placing {
           ]
         : [],
     );
-    return new Absorbed(slot, after, through, runs, units, state);
+    return new Absorbed(slot, after, through, joined, units, state);
+  }
+
+  /** {@link Asked} */
+  static #joined(this: void, runs: readonly Seated[]): Seated[] {
+    const out: Seated[] = [];
+    const same = (a: Id | undefined, b: Id | undefined): boolean =>
+      a === undefined ? b === undefined : b !== undefined && a.equals(b);
+    for (const seated of [...runs].sort((a, b) => Id.compare(a.run.first, b.run.first))) {
+      const low = out.at(-1);
+      const { run } = seated;
+      const joined =
+        low === undefined || !low.run.first.add(low.run.len).equals(run.first)
+          ? undefined
+          : run.side === "left"
+            ? same(seated.left, low.left) && same(seated.right, run.anchor)
+              ? Fragment.joined(run, low.run)
+              : undefined
+            : same(seated.left, run.anchor) && same(seated.right, low.right)
+              ? Fragment.joined(low.run, run)
+              : undefined;
+      if (low === undefined || joined === undefined) out.push(seated);
+      else out[out.length - 1] = { ...low, run: joined };
+    }
+    return out;
   }
 
   static #source(this: void, sources: readonly Source[], id: Id): Source | undefined {

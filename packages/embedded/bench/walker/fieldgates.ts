@@ -18,6 +18,7 @@ import { TailCost } from "./tailcost";
 import type {
   Absorbed,
   Adopted,
+  Asked,
   Highest,
   Listed,
   Root,
@@ -25,6 +26,7 @@ import type {
   Snapshot,
   Tail,
   Unplaced,
+  Unshown,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
@@ -69,9 +71,11 @@ export class FieldGates {
       ["fabricated: a record naming a row no replay inserted", () => gates.fabricated()],
       ["closure: one writer's 32 and 256 records of one field in one push", () => gates.closure()],
       [
-        "tailrows: one writer's 30 and 300 records of a one-letter field in one push",
+        "tailrows: one writer's 30 and 300 records of a one-letter field, per record of a push and per push",
         () => gates.tailrows(),
       ],
+      ["tailrows fold: a fold sliced inside a held batch", () => gates.foldmid()],
+      ["tailrows flip: a flipped row under an absorbed dead pair", () => gates.flipped()],
       ["adopted: an outside edit, then two rendering inserts in one push", () => gates.adopted()],
       ["forged: a merge whose frontier names none of its writer's rows", () => gates.forged()],
       [
@@ -705,14 +709,13 @@ export class FieldGates {
     }
   }
 
-  /**
-   * {@link Absorbed}: at N and 10N records of one letter throughout, the rows a record is
-   * handed, the units it is handed and the runs a slot holds, each counted the same
-   * at both; and the tail bytes a record gains per earlier record, from the push's one line.
-   */
+  /** {@link Absorbed}, {@link Tail} */
   async tailrows(): Promise<void> {
     const { gate } = this;
-    const each = new Map<number, readonly number[]>();
+    const each = new Map<
+      number,
+      { own: number; runs: number; units: number; lasts: (readonly [number, number])[] }
+    >();
     for (const count of [30, 300]) {
       const a = await gate.note();
       const records = Array.from({ length: count }, (_, at) =>
@@ -721,40 +724,142 @@ export class FieldGates {
       const events = await gate.traced(async () => {
         await a.send(records);
       });
-      const line = events
-        .flatMap((event) => (Array.isArray(event.logLines) ? event.logLines : []))
-        .map((held: unknown): unknown =>
-          typeof held === "object" && held !== null ? Reflect.get(held, "messages") : undefined,
-        )
-        .find(
-          (messages): messages is unknown[] =>
-            Array.isArray(messages) && String(messages[0]).includes("embedded-bench-absorb"),
-        );
-      const [calls = 0, tails = 0, views = 0, own = 0, runs = 0, units = 0] = (line ?? [])
-        .slice(1)
-        .map((held) => Number(String(held).replaceAll("'", "")));
-      gate.check(line !== undefined, `tailrows: ${count} records logged no absorb line`);
-      each.set(count, [tails / count, own, units / count, runs]);
+      const lines = FieldGates.#absorbed(events);
+      const pushes = lines.map((push) => push.map((line) => line.slice(0, 4).map(Number)));
+      const all = pushes.flat();
+      const parts = lines.flat().find((line) => line.length > 5)?.[5] ?? "";
+      gate.check(all.length === count, `tailrows: ${count} records logged ${all.length} lines`);
+      const tails = all.reduce((sum, [bytes = 0]) => sum + bytes, 0);
+      const own = Math.max(0, ...all.map(([, held = 0]) => held));
+      const runs = Math.max(0, ...all.map(([, , held = 0]) => held));
+      const units = all.reduce((sum, [, , , held = 0]) => sum + held, 0);
+      const lasts = pushes.map((push) => [push.length, push.at(-1)?.[0] ?? 0] as const);
+      each.set(count, { own, runs, units: units / count, lasts });
       print(
-        `  ${count} records, ${calls} calls, ${views} record runs: ${tails} tail bytes, ${(tails / count).toFixed(0)} a record; at most ${own} rows handed to a record, ${(units / count).toFixed(1)} units handed a record, at most ${runs} runs a slot; the last record's tail parts ${typeof line?.[7] === "string" ? line[7].replaceAll("'", "") : ""}`,
+        `  ${count} records in ${pushes.length} pushes of ${lasts.map(([held]) => held).join(", ")}: ${tails} tail bytes, ${(tails / count).toFixed(0)} a record; each push's last record ${lasts.map(([, held]) => held).join(", ")} bytes; at most ${own} rows handed to a record, ${(units / count).toFixed(1)} units handed a record, at most ${runs} runs a slot; the last record's tail parts ${parts}`,
       );
     }
-    const [bytes30 = 0, own30 = 0, units30 = 0, runs30 = 0] = each.get(30) ?? [];
-    const [bytes300 = 0, own300 = 0, units300 = 0, runs300 = 0] = each.get(300) ?? [];
-    const slope = (bytes300 - bytes30) / 135;
-    print(
-      `  per earlier record: ${slope.toFixed(2)} tail bytes; units a record ${(units300 / Math.max(units30, 1)).toFixed(2)}x, runs a slot ${runs30} and ${runs300}`,
-    );
-    gate.check(own30 <= 2 && own300 <= 2, `tailrows: a record was handed ${own300} rows`);
+    const few = each.get(30) ?? { own: 0, runs: 0, units: 0, lasts: [] };
+    const many = each.get(300) ?? { own: 0, runs: 0, units: 0, lasts: [] };
+    const [[, alone] = [0, 0]] = few.lasts;
+    const [[first, firstLast] = [0, 0]] = many.lasts;
+    const [[between, before] = [0, 0], [, after] = [0, 0]] = many.lasts.slice(-2);
     gate.check(
-      units300 <= 1.5 * units30,
-      `tailrows: units a record at 300 are ${(units300 / Math.max(units30, 1)).toFixed(2)}x 30's`,
+      few.lasts.length === 1 && first > 30 && many.lasts.length > 2,
+      `tailrows: 30 records took ${few.lasts.length} pushes, 300 took ${many.lasts.length} and their first ${first} records`,
     );
-    gate.check(runs300 <= runs30 + 2, `tailrows: a slot holds ${runs300} runs at 300`);
-    gate.red(
-      "dtailrows",
-      slope < 1,
-      `tailrows: a record's tail grows ${slope.toFixed(2)} bytes per earlier record (the chain's text)`,
+    const slope = (firstLast - alone) / Math.max(first - 30, 1);
+    const pushed = (after - before) / Math.max(between, 1);
+    print(
+      `  per earlier record of its push: ${slope.toFixed(2)} tail bytes (${alone} at 30, ${firstLast} at ${first}); per record of the push before: ${pushed.toFixed(2)} (${before} then ${after}); units a record ${(many.units / Math.max(few.units, 1)).toFixed(2)}x, runs a slot ${few.runs} and ${many.runs}`,
+    );
+    gate.check(few.own <= 2 && many.own <= 2, `tailrows: a record was handed ${many.own} rows`);
+    gate.check(
+      many.units <= 1.5 * few.units,
+      `tailrows: units a record at 300 are ${(many.units / Math.max(few.units, 1)).toFixed(2)}x 30's`,
+    );
+    gate.check(many.runs <= few.runs + 2, `tailrows: a slot holds ${many.runs} runs at 300`);
+    gate.check(
+      slope < 1 && pushed < 1,
+      `tailrows: a record's tail grows ${slope.toFixed(2)} bytes per earlier record of its push and ${pushed.toFixed(2)} per record of the push before`,
+    );
+  }
+
+  /** Each push's absorb lines, a record's to a line. */
+  static #absorbed(this: void, events: readonly Record<string, unknown>[]): string[][][] {
+    return events
+      .map((event) =>
+        (Array.isArray(event.logLines) ? event.logLines : [])
+          .map((held: unknown): unknown =>
+            typeof held === "object" && held !== null ? Reflect.get(held, "messages") : undefined,
+          )
+          .filter(
+            (messages): messages is unknown[] =>
+              Array.isArray(messages) && String(messages[0]).includes("embedded-bench-absorb"),
+          )
+          .map((messages) => messages.slice(1).map((held) => String(held).replaceAll("'", ""))),
+      )
+      .filter((push) => push.length > 0);
+  }
+
+  /** {@link Asked}: a fold sliced inside a held batch of one-letter records, then more of them. */
+  async foldmid(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    const letter = (at: number) => (at % 2 === 0 ? "a" : "b");
+    const held = await a.send(Array.from({ length: 1_100 }, (_, at) => a.whole(letter(at))));
+    await gate.hosted.mutation(release, {
+      job,
+      table: a.table,
+      rowId: a.id,
+      field: a.field,
+      ref: a.ref,
+    });
+    const events = await gate.traced(async () => {
+      await a.send(
+        Array.from({ length: 60 }, (_, at) =>
+          a.whole(letter(at), at === 59 ? "absorbgate-end" : "absorbgate"),
+        ),
+      );
+    });
+    const after = FieldGates.#absorbed(events)
+      .flat()
+      .map((line) => Number(line[4]));
+    await gate.idle();
+    const fresh = new Author(gate, a.id, a.cap, a.table, a.field);
+    await fresh.catchUp();
+    const value = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    const refused = held.filter(({ outcome }) => outcome !== "merge").length;
+    const differ = [a.text, fresh.text].filter((text) => text !== value?.plain).length;
+    print(
+      `  1,100 held records then 60: ${refused} not merged; the 60's tails absorbed past ${[...new Set(after)].join(", ")}; the row "${value?.plain}", ${differ} differ`,
+    );
+    gate.check(refused === 0 && differ === 0, `foldmid: ${refused} not merged, ${differ} differ`);
+  }
+
+  /** {@link Asked}, {@link Unshown}: an own dead pair absorbed in a push whose first row a fold flips. */
+  async flipped(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const base = "x".repeat(990_000);
+    await a.send([a.whole(base)]);
+    await gate.idle();
+    await a.catchUp();
+    const c = new Author(gate, a.id, a.cap, a.table, a.field);
+    await c.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    await c.send([c.whole(`${"c".repeat(40_000)}${base}`)]);
+    const grown = `${base}${"a".repeat(40_000)}`;
+    const answers = await a.send(
+      ["", "p", "q", "p", "q", "p"].map((end) => a.whole(`${grown}${end}`)),
+    );
+    await gate.hosted.mutation(release, {
+      job,
+      table: a.table,
+      rowId: a.id,
+      field: a.field,
+      ref: a.ref,
+    });
+    await gate.idle();
+    for (const author of [a, c]) await author.catchUp();
+    const after = await a.send([
+      a.whole(`${a.text}r`),
+      a.whole(`${a.text}s`),
+      a.whole(`${a.text}t`),
+    ]);
+    await gate.idle();
+    const fresh = new Author(gate, a.id, a.cap, a.table, a.field);
+    for (const author of [a, c, fresh]) await author.catchUp();
+    const value = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
+    const failure = (await gate.hosted.query(control, { field: a.ref })) as { failure?: string };
+    const differ = [a, c, fresh].filter((author) => author.text !== value?.plain).length;
+    print(
+      `  a's six rows: ${answers.map(({ outcome }) => outcome).join(",")}; flipped ${fresh.flipped.size}; then three: ${after.map(({ outcome }) => outcome).join(",")}; failure ${failure.failure ?? "none"}; ${differ} differ`,
+    );
+    gate.check(
+      failure.failure === undefined && differ === 0 && fresh.flipped.size > 0,
+      `flipped: failure ${failure.failure}, ${differ} differ, ${fresh.flipped.size} flipped`,
     );
   }
 
