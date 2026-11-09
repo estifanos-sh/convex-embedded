@@ -122,7 +122,10 @@ is (Settled); filing its pair, from a feed answer, a snapshot, a row's lineage o
 rewrites in the same transaction exactly the rows recorded as naming it, each changing for every
 read of it, and runs again exactly the queries that recorded it, whether they answered or are kept.
 A read records one key per such id, a stored row one per id it names, and a pair raises one change:
-no scan.
+no scan. A row's entries are reclaimed when it is deleted, found by one seek of its
+`[RefsByHolder]` prefix, and a row filed under its hosted id takes them with it; a rewrite leaves them,
+and the pair that finds a row no longer naming the id renames nothing and reruns nothing. An id only
+a collaborative value names keeps its entry.
 
 ## Cost
 

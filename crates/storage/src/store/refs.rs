@@ -80,7 +80,7 @@ impl Txn<'_> {
                 if let Some(hosted) = self.lineage_read(&table, &id)? {
                     renamed.insert(id, hosted);
                 } else {
-                    held.push((table, id, write.table.clone(), write.id.clone()));
+                    held.push((table, id, write.table.clone(), write.id.clone(), true));
                 }
             }
             if !renamed.is_empty() {
@@ -101,10 +101,11 @@ impl Txn<'_> {
             for (table, id) in self.settling(found) {
                 if self.lineage_read(&table, &id)?.is_none() {
                     let row = &write.row;
-                    held.push((table, id, row.table.clone(), row.document_id.clone()));
+                    held.push((table, id, row.table.clone(), row.document_id.clone(), false));
                 }
             }
         }
+        self.refs_reclaim(batch)?;
         if held.is_empty() {
             return Ok(());
         }
@@ -113,15 +114,32 @@ impl Txn<'_> {
             .iter()
             .map(|mapping| (mapping.table.as_str(), mapping.local_id.as_str()))
             .collect::<FxHashSet<_>>();
-        for (table, id, holder, holder_id) in &held {
+        for (table, id, holder, holder_id, plain) in &held {
             let unsettled = match self.id_read(table, id)? {
                 Some(mapping) => table != STORAGE || mapping.convex_id().is_none(),
                 None => table != STORAGE,
             };
             if unsettled || fresh.contains(&(table.as_str(), id.as_str())) {
                 let identity = self.identity_key.read();
+                self.driver.keys(&mut |keys| {
+                    keys.ref_write(&identity, table, id, holder, holder_id, *plain)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/ids.md, Unnamed
+    fn refs_reclaim(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        for delete in &batch.deletes {
+            let (holder, row) = (&delete.table, &delete.id);
+            let named = self
+                .driver
+                .keys(&mut |keys| keys.refs_held(&identity, holder, row))?;
+            for (table, id) in named {
                 self.driver
-                    .keys(&mut |keys| keys.ref_write(&identity, table, id, holder, holder_id))?;
+                    .keys(&mut |keys| keys.ref_delete(&identity, &table, &id, holder, row))?;
             }
         }
         Ok(())
@@ -302,11 +320,12 @@ impl Txn<'_> {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(&id))? else {
                 continue;
             };
-            self.doc_renamed(&runtime, &id, &doc, &rename, false)?;
-            rows.push(RowKey {
-                table,
-                document_id: id,
-            });
+            if self.doc_renamed(&runtime, &id, &doc, &rename, false)? {
+                rows.push(RowKey {
+                    table,
+                    document_id: id,
+                });
+            }
         }
         Ok(())
     }
@@ -356,6 +375,10 @@ impl Txn<'_> {
             self.fields_resident_moved(row.table, row.minted, row.hosted)?;
         }
         self.origin_rekey(row)?;
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.refs_rehold(&identity, row.table, row.minted, row.hosted))?;
+        drop(identity);
         let held = self.refs_take(row.table, row.minted)?;
         Ok(Some((doc.map(|doc| (runtime, doc)), held)))
     }
@@ -401,7 +424,7 @@ impl Txn<'_> {
         doc: &Doc,
         rename: &dyn Fn(&mut Value) -> bool,
         moved: bool,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         let mut fields = Value::Object(runtime.layout.data.decode(doc.data())?);
         let data = if held_renamed(&runtime.def.name, &mut fields, rename)? {
             runtime
@@ -411,13 +434,14 @@ impl Txn<'_> {
         } else if moved {
             runtime.layout.data.restored(&doc.bytes)?
         } else {
-            return Ok(());
+            return Ok(false);
         };
         let mut data = Some(data);
         self.documents(runtime, |documents| match data.take() {
             Some(data) => documents.write(id, data, false),
             None => Ok(()),
-        })
+        })?;
+        Ok(true)
     }
 
     /// Files the row's accepted base under its hosted id. Its queued base stays under the minted

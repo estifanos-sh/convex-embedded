@@ -892,7 +892,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 bits: [2; 16],
             }
             .text();
-            keys.ref_write(IDENTITY, TABLE, &id, TABLE, &holder)?;
+            keys.ref_write(IDENTITY, TABLE, &id, TABLE, &holder, true)?;
         }
         Table::Lineages => keys.lineage_write(
             IDENTITY,
@@ -1020,6 +1020,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::DirtyHeadsBySeq
         | Table::MembershipsByRow
         | Table::WithheldByRow
+        | Table::RefsByHolder
         | Table::RemoteSettledRows
         | Table::RemoteHeldPrints
         | Table::Subscriptions

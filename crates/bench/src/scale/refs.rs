@@ -523,6 +523,105 @@ fn settled(
     ))
 }
 
+/// docs/spec/storage/ids.md, Unnamed
+fn entries(store: &EmbeddedStore) -> Result<u64, StorageError> {
+    Ok(store
+        .maintenance()
+        .tally()?
+        .into_iter()
+        .filter(|(label, ..)| label == "Refs" || label == "RefsByHolder")
+        .map(|(_, held, ..)| held)
+        .sum())
+}
+
+fn reclaimed(dir: &Path, k: usize) -> Result<(u64, u64), StorageError> {
+    let (store, _) = open(dir, &format!("scale-refs-reclaim-{k}"))?;
+    named(&store, k)?;
+    let held = entries(&store)?;
+    start(&store, "reclaim")?;
+    for at in 1..=k {
+        let delete = RunWrite::Delete {
+            table: REFS.to_owned(),
+            id: minted(at),
+            root: true,
+        };
+        store.run().write(&delete, ROOM, &[])?;
+    }
+    finish(&store)?;
+    Ok((held, entries(&store)?))
+}
+
+fn rewritten(dir: &Path, k: usize) -> Result<usize, StorageError> {
+    let (store, _) = open(dir, &format!("scale-refs-rewritten-{k}"))?;
+    let seq = named(&store, k)?;
+    start(&store, "rewrite")?;
+    for at in 1..=k {
+        let patch = RunWrite::Patch {
+            table: REFS.to_owned(),
+            id: minted(at),
+            unset: vec!["parent".to_owned()],
+            time: None,
+            root: true,
+        };
+        store
+            .run()
+            .write(&patch, ROOM, &Value::Object(Object::new()).encode())?;
+    }
+    finish(&store)?;
+    let hosted = convex_id(1 << 40);
+    let outcome = RemoteSettlementOutcome::Applied {
+        ids: vec![RemoteIdMapping {
+            table: REFS.to_owned(),
+            server_document_id: hosted.clone(),
+            local_document_id: minted(0),
+        }],
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections: Vec::new(),
+        revisions: std::sync::Arc::from(Vec::new()),
+        committed_at: Some(2),
+    };
+    let result = store.remote().settlement().write(&RemoteSettlementWrite {
+        rows: None,
+        mutation_id: "insert".to_owned(),
+        expected_commit_seq: seq,
+        now_ms: 2,
+        outcome,
+        observed: None,
+    })?;
+    Ok(result
+        .projection
+        .committed
+        .iter()
+        .flat_map(|commit| &commit.rows)
+        .filter(|row| row.document_id != minted(0) && row.document_id != hosted)
+        .count())
+}
+
+fn named(store: &EmbeddedStore, k: usize) -> Result<i64, StorageError> {
+    start(store, "insert")?;
+    insert(store, 0, None)?;
+    let seq = finish(store)?;
+    start(store, "children")?;
+    for at in 1..=k {
+        insert(store, at, Some(&minted(0)))?;
+    }
+    finish(store)?;
+    Ok(seq)
+}
+
+fn reclaims(dir: &Path) -> Result<bool, StorageError> {
+    let (held, left) = reclaimed(dir, 160)?;
+    let moved = rewritten(dir, 160)?;
+    println!("refs: 160 rows deleted: {held} entries held, {left} left");
+    println!("refs: 160 rows rewritten, then the pair: {moved} rows written");
+    let ok = held != 0 && left == 0 && moved == 0;
+    if !ok {
+        println!("ids: reclaim is not held");
+    }
+    Ok(ok)
+}
+
 pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
     let mut held = true;
     let (small, large) = (landed(dir, 1_000)?, landed(dir, 10_000)?);
@@ -612,5 +711,6 @@ pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
     ] {
         held &= super::linear("ids", "rekey a file", unit, 16, at, at_m);
     }
+    held &= reclaims(dir)?;
     Ok(held)
 }
