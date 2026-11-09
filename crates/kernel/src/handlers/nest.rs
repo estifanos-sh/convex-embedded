@@ -173,7 +173,7 @@ impl Session<'_, '_> {
     /// A page of a row's revisions binds its cursors to the row as every replica names it, since a
     /// device's cursor is carried to the deployment's run of the same page: the call carries the
     /// row's lineage id.
-    fn lineage(&self, args: &mut Value) -> Result<(), Fault> {
+    fn lineage(&mut self, args: &mut Value) -> Result<(), Fault> {
         let Value::Object(fields) = args else {
             return Ok(());
         };
@@ -186,6 +186,7 @@ impl Session<'_, '_> {
         ) else {
             return Ok(());
         };
+        self.state.meter.addressed(table, row).map_err(typed)?;
         let lineage = match value::RowId::decode(row) {
             Some(id) => self.env.store.id().lineage(table, id).map_err(typed)?,
             None => row.to_owned(),
@@ -283,6 +284,7 @@ impl Session<'_, '_> {
             self.state.meter.restore(limits);
         }
         self.leave(frame.stale);
+        self.state.meter.returned(&frame.name);
         if let Some(mark) = frame.mark {
             let answered = self
                 .counted()
@@ -323,6 +325,7 @@ impl Session<'_, '_> {
             self.state.meter.restore(limits);
         }
         self.leave(frame.stale);
+        self.state.meter.returned(&frame.name);
         if let Some(mark) = frame.mark {
             self.rolled(mark)?;
         }

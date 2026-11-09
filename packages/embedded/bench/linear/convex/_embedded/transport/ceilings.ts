@@ -7,10 +7,12 @@ import * as $app from "../../ceilings.js";
 
 const $transports = Transport.of($app, "ceilings", [
   "ends",
+  "fails",
   "fill",
   "keeps",
   "mixed",
   "mixes",
+  "peek",
   "saves",
   "sorts",
   "texts",
@@ -18,7 +20,8 @@ const $transports = Transport.of($app, "ceilings", [
   "write",
 ]);
 
-export const { ends, fill, keeps, mixed, mixes, saves, sorts, texts, trio, write } = $transports;
+export const { ends, fails, fill, keeps, mixed, mixes, peek, saves, sorts, texts, trio, write } =
+  $transports;
 
 // Convex keeps this module's evaluated context for the next call it serves; the module keeps no
 // state.

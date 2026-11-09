@@ -328,6 +328,10 @@ struct Replay {
     handed: bool,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
+    /// The rows the run read since it last called or left an application function, and the rows it
+    /// inserted.
+    viewed: FxHashMap<String, FxHashSet<String>>,
+    minted: FxHashMap<String, FxHashSet<String>>,
     /// How many fields `fields` holds, and what the push holds back to fold them.
     placed: usize,
     born: usize,
@@ -465,6 +469,10 @@ impl Meter {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
+        if table.starts_with('_') {
+            return Ok(());
+        }
+        slot(&mut replay.minted, table)?.insert(id.to_owned());
         let (prefix, counter) = Minted::decode(id).map_or((0, 0), |minted| {
             let [prefix, counter] = [&minted.bits[..8], &minted.bits[8..]]
                 .map(|half| u64::from_be_bytes(half.try_into().unwrap_or_default()));
@@ -507,7 +515,7 @@ impl Meter {
         read: usize,
         merged: &[RunMerged],
     ) -> Result<(), StorageError> {
-        if self.replay.is_none() {
+        if self.replay.is_none() || table.starts_with('_') {
             return Ok(());
         }
         self.wrote();
@@ -643,7 +651,10 @@ impl Meter {
         id: &str,
         fields: usize,
     ) -> Result<(), StorageError> {
-        if self.replay.is_none() || fields == 0 {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        if fields == 0 || !slot(&mut replay.viewed, table)?.insert(id.to_owned()) {
             return Ok(());
         }
         self.predict(&[
@@ -671,6 +682,30 @@ impl Meter {
             (Metric::BytesRead, count * Limits::JOIN_VALUE_BYTES + bytes),
             (Metric::DatabaseQueries, 1 + count),
         ])
+    }
+
+    /// The lineage lookup that names row `id` as every replica does, unless the run inserted it.
+    pub(crate) fn addressed(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
+        let Some(replay) = &self.replay else {
+            return Ok(());
+        };
+        if replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
+            return Ok(());
+        }
+        self.predict(&[(Metric::DatabaseQueries, Limits::ADDRESS_INDEX_RANGES)])
+    }
+
+    /// A revision call of row `id`: the lookup that addresses its revision, or for a row the run
+    /// inserted, the place its take reads once the run handed its join the record.
+    pub(crate) fn revised(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
+        let Some(replay) = &self.replay else {
+            return Ok(());
+        };
+        if !replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
+            return self.addressed(table, id);
+        }
+        let place = usize::from(replay.handed);
+        self.predict(&[(Metric::DatabaseQueries, place)])
     }
 
     /// An effect the run made, which its join carries: a function scheduled or an upload URL.
@@ -723,6 +758,9 @@ impl Meter {
             0
         };
         replay.handed |= mutation && !component;
+        if !component {
+            replay.viewed.clear();
+        }
         if !mutation {
             let call = usize::from(component) * Limits::COMPONENT_INDEX_RANGES;
             return self.predict(&[(Metric::DatabaseQueries, load + call)]);
@@ -749,7 +787,7 @@ impl Meter {
                 Metric::BytesRead,
                 joins * Limits::JOIN_BYTES_READ + component * Limits::JOIN_ROW_BYTES,
             ),
-            (Metric::DatabaseQueries, load + joins * ranges + component),
+            (Metric::DatabaseQueries, load + joins * ranges),
             (
                 Metric::DocumentsWritten,
                 joins * Limits::JOIN_DOCUMENTS_WRITTEN + component,
@@ -784,6 +822,16 @@ impl Meter {
             replay.flushes &= name.starts_with(COMPONENT);
         }
         self.flush(true)
+    }
+
+    /// A nested call of `name` returned or threw: the caller views again what an application
+    /// function's run of its own viewed.
+    pub(crate) fn returned(&mut self, name: &str) {
+        if let Some(replay) = &mut self.replay {
+            if !name.starts_with(COMPONENT) {
+                replay.viewed.clear();
+            }
+        }
     }
 
     /// The flush of what a run made since its join last took it up: each row, effect and value the
@@ -936,6 +984,7 @@ impl Meter {
             replay.widened = mark.widened;
             replay.files = mark.files;
             replay.checkpoints = mark.checkpoints;
+            replay.viewed.clear();
         }
     }
 

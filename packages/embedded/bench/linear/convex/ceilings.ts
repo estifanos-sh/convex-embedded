@@ -231,11 +231,33 @@ export const mixes = replicated.mutation({
   },
 });
 
+const failed = makeFunctionReference<"mutation", { id: GenericId<"nests"> }>("ceilings:fails");
+const peeked = makeFunctionReference<"query", { id: GenericId<"nests"> }>("ceilings:peek");
+
+/** Reads the row, then throws: a nested call the caller catches, its reads rolled back. */
+export const fails = replicated.internalMutation({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.get(id);
+    throw new ConvexError("rolled back");
+  },
+});
+
+/** The row, read by a nested query. */
+export const peek = replicated.query({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
 /**
  * `calls` checkpoints, each after a nested call wrote its row: of rows the record inserts
  * (`inserted`), of the run's rows (`create`, answering each revision's id), or each the run's row
  * restored to `revIds`' revision of it (`restore`), which retains the row it displaces, or each
- * the run's row as it stood, retained by the component's `rev.retain` alone (`retain`).
+ * the run's row as it stood, retained by the component's `rev.retain` alone (`retain`). The
+ * shapes besides: each row checkpointed before its write, the first nested call the
+ * component's (`first`), its revisions listed (`listed`), a checkpoint made and removed
+ * (`removed`), read again after a nested call read it and threw (`caught`), or after a nested
+ * query read it (`peeked`).
  */
 export const keeps = replicated.mutation({
   args: {
@@ -246,6 +268,11 @@ export const keeps = replicated.mutation({
       v.literal("create"),
       v.literal("restore"),
       v.literal("retain"),
+      v.literal("first"),
+      v.literal("listed"),
+      v.literal("removed"),
+      v.literal("caught"),
+      v.literal("peeked"),
     ),
     revIds: v.array(v.string()),
   },
@@ -263,7 +290,32 @@ export const keeps = replicated.mutation({
         .withIndex("by_run", (q) => q.eq("run", run))
         .take(calls);
       for (const [at, row] of rows.entries()) {
+        if (mode === "first") {
+          made.push((await history.create(ctx, row._id)).revId);
+          await ctx.runMutation(written, { id: row._id, body: `${row.body}?` });
+          continue;
+        }
+        if (mode === "caught") {
+          await ctx.runMutation(failed, { id: row._id }).catch(() => null);
+          await ctx.db.get(row._id);
+          continue;
+        }
+        if (mode === "peeked") {
+          await ctx.runQuery(peeked, { id: row._id });
+          await ctx.db.get(row._id);
+          continue;
+        }
         await ctx.runMutation(written, { id: row._id, body: `${row.body}?` });
+        if (mode === "listed") {
+          await history.list(ctx, row._id, { numItems: 2, cursor: null });
+          continue;
+        }
+        if (mode === "removed") {
+          const { revId } = await history.create(ctx, row._id);
+          await ctx.runMutation(written, { id: row._id, body: `${row.body}!` });
+          await history.remove(ctx, row._id, revId);
+          continue;
+        }
         const revId = revIds[at];
         if (mode === "restore" && revId !== undefined) await history.restore(ctx, row._id, revId);
         else if (mode === "retain") {

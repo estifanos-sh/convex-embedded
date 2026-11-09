@@ -12,10 +12,12 @@ export const { replicated, revisions } = new Module({
   manifest: {
     ceilings: {
       ends: "mutation",
+      fails: "mutation",
       fill: "mutation",
       keeps: "mutation",
       mixed: "mutation",
       mixes: "mutation",
+      peek: "query",
       saves: "mutation",
       sorts: "mutation",
       texts: "mutation",

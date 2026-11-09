@@ -38,6 +38,9 @@ const PLAIN = 4200;
 const PLAIN_SEEDED = 500;
 const KINDS = ["rich", "count", "set", "map", "nested", "page"];
 const MIXED = 4;
+/** `keeps` shapes beside its ceilings, each run at one call and at `SHAPED_CALLS`, under {@link Undercounted}. */
+const SHAPED = ["first", "listed", "removed", "caught", "peeked"] as const;
+const SHAPED_CALLS = 16;
 /** `mixes` of the `deep` field: an item holding `width` items, or `width` holding `width` each. */
 const DEEP: [string, number][] = [
   ["deep2", 1],
@@ -451,6 +454,9 @@ export class CeilingCheck {
       for (const mode of ["restore", "retain"] as const) spends.push(await kept(mode, calls));
       spends.push(await sent(keeps, { calls, mode: "inserted", revIds: [] }));
     }
+    for (const mode of SHAPED)
+      for (const calls of [1, SHAPED_CALLS])
+        spends.push(await sent(keeps, { calls, mode, revIds: [] }));
     let created = 2 * admitted;
     for (const mode of ["create", "restore", "retain"] as const) {
       stage = `keeps ${mode} ceiling`;

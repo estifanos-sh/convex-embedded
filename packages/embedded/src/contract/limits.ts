@@ -102,13 +102,15 @@ export const LIMITS_DECLARATION = {
    * with collaborative fields the run reads or deletes; `join*`, each nested mutation call (its
    * join's rows, values and counters, and twice at the first, which opens the join; an application
    * call's `joinIndexRanges`, with its flush and its row's read, and its field's view, fold and
-   * hold, comes to the 40 a call the local backend's replay spends and holds for a nested call
+   * hold, comes to the 41 a call the local backend's replay spends and holds for a nested call
    * writing a text), and
    * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
    * value itself; `componentIndexRanges`, each call of the component's own functions, a
-   * mutation's in the join's place, which with the run's reads of the row it names comes to the 24–25 the local backend
-   * counts for a `rev.create` (its heads with their values, lineages and revision), and with the
-   * calling run's flush at its next call, to the 32 a `rev.retain` that reads no row spends.
+   * mutation's in the join's place, beyond the reads the device's own run of it counts (the local
+   * backend counts 8 for a `rev.create`, `rev.retain` or `rev.get` past its first);
+   * `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or `rev.list`
+   * makes of a row the run did not insert (10 on the local backend), a checkpoint of a row the run
+   * inserted reading instead its place as it is taken.
    * `flushIndexRanges`: the component's `protocol.flush` at a join already open, beyond the row, value and effect ranges the flush itself counts (`bench/ceiling.ts`, stage flush).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
@@ -118,7 +120,8 @@ export const LIMITS_DECLARATION = {
    * each field's reads in it, its log, root and rendered (3 to 5 on the local backend by kind), and
    * what settling each list or tree its kind declares reads (9);
    * `takeIndexRanges` and `takeDocumentsRead`, each checkpoint a revision call takes from the run's
-   * join once the run handed it its record (`replays.take`); `viewIndexRanges` and
+   * join once the run handed it its record (`replays.take`, 8 on the local backend);
+   * `viewIndexRanges` and
    * `viewContainerIndexRanges`, each collaborative field a record writes, its `B` view and logged
    * rows, and each list or tree its kind declares. `mintPage`: the ids one `mints` page
    * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
@@ -142,19 +145,20 @@ export const LIMITS_DECLARATION = {
   lineageBytesRead: 512,
   joinDocumentsRead: 16,
   joinBytesRead: 4096,
-  joinIndexRanges: 15,
+  joinIndexRanges: 16,
   joinDocumentsWritten: 4,
   joinBytesWritten: 1024,
   joinRowBytes: 256,
   joinValueBytes: 128,
-  componentIndexRanges: 12,
-  flushIndexRanges: 12,
+  componentIndexRanges: 7,
+  flushIndexRanges: 6,
   loadIndexRanges: 7,
   foldIndexRanges: 12,
   bornIndexRanges: 5,
   bornContainerIndexRanges: 9,
-  takeIndexRanges: 5,
+  takeIndexRanges: 8,
   takeDocumentsRead: 3,
+  addressIndexRanges: 10,
   viewIndexRanges: 13,
   viewContainerIndexRanges: 3,
   mintPage: 32,

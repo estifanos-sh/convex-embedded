@@ -76,6 +76,10 @@ impl Session<'_, '_> {
                 ));
             }
         }
+        self.state
+            .meter
+            .revised(&expected.table, &expected.id)
+            .map_err(typed)?;
         let rev_id = self.revision_address(&expected)?;
         let Value::Object(fields) = args else {
             return Ok(());
