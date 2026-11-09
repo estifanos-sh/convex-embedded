@@ -988,7 +988,8 @@ Unlanded:
     log seeds with its ids stripped, the fold minting its own and the store keeping each pair, so a
     write reaches the fold under the fold's ids and returns under the log's, and none leaves the
     device. Its record waits. The feed
-    under that bound lands the log, and when the log renders the value the writes were made on, or
+    under that bound lands the log, and when the log renders the value the writes were made on, each
+    id named as the row shows it by the pairs filed by then (storage/ids.md, Named), or
     its seed does for a later bound past a log another device started, or the empty log does with no
     open at all, each write becomes the row it would have been, on that frontier: it merges, and what others wrote since stands beside it. No
     text doubles, for the local fold never reaches the log and a write past the landing is an

@@ -11,7 +11,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Named, Unnamed } from "../../../docs/spec/storage/ids.md";
 import type { Unpaired } from "../../../docs/spec/fields/lineage.yaml";
-import type { Followed } from "../../../docs/spec/fields/log.yaml";
+import type { Followed, Unlanded } from "../../../docs/spec/fields/log.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { Withheld } from "../../../docs/spec/fields/disclosure.yaml";
@@ -53,13 +53,15 @@ const minted = (id: string) => id.includes("|");
  * stands, A inserts 10 blocks one at a time, 360 more, and 10 more one at a time: every later
  * answer B gives names no minted id, the last is the deployment's outline, and the pairs B receives
  * per change (the `named` text of its feed answers) at 410 ids stay within twice those at 41,
- * each crossing once with the entry that introduced its id. Last, a fresh device C whose feed
- * answers and snapshots arrive without their pairs (`tamper.ts`, `named`) holds the second paper
- * and its outline and inserts a block first in it, so its outline answers the ids A minted
- * ({@link Unnamed}); once C holds a page of the paper's blocks, whose rows file the pairs, its
- * watch must answer the deployment's outline. A fresh device E holding the first paper's outline
- * alone, which withholds the paper, inserts into it by the deployment's run online
- * ({@link Unheld}) and is refused `EMBEDDED_FIELD_PENDING` offline ({@link Withheld}).
+ * each crossing once with the entry that introduced its id. Last, a fresh device C holds the
+ * second paper and its outline and inserts a block first in it, landing the paper's log with A's
+ * pairs; then, its feed answers and snapshots arriving without their pairs (`tamper.ts`, `named`),
+ * A inserts a block last, so C's outline answers the id A minted ({@link Unnamed}); once C holds a
+ * page of the paper's blocks, whose rows file the pairs, its watch must answer the deployment's
+ * outline. The log renders the value a write stood on only once the pairs naming its ids are filed,
+ * so a device the pairs never reach lets its write go ({@link Unlanded}). A fresh device E holding
+ * the first paper's outline alone, which withholds the paper, inserts into it by the deployment's
+ * run online ({@link Unheld}) and is refused `EMBEDDED_FIELD_PENDING` offline ({@link Withheld}).
  * Then B appends a block to the second paper and reverses it, and a fresh device D writes three of
  * A's blocks, by the hosted ids a plain query gave it, into a third paper, which A, D and A reverse
  * in turn ({@link Unpaired}): each write's outline is the deployment's on A and the writer, names no
@@ -328,7 +330,6 @@ export class MintedCheck {
       "device C to come online",
       c.idle().then(() => true),
     );
-    await c.tamper("named");
     const outlined: string[][] = [];
     const answered = (settled: (order: string[]) => boolean) =>
       c.until(outline, { paper: second }, settled);
@@ -343,9 +344,21 @@ export class MintedCheck {
       "device C to read online and idle",
       c.idle().then(() => true),
     );
+    const landed = await bounded(
+      "device C's watch to answer its block beside A's, named by their pairs",
+      answered((order) => order.length === blocks + 1 && !order.some(minted)),
+    );
+    await c.tamper("named");
+    const last = (await hosted.query(outline, { paper: second })) as string[];
+    await a.mutation(insert, { paper: second, after: last.at(-1) ?? null, text: "u" });
+    writes += 1;
     await bounded(
-      "device C's watch to answer the ids A minted, their pairs left out",
-      answered((order) => order.length === blocks + 1 && order.some(minted)),
+      "device A to read online and idle",
+      a.idle().then(() => true),
+    );
+    await bounded(
+      "device C's watch to answer the id A minted, its pair left out",
+      answered((order) => order.length === blocks + 2 && order.some(minted)),
     );
     const unpaired = outlined.at(-1)?.filter(minted).length ?? 0;
     if (unpaired === 0)
@@ -359,6 +372,7 @@ export class MintedCheck {
     const tampered = await c.tamper(null);
     report.push({
       paper: 1,
+      landed: landed !== undefined,
       unpaired,
       tampered,
       answers: outlined.length,

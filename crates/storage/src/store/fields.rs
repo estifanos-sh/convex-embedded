@@ -717,7 +717,7 @@ impl Txn<'_> {
                 return Ok(None);
             };
             let mut next = 0;
-            let mut digest = digest_of(base);
+            let mut digest = self.fields_proved(place, base.clone())?;
             let stripped = Names::stripped(&kind, base);
             match seeds(&kind, &stripped)? {
                 None => return Ok(None),
@@ -815,12 +815,11 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         self.fields_rendering();
-        let reached = self.fields_fold(place, kind, &mut |fold| {
-            let value = fold.value(None).map_err(engine)?;
-            Ok((digest_of(&value) == base).then(|| fold.frontier()))
+        let (value, frontier) = self.fields_fold(place, kind, &mut |fold| {
+            Ok((fold.value(None).map_err(engine)?, fold.frontier()))
         })?;
-        if reached.is_some() {
-            return Ok(reached);
+        if self.fields_proved(place, value)? == base {
+            return Ok(Some(frontier));
         }
         let mut first = None;
         self.driver.keys(&mut |keys| {
@@ -842,10 +841,16 @@ impl Txn<'_> {
         let seed = Frontier::new(vec![(writer, counter)]);
         self.fields_rendering();
         let seeded = self.fields_fold(place, kind, &mut |fold| {
-            let value = fold.value(Some(&seed)).map_err(engine)?;
-            Ok(digest_of(&value) == base)
+            fold.value(Some(&seed)).map_err(engine)
         })?;
-        Ok(seeded.then_some(seed))
+        Ok((self.fields_proved(place, seeded)? == base).then_some(seed))
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the digest of `value` as the row shows it.
+    fn fields_proved(&self, place: &FieldPlace, mut value: Value) -> Result<String, StorageError> {
+        let runtime = self.store().runtime(&place.0)?;
+        self.localize_ids(&runtime.def, &place.2, &mut value)?;
+        Ok(digest_of(&value))
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the field's log landed, so each write made before it
@@ -872,6 +877,7 @@ impl Txn<'_> {
         let writer = self.fields_writer()?.1;
         let names = self.driver.keys(&mut |keys| keys.field_names_read(there))?;
         let rows = self.fields_local_rows(there)?;
+        let runtime = self.store().runtime(&place.0)?;
         let mut shadow = Fold::new(kind.clone(), Fold::TOP);
         let mut frontier = stand;
         for (ordinal, logged) in (0_u64..).zip(rows) {
@@ -890,6 +896,7 @@ impl Txn<'_> {
             self.fields_rendering();
             let mut value = shadow.value(None).map_err(engine)?;
             names.real(kind, &mut value);
+            let value = self.lineage(&runtime, &place.2, value)?;
             let dot = count(push.counter) + 1;
             let mint = count(push.clock) + typed.offset;
             let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
