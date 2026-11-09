@@ -5,7 +5,8 @@
  * each array at most `arrayItems` items. A list item or tree node the write places renders with the
  * `_id` it mints, and a node with its `children`, so both count where the written value leaves them
  * out. Walked without recursion and stopped at the first bound crossed, so an oversized value costs
- * the bound, not its size. `crates/sequence/src/fits.rs` measures the same.
+ * the bound, not its size. A field's lists and trees together place at most `arrayItems` items
+ * ({@link Items}), counted in the same walk. `crates/sequence/src/fits.rs` measures the same.
  */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
@@ -13,7 +14,7 @@ import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "./schema";
 import { type Fields, Values } from "./values";
-import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Fits as FitsLaw, Items } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted. */
 const ID = 1 + 5 + 1 + 36;
@@ -28,6 +29,7 @@ export class Fits {
   /** Refuses `written` past a bound, `limitExceeded`, naming the bound. */
   static check(kind: Kind, written: Value): void {
     let bytes = 0;
+    let placed = 0;
     const stack: [Value, Kind | undefined][] = [[written, kind]];
     for (;;) {
       const top = stack.pop();
@@ -39,6 +41,11 @@ export class Fits {
           refuse(`a field's array holds more than ${LIMITS.arrayItems} items`);
         const item = at === undefined ? undefined : Schema.item(at);
         const tree = at?.kind === "tree";
+        if (tree || at?.kind === "list") {
+          placed += value.length;
+          if (placed > LIMITS.arrayItems)
+            refuse(`a field holds more than ${LIMITS.arrayItems} list items and tree nodes`);
+        }
         for (const held of value) {
           const fields = Values.object(held);
           if (item?.kind === "map" && fields !== undefined) {

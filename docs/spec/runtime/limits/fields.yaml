@@ -26,35 +26,27 @@ Depth:
     tree renders past it.
   from: [Fits, runtime/limits/documents.Document, principles.OnePath]
 
-Logged:
-  rule: >-
-    A record's write of a field is one row of its batch's log page, one Convex document: its entry
-    and edits, a text's inserted text held once, a placement's items each keyed in the entry. A
-    write whose row, every key and envelope counted,
-    could pass `documentBytes` alone on a page is `limitExceeded`, checked on authoring and on the
-    deployment's compile of a run or hosted write, before `Fits`.
-  from: [Fits, runtime/limits/documents.Document]
-  checked: [large]
-
 Items:
   rule: >-
-    A record's write of one field places at most `arrayItems` (8192) list or tree items, as many as
-    one Convex array holds; a write past it is `limitExceeded`, checked with `Logged`. Every item a
-    placement makes is a node the deployment's component holds in its function's memory (64 MB,
-    Convex's), where an item of a container kind is a container too, and one array's worth of them
-    fits it with margin; Convex lets a document hold many arrays, whose items together do not.
-  from: [principles.OnePath, principles.Convex, Logged]
+    A field's value holds at most `arrayItems` (8192) list items and tree nodes in all, every list
+    and tree of it together, as many as one Convex array holds; a write past it is `limitExceeded`
+    and lands nothing, counted in the walk `Fits` already makes of the whole write, so it costs what
+    the write measures. Every item a placement makes is a node the deployment's component holds in
+    its function's memory (64 MB, Convex's), where an item of a container kind is a container too,
+    and one array's worth of them fits it with margin; Convex lets a document hold many arrays,
+    whose items together do not.
+  from: [principles.OnePath, principles.Convex, fields/log.Bounded]
 
 Batch:
   rule: >-
-    A batch places records while its log page fits `documentBytes` and the items they place stay
-    within `arrayItems` (`Items`), its drops' runs cut to the room left; a first record still over
-    the page (only a split interval can be) is refused as a Head writing nothing.
-  from: [Logged, Items, principles.NoLoss]
+    A batch places records while the rows it writes fit `documentBytes` and the items they place
+    stay within `arrayItems` (`Items`), its drops' runs cut to the room left; a first record still
+    over the bound (only a split interval can be) is refused as a Head writing nothing.
+  from: [fields/log.Bounded, Items, principles.NoLoss]
 
 Feed:
   rule: >-
-    A feed answers whole log pages, the first always, more while the answer stays within the entries
+    A feed answers whole records, the first always, more while the answer stays within the entries
     asked, one Convex array (`arrayItems`), twice its bytes within 16 MiB (`functionResultBytes`),
     and the meter can read another.
-  from: [principles.Convex, Logged]
+  from: [principles.Convex, fields/log.Bounded]

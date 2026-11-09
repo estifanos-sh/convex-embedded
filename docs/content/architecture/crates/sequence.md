@@ -69,7 +69,7 @@ What decides a conflict is not this machinery but the deployment's run of the sa
 | `Diff`, `Base`                           | the write law: the edits between the base a write was made on and the value written                    |
 | `Id`, `Writer`, `Key`                    | 25-byte ids, 17-byte writers, Convex's index sort key                                                  |
 | `Record`, `Edit`, `Change`               | the wire forms                                                                                         |
-| `Fits`, `Logged`                         | Convex's bounds, checked before work grows with a value                                                |
+| `Fits`                                   | Convex's bounds, checked before work grows with a value                                                |
 | `Claim`, `Digest`                        | a record's claim and the visible digest grammar                                                        |
 | `Tree`                                   | a counted B+ tree of runs, with lazy tags and stubs: the order tree, the rope and the marks            |
 | `v2::rope` (`Chunk`)                     | a text's visible scalars in chunks, beside its order; unread subtrees stay holes                       |

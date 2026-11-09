@@ -4,7 +4,8 @@
 //! each array at most `arrayItems` items. A list item or tree node the write places renders with
 //! the `_id` it mints, and a node with its `children`, so both count where the written value leaves
 //! them out. Walked without recursion and stopped at the first bound crossed, so an oversized value
-//! costs the bound, not its size. `packages/embedded/src/sequence/fits.ts` measures the same.
+//! costs the bound, not its size. A field's lists and trees together place at most `arrayItems`
+//! items (docs/spec/runtime/limits/fields.yaml, Items), counted in the same walk. `packages/embedded/src/sequence/fits.ts` measures the same.
 
 use std::fmt::Write as _;
 
@@ -55,6 +56,7 @@ impl Fits {
     /// Refuses `written` past a bound, `limitExceeded`, naming the bound.
     pub fn check(kind: &Kind, written: &Value) -> Result<(), Error> {
         let mut fits = Self { bytes: 0 };
+        let mut placed = 0usize;
         let mut stack: Vec<Visit<'_, '_>> = Vec::new();
         let mut first = Some(Visit::Value(written, Some(kind)));
         while let Some(visit) = first.take().or_else(|| stack.pop()) {
@@ -83,6 +85,12 @@ impl Fits {
                     }
                     let item = kind.and_then(Kind::item);
                     let tree = matches!(kind, Some(Kind::Tree(_)));
+                    if tree || matches!(kind, Some(Kind::List(_))) {
+                        placed += items.len();
+                        if placed > Limits::ARRAY_ITEMS {
+                            return Err(Self::placed());
+                        }
+                    }
                     for value in items {
                         let mut fields = 0;
                         if let (Some(Kind::Map(_)), Value::Object(object)) = (item, value) {
@@ -161,6 +169,15 @@ impl Fits {
         Error::limit(format!(
             "a field's value is more than {} bytes of JSON",
             Limits::DOCUMENT_BYTES
+        ))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn placed() -> Error {
+        Error::limit(format!(
+            "a field holds more than {} list items and tree nodes",
+            Limits::ARRAY_ITEMS
         ))
     }
 

@@ -50,10 +50,10 @@
 )]
 
 use sequence::v2::{
-    Edit, EditForm, Field, Hashes, Held, Interval, KeyedEdit, ListEdit, Map, MarkOp, Memory, Mint,
-    Op, OpForm, Placing, Range, Set, Tag, Text, TextOp,
+    Edit, Field, Hashes, Held, Interval, KeyedEdit, ListEdit, Map, MarkOp, Memory, Mint, Op,
+    OpForm, Placing, Range, Set, Tag, Text, TextOp,
 };
-use sequence::{Diff, Id, Kind, Logged, Writer};
+use sequence::{Diff, Id, Kind, Writer};
 use value::{Object, Validator, Value};
 
 use super::costs::{edit, id, mark, place, typist};
@@ -1036,19 +1036,12 @@ fn leaves(n: u64) -> Result<Vec<(&'static str, heap::Usage, u64)>, String> {
         &Kind::Tree(Box::new(Kind::Map(Vec::new()))),
         Value::Object(node),
     )?;
-    let edits = [Edit {
-        path: Vec::new(),
-        form: EditForm::Keyed(added),
-    }];
-    let (checked, done) = HEAP.measure(|| Logged::check(false, &edits));
-    done.map_err(fail)?;
     Ok(vec![
         ("mark", marked, size),
         ("set add", member, size),
         ("map assign", assigned, size),
         ("list insert", item, size),
         ("cycle", cycle, size),
-        ("size check", checked, size),
     ])
 }
 
@@ -1060,7 +1053,6 @@ fn leaf_lines(n: u64) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for ((name, small, small_size), (_, large, large_size)) in small.into_iter().zip(large) {
         let copies = match name {
-            "size check" => 0,
             "map assign" => 1,
             "cycle" => 3,
             _ => 2,

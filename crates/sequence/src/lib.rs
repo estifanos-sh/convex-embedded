@@ -18,7 +18,6 @@ mod fits;
 pub mod fold;
 mod id;
 mod key;
-mod logged;
 mod op;
 mod schema;
 pub mod shared;
@@ -33,7 +32,6 @@ pub use error::{Error, Miss};
 pub use fits::Fits;
 pub use id::{Id, Writer, ID, WRITER};
 pub use key::Key;
-pub use logged::Logged;
 pub use op::{
     Answer, Capability, Change, Edit, Edits, Entry, Failure, Fix, Own, Path, Record, Step, Write,
 };

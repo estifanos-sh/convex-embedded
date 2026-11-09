@@ -20,7 +20,6 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
 import { ID } from "../id";
-import { Logged } from "../logged";
 import { Values } from "../values";
 import { Codec } from "./codec";
 import { BUDGET, Key, Need, type Nodes, Position, type Tree } from "./store";
@@ -300,7 +299,11 @@ export class ViewPage {
 
   /** A leaf's packed size, no prefix shared, and its share of the parent item at twice 2^-5. */
   static entry(this: void, key: number, bytes: number, data: number): number {
-    const lp = (len: number): number => Logged.prefix(len) + len;
+    const lp = (len: number): number => {
+      let prefix = 1;
+      for (let rest = Math.floor(len / 128); rest > 0; rest = Math.floor(rest / 128)) prefix += 1;
+      return prefix + len;
+    };
     const leaf = 2 + lp(key) + COUNT + lp(bytes) + lp(data) + 1;
     const position = 1 + COUNT + 1 + lp(key);
     const item = 1 + position + 2 * COUNT + 1 + lp(key) + 1 + DIGEST + 1 + 3 * COUNT;

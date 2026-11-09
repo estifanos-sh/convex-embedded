@@ -12,7 +12,6 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Logged } from "../../../docs/spec/runtime/limits/fields.yaml";
 import type { Bounded } from "../../../docs/spec/fields/log.yaml";
 import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 
@@ -21,25 +20,23 @@ const set = makeFunctionReference<"mutation">("notes:set");
 const text = makeFunctionReference<"query">("notes:text");
 const list = makeFunctionReference<"query">("notes:rows");
 
-/** A paste just inside the log row's bound (`Logged`: 1,048,075 ASCII characters for a text). */
+/** A paste just inside a value's bound (1,048,574 ASCII characters for a plain text). */
 const ALONE = 1_040_000;
-/** Two writes of one field whose rows together pass one log page, each fitting alone. */
+/** Two writes of one field, each fitting alone and together past one value's bound. */
 const HALF = 600_000;
 /** The shortest paste past a value's bound: its Convex size, its length and two, passes 1 MiB. */
 const OVER = 1_048_575;
 
 /**
- * The `large` product check: {@link Logged}, a record's write as the log keeps it, on the
- * notes' plain text against the private backend `run.ts --venue backend` deployed the bench's
- * application to, with one device on the addon in this process, which holds both notes whole so
+ * The `large` product check: {@link Bounded}, a value at most 1 MiB, on the notes' plain text
+ * against the deployment `run.ts` deployed the bench's application to, with one device on the addon in this process, which holds both notes whole so
  * its writes run on the device ({@link Unreturned}).
  *
- * 1. `alone`: the device pastes `ALONE` characters, one record whose row is about its size: it
- *    places in a batch of its own and the deployment and the device hold it.
- * 2. `split`: the device pastes `HALF`, then replaces it with another `HALF`, two records whose rows
- *    together pass one log page: the batch places the first and the next batch the second, and
- *    both land.
- * 3. `over`: a paste of `OVER`, past a value's bound ({@link Bounded}), is refused
+ * 1. `alone`: the device pastes `ALONE` characters, one record about the value's size, and the
+ *    deployment and the device hold it.
+ * 2. `split`: the device pastes `HALF`, then replaces it with another `HALF`, two records that
+ *    together pass one value's bound, and both land.
+ * 3. `over`: a paste of `OVER`, past the value's bound, is refused
  *    `EMBEDDED_INADMISSIBLE` `limitExceeded` on the device and by the deployment's hosted
  *    mutation alike, and neither text changes.
  *
