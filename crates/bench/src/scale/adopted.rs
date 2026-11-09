@@ -17,10 +17,17 @@ enum Window {
     Crashed,
     Closed,
     Deleted,
+    Followed,
 }
 
 fn born(hosted: &str) -> String {
     format!(r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}"#)
+}
+
+fn followed(hosted: &str) -> String {
+    format!(
+        r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"caps":[{{"field":"body","cap":"00112233445566778899aabbccddeeff","upTo":0}}]}}"#
+    )
 }
 
 fn answer(hosted: &str) -> String {
@@ -108,6 +115,7 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
         Window::Crashed => format!("adopted-crashed-{n}"),
         Window::Closed => format!("adopted-closed-{n}"),
         Window::Deleted => format!("adopted-deleted-{n}"),
+        Window::Followed => format!("adopted-followed-{n}"),
     };
     let (store, mut entropy) = store(dir, &name)?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
@@ -121,7 +129,12 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
     }
     pushed(&mut deployment)?;
     let hosted = super::store::convex_id(HOSTED);
-    let row = born(&hosted);
+    let row = if matches!(window, Window::Followed) {
+        followed(&hosted)
+    } else {
+        born(&hosted)
+    };
+    let name = storage::reference("notes", &hosted, crate::fixture::device::FIELD);
     let landed = match window {
         Window::Crashed => {
             let (store, pages) = deployment.close();
@@ -151,8 +164,8 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
             pushed(&mut deployment)?;
             landed
         }
-        Window::Closed | Window::Deleted => {
-            if matches!(window, Window::Closed) {
+        Window::Closed | Window::Deleted | Window::Followed => {
+            if matches!(window, Window::Closed | Window::Followed) {
                 deployment.pushes.clear();
                 deployment.reconnect()?;
                 if deployment.pushes.is_empty() {
@@ -165,12 +178,31 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
                 format!(r#"{{"pageId":"pg0","removed":[],"changes":[{row}],"files":[]}}"#);
             deployment.transition(deployment.version.0, &[(query, changed)]);
             deployment.drain()?;
+            if matches!(window, Window::Followed) {
+                let refused = deployment
+                    .feeds
+                    .iter()
+                    .filter(|field| **field != name)
+                    .count();
+                let opened = deployment.feeds.len();
+                deployment.feeds.clear();
+                deployment.commit(&answer(&hosted));
+                deployment.drain()?;
+                let after = deployment
+                    .feeds
+                    .iter()
+                    .filter(|field| **field != name)
+                    .count();
+                return Ok(
+                    [opened, refused, after].map(|count| i64::try_from(count).unwrap_or(i64::MAX))
+                );
+            }
             [learned(&deployment, &hosted)?, rows(&deployment, n)?]
         }
     };
     let answers = match window {
         Window::Deleted => format!("{},{}", answer(&hosted), removed(&hosted)),
-        Window::Crashed | Window::Closed => answer(&hosted),
+        Window::Crashed | Window::Closed | Window::Followed => answer(&hosted),
     };
     deployment.commit(&answers);
     deployment.drain()?;
@@ -207,6 +239,38 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                 at[index] == bound && at_m[index] == bound,
             );
         }
+    }
+    let at = adopted(dir, Window::Followed, n)?;
+    let at_m = adopted(dir, Window::Followed, 10 * n)?;
+    for (step, index, bound, pass) in [
+        (
+            "feed reads of the row filed under its minted id",
+            0,
+            ">= 1",
+            at[0] >= 1 && at_m[0] >= 1,
+        ),
+        (
+            "of them naming another field than its hosted id's",
+            1,
+            "= 0",
+            at[1] == 0 && at_m[1] == 0,
+        ),
+        (
+            "feed reads naming another field once settled",
+            2,
+            "= 0",
+            at[2] == 0 && at_m[2] == 0,
+        ),
+    ] {
+        held &= report(
+            &format!("adopted: followed before settlement: {step}"),
+            "feed reads",
+            n,
+            at[index],
+            at_m[index],
+            bound,
+            pass,
+        );
     }
     Ok(held)
 }

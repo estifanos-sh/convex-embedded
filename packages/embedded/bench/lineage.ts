@@ -27,12 +27,7 @@ const SEED_STEP = 1000;
 
 type Spent = { ranges: number; documents: number; rows: number; lineages: number };
 
-/**
- * The `lineage` product check, {@link FieldRef} and {@link Stateless}: a note device A inserted
- * offline is followed and typed into by device B with no capability refused, its log stands under
- * its hosted id's `fieldRef`, and a plain page of 100 and 5,000 rows spends the same ranges over
- * Convex's own run (`controls:spent`). Writes `PREFIX.backend.SCALE.lineage.json`, exits 1 when red.
- */
+/** {@link FieldRef}, {@link Stateless} */
 export class LineageCheck {
   constructor(private readonly setting: Setting) {}
 

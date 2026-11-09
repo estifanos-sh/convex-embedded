@@ -958,8 +958,8 @@ pub(super) struct Deployment {
     /// A row a record inserted, as a member and a change, which the next open of the page `pg0`
     /// carries beside its own.
     pub(super) born: Option<(String, String)>,
-    /// The hosted id each minted id a resolve names is, once the record that minted it committed.
     pub(super) mints: BTreeMap<String, String>,
+    pub(super) feeds: Vec<String>,
 }
 
 impl Deployment {
@@ -1014,6 +1014,7 @@ impl Deployment {
             results: 0,
             born: None,
             mints: BTreeMap::new(),
+            feeds: Vec::new(),
         }
     }
 
@@ -1258,6 +1259,22 @@ impl Deployment {
         }
     }
 
+    fn resolve(&self, request: &serde_json::Value) -> String {
+        let named = request["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                row["lineage"]
+                    .as_str()
+                    .and_then(|lineage| self.mints.get(lineage))
+                    .map_or_else(|| "null".to_owned(), |hosted| format!(r#""{hosted}""#))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(r#"{{"named":[{named}]}}"#)
+    }
+
     fn opened(&mut self, open: &serde_json::Value, hash: &str) -> String {
         self.opens += 1;
         let at = open["args"]["n"].as_u64().unwrap_or(0);
@@ -1437,24 +1454,14 @@ impl Deployment {
                             self.asked += 1;
                         }
                         Some("identity") => self.identity = Some(query),
-                        Some("resolve") => {
-                            let named = request["rows"]
+                        Some("feed") => self.feeds.extend(
+                            request["fields"]
                                 .as_array()
                                 .into_iter()
                                 .flatten()
-                                .map(|row| {
-                                    row["lineage"]
-                                        .as_str()
-                                        .and_then(|lineage| self.mints.get(lineage))
-                                        .map_or_else(
-                                            || "null".to_owned(),
-                                            |hosted| format!(r#""{hosted}""#),
-                                        )
-                                })
-                                .collect::<Vec<_>>()
-                                .join(",");
-                            updates.push((query, format!(r#"{{"named":[{named}]}}"#)));
-                        }
+                                .filter_map(|field| field["field"].as_str().map(str::to_owned)),
+                        ),
+                        Some("resolve") => updates.push((query, self.resolve(request))),
                         Some("rerun") => {
                             if self.reasked.contains(&query) {
                                 continue;

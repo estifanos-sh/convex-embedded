@@ -7,9 +7,11 @@ FieldRef:
     aliases (a reclaim's writer aliases live in its state), `id` its row's hosted id from the commit
     inserting the row on: a replay's run writes the fields of the rows it inserts under their hosted
     ids, and a page seals each field's capability over the hosted id it sends, reading nothing. Only
-    the inserting replica names its row's fields by the id it minted, until the insert's settlement
-    refiles them under the hosted id (storage/ids.md, Settled); any other names them only as a page
-    discloses them, so a follow or a write is checked against the capability as it was issued.
+    the inserting replica files its row's fields under the id it minted, until the insert's
+    settlement refiles them under the hosted id (storage/ids.md, Settled), and once a page landed
+    the row under that id (sync/pages.yaml, Echo) it names them on the wire, in a feed read or an
+    `open`, by the hosted id the row maps to; any other names them only as a page discloses them, so
+    a follow or a write is checked against the capability as it was issued.
   from: []
 
 Row:

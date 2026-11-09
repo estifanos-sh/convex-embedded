@@ -6,7 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use storage::AuthoritativeRow;
 
 use super::{
-    dispatch::Echo, feeds::Feeds, ops::Waiter, scope::Scope, session::Session, RemoteSubscription,
+    dispatch::Echo,
+    feeds::Feeds,
+    ops::Waiter,
+    scope::Scope,
+    session::{contract_failure, function_result_error, Session},
+    RemoteSubscription,
 };
 use crate::{
     codec::Object,
@@ -180,8 +185,7 @@ impl WriteQueue {
 struct Resolve {
     asked: Option<(u64, Vec<(String, String)>)>,
     answered: Option<(u64, BTreeMap<String, String>)>,
-    /// The ids the records queued when the replay fence was set minted: no record goes while it
-    /// holds, so it is read once per fence.
+    refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
 }
 
@@ -381,7 +385,11 @@ impl PullLane {
         {
             return Ok(true);
         }
-        if self.resolve.asked.is_some() {
+        if self
+            .resolve
+            .refused
+            .is_some_and(|through| self.writes.generation <= through)
+        {
             return Ok(false);
         }
         let rows = minted
@@ -403,20 +411,40 @@ impl PullLane {
         Ok(false)
     }
 
-    /// docs/spec/sync/pages.yaml, Echo: a refused resolve pairs nothing.
-    pub(crate) fn answered_resolve(&mut self, result: FunctionResult) -> RemoteResult<()> {
+    /// docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn answered_resolve(
+        &mut self,
+        result: FunctionResult,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         let Some((through, asked)) = self.resolve.asked.take() else {
             return Ok(());
         };
+        let FunctionResult::Value(value) = result else {
+            if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, &result) {
+                return Err(error);
+            }
+            tick.diagnostic(function_result_error(storage::WIRE_ENDPOINT_PULL, &result).cause());
+            self.resolve.refused = Some(through);
+            return Ok(());
+        };
+        let hosted = Fields::exact(value, "resolve answer", &["named"])?.array("named")?;
+        if hosted.len() != asked.len() {
+            return Err(RemoteError::protocol(
+                "a resolve answer names another count of ids",
+            ));
+        }
         let mut named = BTreeMap::new();
-        if let FunctionResult::Value(value) = result {
-            let hosted = Fields::exact(value, "resolve answer", &["named"])?.array("named")?;
-            for ((_, minted), hosted) in asked.into_iter().zip(hosted) {
-                if let Value::String(hosted) = hosted {
+        for ((_, minted), hosted) in asked.into_iter().zip(hosted) {
+            match hosted {
+                Value::String(hosted) => {
                     named.insert(hosted, minted);
                 }
+                Value::Null => {}
+                _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
         }
+        self.resolve.refused = None;
         self.resolve.answered = Some((through, named));
         Ok(())
     }
@@ -430,7 +458,7 @@ impl PullLane {
         let Some((generation, front)) = self.writes.front() else {
             return Ok(None);
         };
-        if front.write.echoes(echo) {
+        if front.write.echoes(echo) || self.resolve.asked.is_some() {
             return Ok(None);
         }
         let minted = match front.write.page() {

@@ -10,6 +10,7 @@ import {
 import { v } from "convex/values";
 
 import type schema from "./schema";
+import type { Stateless } from "../../../../../docs/spec/sync/pages.yaml";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
 const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
@@ -18,11 +19,7 @@ const query: QueryBuilder<Model, "public"> = queryGeneric;
 const pull = makeFunctionReference<"query">("embedded:pull");
 const pulled = makeFunctionReference<"query">("pulled:rows");
 
-/**
- * The index ranges and documents `embedded:pull` spends answering `request`, or, with none,
- * Convex's own run of `pulled:rows` over `run`'s first `count`: the `lineage` check's page and
- * its control.
- */
+/** {@link Stateless} */
 export const spent = query({
   args: { run: v.string(), count: v.number(), request: v.optional(v.any()) },
   handler: async (ctx, { run, count, request }) => {

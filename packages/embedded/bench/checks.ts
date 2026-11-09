@@ -315,8 +315,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   online, offline and in a store reopened (`reread.ts`).
  * - `refile`: {@link Transition}: a device's outline and page of blocks never list different
  *   blocks in one update across the refile of the blocks it adds (`refile.ts`).
- * - `lineage`: a plain page of 5,000 rows spends Convex's ranges, and a note another device
- *   inserted offline is followed and written with no capability refused (`lineage.ts`).
+ * - `lineage`: `lineage.ts`.
  * - `swapped`: {@link Transition}: a device's rows and their file URLs never number different
  *   rows in one update while a turn's URLs mint under the next turn, and each turn's answers
  *   cross from the store's thread in one message (`swapped.ts`).

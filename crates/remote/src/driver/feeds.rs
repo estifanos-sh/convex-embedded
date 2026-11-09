@@ -531,9 +531,11 @@ impl Feeds {
             let Some(asked) = want else {
                 continue;
             };
+            let row = hosted(session, &held.follow)?;
+            let wire = storage::reference(&held.follow.table, &row, &held.follow.field);
             let subscriber = session.base.subscribe(
                 protocol::pull_function()?.into_udf_path(),
-                feed_args(session, &name, &asked),
+                feed_args(session, &wire, &asked),
             );
             self.queries.insert(subscriber.query(), name);
             held.read = Some((subscriber, asked));
@@ -777,9 +779,10 @@ impl Feeds {
         let follow = &held.follow;
         let at = place(follow);
         let digest = session.store.read(|store| Ok(store.fields().proof(&at)?))?;
+        let row = hosted(session, follow)?;
         let mut field = Object::default()
             .text("table", &follow.table)
-            .text("rowId", &follow.row)
+            .text("rowId", &row)
             .text("field", &follow.field)
             .text("digest", &digest);
         if let (Some(cap), Some(up_to)) = (&follow.cap, follow.up_to) {
@@ -879,6 +882,13 @@ impl Feeds {
         }
         Ok(())
     }
+}
+
+/// docs/spec/fields/lineage.yaml, `FieldRef`
+fn hosted(session: &Session, follow: &Follow) -> RemoteResult<String> {
+    session
+        .store
+        .read(|store| Ok(store.fields().hosted(&follow.table, &follow.row)?))
 }
 
 fn place(follow: &Follow) -> (String, String, String) {

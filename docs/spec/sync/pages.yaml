@@ -397,19 +397,25 @@ Echo:
     deployment answers each with the hosted id its replay filed it under (fields/lineage.yaml,
     Carried), or `null`. The page write waits, whole, for that answer, and the writes staged after
     it wait behind it, so pages land in the order they were read and none in part; it then lands
-    each answered row under the id the device minted. An answer covers the writes staged before the
-    resolve went: Convex answers a query added after a transition at a timestamp no earlier, so a
-    `null` there means the record had not committed when the page was read, and a write staged later
-    asks again while such a record is unsettled. A record's settlement maps its ids, after which its
-    rows hold none. A function a record scheduled waits instead: a page holding a row of
-    `_scheduled_functions` waits for the answer of the call on the wire carrying such a record, or,
-    unless the replay fence holds pushes or the deployment refused the session's tokens, of a call a
-    closed socket took, so the wait never holds a page a push waits on. Nor does it wait on a page:
-    a record a field's landing holds back (fields/log.yaml, Unlanded) waits on the field's feed,
-    read to the bound its own write or an `open` holds (fields/log.yaml, Seeded), never to a page's,
-    and a capability the deployment does not take ends that wait. A record writing only rows the
-    device files under their hosted ids holds none; one storing a file goes only once its upload
-    filed the file under its hosted id (storage/ids.md, Files).
+    each answered row under the id the device minted. A resolve the deployment refuses lands
+    nothing: a refusal of the wire contract ends replication as a page's does (sync/contracts.yaml),
+    and any other is a diagnostic on its turn, the write held until a later transition stages a
+    page, which asks again, or the record's settlement maps its ids; nothing asks again on a clock.
+    An answer naming another count of ids than asked, or a value neither an id nor `null`, is a
+    protocol error. An answer covers the writes staged before the resolve went: Convex answers a
+    query added after a transition at a timestamp no earlier, so a `null` there means the record had
+    not committed when the page was read, and a write staged later asks again while such a record is
+    unsettled. A record's settlement maps its ids, after which its rows hold none. Until then a row
+    landed under a minted id is named on the wire by its hosted id, which its page's capability
+    seals (fields/lineage.yaml, FieldRef). A function a record scheduled waits instead: a page
+    holding a row of `_scheduled_functions` waits for the answer of the call on the wire carrying
+    such a record, or, unless the replay fence holds pushes or the deployment refused the session's
+    tokens, of a call a closed socket took, so the wait never holds a page a push waits on. Nor does
+    it wait on a page: a record a field's landing holds back (fields/log.yaml, Unlanded) waits on
+    the field's feed, read to the bound its own write or an `open` holds (fields/log.yaml, Seeded),
+    never to a page's, and a capability the deployment does not take ends that wait. A record
+    writing only rows the device files under their hosted ids holds none; one storing a file goes
+    only once its upload filed the file under its hosted id (storage/ids.md, Files).
   from:
     [
       Newer,
