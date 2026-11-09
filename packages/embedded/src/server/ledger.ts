@@ -34,7 +34,7 @@ export type Head = Omit<JoinHead, "id"> & { readonly id: string; readonly value?
 
 /** What a run's join answers of the values it holds. */
 export interface Held {
-  heads(rows: readonly JoinHolding[]): Promise<readonly Head[]>;
+  heads(rows: JoinHolding[]): Promise<readonly Head[]>;
   values(heads: readonly Head[]): Promise<readonly unknown[]>;
 }
 
