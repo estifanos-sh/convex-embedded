@@ -2957,6 +2957,7 @@ struct Copies {
     absent: u64,
     joined: u64,
     left: u64,
+    own: u64,
 }
 
 struct Minted {
@@ -3049,6 +3050,11 @@ fn copied(pack: &str, dir: &Path, count: u32) -> Result<Copies, String> {
     let filed = driven.core.watch_shown_refiled();
     deployment.skipped = Some(1);
     deployment.rewrite(&mut driven)?;
+    let left = driven.core.watch_shown_refiled() - filed;
+    let own = driven.core.watch_shown_refiled();
+    edit(&mut driven, 0)?;
+    deployment.answer(&mut driven)?;
+    let own = driven.core.watch_shown_refiled() - own;
     Ok(Copies {
         edit: edited,
         window: windowed,
@@ -3056,7 +3062,8 @@ fn copied(pack: &str, dir: &Path, count: u32) -> Result<Copies, String> {
         shown,
         absent,
         joined,
-        left: driven.core.watch_shown_refiled() - filed,
+        left,
+        own,
     })
 }
 
@@ -3154,9 +3161,20 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         few.left,
         many.left
     );
+    println!(
+        "stand {n} and {} rows: {} and {} copied entries re-filed by one write of this device to a row of the window and the copy's answer after it",
+        10 * n,
+        few.own,
+        many.own
+    );
     let item = "Copied";
     let mut pass = few.joined > 0 && few.left > 0;
     for (name, few, many) in [
+        (
+            "copied entries re-filed when this device writes a row of a copy-answered window",
+            few.own,
+            many.own,
+        ),
         (
             "copied entries re-filed when one row joins the copy of a watch",
             few.joined,

@@ -138,7 +138,7 @@ pub(crate) struct Readers {
 }
 
 impl Readers {
-    pub(crate) fn add(&mut self, reader: Reader, reads: &ReadSet) {
+    fn add_read(&mut self, reader: Reader, reads: &ReadSet) {
         for table in tables(reads) {
             self.enter_table(reader, table);
         }
@@ -150,10 +150,14 @@ impl Readers {
         self.add_points(reader, reads);
         self.add_windows(reader, reads);
         self.add_unnamed(reader, &reads.unnamed);
-        self.add_shown(reader, &reads.shown);
     }
 
     pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
+        self.delete_read(reader, reads);
+        self.delete_shown(reader, &reads.shown);
+    }
+
+    fn delete_read(&mut self, reader: Reader, reads: &ReadSet) {
         for table in tables(reads) {
             leave(&mut self.tables, table, reader);
         }
@@ -165,15 +169,19 @@ impl Readers {
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
         self.delete_unnamed(reader, &reads.unnamed);
-        self.delete_shown(reader, &reads.shown);
     }
 
     /// Moves `reader` from what `old` read to what `new` read, touching only what differs: a rerun
-    /// that reads the rows it read before re-files none of them.
-    pub(crate) fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
+    /// that reads the rows it read before re-files none of them. A `new` that is not a copy's
+    /// leaves the copy's `shown` filed, which only the next copy replaces.
+    pub(crate) fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet, copy: bool) {
         if old.disclosed != new.disclosed {
-            self.delete(reader, old);
-            self.add(reader, new);
+            self.delete_read(reader, old);
+            self.add_read(reader, new);
+            if copy {
+                self.delete_shown(reader, &old.shown);
+                self.add_shown(reader, &new.shown);
+            }
             return;
         }
         let before: BTreeSet<&str> = tables(old).collect();
@@ -258,7 +266,7 @@ impl Readers {
             self.delete_unnamed(reader, &gone);
             self.add_unnamed(reader, &came);
         }
-        if old.shown != new.shown {
+        if copy && old.shown != new.shown {
             let (gone, came) = differ_shown(&old.shown, &new.shown);
             #[cfg(feature = "bench")]
             {
