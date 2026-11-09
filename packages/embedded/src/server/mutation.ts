@@ -353,6 +353,12 @@ export class Mutation {
         fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
         bump: capture.fenced(),
         tails: Mutation.#handed(run.source?.tails ?? [], verdicts, replay.replicaId),
+        adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
+          field: ref,
+          owner: { table, rowId, name: field },
+          kind,
+          step,
+        })),
       },
     );
     const digests = new Map<string, string>();

@@ -316,7 +316,7 @@ export class Writing {
     const adopted =
       seen === (opened.digest ?? NOTHING)
         ? undefined
-        : await Writing.#adopted(opened, head, seen, now);
+        : await Writing.adoption(opened, head, seen, now);
     const field =
       adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, false);
     const stepped = adopted === undefined ? {} : { adopted };
@@ -338,7 +338,7 @@ export class Writing {
   }
 
   /** {@link Adopted}, {@link Snapshot} */
-  static async #adopted(
+  static async adoption(
     this: void,
     field: Field,
     value: Value | undefined,
@@ -352,6 +352,13 @@ export class Writing {
     if (row.ops.length === 0) return { digest };
     field.tail.logged(row, HOSTED_SEQ + counter, false, true);
     return { digest, row: Bytes.buffer(row.encode()) };
+  }
+
+  /** {@link Adopted}, {@link Snapshot} */
+  async apply(named: Named, { digest, row }: Step): Promise<void> {
+    await this.#started(named);
+    if (row === undefined) await this.shown(named.field, digest, this.snapshot);
+    else await this.hosted(named.field, Row.decode(Bytes.of(row)), digest);
   }
 
   /** {@link Hosted}, {@link Root} */

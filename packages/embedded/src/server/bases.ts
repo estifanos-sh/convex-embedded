@@ -46,7 +46,17 @@ export interface RecordField {
   readonly after: ArrayBuffer;
   readonly row?: ArrayBuffer | undefined;
   readonly ranged: boolean;
+  readonly blank?: boolean;
   readonly tail?: Tailed | undefined;
+}
+
+export interface Compiled {
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  readonly ref: string;
+  readonly kind: unknown;
+  readonly step: { readonly digest: string; readonly row?: ArrayBuffer | undefined };
 }
 
 export interface Based {
@@ -57,8 +67,6 @@ export interface Based {
   readonly below?: boolean;
 }
 
-const NOTHING = hashValue(Domain.PLAIN, null);
-
 const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
 
 /** {@link Reads}, {@link Snapshot} */
@@ -66,7 +74,7 @@ export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
   readonly #based = new Map<string, Promise<Based>>();
   readonly #written: ReadonlySet<string>;
-  readonly #adopted: { table: string; rowId: string; field: string; ref: string }[] = [];
+  readonly #adopted: Compiled[] = [];
   readonly #tails: Map<string, Handed>;
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
@@ -125,12 +133,13 @@ export class Bases {
         after: View.of(decoded.frontier).bytes,
         row,
         ranged: Log.ranged(decoded),
+        blank: decoded.frontier.entries.length === 0,
       };
     });
   }
 
   /** {@link Adopted} */
-  get adopted(): readonly { table: string; rowId: string; field: string; ref: string }[] {
+  get adopted(): readonly Compiled[] {
     return this.#adopted;
   }
 
@@ -322,44 +331,51 @@ export class Bases {
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced} */
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
-    const { table, rowId, field, ref, after, row, ranged } = named;
+    const { table, rowId, field, ref, after, row, ranged, blank } = named;
     const seen = this.#viewed.get(ref);
     if (seen !== undefined) return await this.#moved(table, field, value, seen);
     const kind = this.installation.kinds.get(table)?.get(field);
-    const tail = this.#tails.get(ref)?.wire;
-    const args = {
-      field: ref,
-      kind,
-      after,
-      ...(tail === undefined ? {} : { tail }),
-      ...(row === undefined ? {} : { row }),
+    const digest = hashValue(Domain.PLAIN, value ?? null);
+    const carry = async () =>
+      value === undefined ? {} : { value: await this.lineage(table, field, value, ref) };
+    const known = this.#tails.get(ref)?.wire.digest;
+    let carried: { value?: Value } | undefined = (
+      known === undefined ? blank === true : known !== digest
+    )
+      ? await carry()
+      : undefined;
+    const ask = async (entered: boolean) => {
+      const tail = this.#tails.get(ref)?.wire;
+      const args = {
+        field: ref,
+        kind,
+        after,
+        holds: { digest, ...(carried === undefined ? {} : { carried }) },
+        ...(tail === undefined ? {} : { tail }),
+        ...(row === undefined ? {} : { row }),
+      };
+      return entered
+        ? await this.ctx.runQuery(this.installation.component.fields.view, {
+            ...args,
+            entered: true,
+          })
+        : await this.#read(args);
     };
-    const { component } = this.installation;
-    let view = await this.#read(args);
-    if (view.unstated || view.lagged)
-      view = await this.ctx.runQuery(component.fields.view, { ...args, entered: true });
+    const viewing = async (entered: boolean) => {
+      const first = await ask(entered);
+      if (first.differs !== true) return first;
+      this.#take(ref, this.#kept(first).tail);
+      carried = await carry();
+      return await ask(entered);
+    };
+    let view = await viewing(false);
+    if (view.unstated || view.lagged) view = await viewing(true);
     else this.#kept(view);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
-    const viewed = this.#take(ref, view.tail);
-    const digest = hashValue(Domain.PLAIN, value ?? null);
-    if (digest !== (view.digest ?? NOTHING)) {
-      const adopted = await this.ctx.runMutation(component.fields.adopt, {
-        field: ref,
-        owner: { table, rowId, name: field },
-        kind,
-        ...(value === undefined ? {} : { value: await this.lineage(table, field, value, ref) }),
-        digest,
-        tail: viewed,
-        view: { after, ...(row === undefined ? {} : { row }) },
-      });
-      this.#adopted.push({ table, rowId, field, ref });
-      this.#take(ref, adopted.tail);
-      if (adopted.view === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "an adopt asked for its view answered none");
-      view = adopted.view;
-      this.#take(ref, view.tail);
-    }
+    this.#take(ref, view.tail);
+    if (view.adopted !== undefined)
+      this.#adopted.push({ table, rowId, field, ref, kind, step: view.adopted });
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
     const { started, cuts, through, below } = view;

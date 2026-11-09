@@ -116,9 +116,9 @@ Snapshot:
     a row its transaction already read standing there unread again: only a query the transaction ran
     reads a row there, never a `get` the snapshot answered, and a field view always answers
     the transaction's own snapshot. Nothing reads its own
-    transaction through a bound at its snapshot, and a nested write, an adopt among them, hands its
-    rows, what it showed and its digest up. What an answer carries (fields/merge.yaml, Carried) is
-    measured from the state on the snapshot too, for a state a fold raised after it names only rows
+    transaction through a bound at its snapshot, and a nested write hands its rows, what it showed
+    and its digest up, as a record's view hands its push the adoption it compiled (Adopted). What an
+    answer carries (fields/merge.yaml, Carried) is measured from the state on the snapshot too, for a state a fold raised after it names only rows
     the device is then handed again and holds by their dots. Convex counts a read on the snapshot against that query
     alone, never its transaction, so a push's room counts only what its transaction read, and a
     run's `getTransactionMetrics` adds the documents and ranges each read there spent before it in
@@ -136,9 +136,9 @@ Snapshot:
 Tail:
   rule: >-
     A push reads a field's unsettled rows once. The rows past the root a record's view reads, and
-    the rows the push logged, are the push's tail: `fields.view` returns what it read and
-    `fields.push` what it logged, each row keyed by its cursor (Cursor): a row the push logged by
-    its transaction's commit, and a row it read, its head write's among them, by the one it was
+    the rows the push logged, are the push's tail: `fields.view` returns what it read and what it
+    adopted, and `fields.push` what it logged, each row keyed by its cursor (Cursor): a row the push
+    logged by its transaction's commit, and a row it read, its head write's among them, by the one it was
     committed at, for a `seq` alone repeats across pushes and a key holds one row, and a row the
     push logged keeps its own key when a later record reads it back, so a row holds one key and
     a joined run is handed every row its caller logged; the push hands each record the tails of the fields it names and of
@@ -165,7 +165,7 @@ Tail:
     the push ends. A record that writes a field it does not name is handed no tail of it, and no index
     bounded by a snapshot reads its push's own rows: its head write reads its writer's rows and the
     deployment's past what its tail shows by their dots, in the transaction, for only its own replica and
-    an earlier record's adopt log them, and every row the push renders raises what the tail shows, so
+    an earlier record's adoption log them, and every row the push renders raises what the tail shows, so
     a head write reads each row its push deferred or refused once, at the first head write after it. The tail
     holds what Shown reads, raised by the root's state, for a fold shows every row it folds, so what
     the tail shows is what the field shows, the rows a quiet fold passed among them, and neither a head write nor a rendering record's floor read reads again a row a fold
@@ -472,8 +472,23 @@ Adopted:
     such a write, adopted as Removed authors it. A Head handed no tail of the field takes the
     digest from the rows it reads in its transaction. A plain mutation
     can bypass the fence, never the fold; the event is the next push, settle or hosted run on that field, for
-    Convex gives no trigger on a plain write. A hosted run adopts first, on its snapshot and in its transaction (Hosted), naming the value its row held before the handler wrote, so its own row compiles from what the field renders and every device converges on the value the handler wrote, the plain write's included. An adopt that authors no ops shows the digest at its snapshot, so a row its own commit logs still names the digest it rendered. A settle that compiles such a row hands a successor,
-    for the row's commit timestamp places it in no read of its own transaction.
+    Convex gives no trigger on a plain write. A hosted run adopts first, on its snapshot and in its
+    transaction (Hosted), naming the value its row held before the handler wrote, so its own row
+    compiles from what the field renders and every device converges on the value the handler wrote,
+    the plain write's included. A push's record adopts in its view, which its own run makes of every
+    field it names before any nested call, a joined run reading the views it handed (mutations/nested.yaml,
+    Join): a view handed the digest of what the row holds answers only that it differs, and handed
+    the row's value then compiles the row on the snapshot. The record hands the value at once where
+    its push's tail shows another digest, or, with no digest in the tail, where its row's frontier
+    names no row, for then its device saw no row of the field adopt what the row holds; a view that
+    finds otherwise was raced and asks again. Handed the value, it compiles the row at the count past
+    what is shown, answers the handler from the field with that row logged, and hands it up; the
+    push's transaction logs it before the record's rows. As a hosted run's write, it reads its dot and the log past its
+    snapshot, never the root: a fold since moves only how the rows are held, not what they render,
+    and a digest moved since is the next read's to adopt again, so no write is lost. A record whose
+    run throws logs none. An adopt that authors no ops shows the digest at its snapshot, so a row its
+    own commit logs still names the digest it rendered. A settle that compiles such a row hands a
+    successor, for the row's commit timestamp places it in no read of its own transaction.
   from: [Hosted, Whole, Rendered, Shown]
 
 Unplaced:

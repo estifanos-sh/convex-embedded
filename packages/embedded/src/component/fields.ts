@@ -23,7 +23,6 @@ import { envelopeValidator } from "./sequenced/claim";
 import { Collect } from "./sequenced/collect";
 import { type Cut, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
-import { Handed } from "./sequenced/handed";
 import { Insertions } from "./sequenced/insertions";
 import { Lineage, namedValidator } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
@@ -97,6 +96,12 @@ const viewArgs = v.object({
   entered: v.boolean(),
   row: v.optional(v.bytes()),
   render: v.optional(v.literal(true)),
+  holds: v.optional(
+    v.object({
+      digest: v.string(),
+      carried: v.optional(v.object({ value: v.optional(v.any()) })),
+    }),
+  ),
 });
 
 const viewReturns = v.object({
@@ -111,20 +116,36 @@ const viewReturns = v.object({
   below: v.boolean(),
   rendered: v.optional(v.array(cutValidator)),
   read: v.optional(readValidator),
+  adopted: v.optional(stepValidator),
+  differs: v.optional(v.literal(true)),
 });
 
 const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
-  { field, kind, after, tail, entered, row, render }: Infer<typeof viewArgs>,
+  { field, kind, after, tail, entered, row, render, holds }: Infer<typeof viewArgs>,
 ): Promise<Infer<typeof viewReturns>> => {
-  const held = await Field.open(
-    ctx.db,
-    field,
-    kind,
-    ctx.meta.getSnapshotTs(),
-    Tail.decode(tail),
-    entered,
-  );
+  const snapshot = ctx.meta.getSnapshotTs();
+  const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
+  const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
+  if (differs && holds.carried === undefined)
+    return {
+      tail: opened.tail.delta,
+      started: opened.root !== null,
+      cuts: [],
+      full: false,
+      unstated: false,
+      lagged: false,
+      below: false,
+      differs,
+      ...(entered ? {} : { read: await Meter.read(ctx.meta) }),
+    };
+  const adopted = differs
+    ? await Writing.adoption(opened, holds.carried?.value, holds.digest, stamp(snapshot))
+    : undefined;
+  const held =
+    adopted === undefined
+      ? opened
+      : await Field.open(ctx.db, field, kind, snapshot, opened.tail, entered);
   const decoded = row === undefined ? undefined : Row.decode(Bytes.of(row));
   const prior =
     decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
@@ -135,7 +156,8 @@ const viewed = async (
     View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
     lagged,
-    started: held.root !== null,
+    started: held.root !== null || adopted !== undefined,
+    ...(adopted === undefined ? {} : { adopted }),
     full: held.scalars > STATE_SCALARS,
     ...(held.digest === undefined ? {} : { digest: held.digest }),
   };
@@ -197,6 +219,9 @@ export const push = mutation({
     fence: v.array(rowValidator),
     bump: v.array(rowValidator),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
+    adopted: v.array(
+      v.object({ field: v.string(), owner: ownerValidator, kind: v.any(), step: stepValidator }),
+    ),
   },
   returns: v.object({
     ...answerValidator.fields,
@@ -262,6 +287,8 @@ export const push = mutation({
       const held = at === undefined ? state : state.union(View.of(admitted(at).frontier));
       carried.set(field, await Log.carried(ctx.db, field, row, held, upTo));
     };
+    for (const { step, ...named } of args.adopted)
+      await writing.apply({ ...named, started: false }, step);
     for (const row of args.fence) await writing.fence(row);
     for (const row of args.bump) await writing.bump(row);
     for (const {
@@ -530,22 +557,15 @@ export const adopt = mutation({
     value: v.optional(v.any()),
     digest: v.string(),
     tail: v.optional(tailValidator),
-    view: v.optional(v.object({ after: v.bytes(), row: v.optional(v.bytes()) })),
   },
-  returns: v.object({ tail: tailValidator, view: v.optional(viewReturns) }),
-  handler: async (ctx, { field, owner, kind, value, digest, tail, view }) => {
+  returns: tailValidator,
+  handler: async (ctx, { field, owner, kind, value, digest, tail }) => {
     await Stamp.admit(ctx);
     await Secret.open(ctx.db);
     const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
     const held = Tail.decode(tail);
     await writing.adopt({ field, owner, kind, started: false }, value, digest, held);
-    const delta = held.delta;
-    if (view === undefined) return { tail: delta };
-    const handed = (tail === undefined ? new Handed() : new Handed().merge(tail)).merge(delta);
-    return {
-      tail: delta,
-      view: await viewed(ctx, { field, kind, ...view, tail: handed.wire, entered: true }),
-    };
+    return held.delta;
   },
 });
 
