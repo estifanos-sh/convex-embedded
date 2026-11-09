@@ -1505,6 +1505,7 @@ async function parent(): Promise<void> {
   let hostedLast: { code: number; present: boolean } | undefined;
   /** `hosted-read`'s reads after each hosted write: how long each took, and those that missed it. */
   const readBack = { ms: [] as number[], unseen: [] as number[] };
+  const phases = { committed: [] as [number, number][], read: [] as [number, number[]][] };
   /**
    * The hosted writer's keystrokes Convex refused once every retry lost its optimistic concurrency
    * race: plain Convex's outcome for two mutations on one document, counted in the `occ` column's
@@ -1541,6 +1542,7 @@ async function parent(): Promise<void> {
           ...on,
         })) as { after: string; removed: string };
         length = Array.from(answer.after).length;
+        if (!back) phases.committed.push([typedMarker, now()]);
         for (const ch of answer.removed) {
           const was = marker(ch);
           if (was !== undefined) removed.push(was);
@@ -1556,6 +1558,7 @@ async function parent(): Promise<void> {
           const asked = now();
           const read = (await hosted.query(text, { id: hostedIds[0]!, ...on })) as string | null;
           readBack.ms.push(now() - asked);
+          phases.read.push([asked, Array.from(read ?? "").flatMap((ch) => marker(ch) ?? [])]);
           const shows = Array.from(read ?? "").some((ch) => ch.codePointAt(0) === hostedLast!.code);
           if (shows !== hostedLast.present) readBack.unseen.push(hostedLast.code);
         }
@@ -1979,6 +1982,10 @@ async function parent(): Promise<void> {
     const path = `${out}.backend.${scale}.${workload}.json`;
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify(report, null, 2));
+    await writeFile(
+      `${out}.backend.${scale}.${workload}.phases.json`,
+      JSON.stringify({ operations, born: [...born], seen, ...phases }),
+    );
   }
   console.info(`check ${workload}: ${JSON.stringify(report.check)}`);
   clearTimeout(guard);
