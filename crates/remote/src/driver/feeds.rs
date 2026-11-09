@@ -737,10 +737,12 @@ impl Feeds {
                 }
             }
             Fed::Unseeded => {
-                if !self.held.get(name).is_some_and(|held| held.opened) {
-                    if let Some(held) = self.held.get_mut(name) {
-                        held.opened = true;
-                    }
+                let owed = self.held.get_mut(name).is_some_and(|held| {
+                    let owed = !held.seeding && (held.follow.unlanded || !held.opened);
+                    held.opened |= owed;
+                    owed
+                });
+                if owed {
                     self.open(session, name)?;
                 }
             }

@@ -36,6 +36,7 @@ enum Answers {
     Withheld,
     Refused,
     Revoked,
+    Ungranted,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -679,6 +680,9 @@ impl Played {
     fn seeded(&mut self, request: &serde_json::Value) -> Result<String, String> {
         if std::mem::take(&mut self.seeding) {
             self.log.push(seed()?);
+        }
+        if self.answers == Answers::Ungranted {
+            return Ok(r#"{"fields":[]}"#.to_owned());
         }
         let granted = request["fields"]
             .as_array()
@@ -1362,6 +1366,70 @@ fn opens_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// docs/spec/fields/log.yaml, Seeded, Unlanded.
+fn unanswered(dir: &Path, again: bool) -> Result<[usize; 4], String> {
+    let setup = Setup {
+        answers: Answers::Ungranted,
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let name = format!("unanswered-{again}");
+    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
+    written(&mut played, &reader, "m1", "written")?;
+    if again {
+        reader
+            .fields()
+            .grant_all(&[(
+                "notes".to_owned(),
+                ROW.to_owned(),
+                "body".to_owned(),
+                CAP.to_owned(),
+                0,
+            )])
+            .map_err(|error| error.to_string())?;
+    }
+    written(&mut played, &reader, "m2", "again")?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    let went = usize::try_from(reader.fields().let_go()).unwrap_or(usize::MAX);
+    Ok([played.seeds, went, waiting, played.followed()])
+}
+
+fn unanswered_gate(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for (again, opens, went) in [(false, 1, 1), (true, 2, 2)] {
+        let [seeds, gone, waiting, reads] = unanswered(dir, again)?;
+        let how = if again {
+            "the bound granted again"
+        } else {
+            "the bound spent"
+        };
+        println!(
+            "H1 unanswered, {how}: {seeds} opens, {gone} let go, {waiting} writes waiting on a feed, {reads} feed reads"
+        );
+        let pass = seeds == opens && gone == went && waiting == 0;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                &format!("unanswered, {how}: a write waits on no open"),
+                "fields waiting",
+                (1, 1),
+                (waiting, waiting),
+                &format!("= 0, {opens} opens, {went} let go"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
 /// docs/spec/sync/drift.yaml, Rotated
 fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     let (store, mut entropy) = fresh(dir, "rotated", Setup::default())?;
@@ -1924,6 +1992,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= rotations_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;
+    held &= unanswered_gate(dir)?;
     held &= rotated_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(

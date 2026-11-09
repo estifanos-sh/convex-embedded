@@ -1098,15 +1098,17 @@ impl Txn<'_> {
     }
 
     /// A capability the deployment does not take, or an `open` that answered none, ends the wait
-    /// of a field's unlanded writes.
+    /// of a field's unlanded writes and spends the grant they stood under.
     pub(crate) fn fields_unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let identity = self.fields_identity();
-        let unlanded = self
+        let stood = self
             .driver
             .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
-            .is_some_and(|meta| meta.unlanded.is_some());
-        if unlanded {
+            .and_then(|meta| meta.unlanded)
+            .map(|unlanded| unlanded.grant);
+        if let Some(stood) = stood {
             self.fields_let_go(place)?;
+            self.fields_spend(place, &stood)?;
         }
         Ok(())
     }
