@@ -737,9 +737,7 @@ export const caps = query({
   args: { identity: v.optional(v.string()), fields: v.array(v.string()), upTo: v.int64() },
   returns: v.array(v.string()),
   handler: async (ctx, { identity, fields, upTo }) => {
-    const secret = await Secret.find(ctx.db);
-    if (secret === undefined) return [];
-    const capabilities = new Capabilities(secret);
+    const capabilities = await Capabilities.open(ctx.db);
     return fields.map((field) => capabilities.cap(identity, field, upTo));
   },
 });

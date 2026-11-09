@@ -1,12 +1,15 @@
 import { ConvexError } from "convex/values";
 
+import { stateRefused } from "../../contract/wire";
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
+import { Stamp } from "../stamp";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
+import type { Refused } from "../../../../../docs/spec/sync/reset.md";
 
 export const CAPABILITY_CODES = ["capabilityMissing", "capabilityForeign"] as const;
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
@@ -28,8 +31,12 @@ export class Capabilities {
   /** `secret` is absent until the deployment's first field mints it. */
   constructor(private readonly secret: Uint8Array | undefined) {}
 
+  /** {@link Refused}: refused unless the state is current and holds its secret. */
   static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
-    return new Capabilities(await Secret.find(db));
+    await new Stamp(db).ensure();
+    const secret = await Secret.find(db);
+    if (secret === undefined) throw stateRefused();
+    return new Capabilities(secret);
   }
 
   get #secret(): Uint8Array {

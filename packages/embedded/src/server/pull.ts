@@ -12,7 +12,6 @@ import {
   EMBEDDED_PROTOCOL_MISMATCH,
   currentRuntime,
   selectWireContractId,
-  stateRefused,
 } from "../contract/wire";
 import { runtimeRequestValidator } from "./batch";
 import { Identities } from "./identities";
@@ -148,7 +147,6 @@ export class Pull {
         deployment: { name, region, class: deploymentClass },
       };
     }
-    if ((await ctx.runQuery(component.contracts.read, {})) !== "current") throw stateRefused();
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     currentRuntime(args.runtime);

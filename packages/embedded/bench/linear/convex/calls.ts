@@ -40,7 +40,89 @@ export class Calls {
   /** A push whose runs name {@link Calls.GATE} logs one line, at its `-end` record, so it fits Convex's 256 lines. */
   static readonly ABSORB = "embedded-bench-absorb";
   static readonly GATE = "absorbgate";
+  /** Only under `EMBEDDED_BENCH_PULLS=1`: a pull's lines ride in its answer and defeat Convex's dedup. */
+  static readonly PULL = "embedded-bench-pull";
+  static readonly STEP = "embedded-bench-step";
+  static readonly PULLED = "embedded-bench-pulled";
   static #absorbing: Absorbing | undefined;
+  static #pulling: { depth: number } | undefined;
+  static #raw: unknown;
+  static #syscalls: unknown;
+
+  static #hash(this: void, text: string): string {
+    let hash = 0x811c9dc5;
+    for (let at = 0; at < text.length; at += 1)
+      hash = Math.imul(hash ^ text.charCodeAt(at), 0x01000193) >>> 0;
+    return hash.toString(16).padStart(8, "0");
+  }
+
+  static #pulls(this: void): boolean {
+    const host: unknown = Reflect.get(globalThis, "process");
+    const env: unknown = typeof host === "object" && host !== null ? Reflect.get(host, "env") : {};
+    return (
+      typeof env === "object" && env !== null && Reflect.get(env, "EMBEDDED_BENCH_PULLS") === "1"
+    );
+  }
+
+  static pull<Query extends object>(this: void, query: Query): Query {
+    const inner: unknown = Reflect.get(query, "invokeQuery");
+    if (typeof inner !== "function") return query;
+    Reflect.set(query, "invokeQuery", async (args: string): Promise<unknown> => {
+      if (!Calls.#pulls()) return await Reflect.apply(inner, query, [args]);
+      console.log(
+        Calls.PULL,
+        /"kind":"([a-z]+)"/.exec(args)?.[1] ?? "-",
+        Calls.#hash(args),
+        args.length,
+      );
+      Calls.#pulling = { depth: 0 };
+      try {
+        const answer: unknown = await Reflect.apply(inner, query, [args]);
+        const text = typeof answer === "string" ? answer : "";
+        console.log(
+          Calls.PULLED,
+          Calls.#hash(text),
+          text.length,
+          ...(await Calls.#spent(Calls.#raw, Calls.#syscalls)),
+        );
+        return answer;
+      } finally {
+        Calls.#pulling = undefined;
+      }
+    });
+    return query;
+  }
+
+  static async #step(this: void, op: string, arg: string): Promise<unknown> {
+    const pulling = Calls.#pulling;
+    const raw = Calls.#raw;
+    if (typeof raw !== "function") return undefined;
+    const called: unknown = op === "1.0/runUdf" ? JSON.parse(arg) : undefined;
+    const target =
+      typeof called === "object" && called !== null
+        ? String(Reflect.get(called, "reference") ?? Reflect.get(called, "name"))
+        : op;
+    const depth = pulling?.depth ?? 0;
+    const nested = pulling !== undefined && called !== undefined;
+    if (nested) pulling.depth += 1;
+    let result: unknown;
+    try {
+      result = await Reflect.apply(raw, Calls.#syscalls, [op, arg]);
+    } finally {
+      if (nested) pulling.depth -= 1;
+    }
+    const text = typeof result === "string" ? result : "";
+    console.log(
+      Calls.STEP,
+      depth,
+      target,
+      arg.length,
+      text.length,
+      op === "1.0/getUserIdentity" ? Calls.#hash(text) : "-",
+      ...(called === undefined ? [] : await Calls.#spent(Calls.#raw, Calls.#syscalls)),
+    );
+    return result;
+  }
 
   /** Each tail within `value`: its rows, their ops, and each slot's absorbed runs and ranges. */
   static #handed(this: void, value: unknown, out: number[] = [0, 0, 0, 0]): number[] {
@@ -234,7 +316,11 @@ export class Calls {
         return false;
       }
     };
+    Calls.#raw = raw;
+    Calls.#syscalls = syscalls;
     const call = async (op: unknown, arg: unknown): Promise<unknown> => {
+      if (Calls.#pulling !== undefined && typeof op === "string" && typeof arg === "string")
+        return await Calls.#step(op, arg);
       if (op === "1.0/runUdf" && typeof arg === "string") {
         const called: unknown = JSON.parse(arg);
         const kind =
