@@ -10,10 +10,12 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Named, Unnamed } from "../../../docs/spec/storage/ids.md";
 import type { Unpaired } from "../../../docs/spec/fields/lineage.yaml";
+import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
 const outline = makeFunctionReference<"query">("papers:outline");
+const get = makeFunctionReference<"query">("papers:get");
 const page = makeFunctionReference<"query">("papers:page");
 const fill = makeFunctionReference<"mutation">("kinds:fill");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -31,11 +33,12 @@ const minted = (id: string) => id.includes("|");
  * `blocks:insert`). Two devices on the addon in this process against the private backend `run.ts
  * --venue backend` deployed the bench's application to.
  *
- * Device A holds the outlines of two papers the deployment created as watches, as the demos'
- * editors do, and inserts 40 blocks into each, each after the last, never waiting for the
- * deployment: online into the first, offline into the second, then offline inserts a `kinds` row
- * with an item in its list and grows the list by an index read, naming no id, so both records go
- * in one push and the deployment holds all four items. Once A reads `online` and `idle`, a fresh
+ * Device A holds two papers the deployment created and their outlines as watches, as the demos'
+ * editors hold a document whole beside its outline ({@link Unreturned}), and inserts 40 blocks
+ * into each, each after the last, never waiting for the deployment: online into the first,
+ * offline into the second, then offline inserts a `kinds` row with an item in its list and grows
+ * the list by an index read, naming no id, so both records go in one push and the deployment holds
+ * all four items. Once A reads `online` and `idle`, a fresh
  * device B, holding nothing, reads each paper's outline by a query call and a
  * watch of the outline alone, holding no page of its blocks: every answer B gives, every answer the
  * deployment gives and A's own read must name each block by the hosted id the deployment files it
@@ -107,8 +110,16 @@ export class MintedCheck {
       String(await hosted.mutation(create, { run })),
       String(await hosted.mutation(create, { run })),
     ];
-    for (const paper of papers) a.watch(outline, { paper }, () => {});
-    await Promise.all(papers.map((paper) => a.until(outline, { paper }, () => true)));
+    for (const paper of papers) {
+      a.watch(outline, { paper }, () => {});
+      a.watch(get, { paper }, () => {});
+    }
+    await Promise.all(
+      papers.flatMap((paper) => [
+        a.until(outline, { paper }, () => true),
+        a.until(get, { paper }, () => true),
+      ]),
+    );
     let writes = 0;
     for (const [index, paper] of papers.entries()) {
       if (index === 1) a.network.cut();
