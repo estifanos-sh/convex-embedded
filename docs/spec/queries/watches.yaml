@@ -37,13 +37,17 @@ Paged:
     so a first disclosure never hides a later rewrite of the row in the same turn.
   from: [Online, Kept, Rewritten, principles.Convex, principles.Cost, principles.Deterministic]
 
-Absent:
+Copied:
   rule: >-
-    A run that reads by its id a row the store does not hold, or holds withheld, has read every
-    collaborative field of the row's table: the copy that lands the row answers the run (Kept,
-    Paged) with each of those fields as the store renders it, so a feed that later lands one of them
-    answers the watch again, as it does a run that read the row.
-  from: [Kept, Paged, fields/disclosure.Accessors, principles.Deterministic]
+    A watch the deployment's copy answers (Kept, Paged) has read each row the copy splices in, by
+    its id, and every collaborative field of it the copy shows, whatever its run read: a run that
+    met the row absent or withheld, by an id whose table the store has no number for, or in a window
+    of the store that held none of the page's rows, read nothing a later change of the row reaches.
+    So a write of this device to the row, or a feed that lands one of those fields, answers the
+    watch again, as it does a run that read the row. Only the rows the copy splices in are filed
+    under those fields, each by its id: never their tables, nor another row the run read, a change
+    to whose fields the answer does not show.
+  from: [Kept, Paged, fields/disclosure.Accessors, principles.Deterministic, principles.Cost]
 
 Rewritten:
   rule: >-

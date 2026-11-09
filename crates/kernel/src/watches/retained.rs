@@ -14,7 +14,7 @@ use storage::{
 use value::{Object, Value};
 
 use crate::handlers::rows;
-use crate::handlers::tracker::ReadDocs;
+use crate::handlers::tracker::{Copied, ReadDocs};
 
 /// The local row a hosted id names, and whether the device deleted it.
 #[derive(Clone)]
@@ -402,10 +402,11 @@ pub(super) struct Retained<'a> {
     locals: BTreeMap<(String, String), Option<Local>>,
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) unnamed: Vec<Arc<str>>,
+    pub(super) copied: Copied,
 }
 
 impl<'a> Retained<'a> {
-    pub(super) const fn new(
+    pub(super) fn new(
         entry: &'a ResultEntry,
         store: &'a EmbeddedStore,
         reading: &'a Reading,
@@ -416,6 +417,7 @@ impl<'a> Retained<'a> {
             reading,
             locals: BTreeMap::new(),
             unnamed: Vec::new(),
+            copied: Copied::default(),
         }
     }
 
@@ -464,6 +466,17 @@ impl<'a> Retained<'a> {
         }
         let mut documents: BTreeMap<(&str, &[String], String), Object> = BTreeMap::new();
         for ((table, keys), ids) in &by_read {
+            let def = self.store.table(table)?;
+            for id in ids {
+                self.copied.row(
+                    table,
+                    id,
+                    def.merge_fields
+                        .iter()
+                        .map(|field| field.field.as_str())
+                        .filter(|field| keys.is_empty() || keys.iter().any(|key| key == field)),
+                );
+            }
             let read = self.store.doc().returned(table, ids, keys)?;
             self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
             let page = read.page;

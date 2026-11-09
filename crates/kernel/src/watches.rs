@@ -330,6 +330,10 @@ impl Watches {
             reads.unnamed.sort_unstable();
             reads.unnamed.dedup();
         }
+        let copied = entry.view.copied();
+        if !copied.is_empty() {
+            reads.join(copied);
+        }
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
         if entry.reads != reads {
             self.readers.refile(watch, &entry.reads, &reads);

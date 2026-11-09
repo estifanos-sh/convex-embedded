@@ -23,6 +23,7 @@ pub(crate) struct ReadSet {
     pub(crate) points: Vec<ReadPoint>,
     pub(crate) windows: Vec<ReadWindow>,
     pub(crate) unnamed: Vec<Arc<str>>,
+    pub(crate) shown: Vec<ReadShown>,
 }
 
 impl ReadSet {
@@ -34,8 +35,69 @@ impl ReadSet {
             points: Vec::new(),
             windows: Vec::new(),
             unnamed: Vec::new(),
+            shown: Vec::new(),
         }
     }
+
+    pub(crate) fn join(&mut self, copied: Copied) {
+        let mut tables: BTreeMap<String, Vec<Arc<str>>> = BTreeMap::new();
+        for ((table, id), fields) in copied.rows {
+            tables
+                .entry(table.clone())
+                .or_default()
+                .push(Arc::clone(&id));
+            if !fields.is_empty() {
+                self.shown.push(ReadShown {
+                    table,
+                    id,
+                    fields: fields.into_iter().collect(),
+                });
+            }
+        }
+        for (table, ids) in tables {
+            match self
+                .docs
+                .binary_search_by(|read| read.table.as_str().cmp(&table))
+            {
+                Ok(at) => {
+                    if let Some(read) = self.docs.get_mut(at) {
+                        read.ids.extend(ids);
+                        read.ids.sort_unstable();
+                        read.ids.dedup();
+                    }
+                }
+                Err(at) => self.docs.insert(at, ReadDocs { table, ids }),
+            }
+        }
+    }
+}
+
+/// docs/spec/queries/watches.yaml, Copied
+#[derive(Default)]
+pub(crate) struct Copied {
+    rows: BTreeMap<(String, Arc<str>), BTreeSet<String>>,
+}
+
+impl Copied {
+    pub(crate) fn row<'f>(&mut self, table: &str, id: &str, fields: impl Iterator<Item = &'f str>) {
+        let shown = self
+            .rows
+            .entry((table.to_owned(), Arc::from(id)))
+            .or_default();
+        shown.extend(fields.map(str::to_owned));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+/// A row a copy of the deployment's spliced in, and the collaborative fields it showed of it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadShown {
+    pub(crate) table: String,
+    pub(crate) id: Arc<str>,
+    pub(crate) fields: Vec<String>,
 }
 
 /// An end of a window: it stands `after` every key extending its prefix, or before them all.
@@ -322,6 +384,7 @@ impl Tracker {
             points,
             windows,
             unnamed: self.unnamed.into_iter().map(Arc::from).collect(),
+            shown: Vec::new(),
         };
         (set, self.pages, self.misses.into_iter().collect())
     }

@@ -13,7 +13,7 @@ use value::{Digest, Domain, Object, Value};
 use crate::client::Client;
 use crate::handlers::cursor::{self, Answer, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
-use crate::handlers::tracker::{Paged, ReadEnd};
+use crate::handlers::tracker::{Copied, Paged, ReadEnd};
 use crate::handlers::{stood, Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
@@ -117,6 +117,8 @@ pub(super) struct View {
     filed: BTreeSet<(String, String)>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: Vec<Arc<str>>,
+    /// docs/spec/queries/watches.yaml, Copied
+    copied: Copied,
 }
 
 impl View {
@@ -173,6 +175,7 @@ impl View {
             id,
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
+            copied: Copied::default(),
         }
     }
 
@@ -183,6 +186,10 @@ impl View {
 
     pub(super) fn unnamed(&mut self) -> Vec<Arc<str>> {
         std::mem::take(&mut self.unnamed)
+    }
+
+    pub(super) fn copied(&mut self) -> Copied {
+        std::mem::take(&mut self.copied)
     }
 
     #[cfg(feature = "bench")]
@@ -1705,6 +1712,7 @@ impl Watches {
             Ok(None) => Ok(None),
             Ok(Some(value)) => {
                 entry.view.unresolved = None;
+                entry.view.copied = retained.copied;
                 Ok(self.end(watch, reads, value, kept.turn.is_some(), past))
             }
             // The deployment's copy cannot be read back over what the store holds: the device's

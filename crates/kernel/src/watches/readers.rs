@@ -12,7 +12,7 @@ use storage::ColValue;
 use value::Value;
 
 use crate::few::Few;
-use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet};
+use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown};
 
 use super::intervals::{End, Intervals};
 use super::order;
@@ -131,6 +131,8 @@ pub(crate) struct Readers {
     filed: BTreeMap<(Reader, usize), (u64, Option<End>)>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: ByRow<Filers>,
+    /// docs/spec/queries/watches.yaml, Copied
+    shown: ByTable<ByRow<ByField>>,
 }
 
 impl Readers {
@@ -146,6 +148,7 @@ impl Readers {
         self.add_points(reader, reads);
         self.add_windows(reader, reads);
         self.add_unnamed(reader, &reads.unnamed);
+        self.add_shown(reader, &reads.shown);
     }
 
     pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
@@ -160,6 +163,7 @@ impl Readers {
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
         self.delete_unnamed(reader, &reads.unnamed);
+        self.delete_shown(reader, &reads.shown);
     }
 
     /// Moves `reader` from what `old` read to what `new` read, touching only what differs: a rerun
@@ -251,6 +255,48 @@ impl Readers {
             let (gone, came) = differ(&old.unnamed, &new.unnamed);
             self.delete_unnamed(reader, &gone);
             self.add_unnamed(reader, &came);
+        }
+        if old.shown != new.shown {
+            self.delete_shown(reader, &old.shown);
+            self.add_shown(reader, &new.shown);
+        }
+    }
+
+    fn add_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
+        for row in rows {
+            let by_field = self
+                .shown
+                .entry(row.table.clone())
+                .or_default()
+                .entry(Arc::clone(&row.id))
+                .or_default();
+            for field in &row.fields {
+                if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| held == field) {
+                    readers.insert(reader);
+                } else {
+                    by_field.push((field.clone(), Filers::one(reader)));
+                }
+            }
+        }
+    }
+
+    fn delete_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
+        for row in rows {
+            let Some(by_row) = self.shown.get_mut(&row.table) else {
+                continue;
+            };
+            if let Some(by_field) = by_row.get_mut(&row.id) {
+                for (_, readers) in by_field.iter_mut() {
+                    readers.remove(&reader);
+                }
+                by_field.retain(|(_, readers)| !readers.is_empty());
+                if by_field.is_empty() {
+                    by_row.remove(&row.id);
+                }
+            }
+            if by_row.is_empty() {
+                self.shown.remove(&row.table);
+            }
         }
     }
 
@@ -480,7 +526,20 @@ impl Readers {
                     .get(table)
                     .and_then(|by_row| by_row.get(row.id.as_str()));
                 let whole_by = self.whole_fields.get(table);
+                let shown = self
+                    .shown
+                    .get(table)
+                    .and_then(|by_row| by_row.get(row.id.as_str()));
                 for field in fields {
+                    extend(
+                        into,
+                        shown.and_then(|shown| {
+                            shown
+                                .iter()
+                                .find(|(held, _)| held == field)
+                                .map(|(_, readers)| readers)
+                        }),
+                    );
                     extend(
                         into,
                         by_field.and_then(|by_field| {

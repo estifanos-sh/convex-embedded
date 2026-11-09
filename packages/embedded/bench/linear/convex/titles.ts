@@ -38,6 +38,15 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** Each of `ids` by its `n` alone, and `shown` whole: a run reading many rows, none of whose titles it returns. */
+export const refs = replicated.query({
+  args: { ids: v.array(v.id("titles")), shown: v.id("titles") },
+  handler: async (ctx, { ids, shown }) => ({
+    ns: await Promise.all(ids.map(async (id) => (await ctx.db.get(id))?.n ?? null)),
+    shown: await ctx.db.get(shown),
+  }),
+});
+
 /** The titles of `run` with an `n` of 0 or more, newest first: the rows `stagedSearch` stages (`n` -1) are filtered out. */
 export const kept = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

@@ -27,6 +27,7 @@ export const { replicated, revisions } = new Module({
       open: "query",
       paged: "query",
       pair: "query",
+      refs: "query",
       remove: "mutation",
       retitle: "mutation",
       search: "query",

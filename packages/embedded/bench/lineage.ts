@@ -14,6 +14,7 @@ import { Verdict } from "./verdict";
 import type { FieldRef } from "../../../docs/spec/fields/lineage.yaml";
 import type { Deferred } from "../../../docs/spec/fields/log.yaml";
 import type { Stateless } from "../../../docs/spec/sync/pages.yaml";
+import type { Copied } from "../../../docs/spec/queries/watches.yaml";
 
 const seedRows = makeFunctionReference<"mutation">("pulled:seed");
 const spent = makeFunctionReference<"query">("controls:spent");
@@ -22,13 +23,22 @@ const type = makeFunctionReference<"mutation">("notes:type");
 const whole = makeFunctionReference<"query">("notes:whole");
 const ids = makeFunctionReference<"query">("notes:ids");
 const control = makeFunctionReference<"query">("fieldlog:control");
+const seedTitle = makeFunctionReference<"mutation">("titles:seed");
+const editTitle = makeFunctionReference<"mutation">("titles:edit");
+const pagedTitles = makeFunctionReference<"query">("titles:paged");
+const seedTitles = makeFunctionReference<"mutation">("titles:seedMany");
+const refsTitles = makeFunctionReference<"query">("titles:refs");
 
 const SIZES = [100, 5000] as const;
 const SEED_STEP = 1000;
+const REFS = 500;
+const REFS_STEP = 250;
 
 type Spent = { ranges: number; documents: number; rows: number; lineages: number };
+type Titles = { page: { _id: string; title: string }[]; continueCursor: string; isDone: boolean };
+type Kept = { answers: number; shown: string; reached: () => void };
 
-/** {@link FieldRef}, {@link Stateless}, {@link Deferred} */
+/** {@link FieldRef}, {@link Stateless}, {@link Deferred}, {@link Copied} */
 export class LineageCheck {
   constructor(private readonly setting: Setting) {}
 
@@ -99,6 +109,20 @@ export class LineageCheck {
     const b = new Replica(join(stores, `lineage-${run}-b`, "store.db"), url, tap("b"));
     await b.open(true);
     const text = (row: unknown): string => String(Object(Object(row).body).text);
+    const reaches = (kept: Kept, target: string, what: string) =>
+      bounded(
+        new Promise<void>((resolve) => {
+          kept.reached = () => kept.shown === target && resolve();
+          kept.reached();
+        }),
+        what,
+      );
+    const unread: Kept = { answers: 0, shown: "", reached: () => {} };
+    const stopUnread = b.watch(whole, { id }, (row) => {
+      unread.answers += 1;
+      unread.shown = text(row);
+      unread.reached();
+    });
     await bounded(
       b.until(whole, { id }, (row) => text(row) === "a"),
       "B shows A's note",
@@ -140,6 +164,112 @@ export class LineageCheck {
     };
     await converge(a, "a");
     await converge(b, "b");
+    await reaches(unread, deployment, "B's watch opened before it held the note converges");
+    stopUnread();
+
+    stage = "pages";
+    const titles = `${run}-titles`;
+    for (let n = 0; n < 4; n += 1)
+      await hosted.mutation(seedTitle, { run: titles, n, title: `t${n}` });
+    const listedTitles = (await hosted.query(pagedTitles, {
+      run: titles,
+      paginationOpts: { numItems: 4, cursor: null },
+    })) as Titles;
+    const pageOf = (cursor: string | null) => {
+      const kept: Kept = { answers: 0, shown: "", reached: () => {} };
+      let first = () => {};
+      let continued: string | null = null;
+      const answered = new Promise<void>((resolve) => (first = resolve));
+      const stop = b.watch<Titles>(
+        pagedTitles,
+        { run: titles, paginationOpts: { numItems: 2, cursor } },
+        (page) => {
+          kept.answers += 1;
+          kept.shown = page.page.map((row) => row.title).join(",");
+          continued = page.continueCursor;
+          first();
+          kept.reached();
+        },
+      );
+      return { kept, stop, answered, continued: () => continued };
+    };
+    const firstPage = pageOf(null);
+    await bounded(firstPage.answered, "B's first page of titles");
+    const secondPage = pageOf(firstPage.continued());
+    await bounded(secondPage.answered, "B's second page of titles");
+    const titled = Object.fromEntries(listedTitles.page.map((row, n) => [n, row._id]));
+    await hosted.mutation(editTitle, { id: titled[1], pos: 9, remove: 0, text: "x" });
+    await hosted.mutation(editTitle, { id: titled[3], pos: 9, remove: 0, text: "x" });
+    await reaches(firstPage.kept, "t0,t1x", "B's first page shows the deployment's edit");
+    await reaches(secondPage.kept, "t2,t3x", "B's second page shows the deployment's edit");
+    await b.mutation(editTitle, { id: titled[2], pos: 9, remove: 0, text: "y" });
+    await reaches(secondPage.kept, "t2y,t3x", "B's second page shows B's own edit");
+    const fresh = (
+      (await b.query(pagedTitles, {
+        run: titles,
+        paginationOpts: { numItems: 2, cursor: firstPage.continued() },
+      })) as Titles
+    ).page
+      .map((row) => row.title)
+      .join(",");
+    firstPage.stop();
+    secondPage.stop();
+
+    stage = "refs";
+    const many = `${run}-refs`;
+    for (let from = 0; from < REFS; from += REFS_STEP)
+      await hosted.mutation(seedTitles, { run: many, n: REFS_STEP, title: "r", from });
+    await hosted.mutation(seedTitle, { run: `${many}-absent`, n: 0, title: "s" });
+    const present = (
+      (await hosted.query(pagedTitles, {
+        run: many,
+        paginationOpts: { numItems: REFS, cursor: null },
+      })) as Titles
+    ).page.map((row) => row._id);
+    const [absent] = (
+      (await hosted.query(pagedTitles, {
+        run: `${many}-absent`,
+        paginationOpts: { numItems: 1, cursor: null },
+      })) as Titles
+    ).page.map((row) => row._id);
+    const holding: Kept = { answers: 0, shown: "", reached: () => {} };
+    const stopHolding = b.watch<Titles>(
+      pagedTitles,
+      { run: many, paginationOpts: { numItems: REFS, cursor: null } },
+      (page) => {
+        holding.answers += 1;
+        holding.shown = `${page.page.length}:${page.page[0]?.title ?? ""}`;
+        holding.reached();
+      },
+    );
+    await reaches(holding, `${REFS}:r`, "B holds the referenced titles");
+    const refs: Kept = { answers: 0, shown: "", reached: () => {} };
+    const stopRefs = b.watch<{ ns: (number | null)[]; shown: { title: string } | null }>(
+      refsTitles,
+      { ids: present, shown: absent },
+      (answer) => {
+        refs.answers += 1;
+        refs.shown = `${answer.ns.filter((n) => n !== null).length}:${answer.shown?.title ?? ""}`;
+        refs.reached();
+      },
+    );
+    await reaches(refs, `${REFS}:s`, "B's refs watch shows the row it read absent");
+    await hosted.mutation(editTitle, { id: present[0], pos: 9, remove: 0, text: "x" });
+    await reaches(holding, `${REFS}:rx`, "B lands the edit of a referenced title");
+    const answeredBefore = refs.answers;
+    await hosted.mutation(editTitle, { id: absent, pos: 9, remove: 0, text: "x" });
+    await reaches(refs, `${REFS}:sx`, "B's refs watch shows the edit of the row it read absent");
+    stopRefs();
+    stopHolding();
+    const referenced = { answers: { before: answeredBefore, after: refs.answers } };
+
+    const kept = {
+      referenced,
+      unread: { answers: unread.answers, shown: unread.shown },
+      first: { answers: firstPage.kept.answers, shown: firstPage.kept.shown },
+      second: { answers: secondPage.kept.answers, shown: secondPage.kept.shown },
+      fresh,
+    };
     const largest = SIZES[SIZES.length - 1] ?? 0;
     for (let from = 0; from < largest; from += SEED_STEP)
       await hosted.mutation(seedRows, { run, from, count: SEED_STEP, bytes: 16 });
@@ -175,7 +305,7 @@ export class LineageCheck {
 
     if (refusals.a + refusals.b > 0)
       failures.push(`capability refusals: A ${refusals.a}, B ${refusals.b}`);
-    const counts = { pages, named, refusals, deployment, shown, read };
+    const counts = { pages, named, refusals, deployment, shown, read, kept };
     for (const failure of failures) console.error(`lineage: ${failure}`);
     console.log(`lineage: ${JSON.stringify(counts)}`);
     const row: Row = {
