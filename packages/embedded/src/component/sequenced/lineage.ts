@@ -1,11 +1,14 @@
-import { type Infer, v } from "convex/values";
+import { type Infer, v, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
+import { Pointer } from "../../lib/pointer";
+import type { Kind } from "../../sequence/schema";
 import type { Doc, QueryCtx } from "../server";
-import type { Row } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Row, Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Calls } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
 /**
@@ -66,6 +69,95 @@ export class Lineage {
     return await Promise.all(
       rows.map(async ({ table, id }) => (await this.#inserted(table, id))?.lineage ?? id),
     );
+  }
+
+  /** {@link Unhosted} */
+  async unhosted(
+    rendered: unknown,
+    heads: readonly Placed[],
+    rows: readonly { table: string; id: string }[],
+  ): Promise<Map<string, string>> {
+    const known = new Map<string, string>();
+    for (const { path, table, id } of heads) {
+      const held = Lineage.at(rendered, path);
+      if (held === id || (typeof held === "string" && Minted.owner(held) === table))
+        known.set(`${table}\u0000${id}`, held);
+    }
+    const looked = [
+      ...new Map(
+        rows
+          .filter(({ table, id }) => !known.has(`${table}\u0000${id}`))
+          .map((row) => [`${row.table}\u0000${row.id}`, row]),
+      ).values(),
+    ];
+    const found = await this.of(looked);
+    looked.forEach(({ table, id }, at) => known.set(`${table}\u0000${id}`, found[at] ?? id));
+    return known;
+  }
+
+  /**
+   * Whether a value its row stores holds each id at the position its rendering does: a set's
+   * members render in lineage order, which a hosted write's order need not be.
+   */
+  static aligned(this: void, kind: Kind): boolean {
+    switch (kind.kind) {
+      case "set":
+        return false;
+      case "list":
+      case "tree":
+        return Lineage.aligned(kind.item);
+      case "map":
+        return kind.fields.every(([, field]) => Lineage.aligned(field));
+      default:
+        return true;
+    }
+  }
+
+  static at(this: void, value: unknown, path: string): unknown {
+    return Pointer.read({ "": value }, `/${path}`);
+  }
+
+  static placed(this: void, value: unknown, placed: readonly Positions[]): Placed[] {
+    return placed.flatMap(({ path, table, from, count }) =>
+      (count === undefined
+        ? [path]
+        : Array.from({ length: count }, (_, at) => `${path}/${(from ?? 0) + at}`)
+      ).flatMap((at) => {
+        const id = Lineage.at(value, at);
+        return typeof id === "string" ? [{ path: at, table, id }] : [];
+      }),
+    );
+  }
+
+  /** {@link Calls}; a string elsewhere that `hosted` names only costs a stamp. */
+  static hosting(
+    this: void,
+    value: Value | undefined,
+    hosted: ReadonlyMap<string, string>,
+  ): Value | undefined {
+    if (hosted.size === 0 || value === undefined) return value;
+    const visit = (held: Value): Value => {
+      if (typeof held === "string") return hosted.get(held) ?? held;
+      if (Array.isArray(held)) return held.map(visit);
+      if (held === null || typeof held !== "object" || held instanceof ArrayBuffer) return held;
+      return Object.fromEntries(Object.entries(held).map(([key, item]) => [key, visit(item)]));
+    };
+    return visit(value);
+  }
+
+  /** Writes into `value` itself, so a caller hands it a copy it owns. */
+  static rewrite(
+    this: void,
+    value: Value | undefined,
+    placed: readonly Placed[],
+    lineage: (table: string, id: string) => string,
+  ): Value | undefined {
+    const root: { "": Value | undefined } = { "": value };
+    for (const { path, table, id } of placed) {
+      const next = lineage(table, id);
+      if (next !== id) Pointer.write(root, `/${path}`, next);
+    }
+    return root[""];
   }
 
   /**
@@ -174,3 +266,17 @@ export class Lineage {
 /** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */
 export const namedValidator = v.object({ table: v.string(), id: v.string(), lineage: v.string() });
 export type Named = Infer<typeof namedValidator>;
+
+export const positionsValidator = v.object({
+  path: v.string(),
+  table: v.string(),
+  from: v.optional(v.number()),
+  count: v.optional(v.number()),
+});
+export type Positions = Infer<typeof positionsValidator>;
+
+export interface Placed {
+  readonly path: string;
+  readonly table: string;
+  readonly id: string;
+}

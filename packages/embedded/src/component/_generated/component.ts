@@ -302,47 +302,67 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             head?: any;
             headDigest?: string;
+            heads?: Array<{
+              count?: number;
+              from?: number;
+              path: string;
+              table: string;
+            }>;
             held?: any;
+            ids?: Array<{
+              count?: number;
+              from?: number;
+              path: string;
+              table: string;
+            }>;
             kind: any;
             written?: any;
           }>;
         },
-        null | Array<{
-          cuts: Array<
-            | {
-                after: string;
-                before: string;
-                kind: "text";
-                marks?: Array<{
-                  from: number;
-                  key: string;
-                  to: number;
-                  value: any;
-                }>;
-                offset: number;
-                path: Array<string>;
-                removed: number;
-                rich: boolean;
-              }
-            | { key: string; kind: "key"; path: Array<string>; value?: any }
-            | {
-                kind: "member";
-                member: any;
-                path: Array<string>;
-                present: boolean;
-              }
-            | { kind: "value"; path: Array<string>; value?: any }
-            | {
-                field: any;
-                kind: "presence";
-                path: Array<string>;
-                present: boolean;
-              }
-          >;
-          digest: string;
-          field: string;
-          log: string;
-        }>,
+        null | {
+          logged: Array<{
+            cuts: Array<
+              | {
+                  after: string;
+                  before: string;
+                  kind: "text";
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
+                  offset: number;
+                  path: Array<string>;
+                  removed: number;
+                  rich: boolean;
+                }
+              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  kind: "member";
+                  member: any;
+                  path: Array<string>;
+                  present: boolean;
+                }
+              | { kind: "value"; path: Array<string>; value?: any }
+              | {
+                  field: any;
+                  kind: "presence";
+                  path: Array<string>;
+                  present: boolean;
+                }
+            >;
+            digest: string;
+            field: string;
+            log: string;
+          }>;
+          named: Array<{ id: string; lineage: string; table: string }>;
+          read: {
+            bytesRead: number;
+            databaseQueries: number;
+            documentsRead: number;
+          };
+        },
         Name
       >;
       lineages: FunctionReference<
@@ -362,8 +382,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       pairs: FunctionReference<
         "query",
         "internal",
-        { entered: boolean; field: string; kind: any },
         {
+          digest?: string;
+          entered: boolean;
+          field: string;
+          heads: Array<{ id: string; path: string; table: string }>;
+          kind: any;
+          rows: Array<{ id: string; table: string }>;
+        },
+        {
+          lineages: Array<string>;
           named: Array<{ id: string; lineage: string; table: string }>;
           read?: {
             bytesRead: number;

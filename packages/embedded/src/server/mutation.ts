@@ -170,36 +170,20 @@ export class Mutation {
       const result = await run.handle(this.handler, authored);
       await run.drain();
       const author = new Writes(run.capture, this.installation);
-      const writes = await author.list();
+      const writes = await author.entries();
       await run.close();
       const bump = run.capture.fenced();
       const logged = writes.filter(({ inserted }) => !inserted);
       const appended =
         logged.length === 0 && bump.length === 0
-          ? []
+          ? { logged: [], named: [], read: Meter.UNREAD }
           : await ctx.runMutation(component.fields.hosted, {
-              writes: await Promise.all(
-                logged.map(async (write) => {
-                  const held = await author.head(write);
-                  return {
-                    field: write.ref,
-                    kind: write.kind,
-                    ...(held === undefined
-                      ? {}
-                      : {
-                          head: held.value,
-                          headDigest: held.digest,
-                          ...(held.value === held.hosted ? {} : { held: held.hosted }),
-                        }),
-                    ...(write.written === undefined ? {} : { written: write.written }),
-                    digest: hashValue(Domain.PLAIN, write.value ?? null),
-                  };
-                }),
-              ),
+              writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
             });
       const stands = appended !== null;
-      const logs = new Map((appended ?? []).map((entry) => [entry.field, entry]));
+      if (appended !== null) run.capture.lineages.hand(appended.named, [], appended.read);
+      const logs = new Map((appended?.logged ?? []).map((entry) => [entry.field, entry]));
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
         const log = logs.get(ref);

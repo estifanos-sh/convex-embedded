@@ -263,6 +263,15 @@ export class Calls {
     return out;
   }
 
+  static #stale(this: void, result: unknown): number[] {
+    const held = typeof result === "string" ? /"read":(\{[^{}]*\})/.exec(result)?.[1] : undefined;
+    if (held === undefined) return [];
+    const read: unknown = JSON.parse(held);
+    const used = (name: string): number =>
+      typeof read === "object" && read !== null ? Number(Reflect.get(read, name) ?? 0) : 0;
+    return [used("databaseQueries"), used("documentsRead")];
+  }
+
   /** The documents and bytes its transaction has read so far. */
   static async #spent(this: void, raw: unknown, syscalls: unknown): Promise<number[]> {
     if (typeof raw !== "function") return [];
@@ -348,6 +357,7 @@ export class Calls {
             Calls.#tails(called),
             Calls.#tails(result),
             ...(await Calls.#spent(raw, syscalls)),
+            ...Calls.#stale(result),
           );
           if (target.endsWith("replays/hand"))
             console.log(Calls.HANDED, arg.match(/ordinal\\*"\s*:/g)?.length ?? 0);

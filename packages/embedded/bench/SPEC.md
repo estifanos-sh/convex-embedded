@@ -468,7 +468,9 @@ client's direct call appends 10 items to a list of 1,000, 2,000, 4,000 and 8,182
 ending on Convex's 8,192 array items: each append applied within the deployment's limits, its wall
 time reported, docs/spec/fields/hosted.yaml, Write; then one hosted write of a list of 8,192 items and
 one of a tree of 8,192 nodes applied within the component's memory, and one placing an item past
-them refused `limitExceeded`, docs/spec/runtime/limits/fields.yaml, Items; then a paper inserted listing
+them refused `limitExceeded`, docs/spec/runtime/limits/fields.yaml, Items; then a paper's 8,192 block ids,
+which no device wrote, moved and reversed, each applied, as Convex applies them, for the 256-command
+bound counts a device's record, docs/spec/fields/log.yaml, Hosted; then a paper inserted listing
 8,192 hosted block ids and an empty paper written with them, each applied or refused
 `limitExceeded` before it reads past Convex's index ranges, which it reports, docs/spec/fields/lineage.yaml,
 Lookup; and no component function passes Convex's warning line, the floor pass of 512 seeded blocks

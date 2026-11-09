@@ -182,7 +182,13 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
             ...(value === undefined
               ? {}
               : {
-                  value: await new Lineages(ctx, installation).lineage(table, field, value, ref),
+                  value: await new Lineages(ctx, installation).lineage(
+                    table,
+                    field,
+                    value,
+                    ref,
+                    value,
+                  ),
                 }),
             digest: seen,
           });
@@ -337,7 +343,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
       const held = row === null ? undefined : (fieldValue(row, field) as Value | undefined);
       const ref = Lineage.ref(table, rowId, field);
       const value =
-        held === undefined ? undefined : await lineages.lineage(table, field, held, ref);
+        held === undefined ? undefined : await lineages.lineage(table, field, held, ref, held);
       const renders = hashValue(Domain.PLAIN, held ?? null);
       writes.push({
         field: ref,

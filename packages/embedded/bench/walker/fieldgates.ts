@@ -29,7 +29,7 @@ import type {
   Unshown,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Shared, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Frontier } from "../../../../docs/spec/fields/merge.yaml";
 
 const row = makeFunctionReference<"query">("fieldlog:row");
@@ -44,6 +44,10 @@ const viewed = makeFunctionReference<
   { field: string; kind: unknown; after: ArrayBuffer; tail?: Tailed },
   { cuts: Cut[]; tail: Tailed; below: boolean }
 >("fieldlog:view");
+const createPaper = makeFunctionReference<"mutation">("papers:create");
+const seedPaper = makeFunctionReference<"mutation">("papers:seed");
+const orderPaper = makeFunctionReference<"mutation">("papers:order");
+const putKind = makeFunctionReference<"mutation">("kinds:put");
 const paired = makeFunctionReference<"query", { id: string }, { pair?: Value } | null>(
   "fieldlog:kind",
 );
@@ -95,6 +99,14 @@ export class FieldGates {
       [
         "reach: a key no known row wrote, past a range another key's rows absorbed",
         () => gates.reach(),
+      ],
+      ["unhosted: 64 ids appended to a hosted list of 256 to 7,168", () => gates.unhosted()],
+      [
+        "unhosted: replica-minted ids reordered and appended by hosted writes",
+        async () => {
+          await gates.minted("ids");
+          await gates.minted("members");
+        },
       ],
     ];
   }
@@ -765,6 +777,35 @@ export class FieldGates {
     );
   }
 
+  /** Each component call `named`'s runs made, with the ranges its stale query read beside its transaction's. */
+  static #calls(
+    this: void,
+    events: readonly Record<string, unknown>[],
+    named: string,
+  ): { path: string; bytes: number; queries: number; documents: number; stale: number }[] {
+    return events
+      .filter(({ identifier }) => String(identifier).replace(/\.js:/, ":") === named)
+      .flatMap(({ logLines }) => (Array.isArray(logLines) ? logLines : []))
+      .flatMap((line: unknown) => {
+        const messages: unknown =
+          typeof line === "object" && line !== null ? Reflect.get(line, "messages") : undefined;
+        if (!Array.isArray(messages)) return [];
+        const parts = messages
+          .flatMap((part) => String(part).split(/\s+/))
+          .map((part) => part.replace(/^'|'$/g, ""));
+        if (parts[0] !== "embedded-bench-call") return [];
+        return [
+          {
+            path: (parts[2] ?? "").split("/").slice(-2).join("/"),
+            bytes: Number(parts[3]) || 0,
+            queries: Number(parts[7]) || 0,
+            documents: Number(parts[8]) || 0,
+            stale: Number(parts[10]) || 0,
+          },
+        ];
+      });
+  }
+
   /** Each push's absorb lines, a record's to a line. */
   static #absorbed(this: void, events: readonly Record<string, unknown>[]): string[][][] {
     return events
@@ -861,6 +902,134 @@ export class FieldGates {
       failure.failure === undefined && differ === 0 && fresh.flipped.size > 0,
       `flipped: failure ${failure.failure}, ${differ} differ, ${fresh.flipped.size} flipped`,
     );
+  }
+
+  /** {@link Unhosted} */
+  async unhosted(): Promise<void> {
+    const { gate } = this;
+    const sizes = [256, 1_024, 2_560, 7_168];
+    const each = new Map<number, { queries: number; calls: number; bytes: number }>();
+    for (const size of sizes) {
+      const paper = String(await gate.hosted.mutation(createPaper, { run: `unhosted-${size}` }));
+      for (let held = 0; held < size; held += 512) {
+        const texts = Array.from({ length: Math.min(512, size - held) }, () => "b");
+        const ids: unknown = await gate.hosted.mutation(seedPaper, { paper, texts });
+        await gate.hosted.mutation(orderPaper, { paper, ids });
+      }
+      const ids: unknown = await gate.hosted.mutation(seedPaper, {
+        paper,
+        texts: Array.from({ length: 64 }, () => "b"),
+      });
+      await gate.idle();
+      const events = await gate.traced(async () => {
+        await gate.hosted.mutation(orderPaper, { paper, ids });
+      });
+      const ordered = FieldGates.#calls(events, "papers:order");
+      const stale = ordered.reduce((sum, { stale: read }) => sum + read, 0);
+      const { queries, documents } = ordered.at(-1) ?? { queries: 0, documents: 0 };
+      const bytes = ordered.reduce((sum, { bytes: sent }) => sum + sent, 0);
+      each.set(size, { queries: queries + stale, calls: ordered.length, bytes });
+      print(
+        `  64 ids appended to ${size}: ${queries + stale} index ranges (${stale} in stale queries), ${documents} documents, ${ordered.length} component calls, ${bytes} argument bytes (${ordered.map(({ path, queries: at, bytes: sent }) => `${path} ${sent} B to ${at}`).join(", ")})`,
+      );
+    }
+    for (const [few, many] of [
+      [256, 2_560],
+      [1_024, 7_168],
+    ] as const) {
+      const low = each.get(few) ?? { queries: 0, calls: 0, bytes: 0 };
+      const high = each.get(many) ?? { queries: 0, calls: 0, bytes: 0 };
+      const grown = (high.queries - low.queries) / (many - few);
+      print(
+        `  per id of the list from ${few} to ${many}: ${grown.toFixed(3)} index ranges (${low.queries} and ${high.queries}), ${((high.bytes - low.bytes) / (many - few)).toFixed(1)} argument bytes (${low.bytes} and ${high.bytes}), calls ${low.calls} and ${high.calls}`,
+      );
+      gate.check(low.queries > 0, `unhosted: papers:order at ${few} logged no index ranges`);
+      gate.check(
+        grown < 1 / 32,
+        `unhosted: an append's index ranges grow ${grown.toFixed(3)} per id the list already holds`,
+      );
+      for (const [size, held] of [
+        [few, low],
+        [many, high],
+      ] as const)
+        gate.check(
+          held.calls === 1,
+          `unhosted: an append at ${size} made ${held.calls} component calls`,
+        );
+    }
+  }
+
+  /** {@link Unhosted}: a list or set of replica-minted ids, reordered then appended by hosted writes. */
+  async minted(shape: "ids" | "members"): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#nested(`unhosted-${shape}`);
+    const a = await make();
+    const prefix = randomBytes(8);
+    let counter = 0;
+    const inserted = async (count: number) => {
+      const lineages = Array.from({ length: count }, () => {
+        counter += 1;
+        return Minted.text("notes", Uint8Array.of(...prefix, 0, 0, 0, 0, 0, 0, 0, counter));
+      });
+      const answers = await a.send(
+        lineages.map((lineage) => ({
+          ...a.record(
+            "notes:create",
+            () => ({}),
+            () => [],
+          ),
+          fields: [],
+          inserts: [{ ordinal: 0, table: "notes", localId: lineage }],
+        })),
+      );
+      const hosted = answers.map((answer) => answer.effects?.inserts?.[0]?.id ?? "");
+      return lineages.map((lineage, at) => ({ lineage, hosted: hosted[at] ?? "" }));
+    };
+    const first = await inserted(8);
+    if (first.some(({ hosted }) => hosted === ""))
+      return gate.fail(`unhosted ${shape}: an insert named no row`);
+    const placed = await a.send([a.put({ [shape]: first.map(({ lineage }) => lineage) })]);
+    gate.check(
+      placed.every(({ outcome }) => outcome === "merge"),
+      `unhosted ${shape}: the device's write answered ${placed.map(({ outcome }) => outcome).join(", ")}`,
+    );
+    await gate.idle();
+    const written = async (rows: readonly { lineage: string; hosted: string }[], label: string) => {
+      const events = await gate.traced(async () => {
+        await gate.hosted.mutation(putKind, {
+          id,
+          field: "nested",
+          value: { [shape]: rows.map(({ hosted }) => hosted) },
+        });
+      });
+      const calls = FieldGates.#calls(events, "kinds:put");
+      print(
+        `  ${shape} ${label}: ${calls.length} component calls (${calls.map(({ path }) => path).join(", ")})`,
+      );
+      gate.check(
+        calls.length === 1,
+        `unhosted ${shape}: the ${label} made ${calls.length} component calls`,
+      );
+      const c = await make();
+      const held = c.fold.value(undefined);
+      const fold: unknown =
+        held !== null && typeof held === "object" && !Array.isArray(held)
+          ? Reflect.get(held, shape)
+          : undefined;
+      const want = rows.map(({ lineage }) => lineage);
+      const got = Array.isArray(fold) ? fold.map(String) : [];
+      const same =
+        shape === "ids"
+          ? canonicalJson(got) === canonicalJson(want)
+          : canonicalJson([...got].sort()) === canonicalJson([...want].sort());
+      print(`  ${shape} ${label}: the log folds to ${got.length} lineages, as written: ${same}`);
+      gate.check(same, `unhosted ${shape}: after the ${label} the log holds ${canonicalJson(got)}`);
+    };
+    const reordered = [...first].reverse();
+    await written(reordered, "hosted reorder");
+    const more = await inserted(8);
+    await gate.idle();
+    await written([...reordered, ...more], "hosted append");
   }
 
   /**

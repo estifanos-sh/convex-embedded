@@ -11,6 +11,7 @@ import { Bytes } from "./bytes";
 import { Compile } from "./compile";
 import { type Cut, Cuts } from "./cut";
 import { Field, type Owner } from "./field";
+import { Lineage, type Named as Pair, type Positions } from "./lineage";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
@@ -33,6 +34,7 @@ import type {
   Stated,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
+import type { Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
 
 /** {@link Cursor} */
 const HOSTED_SEQ = Number.MIN_SAFE_INTEGER;
@@ -66,6 +68,8 @@ export interface Hosting {
   readonly headDigest?: string | undefined;
   readonly written?: Value | undefined;
   readonly digest: string;
+  readonly heads?: readonly Positions[] | undefined;
+  readonly ids?: readonly Positions[] | undefined;
 }
 
 /** {@link Hosted} */
@@ -78,6 +82,8 @@ export interface Compiled {
   readonly adopted?: Step;
   readonly written?: Step;
   readonly cuts: Cut[];
+  /** {@link Unhosted} */
+  readonly named?: Pair[];
 }
 
 /** {@link Stamped} */
@@ -306,27 +312,35 @@ export class Writing {
     this: void,
     db: QueryCtx["db"],
     snapshot: bigint,
-    { field: ref, kind, head, headDigest, written, digest }: Hosting,
+    hosting: Hosting,
   ): Promise<Compiled | undefined> {
+    const { field: ref, kind, headDigest, digest } = hosting;
     const tail = new Tail();
     const opened = await Field.open(db, ref, kind, snapshot, tail, false);
     if (opened.root === null) return undefined;
     const now = stamp(snapshot);
     const seen = headDigest ?? NOTHING;
-    const adopted =
-      seen === (opened.digest ?? NOTHING)
-        ? undefined
-        : await Writing.adoption(opened, head, seen, now);
+    const current = seen === (opened.digest ?? NOTHING);
+    const { head, written, named } = await Writing.#lineaged(
+      db,
+      opened,
+      current && Lineage.aligned(kind),
+      hosting,
+    );
+    const adopted = current ? undefined : await Writing.adoption(opened, head, seen, now);
     const field =
       adopted === undefined ? opened : await Field.open(db, ref, kind, snapshot, tail, false);
-    const stepped = adopted === undefined ? {} : { adopted };
+    const stepped = {
+      ...(adopted === undefined ? {} : { adopted }),
+      ...(named.length === 0 ? {} : { named }),
+    };
     const writer = Writer.deployment();
     const counter = field.shown.get(writer.hex) + 1;
     const row = await Compile.row(field, head, written, [writer, counter], now);
     if (row.ops.length === 0) {
       if ((field.digest ?? NOTHING) !== digest)
         return { ...stepped, written: { digest }, cuts: [] };
-      return adopted === undefined ? undefined : { adopted, cuts: [] };
+      return adopted === undefined ? undefined : { ...stepped, cuts: [] };
     }
     const after = field.shown;
     after.raise(writer.hex, counter);
@@ -334,6 +348,33 @@ export class Writing {
       ...stepped,
       written: { digest, row: Bytes.buffer(row.encode()) },
       cuts: await field.view(after, row),
+    };
+  }
+
+  /** {@link Unhosted} */
+  static async #lineaged(
+    this: void,
+    db: QueryCtx["db"],
+    field: Field,
+    aligned: boolean,
+    { head, heads = [], written, ids = [] }: Hosting,
+  ): Promise<{ head: Value | undefined; written: Value | undefined; named: Pair[] }> {
+    const held = Lineage.placed(head, heads);
+    const placed = Lineage.placed(written, ids);
+    if (held.length === 0 && placed.length === 0) return { head, written, named: [] };
+    const rendered = aligned && held.length > 0 ? await Render.value(field) : undefined;
+    const known = await new Lineage(db).unhosted(rendered, aligned ? held : [], [
+      ...held,
+      ...placed,
+    ]);
+    const lineage = (table: string, id: string) => known.get(`${table}\u0000${id}`) ?? id;
+    return {
+      head: Lineage.rewrite(head, held, lineage),
+      written: Lineage.rewrite(written, placed, lineage),
+      named: [...known].flatMap(([key, of]) => {
+        const [table = "", id = ""] = key.split("\u0000");
+        return of === id ? [] : [{ table, id, lineage: of }];
+      }),
     };
   }
 

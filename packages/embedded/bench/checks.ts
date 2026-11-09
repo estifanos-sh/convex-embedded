@@ -192,7 +192,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `hosted-list`: a client's direct call appends to a list of 1,000 to 8,192 items, each append
  *   applied within the deployment's limits, its wall time reported; then one write of a list of
  *   8,192 items and one of a tree of 8,192 nodes are applied, and one placing an item past them is
- *   refused `limitExceeded` (`hostedlist.ts`).
+ *   refused `limitExceeded`; a paper's 8,192 block ids moved and reversed are applied, for a field
+ *   no device wrote holds no log (`hostedlist.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `removed`: a device offline removes an optional collaborative field, by patch and by replace,

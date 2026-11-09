@@ -12,6 +12,7 @@ import { Verdict } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
 import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
 import type { Lookup, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
+import type { Hosted } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -46,8 +47,9 @@ const FILLS = [
  * of 8,192 nodes, each applied in one hosted write, within the component's 64 MB of memory; and one
  * placing an item past them, refused `limitExceeded` before it places anything. Last, a paper's
  * list of 8,192 block ids reordered in one hosted write whose cut is the whole list
- * ({@link Unhosted}): its last 100 moved first, applied within the deployment's index ranges, and
- * all of it reversed, refused `limitExceeded` as a record past 256 commands. Then a paper inserted
+ * ({@link Unhosted}): its last 100 moved first, and all of it reversed, each applied within the
+ * deployment's index ranges, for a field no device wrote holds no log whose record a bound counts
+ * ({@link Hosted}). Then a paper inserted
  * listing all 8,192 ids and an empty paper written with them ({@link Lookup}): each applied, or
  * refused `limitExceeded` before Convex refuses its reads. The seeding's floor passes are held
  * below Convex's warning line. The report's rows are each timed write's wall time,
@@ -163,11 +165,13 @@ export class HostedListCheck {
       });
       stage = `reverse ${ids.length} block ids`;
       try {
+        const reversing = performance.now();
         await hosted.mutation(arrange, { paper, ids: [...ids].reverse() });
-        failures.push(`${stage}: a record of ${ids.length - 1} moves was applied`);
+        console.log(
+          `hosted-list: ${stage}: applied in ${(performance.now() - reversing).toFixed(0)} ms`,
+        );
       } catch (error) {
-        if (!HostedListCheck.#limited(error))
-          failures.push(`${stage}: refused otherwise: ${String(error).slice(0, 300)}`);
+        failures.push(`${stage}: refused: ${String(error).slice(0, 300)}`);
       }
       stage = `insert a paper listing ${ids.length} block ids`;
       failures.push(

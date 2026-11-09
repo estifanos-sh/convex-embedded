@@ -101,7 +101,7 @@ export class Run {
             replay?.written ?? [],
             hosting,
             async (table: string, field: string, value: Value, ref: string) =>
-              await this.capture.lineages.lineage(table, field, value, ref),
+              await this.capture.lineages.lineage(table, field, value, ref, value),
             joining !== undefined,
             replay?.tails ?? [],
             views,

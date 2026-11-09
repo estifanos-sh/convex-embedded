@@ -33,6 +33,13 @@ export class Pointer {
     return root;
   }
 
+  static read(root: unknown, pointer: string): unknown {
+    let held = root;
+    for (const part of Pointer.parts(pointer))
+      held = Array.isArray(held) ? held[Number(part)] : own(held, part);
+    return held;
+  }
+
   /** The pointer's segments, unescaped. */
   static parts(pointer: string): string[] {
     if (pointer === "") return [];

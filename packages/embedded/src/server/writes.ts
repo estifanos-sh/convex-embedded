@@ -2,7 +2,7 @@ import { ConvexError, type ValidatorJSON, type Value } from "convex/values";
 
 import { hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
-import { Lineage } from "../component/sequenced/lineage";
+import { Lineage, type Positions } from "../component/sequenced/lineage";
 import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
 import { validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
@@ -18,6 +18,7 @@ import type {
   Written as WrittenLaw,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 
 export interface Written {
   readonly table: string;
@@ -29,6 +30,20 @@ export interface Written {
   /** {@link Removed} */
   readonly written: Value | undefined;
   readonly value: Value | undefined;
+}
+
+export type Entry = Omit<Written, "written">;
+
+export interface Hosting {
+  readonly field: string;
+  readonly kind: Kind | undefined;
+  readonly head?: Value;
+  readonly headDigest?: string;
+  readonly held?: Value;
+  readonly heads?: Positions[];
+  readonly written?: Value;
+  readonly ids?: Positions[];
+  readonly digest: string;
 }
 
 /** {@link WrittenLaw} */
@@ -58,9 +73,9 @@ export class Writes {
     private readonly installation: Installation,
   ) {}
 
-  async list(): Promise<Written[]> {
-    const { ledger, lineages } = this.capture;
-    const out: Written[] = [];
+  async entries(): Promise<Entry[]> {
+    const { ledger } = this.capture;
+    const out: Entry[] = [];
     const entries = [
       ...ledger.initializers().map(({ rowId, ...entry }) => ({ ...entry, rowId, inserted: true })),
       ...ledger.merged().map(({ id, ...entry }) => ({ ...entry, rowId: id, inserted: false })),
@@ -68,51 +83,85 @@ export class Writes {
     for (const { table, rowId, field, value, inserted } of entries) {
       const kind = this.installation.kinds.get(table)?.get(field);
       const held = value as Value;
+      const ref = Lineage.ref(table, rowId, field);
       if (held === null) {
-        if (!inserted)
-          out.push({
-            table,
-            rowId,
-            field,
-            ref: Lineage.ref(table, rowId, field),
-            kind,
-            inserted,
-            written: undefined,
-            value: undefined,
-          });
+        if (!inserted) out.push({ table, rowId, field, ref, kind, inserted, value: undefined });
         continue;
       }
       this.#check(table, field, kind, held);
+      out.push({ table, rowId, field, ref, kind, inserted, value: held });
+    }
+    return out;
+  }
+
+  async list(): Promise<Written[]> {
+    const { lineages } = this.capture;
+    const out: Written[] = [];
+    for (const entry of await this.entries()) {
+      const { table, rowId, field, ref, inserted, value } = entry;
+      const base = inserted || value === undefined ? null : await this.capture.base(table, rowId);
       out.push({
-        table,
-        rowId,
-        field,
-        ref: Lineage.ref(table, rowId, field),
-        kind,
-        inserted,
-        written: await lineages.lineage(table, field, held, Lineage.ref(table, rowId, field)),
-        value: held,
+        ...entry,
+        written:
+          value === undefined
+            ? undefined
+            : await lineages.lineage(
+                table,
+                field,
+                value,
+                ref,
+                base === null ? undefined : fieldValue(base, field),
+              ),
       });
     }
     return out;
   }
 
-  async head({
-    table,
-    rowId,
-    field,
-    ref,
-    inserted,
-  }: Written): Promise<{ value: Value; digest: string; hosted: Value } | undefined> {
+  /** {@link Unhosted} */
+  async hosting(entry: Entry): Promise<Hosting> {
+    const { table, field, ref, kind, value } = entry;
+    const { lineages } = this.capture;
+    const head = await this.#held(entry);
+    const based = head === undefined ? undefined : lineages.placed(table, field, head);
+    const written = value === undefined ? undefined : lineages.placed(table, field, value);
+    return {
+      field: ref,
+      kind,
+      ...(head === undefined || based === undefined
+        ? {}
+        : {
+            head: based.value,
+            headDigest: hashValue(Domain.PLAIN, head),
+            ...(based.value === head ? {} : { held: head }),
+            ...(based.ids.length === 0 ? {} : { heads: based.ids }),
+          }),
+      ...(written === undefined
+        ? {}
+        : { written: written.value, ...(written.ids.length === 0 ? {} : { ids: written.ids }) }),
+      digest: hashValue(Domain.PLAIN, value ?? null),
+    };
+  }
+
+  async #held({ table, rowId, field, inserted }: Entry): Promise<Value | undefined> {
     if (inserted) return undefined;
     const row = await this.capture.base(table, rowId);
     if (row === null)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${rowId}`);
-    const held = fieldValue(row, field) as Value | undefined;
+    return fieldValue(row, field) as Value | undefined;
+  }
+
+  async head(written: Entry): Promise<{ value: Value; digest: string; hosted: Value } | undefined> {
+    const held = await this.#held(written);
     return held === undefined
       ? undefined
       : {
-          value: await this.capture.lineages.lineage(table, field, held, ref),
+          value: await this.capture.lineages.lineage(
+            written.table,
+            written.field,
+            held,
+            written.ref,
+            held,
+          ),
           digest: hashValue(Domain.PLAIN, held),
           hosted: held,
         };
@@ -134,7 +183,7 @@ export class Writes {
       const held = carried.get(written.ref);
       carried.delete(written.ref);
       if (held === undefined && written.value === undefined) {
-        if ((await this.head(written)) === undefined) continue;
+        if ((await this.#held(written)) === undefined) continue;
       }
       const bound = {
         ...(held?.cap === undefined ? {} : { cap: held.cap }),

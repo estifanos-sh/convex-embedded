@@ -71,6 +71,7 @@ interface Answer {
   readonly readyThrough: number;
   readonly stamp?: number;
   readonly error?: { readonly code?: string; readonly refusal?: string; readonly reason?: string };
+  readonly effects?: { readonly inserts?: readonly { readonly id: string }[] };
   readonly fields?: readonly {
     readonly field: string;
     readonly row?: ArrayBuffer;
@@ -516,6 +517,7 @@ export class FieldLog {
     let count = 0;
     for (let cursor: string | null = null; ;) {
       const page = (await this.hosted.query(busy, {
+        since: 0,
         paginationOpts: { numItems: 1024, cursor },
       })) as { count: number; continueCursor: string; isDone: boolean };
       count += page.count;

@@ -42,8 +42,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             memory (crates/bench, printed), or the A/B harness: each
                             case's two sides interleaved operation by operation in one process
                             (bench/ab; iOS and Android: native/diagnose.ts --ab)
-                            or the field log's gates against a private backend, no device
-                            (fields: walker/fieldlog.ts, each function's reads from its log)
+                            or the field log's gates against a private backend, or with
+                            --cloud URL that preview, no device (fields: walker/fieldlog.ts,
+                            each function's reads from its log; FIELDLOG_ONLY picks sections)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or
@@ -732,16 +733,17 @@ const browserRace = async (prefix: string): Promise<void> => {
  * Deploy an application's functions (the bench's by default) to `backend` from a throwaway
  * project in the build cache.
  */
-const fieldsRace = async (prefix: string): Promise<void> => {
+const fieldsRace = async (prefix: string, cloud: Cloud | undefined): Promise<void> => {
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
   const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-  await using backend = await Backend.open(
-    `fields-${process.pid}`,
-    workspace.bin("convex"),
-    workspace.package,
-  );
+  await using local =
+    cloud === undefined
+      ? await Backend.open(`fields-${process.pid}`, workspace.bin("convex"), workspace.package)
+      : undefined;
+  const backend = cloud ?? local;
+  if (backend === undefined) return;
   const project = await deploy(backend);
   const log = `${prefix}-functions.jsonl`;
   const logs = LogTail.open(
@@ -1489,7 +1491,10 @@ const main = async (): Promise<void> => {
     return;
   }
   if (values.race === "fields") {
-    await fieldsRace(out("fields"));
+    const [preview, ...rest] = (list(values.cloud) ?? []).map(Cloud.decode);
+    if (rest.length > 0 || (values.cloud !== undefined && preview === undefined))
+      throw new Error("--race fields --cloud names one preview, https://<name>.convex.cloud");
+    await fieldsRace(out("fields"), preview);
     return;
   }
   if (values.race !== "linear")

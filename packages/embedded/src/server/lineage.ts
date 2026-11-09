@@ -1,12 +1,14 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
 
 import { Meter, type Read } from "../component/meter";
+import { Domain } from "../lib/domain";
+import { hashValue } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
 import type { IdReference } from "../schema/id";
-import type { Named } from "../component/sequenced/lineage";
+import type { Named, Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
@@ -105,13 +107,42 @@ export class Lineages {
   }
 
   /** `value`, written to `table.field` by a handler, with each hosted id as its lineage id ({@link Unhosted}). */
-  async lineage<T>(table: string, field: string, value: T, ref?: string): Promise<T> {
+  async lineage<T>(
+    table: string,
+    field: string,
+    value: T,
+    ref?: string,
+    base?: unknown,
+  ): Promise<T> {
     const references = this.#references(table, field, value);
     if (references.length === 0) return value;
-    if (ref !== undefined && this.#unknown(references).length > 0)
-      await this.#grouped(table, field, ref);
+    if (ref !== undefined) await this.#grouped(table, field, ref, references, base);
     const named = await this.#named(references);
     return Lineages.#rewrite(field, value, references, named);
+  }
+
+  /** {@link Unhosted} */
+  placed<T>(table: string, field: string, value: T): { value: T; ids: Positions[] } {
+    const references = this.#references(table, field, value);
+    if (references.length === 0) return { value, ids: [] };
+    const unknown = new Set(
+      this.#unknown(references).map(({ table: owner, id }) => `${owner}\u0000${id}`),
+    );
+    const named = ({ table: owner, id }: { table: string; id: string }) => {
+      const key = `${owner}\u0000${id}`;
+      return this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+    };
+    const moves = references.some((reference) => named(reference) !== reference.id);
+    return {
+      value: moves ? Lineages.#rewrite(field, value, references, named) : value,
+      ids: Lineages.#positions(
+        references.flatMap(({ path, table: owner, id }) =>
+          unknown.has(`${owner}\u0000${id}`)
+            ? [{ path: Lineages.#within(path), table: owner }]
+            : [],
+        ),
+      ),
+    };
   }
 
   /**
@@ -152,18 +183,78 @@ export class Lineages {
   }
 
   /** {@link Unhosted} */
-  async #grouped(table: string, field: string, ref: string): Promise<void> {
+  async #grouped(
+    table: string,
+    field: string,
+    ref: string,
+    references: readonly { table: string; id: string }[],
+    base: unknown,
+  ): Promise<void> {
     if (this.#groups.has(ref)) return;
+    const pending = this.#unknown(references);
+    if (pending.length === 0) return;
+    const heads = this.#references(table, field, base);
     this.#groups.add(ref);
     const { ctx } = this;
     const { pairs: reference } = this.installation.component.fields;
-    const args = { field: ref, kind: this.installation.kinds.get(table)?.get(field) };
-    const { named, read } =
+    const args = {
+      field: ref,
+      kind: this.installation.kinds.get(table)?.get(field),
+      rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
+      ...(base === undefined ? {} : { digest: hashValue(Domain.PLAIN, base) }),
+      heads: heads.map(({ path, table: owner, id }) => ({
+        path: Lineages.#within(path),
+        table: owner,
+        id,
+      })),
+    };
+    const { named, lineages, read } =
       "runMutation" in ctx
         ? await ctx.runQuery(reference, { ...args, entered: false }, { useStaleSnapshot: true })
         : await ctx.runQuery(reference, { ...args, entered: true });
     if (read !== undefined) this.#unmetered = Meter.more(this.#unmetered, read);
     this.hand(named, []);
+    pending.forEach(({ table: owner, id }, at) => {
+      const lineage = lineages[at];
+      this.#lineaged.set(
+        `${owner}\u0000${id}`,
+        lineage === undefined || lineage === id ? null : lineage,
+      );
+    });
+  }
+
+  static #positions(this: void, paths: readonly { path: string; table: string }[]): Positions[] {
+    const runs = new Map<string, { path: string; table: string; at: number[] }>();
+    const out: Positions[] = [];
+    for (const { path, table } of paths) {
+      const end = path.lastIndexOf("/");
+      const segment = path.slice(end + 1);
+      const at = Number(segment);
+      if (end < 0 || String(at) !== segment || !Number.isSafeInteger(at) || at < 0) {
+        out.push({ path, table });
+        continue;
+      }
+      const parent = path.slice(0, end);
+      const key = `${table}\u0000${parent}`;
+      const run = runs.get(key) ?? { path: parent, table, at: [] };
+      run.at.push(at);
+      runs.set(key, run);
+    }
+    for (const { path, table, at } of runs.values()) {
+      at.sort((left, right) => left - right);
+      let from = 0;
+      for (let next = 1; next <= at.length; next += 1) {
+        if (next < at.length && at[next] === (at[next - 1] ?? 0) + 1) continue;
+        out.push({ path, table, from: at[from] ?? 0, count: next - from });
+        from = next;
+      }
+    }
+    return out;
+  }
+
+  static #within(this: void, path: string): string {
+    const end = path.indexOf("/", 1);
+    return end === -1 ? "" : path.slice(end);
   }
 
   /** The lineage id of each hosted row `references` names, looking up only those not yet known. */
@@ -270,7 +361,12 @@ export class Lineages {
   }
 
   /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */
-  hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
+  hand(
+    pairs: readonly Named[],
+    numbers: readonly { table: string; number: number }[],
+    read: Read = Meter.UNREAD,
+  ): void {
+    this.#unmetered = Meter.more(this.#unmetered, read);
     for (const { table, number } of numbers) this.#numbers.set(table, number);
     for (const { table, id, lineage } of pairs) {
       this.#found.set(`${table}\u0000${lineage}`, id);

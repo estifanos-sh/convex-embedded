@@ -65,13 +65,19 @@ Shared:
 
 Unhosted:
   rule: >-
-    A run names each id its write hands the compile that the call already knows (a row the push
-    inserted, read or paired); when another remains, it takes once a call the pairs of the minted
-    lineages the field's `B` holds (a list's or set's members, a map's keys, its cells), each looked
-    up in its `mints` page, read in a mutation on its snapshot, for a pair never changes once minted
-    and a fold moving `B` meets no write, so a write of a list of rows other replicas minted reads the field's
-    pages and a page per 32 of their counters, and only an id `B` does not hold costs its insertion's
-    index range.
+    A run writes each id it already knows the lineage of (a row the push inserted, read or paired)
+    as that lineage, and names every other where the field's `B` stands on the call's snapshot. A
+    hosted run does so inside its one component call (mutations/replay.yaml, Calls): it hands the
+    value as the handler wrote it and the row's value it writes over, each with the paths where
+    its validator types `v.id` and the run knows no lineage, and the stale query compiling the
+    field names them, so a field with no log root names nothing. A replay, whose verdict compares
+    digests of the lineage form, names them before its verdict, once a call for the field, by a
+    stale query that also takes the pairs of the minted lineages `B` holds. Either way, where the
+    row's value is `B` rendered (its digest the field's), an id it places is the lineage `B` holds
+    at that `v.id` position, never a string another position holds; only another id costs its
+    insertion's index range, which the snapshot answers, for a row the transaction inserted is a
+    hosted row, its own lineage, or a pair the run knows (Shared). So an append to a list of
+    hosted ids reads no insertion, and its call carries the list once each way it writes.
   from: [Rendered, Shared, principles.Cost]
 
 Lookup:

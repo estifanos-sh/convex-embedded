@@ -24,7 +24,7 @@ import { Collect } from "./sequenced/collect";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
-import { Lineage, namedValidator } from "./sequenced/lineage";
+import { Lineage, namedValidator, positionsValidator } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
 import { Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
@@ -432,36 +432,42 @@ const hostingValidator = v.object({
   written: v.optional(v.any()),
   digest: v.string(),
   held: v.optional(v.any()),
+  heads: v.optional(v.array(positionsValidator)),
+  ids: v.optional(v.array(positionsValidator)),
 });
 
-/** {@link Hosted}, {@link Snapshot} */
-export const compile = internalQuery({
-  args: { writes: v.array(hostingValidator) },
-  returns: v.array(
+const compiledValidator = v.object({
+  compiled: v.array(
     v.object({
       field: v.string(),
       adopted: v.optional(stepValidator),
       written: v.optional(stepValidator),
       cuts: v.array(cutValidator),
+      named: v.optional(v.array(namedValidator)),
     }),
   ),
+  read: readValidator,
+});
+
+/** {@link Hosted}, {@link Snapshot} */
+export const compile = internalQuery({
+  args: { writes: v.array(hostingValidator) },
+  returns: compiledValidator,
   handler: async (ctx, { writes }) => {
     const snapshot = ctx.meta.getSnapshotTs();
-    const out = [];
+    const compiled = [];
     for (const write of writes) {
-      const compiled = await Writing.compile(ctx.db, snapshot, write);
-      if (compiled !== undefined) out.push({ field: write.field, ...compiled });
+      const step = await Writing.compile(ctx.db, snapshot, write);
+      if (step !== undefined) compiled.push({ field: write.field, ...step });
     }
-    return out;
+    return { compiled, read: await Meter.read(ctx.meta) };
   },
 });
 
-/** {@link Hosted}, {@link Calls}, {@link Snapshot} */
-export const hosted = mutation({
-  args: { writes: v.array(hostingValidator), bump: v.array(rowValidator) },
-  returns: v.union(
-    v.null(),
-    v.array(
+const hostedValidator = v.union(
+  v.null(),
+  v.object({
+    logged: v.array(
       v.object({
         field: v.string(),
         log: v.string(),
@@ -469,13 +475,21 @@ export const hosted = mutation({
         cuts: v.array(cutValidator),
       }),
     ),
-  ),
-  handler: async (ctx, { writes, bump }) => {
+    named: v.array(namedValidator),
+    read: readValidator,
+  }),
+);
+
+/** {@link Hosted}, {@link Calls}, {@link Snapshot} */
+export const hosted = mutation({
+  args: { writes: v.array(hostingValidator), bump: v.array(rowValidator) },
+  returns: hostedValidator,
+  handler: async (ctx, { writes, bump }): Promise<Infer<typeof hostedValidator>> => {
     if (!(await Stamp.stands(ctx))) return null;
     await Secret.open(ctx.db);
-    const compiled =
+    const { compiled, read }: Infer<typeof compiledValidator> =
       writes.length === 0
-        ? []
+        ? { compiled: [], read: Meter.UNREAD }
         : await ctx.runQuery(internal.fields.compile, { writes }, { useStaleSnapshot: true });
     const based = new Map(
       writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
@@ -484,17 +498,22 @@ export const hosted = mutation({
     const writing = new Writing(ctx.db, snapshot);
     for (const row of bump) await writing.bump(row);
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
+    const named = compiled.flatMap((step) => step.named ?? []);
+    const hostedOf = new Map(named.map(({ id, lineage }) => [lineage, id]));
     for (const { field, adopted, written, cuts } of compiled) {
       if (adopted?.row !== undefined)
         await writing.hosted(field, Row.decode(Bytes.of(adopted.row)), adopted.digest);
       else if (adopted !== undefined) await writing.shown(field, adopted.digest, snapshot);
       if (written?.row !== undefined) {
-        const digest = hashValue(Domain.PLAIN, Cuts.apply(based.get(field), cuts) ?? null);
+        const digest = hashValue(
+          Domain.PLAIN,
+          Lineage.hosting(Cuts.apply(based.get(field), cuts), hostedOf) ?? null,
+        );
         const log = await writing.hosted(field, Row.decode(Bytes.of(written.row)), digest);
         logged.push({ field, log, digest, cuts });
       } else if (written !== undefined) await writing.shown(field, written.digest);
     }
-    return logged;
+    return { logged, named, read };
   },
 });
 
@@ -847,16 +866,38 @@ export const lineages = query({
 
 /** {@link Unhosted} */
 export const pairs = query({
-  args: { field: v.string(), kind: v.any(), entered: v.boolean() },
-  returns: v.object({ named: v.array(namedValidator), read: v.optional(readValidator) }),
-  handler: async (ctx, { field, kind, entered }) => {
+  args: {
+    field: v.string(),
+    kind: v.any(),
+    entered: v.boolean(),
+    rows: v.array(v.object({ table: v.string(), id: v.string() })),
+    digest: v.optional(v.string()),
+    heads: v.array(v.object({ path: v.string(), table: v.string(), id: v.string() })),
+  },
+  returns: v.object({
+    named: v.array(namedValidator),
+    lineages: v.array(v.string()),
+    read: v.optional(readValidator),
+  }),
+  handler: async (ctx, { field, kind, entered, rows, digest, heads }) => {
     const stands = (await new Stamp(ctx.db).read()) === "current";
     const held = stands ? await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs()) : null;
-    const named =
-      held === null || held.root === null
-        ? []
-        : await new Lineage(ctx.db).pairs([await Render.value(held)]);
-    return entered ? { named } : { named, read: await Meter.read(ctx.meta) };
+    const value = held === null || held.root === null ? undefined : await Render.value(held);
+    const lineage = new Lineage(ctx.db);
+    const named = value === undefined ? [] : await lineage.pairs([value]);
+    const paired = new Map(named.map(({ table, id, lineage: of }) => [`${table}\u0000${id}`, of]));
+    const current =
+      value !== undefined && held !== null && digest === held.digest && Lineage.aligned(held.kind);
+    const known = await lineage.unhosted(
+      current ? value : undefined,
+      current ? heads : [],
+      rows.filter(({ table, id }) => !paired.has(`${table}\u0000${id}`)),
+    );
+    const lineages = rows.map(
+      ({ table, id }) =>
+        paired.get(`${table}\u0000${id}`) ?? known.get(`${table}\u0000${id}`) ?? id,
+    );
+    return entered ? { named, lineages } : { named, lineages, read: await Meter.read(ctx.meta) };
   },
 });
 
