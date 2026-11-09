@@ -27,32 +27,22 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { hashValue } from "../lib/hash";
-import { Domain } from "../lib/domain";
 import { Value } from "../client/value";
-import { pointerPart } from "../schema/id";
-import { fieldValue } from "../schema/field";
+import { Answer, answeredValidator, askValidator, type Answered, type Ask } from "./answer";
 import { keysValidator, type Keyring } from "./bounds";
-import { Capture, memberKey } from "./capture";
+import { Capture } from "./capture";
 import { Lineages } from "./lineage";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import { Position } from "./position";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
-import type {
-  Fingerprint,
-  Lean,
-  Projected,
-  Stand,
-  Unreturned,
-} from "../../../../docs/spec/sync/pages.yaml";
+import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 
@@ -119,6 +109,8 @@ const transportValidator = v.object({
   /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
   measure: v.optional(boundaryValidator),
   keys: v.optional(keysValidator),
+  /** {@link Reduced}: a page's own run, never a nested one, answers what its read is built from. */
+  ask: v.optional(askValidator),
 });
 
 /** {@link Stand} */
@@ -148,6 +140,16 @@ const trackedRowValidator = v.object({
 
 const transportResultValidator = v.union(
   v.object({
+    embeddedResult: v.literal("answered"),
+    answered: answeredValidator,
+    continueCursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+    reads: v.array(readValidator),
+    start: v.optional(startValidator),
+    measured: v.optional(measuredValidator),
+    journaled: v.optional(v.literal(true)),
+  }),
+  v.object({
     embeddedResult: v.literal("eligible"),
     result: v.any(),
     rows: v.array(trackedRowValidator),
@@ -171,68 +173,6 @@ const transportResultValidator = v.union(
     reason: v.union(v.literal("foreign"), v.literal("cycle")),
   }),
 );
-
-/**
- * A file a row a page's answer carries names, as the deployment holds it where it ran the page:
- * its metadata (the digest lowercase hex, the creation time in whole milliseconds) and the URL its
- * bytes are read from, or `null` once it holds no such file.
- */
-const pageFileValidator = v.object({
-  storageId: v.string(),
-  file: v.union(
-    v.null(),
-    v.object({
-      sha256: v.string(),
-      size: v.number(),
-      contentType: v.optional(v.string()),
-      creationTime: v.number(),
-      url: v.string(),
-    }),
-  ),
-});
-
-/** {@link Lean}, {@link Unreturned} */
-const pageChangeValidator = v.union(
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    fields: v.any(),
-    files: v.optional(v.array(v.string())),
-    caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
-  }),
-  v.object({ table: v.string(), rowId: v.string(), withheld: v.literal(true) }),
-);
-
-/**
- * The rows a page's answer carries, with the files they name (`files`): what changed of the
- * page's members, never the members it leaves alone, each hash of them the device's to name
- * ({@link Lean}).
- */
-export const pageRowsValidator = v.object({
-  changes: v.array(pageChangeValidator),
-  files: v.array(pageFileValidator),
-});
-
-/** A page's part of its query's result (`resultPart`). */
-export const resultPartValidator = v.object({
-  result: v.any(),
-  /** {@link Lean} */
-  resultRows: v.optional(
-    v.array(
-      v.object({
-        path: v.string(),
-        table: v.string(),
-        rowId: v.string(),
-        keys: v.optional(v.array(v.string())),
-      }),
-    ),
-  ),
-  /** {@link Lean} */
-  resultKeys: v.optional(v.array(v.string())),
-  /** {@link Unreturned} */
-  withheld: v.optional(v.literal(true)),
-  resultHash: v.string(),
-});
 
 /**
  * Registers one replicated query: the application's function, with exactly the arguments and return
@@ -295,6 +235,26 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         };
       }
       const { capture } = ran;
+      if (transport.ask !== undefined) {
+        const result = record(ran.value);
+        return {
+          embeddedResult: "answered",
+          answered: await Answer.of(
+            ctx,
+            installation,
+            ran.value,
+            capture.read(ran.value),
+            capture.minted,
+            transport.ask,
+          ),
+          continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
+          isDone: result?.isDone !== false,
+          reads: capture.reads?.list() ?? [],
+          ...(capture.start === undefined ? {} : { start: capture.start }),
+          ...(capture.measured === undefined ? {} : { measured: capture.measured }),
+          ...(capture.journaled ? { journaled: true as const } : {}),
+        };
+      }
       return {
         embeddedResult: "eligible",
         result: ran.value,
@@ -402,6 +362,8 @@ class QueryRun {
                   "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
                 );
               }
+              if (nested.embeddedResult === "answered")
+                throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
               capture.reads?.add(nested.reads);
               if (nested.journaled === true) capture.journaled = true;
               if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
@@ -466,25 +428,26 @@ export function mutationCall<DataModel extends GenericDataModel>(
   return call as GenericMutationCtx<DataModel>["runMutation"];
 }
 
+/** {@link Reduced} */
 export async function invokeQueryCapture(
   ctx: GenericQueryCtx<GenericDataModel>,
   component: EmbeddedComponent,
   functionName: string,
   args: unknown,
-  limits?: TransactionLimits,
-  page = false,
+  ask: Ask,
+  limits: TransactionLimits,
   boundary?: Boundary,
   measure?: Boundary,
   keys?: Keyring,
 ): Promise<{
-  result: unknown;
-  rows: QueryRow[];
+  answered?: Answered;
+  continueCursor: string | null;
+  isDone: boolean;
   reads: Read[];
   refused?: Refused;
   start?: Start;
   measured?: Measured;
   journaled?: true;
-  minted?: Minted[];
 }> {
   const installation = componentIdentity(component);
   const result = transported(
@@ -494,7 +457,8 @@ export async function invokeQueryCapture(
       withTransport(args, {
         installation,
         stack: [],
-        ...(page ? { page } : {}),
+        page: true,
+        ask,
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
         ...(keys === undefined ? {} : { keys }),
@@ -507,22 +471,17 @@ export async function invokeQueryCapture(
   }
   if (result.embeddedResult === "refused") {
     return {
-      result: null,
-      rows: [],
+      continueCursor: null,
+      isDone: true,
       reads: result.reads,
       refused: decodeRefused(result.message, result.data),
       ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
     };
   }
-  return {
-    result: result.result,
-    rows: result.rows,
-    reads: result.reads,
-    ...(result.start === undefined ? {} : { start: result.start }),
-    ...(result.measured === undefined ? {} : { measured: result.measured }),
-    ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
-    ...(result.minted === undefined ? {} : { minted: result.minted }),
-  };
+  if (result.embeddedResult === "eligible")
+    throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no reduced answer.");
+  const { embeddedResult: _answered, ...answer } = result;
+  return answer;
 }
 
 /**
@@ -645,6 +604,7 @@ function ineligible(
 function transported(value: unknown): QueryTransportResult {
   const answer = record(value);
   if (
+    answer?.embeddedResult === "answered" ||
     answer?.embeddedResult === "eligible" ||
     answer?.embeddedResult === "ineligible" ||
     answer?.embeddedResult === "refused"
@@ -839,137 +799,4 @@ export function projectRevision(tableNames: string[], revision: unknown): unknow
   }
   const value = fields.deleted === true ? undefined : record(fields.value);
   return value === undefined ? fields : { ...fields, value };
-}
-
-function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
-  if (Array.isArray(value)) {
-    for (const child of value) objects(child, visit);
-    return;
-  }
-  const fields = record(value);
-  if (fields === undefined || value instanceof ArrayBuffer) return;
-  visit(fields);
-  for (const child of Object.values(fields)) objects(child, visit);
-}
-
-function whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
-  return Object.entries(row).every(
-    ([key, child]) => Object.hasOwn(held, key) && Value.equal(held[key], child),
-  );
-}
-
-/** {@link Unreturned} */
-export function disclosed(authored: unknown, rows: readonly QueryRow[]): QueryRow[] {
-  const named = new Map<string, QueryRow>();
-  for (const row of rows) {
-    const handed = record(row.handed);
-    named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
-  }
-  const returned = new Set<QueryRow>();
-  objects(authored, (held) => {
-    const name = held._id ?? held.revId;
-    const row = typeof name === "string" ? named.get(name) : undefined;
-    const fields = record(row?.handed ?? row?.fields);
-    if (row !== undefined && fields !== undefined && row.lazy === undefined && whole(held, fields))
-      returned.add(row);
-  });
-  return rows.map((row) =>
-    returned.has(row)
-      ? row
-      : { table: row.table, rowId: row.rowId, fields: {}, mergeFields: [], withheld: true },
-  );
-}
-
-export function resultPart(authored: unknown, rows: QueryRow[], minted: readonly Minted[] = []) {
-  const held = rows.filter(({ withheld }) => withheld !== true);
-  const matched = matchResult(authored, held);
-  const part = {
-    ...(minted.length === 0
-      ? matched
-      : { ...matched, result: stood(matched.result, held, minted) }),
-    ...(held.length === rows.length ? {} : { withheld: true as const }),
-  };
-  return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
-}
-
-/** {@link Stand} */
-function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Minted[]): unknown {
-  const byId = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row]));
-  const spelled = new Map<string, string>();
-  for (const { cursor, table, fields, rows: handed } of minted) {
-    const last = handed.findLast((rowId) => byId.has(memberKey(table, rowId)));
-    const row = last === undefined ? undefined : record(byId.get(memberKey(table, last))?.fields);
-    spelled.set(
-      cursor,
-      Position.handed(
-        cursor,
-        row === undefined
-          ? undefined
-          : new Position(
-              fields.map((field) => fieldValue(row, field)),
-              true,
-            ),
-      ),
-    );
-  }
-  const spell = (value: unknown): unknown => {
-    if (typeof value === "string") return spelled.get(value) ?? value;
-    if (Array.isArray(value)) return value.map(spell);
-    const fields = record(value);
-    if (fields === undefined || value instanceof ArrayBuffer) return value;
-    return Object.fromEntries(Object.entries(fields).map(([key, child]) => [key, spell(child)]));
-  };
-  return spell(skeleton);
-}
-
-type ResultRow = { path: string; table: string; rowId: string; keys?: string[] };
-
-/** {@link Projected} */
-function matchResult(
-  authored: unknown,
-  rows: QueryRow[],
-): { result: unknown; resultRows: ResultRow[] } {
-  const byId = new Map<string, QueryRow>();
-  for (const row of rows) {
-    if (!byId.has(row.rowId)) byId.set(row.rowId, row);
-  }
-  const resultRows: ResultRow[] = [];
-  const encode = (value: unknown, path: string): unknown => {
-    if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
-    const fields = record(value);
-    if (fields === undefined || value instanceof ArrayBuffer) return value;
-    if (typeof fields._id === "string") {
-      const candidate = byId.get(fields._id);
-      const held = record(candidate?.fields);
-      if (candidate !== undefined && held !== undefined) {
-        if (Value.equal(fields, held)) {
-          resultRows.push({ path, table: candidate.table, rowId: fields._id });
-          return null;
-        }
-        if (
-          Object.entries(fields).every(
-            ([key, child]) => Object.hasOwn(held, key) && Value.equal(child, held[key]),
-          )
-        ) {
-          const keys = Object.keys(fields);
-          resultRows.push({ path, table: candidate.table, rowId: fields._id, keys });
-          return null;
-        }
-      }
-    }
-    return Object.fromEntries(
-      Object.entries(fields).map(([key, child]) => [
-        key,
-        encode(child, `${path}/${pointerPart(key)}`),
-      ]),
-    );
-  };
-  return { result: encode(authored, ""), resultRows };
-}
-
-/** {@link Fingerprint} */
-export interface SentRow {
-  row: QueryRow;
-  print: string;
-  files: string[];
 }

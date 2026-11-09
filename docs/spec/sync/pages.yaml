@@ -501,3 +501,28 @@ Cost:
     costs the open's whole run before those two (Watch), and one more `rows` run where the change
     moved its span.
   from: [Stateless, principles.Cost, principles.Events, Applied]
+
+Reduced:
+  rule: >-
+    A page's read is one query making one call into the component, the read of its keys and stamp
+    (Sealed), and one call a run of its query's transport (Transport), which runs the application's
+    handler where its tables are and is the only call Convex bounds by the read's residual budget
+    (`transactionLimits`), so a run past it is refused alone while the read answers (Line); every
+    other call is one the handler makes. The transport reduces its run where it ran to what the
+    read's answer is built from: every row's fingerprint in page order, the rows whose fingerprint
+    the device does not name, each with the fields the read seals a capability for, and the part
+    unless the device names its hash, an open's or re-run's every withheld row and its members
+    too. So no row crosses the call whole but those the answer carries, and each row is hashed and
+    tested for disclosure once, where it was read. A read making a further call into the component
+    for what one call returns, or a transport answering rows the answer drops, is a bug.
+  from:
+    [Transport, Sealed, Cost, Lean, Unreturned, runtime/limits/transactions.Line, principles.Cost]
+  source:
+    - name: Convex nested calls
+      what: >-
+        a nested `runQuery` takes `transactionLimits`, which bound only that call and leave its
+        caller the rest
+      url: https://docs.convex.dev/database/writing-data
+    - name: Convex components
+      what: a component's tables are isolated, read only through its own functions
+      url: https://docs.convex.dev/components

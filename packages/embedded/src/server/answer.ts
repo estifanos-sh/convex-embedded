@@ -1,0 +1,424 @@
+import { v, type GenericId, type Infer } from "convex/values";
+import type {
+  DocumentByName,
+  GenericDataModel,
+  GenericQueryCtx,
+  SystemDataModel,
+} from "convex/server";
+
+import { Value } from "../client/value";
+import { unbase64 } from "../lib/base64";
+import { Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { hostedError } from "../lib/error";
+import { fingerprint, hashDocument, hashValue, withheldPrint } from "../lib/hash";
+import { record } from "../lib/record";
+import { fieldValue } from "../schema/field";
+import { pointerPart } from "../schema/id";
+import { memberKey } from "./capture";
+import type { Installation } from "./installation";
+import { Position } from "./position";
+import type { Minted, QueryRow } from "./query";
+import type {
+  Fingerprint,
+  Lean,
+  Projected,
+  Reduced,
+  Stand,
+  Unreturned,
+} from "../../../../docs/spec/sync/pages.yaml";
+
+/**
+ * A file a row a page's answer carries names, as the deployment holds it where it ran the page:
+ * its metadata (the digest lowercase hex, the creation time in whole milliseconds) and the URL its
+ * bytes are read from, or `null` once it holds no such file.
+ */
+const pageFileValidator = v.object({
+  storageId: v.string(),
+  file: v.union(
+    v.null(),
+    v.object({
+      sha256: v.string(),
+      size: v.number(),
+      contentType: v.optional(v.string()),
+      creationTime: v.number(),
+      url: v.string(),
+    }),
+  ),
+});
+
+const withheldValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  withheld: v.literal(true),
+});
+
+/** {@link Lean}, {@link Unreturned} */
+const pageChangeValidator = v.union(
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.any(),
+    files: v.optional(v.array(v.string())),
+    caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
+  }),
+  withheldValidator,
+);
+
+/**
+ * The rows a page's answer carries, with the files they name (`files`): what changed of the
+ * page's members, never the members it leaves alone, each hash of them the device's to name
+ * ({@link Lean}).
+ */
+export const pageRowsValidator = v.object({
+  changes: v.array(pageChangeValidator),
+  files: v.array(pageFileValidator),
+});
+
+/** A page's part of its query's result (`resultPart`). */
+export const resultPartValidator = v.object({
+  result: v.any(),
+  /** {@link Lean} */
+  resultRows: v.optional(
+    v.array(
+      v.object({
+        path: v.string(),
+        table: v.string(),
+        rowId: v.string(),
+        keys: v.optional(v.array(v.string())),
+      }),
+    ),
+  ),
+  /** {@link Lean} */
+  resultKeys: v.optional(v.array(v.string())),
+  /** {@link Unreturned} */
+  withheld: v.optional(v.literal(true)),
+  resultHash: v.string(),
+});
+
+/** {@link Reduced}: the fingerprints and part hash the device names; `whole` for an open or re-run. */
+export const askValidator = v.object({
+  known: v.bytes(),
+  whole: v.boolean(),
+  result: v.optional(v.string()),
+});
+export type Ask = Infer<typeof askValidator>;
+
+/** {@link Reduced} */
+export const answeredValidator = v.object({
+  prints: v.bytes(),
+  members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+  changes: v.array(
+    v.union(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        fields: v.any(),
+        files: v.optional(v.array(v.string())),
+        merged: v.optional(v.array(v.string())),
+      }),
+      withheldValidator,
+    ),
+  ),
+  files: v.array(pageFileValidator),
+  part: v.optional(resultPartValidator),
+  resultHash: v.string(),
+});
+export type Answered = Infer<typeof answeredValidator>;
+
+/** A file a row names, as the run read it: its id and its `_storage` document. */
+type StoredFile = {
+  storageId: GenericId<"_storage">;
+  document: DocumentByName<SystemDataModel, "_storage">;
+};
+
+type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage">;
+
+/** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
+export class Answer {
+  /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, as hex. */
+  static known(this: void, packed: ArrayBuffer): Set<string> {
+    const bytes = new Uint8Array(packed);
+    if (bytes.length % 8 !== 0)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Embedded page fingerprints are 8 bytes each.",
+      );
+    const known = new Set<string>();
+    for (let at = 0; at < bytes.length; at += 8) known.add(Hex.encode(bytes.subarray(at, at + 8)));
+    return known;
+  }
+
+  static async of(
+    this: void,
+    ctx: Reader,
+    installation: Installation,
+    value: unknown,
+    joined: readonly QueryRow[],
+    minted: readonly Minted[],
+    ask: Ask,
+  ): Promise<Answered> {
+    const rows = disclosed(value, joined);
+    const stored = new Map<string, StoredFile | null>();
+    const prints = new Uint8Array(rows.length * 8);
+    const known = Answer.known(ask.known);
+    const sent: { row: QueryRow; files: string[] }[] = [];
+    for (const [at, row] of rows.entries()) {
+      const files =
+        row.withheld === true ? [] : await Answer.#stored(ctx, installation, row, stored);
+      const print =
+        row.withheld === true
+          ? withheldPrint(row.table, row.rowId)
+          : fingerprint(
+              row.table,
+              row.rowId,
+              hashDocument(row.fields),
+              [],
+              files.map((id): [string, string | null] => {
+                const file = stored.get(id) ?? null;
+                return [id, file === null ? null : Answer.#sha256(file)];
+              }),
+            );
+      prints.set(print, at * 8);
+      if (!known.has(Hex.encode(print)) || (ask.whole && row.withheld === true))
+        sent.push({ row, files });
+    }
+    const part = resultPart(value, rows, minted);
+    return {
+      prints: prints.buffer,
+      ...(ask.whole && sent.length !== rows.length
+        ? { members: rows.map(({ table, rowId }) => ({ table, rowId })) }
+        : {}),
+      changes: sent.map(({ row, files }) => {
+        const { table, rowId } = row;
+        if (row.withheld === true) return { table, rowId, withheld: true as const };
+        const { _id: _named, ...body } = record(row.fields) ?? {};
+        return {
+          table,
+          rowId,
+          fields: body,
+          ...(files.length === 0 ? {} : { files }),
+          ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
+        };
+      }),
+      files: await Answer.#files(ctx, sent, stored),
+      ...(part.resultHash === ask.result ? {} : { part: Answer.#part(value, rows, part) }),
+      resultHash: part.resultHash,
+    };
+  }
+
+  static async #stored(
+    this: void,
+    ctx: Reader,
+    installation: Installation,
+    row: QueryRow,
+    stored: Map<string, StoredFile | null>,
+  ): Promise<string[]> {
+    const ids = new Set<string>();
+    for (const reference of installation.walks.get(row.table)?.references(row.fields) ?? [])
+      if (reference.tables.includes("_storage")) ids.add(reference.id);
+    const files = [];
+    for (const id of [...ids].sort()) {
+      const storageId = ctx.db.system.normalizeId("_storage", id);
+      if (storageId === null) continue;
+      if (!stored.has(id)) {
+        const document = await ctx.db.system.get("_storage", storageId);
+        stored.set(id, document === null ? null : { storageId, document });
+      }
+      files.push(id);
+    }
+    return files;
+  }
+
+  /** {@link Lean}: the run's result part, naming its rows only where they are not its items. */
+  static #part(this: void, value: unknown, rows: readonly QueryRow[], part: Part) {
+    const { resultRows, ...rest } = part;
+    const items = record(value)?.page;
+    const held = (at: number) => {
+      const item = Array.isArray(items) ? record(items[at]) : undefined;
+      return resultRows[at]?.keys ?? (item === undefined ? undefined : Object.keys(item));
+    };
+    const keys = resultRows.some((row) => row.keys !== undefined) ? held(0) : undefined;
+    const derived =
+      resultRows.length === rows.length &&
+      resultRows.every(
+        (row, at) =>
+          row.path === `/page/${at}` &&
+          rows[at]?.table === row.table &&
+          rows[at]?.rowId === row.rowId &&
+          (keys === undefined || held(at)?.join("\u0000") === keys.join("\u0000")),
+      );
+    return {
+      ...rest,
+      ...(derived ? (keys === undefined ? {} : { resultKeys: keys }) : { resultRows }),
+    };
+  }
+
+  /**
+   * Each file the rows `sent` name, as the deployment holds it: whole with its URL, or `null`
+   * once it holds no such file, which takes it off every device holding it. A row discloses the
+   * files it names: the device holds a file only while a row a page it holds names it.
+   */
+  static async #files(
+    this: void,
+    ctx: Reader,
+    sent: readonly { files: string[] }[],
+    stored: ReadonlyMap<string, StoredFile | null>,
+  ) {
+    const files = [];
+    for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
+      const held = stored.get(id) ?? null;
+      const url = held === null ? null : await ctx.storage.getUrl(held.storageId);
+      files.push({
+        storageId: id,
+        file:
+          held === null || url === null
+            ? null
+            : {
+                sha256: Answer.#sha256(held),
+                size: held.document.size,
+                // Convex answers `null` for a file stored with no content type.
+                ...(typeof held.document.contentType === "string"
+                  ? { contentType: held.document.contentType }
+                  : {}),
+                creationTime: Math.floor(held.document._creationTime),
+                url,
+              },
+      });
+    }
+    return files;
+  }
+
+  /** A `_storage` document carries its digest base64; the device keeps it hex. */
+  static #sha256(this: void, held: StoredFile): string {
+    return Hex.encode(unbase64(held.document.sha256));
+  }
+}
+
+type Part = ReturnType<typeof resultPart>;
+
+function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
+  if (Array.isArray(value)) {
+    for (const child of value) objects(child, visit);
+    return;
+  }
+  const fields = record(value);
+  if (fields === undefined || value instanceof ArrayBuffer) return;
+  visit(fields);
+  for (const child of Object.values(fields)) objects(child, visit);
+}
+
+function whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
+  return Object.entries(row).every(
+    ([key, child]) => Object.hasOwn(held, key) && Value.equal(held[key], child),
+  );
+}
+
+/** {@link Unreturned} */
+function disclosed(authored: unknown, rows: readonly QueryRow[]): QueryRow[] {
+  const named = new Map<string, QueryRow>();
+  for (const row of rows) {
+    const handed = record(row.handed);
+    named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
+  }
+  const returned = new Set<QueryRow>();
+  objects(authored, (held) => {
+    const name = held._id ?? held.revId;
+    const row = typeof name === "string" ? named.get(name) : undefined;
+    const fields = record(row?.handed ?? row?.fields);
+    if (row !== undefined && fields !== undefined && row.lazy === undefined && whole(held, fields))
+      returned.add(row);
+  });
+  return rows.map((row) =>
+    returned.has(row)
+      ? row
+      : { table: row.table, rowId: row.rowId, fields: {}, mergeFields: [], withheld: true },
+  );
+}
+
+function resultPart(authored: unknown, rows: QueryRow[], minted: readonly Minted[]) {
+  const held = rows.filter(({ withheld }) => withheld !== true);
+  const matched = matchResult(authored, held);
+  const part = {
+    ...(minted.length === 0
+      ? matched
+      : { ...matched, result: stood(matched.result, held, minted) }),
+    ...(held.length === rows.length ? {} : { withheld: true as const }),
+  };
+  return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
+}
+
+/** {@link Stand} */
+function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Minted[]): unknown {
+  const byId = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row]));
+  const spelled = new Map<string, string>();
+  for (const { cursor, table, fields, rows: handed } of minted) {
+    const last = handed.findLast((rowId) => byId.has(memberKey(table, rowId)));
+    const row = last === undefined ? undefined : record(byId.get(memberKey(table, last))?.fields);
+    spelled.set(
+      cursor,
+      Position.handed(
+        cursor,
+        row === undefined
+          ? undefined
+          : new Position(
+              fields.map((field) => fieldValue(row, field)),
+              true,
+            ),
+      ),
+    );
+  }
+  const spell = (value: unknown): unknown => {
+    if (typeof value === "string") return spelled.get(value) ?? value;
+    if (Array.isArray(value)) return value.map(spell);
+    const fields = record(value);
+    if (fields === undefined || value instanceof ArrayBuffer) return value;
+    return Object.fromEntries(Object.entries(fields).map(([key, child]) => [key, spell(child)]));
+  };
+  return spell(skeleton);
+}
+
+type ResultRow = { path: string; table: string; rowId: string; keys?: string[] };
+
+/** {@link Projected} */
+function matchResult(
+  authored: unknown,
+  rows: QueryRow[],
+): { result: unknown; resultRows: ResultRow[] } {
+  const byId = new Map<string, QueryRow>();
+  for (const row of rows) {
+    if (!byId.has(row.rowId)) byId.set(row.rowId, row);
+  }
+  const resultRows: ResultRow[] = [];
+  const encode = (value: unknown, path: string): unknown => {
+    if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
+    const fields = record(value);
+    if (fields === undefined || value instanceof ArrayBuffer) return value;
+    if (typeof fields._id === "string") {
+      const candidate = byId.get(fields._id);
+      const held = record(candidate?.fields);
+      if (candidate !== undefined && held !== undefined) {
+        if (Value.equal(fields, held)) {
+          resultRows.push({ path, table: candidate.table, rowId: fields._id });
+          return null;
+        }
+        if (
+          Object.entries(fields).every(
+            ([key, child]) => Object.hasOwn(held, key) && Value.equal(child, held[key]),
+          )
+        ) {
+          const keys = Object.keys(fields);
+          resultRows.push({ path, table: candidate.table, rowId: fields._id, keys });
+          return null;
+        }
+      }
+    }
+    return Object.fromEntries(
+      Object.entries(fields).map(([key, child]) => [
+        key,
+        encode(child, `${path}/${pointerPart(key)}`),
+      ]),
+    );
+  };
+  return { result: encode(authored, ""), resultRows };
+}

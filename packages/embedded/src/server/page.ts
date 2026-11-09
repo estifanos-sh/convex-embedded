@@ -1,36 +1,22 @@
-import { ConvexError, v, type GenericId, type Infer } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { EMBEDDED_ERROR_CODES, hostedError } from "../lib/error";
-import {
-  type DocumentByName,
-  type GenericQueryCtx,
-  type GenericDataModel,
-  type SystemDataModel,
-} from "convex/server";
+import { type GenericQueryCtx, type GenericDataModel } from "convex/server";
 
 import { Meter } from "../component/meter";
 import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
-import { fingerprint, hashDocument, withheldPrint } from "../lib/hash";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Lineage } from "../component/sequenced/lineage";
 import { record } from "../lib/record";
-import { unbase64 } from "../lib/base64";
-import { Hex } from "../lib/digest";
 import type { Installation } from "./installation";
+import { Answer, pageRowsValidator, resultPartValidator, type Answered, type Ask } from "./answer";
 import {
-  disclosed,
   invokeQueryCapture,
-  pageRowsValidator,
-  resultPart,
-  resultPartValidator,
   type Boundary,
   type Measured,
-  type Minted,
-  type QueryRow,
   type Refused,
-  type SentRow,
   type Start,
   unplaced,
 } from "./query";
@@ -43,8 +29,8 @@ import type {
   Fingerprint,
   Lean,
   Owed,
+  Reduced,
   Stateless,
-  Unreturned,
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
@@ -194,54 +180,26 @@ interface Span {
   boundary?: Boundary;
 }
 
-/** One run of a page's handler, its paginated read resolved against the span it ran over. */
-interface Run {
+/** One run of a page's handler over its span: its reduced answer ({@link Reduced}) or its error. */
+type Run = Ran & ({ answered: Answered; refused?: undefined } | { refused: Refused });
+
+interface Ran {
   span: Span;
   numItems: number | undefined;
-  result: unknown;
-  rows: QueryRow[];
   paged: { order: Order; lo: ArrayBuffer; hi: ArrayBuffer; edge: ArrayBuffer | null } | undefined;
   count: number;
   continueCursor: string | null;
   isDone: boolean;
-  /** The handler's error, when it threw. */
-  refused?: Refused;
   /** Where the span's boundary resolved to, when the run resolved one. */
   start?: Start;
   /** Its rows up to the boundary it measured, when it measured one. */
   measured?: Measured;
   /** It spent its call's one Convex `paginate` (`Capture.journaled`). */
   journaled?: true;
-  minted?: Minted[];
 }
 
-/** A run's result as a page part (`resultPart`). */
-type Part = ReturnType<typeof resultPart>;
-
-/**
- * What a run's page names of each of its rows (`rows`, in the run's order) and the `_storage`
- * documents of the files they name, by id, as the run read them.
- */
-interface Named {
-  rows: Omit<SentRow, "row">[];
-  stored: ReadonlyMap<string, StoredFile | null>;
-  /** {@link Fingerprint}: each row's, in order, 8 bytes each. */
-  prints: Uint8Array;
-}
-
-/** A file a row names, as the run read it: its id and its `_storage` document. */
-type StoredFile = {
-  storageId: GenericId<"_storage">;
-  document: DocumentByName<SystemDataModel, "_storage">;
-};
-
-/**
- * A piece a tiling holds: its page, and the run that read it, what it names of its rows and its
- * result part, unless pending.
- */
-type Piece =
-  | { input: PageInput; run?: undefined }
-  | { input: PageInput; run: Run; named: Named; part: Part };
+/** A piece a tiling holds: its page, and the run that read it, unless pending. */
+type Piece = { input: PageInput; run?: Run };
 
 /** What is left of a span past a run: where it starts, the rows it owes, and the pin it counts to. */
 interface Rest {
@@ -261,6 +219,7 @@ interface Tiled {
 export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
+  static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true };
 
   constructor(private readonly installation: Installation) {}
 
@@ -327,69 +286,36 @@ export class Page {
     const pin = typeof numItems === "number" ? request.end : undefined;
     // A page pinned at the range's end reads to it, whatever its count.
     const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
-    return await this.tile(ctx, bounds, span, count, pin ?? undefined);
+    return await this.tile(ctx, bounds, span, count, Page.#OPENED, pin ?? undefined);
   }
 
-  /** Each piece's answer, its rows the device holds (`known`) named and not sent. */
   private async answers(
     ctx: Reader,
     bounds: Bounds,
     pieces: ReadonlyArray<Piece>,
-    known: ReadonlySet<string>,
   ): Promise<PageResult[]> {
     const results: PageResult[] = [];
-    for (const piece of pieces) {
+    for (const { run } of pieces) {
       results.push(
-        piece.run === undefined
+        run === undefined
           ? { pending: true }
-          : piece.run.refused !== undefined
-            ? Page.refused(piece.run.refused)
-            : await this.paged(ctx, bounds, piece, known),
+          : run.refused !== undefined
+            ? Page.refused(run.refused)
+            : await this.paged(ctx, bounds, run.answered),
       );
     }
     return results;
   }
 
   /** {@link Lean} */
-  private async paged(
-    ctx: Reader,
-    bounds: Bounds,
-    piece: { run: Run; named: Named; part: Part },
-    known: ReadonlySet<string>,
-  ) {
-    const { rows } = piece.run;
-    const answer = await this.answer(ctx, bounds, piece, known, "page");
+  private async paged(ctx: Reader, bounds: Bounds, answered: Answered) {
+    const { members, part } = answered;
+    if (part === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no part of its result.");
     return {
-      ...(answer.changes.length === rows.length
-        ? {}
-        : { members: rows.map(({ table, rowId }) => ({ table, rowId })) }),
-      ...answer,
-      ...Page.part(piece),
-    };
-  }
-
-  /** {@link Lean}: the piece's result part, naming its rows only where they are not its items. */
-  private static part(piece: { run: Run; part: Part }) {
-    const { rows } = piece.run;
-    const { resultRows, ...part } = piece.part;
-    const items = record(piece.run.result)?.page;
-    const held = (at: number) => {
-      const item = Array.isArray(items) ? record(items[at]) : undefined;
-      return resultRows[at]?.keys ?? (item === undefined ? undefined : Object.keys(item));
-    };
-    const keys = resultRows.some((row) => row.keys !== undefined) ? held(0) : undefined;
-    const derived =
-      resultRows.length === rows.length &&
-      resultRows.every(
-        (row, at) =>
-          row.path === `/page/${at}` &&
-          rows[at]?.table === row.table &&
-          rows[at]?.rowId === row.rowId &&
-          (keys === undefined || held(at)?.join("\u0000") === keys.join("\u0000")),
-      );
-    return {
+      ...(members === undefined ? {} : { members }),
+      ...(await this.answer(ctx, bounds, answered)),
       ...part,
-      ...(derived ? (keys === undefined ? {} : { resultKeys: keys }) : { resultRows }),
     };
   }
 
@@ -403,7 +329,7 @@ export class Page {
     if (request.kind === "open") {
       try {
         pieces = await this.opened(ctx, request, bounds);
-        pages = await this.answers(ctx, bounds, pieces, new Set());
+        pages = await this.answers(ctx, bounds, pieces);
       } catch (error) {
         const why = Page.failed(error);
         if (why === undefined) throw error;
@@ -411,8 +337,9 @@ export class Page {
       }
     } else {
       const covered = Page.covered(await bounds.open(request));
-      pieces = await this.tile(ctx, bounds, covered, request.rows, request.pin);
-      pages = await this.answers(ctx, bounds, pieces, Page.known(request.known));
+      const ask = { known: request.known, whole: true };
+      pieces = await this.tile(ctx, bounds, covered, request.rows, ask, request.pin);
+      pages = await this.answers(ctx, bounds, pieces);
     }
     const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
     return { pages: await Page.carried(ctx, pages), spans };
@@ -436,19 +363,6 @@ export class Page {
     };
   }
 
-  /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, as hex. */
-  private static known(packed: ArrayBuffer): Set<string> {
-    const bytes = new Uint8Array(packed);
-    if (bytes.length % 8 !== 0)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Embedded page fingerprints are 8 bytes each.",
-      );
-    const known = new Set<string>();
-    for (let at = 0; at < bytes.length; at += 8) known.add(Hex.encode(bytes.subarray(at, at + 8)));
-    return known;
-  }
-
   /**
    * The pieces `span` is held in at the call's one snapshot ({@link Pass}): one run asking what the
    * device asked, and past it only what that run could not take. What the call's transaction no
@@ -460,6 +374,7 @@ export class Page {
     bounds: Bounds,
     span: Span,
     rows: number | undefined,
+    ask: Ask,
     pin?: Boundary,
   ): Promise<Piece[]> {
     const pieces: Piece[] = [];
@@ -468,17 +383,19 @@ export class Page {
     let next: Rest | undefined = { span, rows, pin };
     while (next !== undefined) {
       const before = await meter.used();
-      const { tiled, rest, run } = await this.step(ctx, bounds, next.span, next.rows, next.pin);
-      if (tiled !== undefined) {
-        const part = resultPart(tiled.run.result, tiled.run.rows, tiled.run.minted);
-        const named = await this.named(ctx, tiled.run.rows);
+      const { tiled, rest, run } = await this.step(
+        ctx,
+        bounds,
+        next.span,
+        next.rows,
+        ask,
+        next.pin,
+      );
+      if (tiled !== undefined)
         pieces.push({
           input: this.piece(tiled.span, tiled.run, tiled.endCursor, next),
           run: tiled.run,
-          named,
-          part,
         });
-      }
       most = Meter.most(most, before, await meter.used());
       if (
         rest !== undefined &&
@@ -498,10 +415,11 @@ export class Page {
     bounds: Bounds,
     span: Span,
     rows: number | undefined,
+    ask: Ask,
     pin: Boundary | undefined,
   ): Promise<{ tiled?: Tiled; rest?: Rest; run: Run }> {
     if (span.end !== undefined) {
-      const run = await this.run(ctx, bounds, span, undefined);
+      const run = await this.run(ctx, bounds, span, undefined, ask);
       const { paged, continueCursor } = run;
       if (
         run.refused !== undefined ||
@@ -525,7 +443,7 @@ export class Page {
     const asked = record(span.args.paginationOpts)?.numItems;
     const numItems =
       typeof asked === "number" ? Math.min(asked, Math.max(rows ?? asked, 1)) : undefined;
-    const run = await this.run(ctx, bounds, span, numItems, pin);
+    const run = await this.run(ctx, bounds, span, numItems, ask, pin);
     let pinned = pin;
     const { paged, continueCursor, measured } = run;
     if (pinned !== undefined) {
@@ -592,42 +510,43 @@ export class Page {
 
   private async answered(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<RowsAnswered> {
     const spanned = await this.spanned(ctx, bounds, request);
-    if (!("piece" in spanned)) return spanned;
-    const { piece, prints } = spanned;
-    const known = Page.known(request.known);
+    if (!("prints" in spanned)) return spanned;
+    const known = Answer.known(request.known);
     if (
-      piece.part.resultHash === request.result &&
-      piece.named.rows.length === known.size &&
-      piece.named.rows.every(({ print }) => known.has(print))
+      spanned.part === undefined &&
+      spanned.changes.length === 0 &&
+      spanned.prints.byteLength === known.size * 8
     )
       return { holds: true };
     return {
-      fingerprints: prints,
-      ...(await this.answer(ctx, bounds, piece, known, "rows")),
-      ...(piece.part.resultHash === request.result ? {} : Page.part(piece)),
+      fingerprints: spanned.prints,
+      ...(await this.answer(ctx, bounds, spanned)),
+      ...spanned.part,
     };
   }
 
-  /** The span's one piece and its fingerprints, or why it answers none. */
+  /** {@link Reduced}: the span's one piece as its run reduced it, or why it answers none. */
   private async spanned(
     ctx: Reader,
     bounds: Bounds,
     request: RowsRequest,
-  ): Promise<
-    | { piece: { run: Run; named: Named; part: Part }; prints: ArrayBuffer }
-    | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
-  > {
+  ): Promise<Answered | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>> {
     currentRuntime(request.runtime);
     const covered = Page.covered(await bounds.open(request));
-    const pieces = await this.tile(ctx, bounds, covered, request.rows, request.pin);
+    const ask = {
+      known: request.known,
+      whole: false,
+      ...(request.result === undefined ? {} : { result: request.result }),
+    };
+    const pieces = await this.tile(ctx, bounds, covered, request.rows, ask, request.pin);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { split: true };
-    const { run, named, part } = only;
+    const { run } = only;
     if (run.refused !== undefined) return Page.refused(run.refused);
     if (request.owed === true) return { split: true };
     if (run.continueCursor !== request.endCursor && request.endCursor !== null)
       return { split: true };
-    return { piece: { run, named, part }, prints: named.prints.slice().buffer };
+    return run.answered;
   }
 
   /** The span a held page covers. */
@@ -662,6 +581,7 @@ export class Page {
     bounds: Bounds,
     span: Span,
     numItems: number | undefined,
+    ask: Ask,
     measure?: Boundary,
   ): Promise<Run> {
     // A query the deployment does not place as a replicated one (a deployment older or newer than
@@ -671,8 +591,6 @@ export class Page {
       return {
         span,
         numItems,
-        result: null,
-        rows: [],
         paged: undefined,
         count: 0,
         continueCursor: null,
@@ -693,31 +611,18 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const {
-      rows: joined,
-      reads,
-      refused,
-      start,
-      measured,
-      journaled,
-      minted,
-      ...ran
-    } = await invokeQueryCapture(
-      ctx,
-      this.installation.component,
-      span.query,
-      args,
-      await new Meter(ctx).residual(Meter.CALL),
-      true,
-      span.boundary,
-      measure,
-      await bounds.ring(),
-    );
-    const rows = disclosed(ran.result, joined);
-    const answered = record(ran.result);
-    const continueCursor =
-      typeof answered?.continueCursor === "string" ? answered.continueCursor : null;
-    const isDone = answered?.isDone !== false;
+    const { answered, reads, refused, start, measured, journaled, continueCursor, isDone } =
+      await invokeQueryCapture(
+        ctx,
+        this.installation.component,
+        span.query,
+        args,
+        ask,
+        await new Meter(ctx).residual(Meter.CALL),
+        span.boundary,
+        measure,
+        await bounds.ring(),
+      );
     let paged: Run["paged"];
     let count = 0;
     // A pinned run that stopped at its last row covers up to it, as an unpinned one does.
@@ -732,21 +637,21 @@ export class Page {
       const edge = end === undefined ? read.page.edge : end.edge;
       paged = { order, lo, hi, edge };
     }
-    return {
+    const ran = {
       span,
       numItems,
-      result: ran.result,
-      rows,
       paged,
       count,
       continueCursor,
       isDone,
-      ...(refused === undefined ? {} : { refused }),
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
       ...(journaled === undefined ? {} : { journaled }),
-      ...(minted === undefined ? {} : { minted }),
     };
+    if (refused !== undefined) return { ...ran, refused };
+    if (answered === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A page's run answered neither rows nor a refusal.");
+    return { ...ran, answered };
   }
 
   /** {@link Owed} */
@@ -798,126 +703,30 @@ export class Page {
     };
   }
 
-  /**
-   * {@link Fingerprint}, {@link Unreturned}; a page's answer sends its withheld rows whole.
-   */
-  private async answer(
-    ctx: Reader,
-    bounds: Bounds,
-    { run, named }: { run: Run; named: Named },
-    known: ReadonlySet<string>,
-    of: "page" | "rows",
-  ) {
-    const sent = run.rows.flatMap((row, index) => {
-      const held = named.rows[index];
-      return held !== undefined &&
-        (!known.has(held.print) || (of === "page" && row.withheld === true))
-        ? [{ row, ...held }]
-        : [];
-    });
-    const fields = sent.flatMap(({ row }) =>
-      row.withheld === true
+  /** {@link Fingerprint}: the reduced answer's rows, each field the read renders sealed to the caller. */
+  private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
+    const fields = changes.flatMap((row) =>
+      "withheld" in row
         ? []
-        : row.mergeFields.map((field) => Lineage.ref(row.table, row.rowId, field)),
+        : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
     const upTo = ctx.meta.getSnapshotTs();
-    const identity = await Identities.of(ctx);
+    const identity = fields.length === 0 ? undefined : await Identities.of(ctx);
     const caps = await Promise.all(
       fields.map(async (field) => await bounds.cap(identity, field, upTo)),
     );
     let at = 0;
     return {
-      changes: sent.map(({ row, files }) => {
-        const { table, rowId } = row;
-        if (row.withheld === true) return { table, rowId, withheld: true as const };
-        const { _id: _named, ...body } = record(row.fields) ?? {};
-        const held = row.mergeFields.flatMap((field) => {
+      changes: changes.map((row) => {
+        if ("withheld" in row) return row;
+        const { merged, ...change } = row;
+        const held = (merged ?? []).flatMap((field) => {
           const cap = caps[at++];
           return cap === undefined ? [] : [{ field, cap, upTo }];
         });
-        return {
-          table,
-          rowId,
-          fields: body,
-          ...(files.length === 0 ? {} : { files }),
-          ...(held.length === 0 ? {} : { caps: held }),
-        };
+        return { ...change, ...(held.length === 0 ? {} : { caps: held }) };
       }),
-      files: await this.files(ctx, sent, named.stored),
+      files,
     };
-  }
-
-  private async named(ctx: Reader, rows: readonly QueryRow[]): Promise<Named> {
-    const stored = new Map<string, StoredFile | null>();
-    const named = [];
-    const prints = new Uint8Array(rows.length * 8);
-    for (const [at, row] of rows.entries()) {
-      if (row.withheld === true) {
-        const print = withheldPrint(row.table, row.rowId);
-        prints.set(print, at * 8);
-        named.push({ print: Hex.encode(print), files: [] });
-        continue;
-      }
-      const ids = new Set<string>();
-      for (const reference of this.installation.walks.get(row.table)?.references(row.fields) ?? [])
-        if (reference.tables.includes("_storage")) ids.add(reference.id);
-      const files = [];
-      for (const id of [...ids].sort()) {
-        const storageId = ctx.db.system.normalizeId("_storage", id);
-        if (storageId === null) continue;
-        if (!stored.has(id)) {
-          const document = await ctx.db.system.get("_storage", storageId);
-          stored.set(id, document === null ? null : { storageId, document });
-        }
-        files.push(id);
-      }
-      const digests = files.map((id): [string, string | null] => {
-        const file = stored.get(id) ?? null;
-        return [id, file === null ? null : Page.sha256(file)];
-      });
-      const print = fingerprint(row.table, row.rowId, hashDocument(row.fields), [], digests);
-      prints.set(print, at * 8);
-      named.push({ print: Hex.encode(print), files });
-    }
-    return { rows: named, stored, prints };
-  }
-
-  /**
-   * Each file the rows `sent` name, as the deployment holds it: whole with its URL, or `null`
-   * once it holds no such file, which takes it off every device holding it. A row discloses the
-   * files it names: the device holds a file only while a row a page it holds names it.
-   */
-  private async files(
-    ctx: Reader,
-    sent: readonly Omit<SentRow, "row">[],
-    stored: ReadonlyMap<string, StoredFile | null>,
-  ) {
-    const files = [];
-    for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
-      const held = stored.get(id) ?? null;
-      const url = held === null ? null : await ctx.storage.getUrl(held.storageId);
-      files.push({
-        storageId: id,
-        file:
-          held === null || url === null
-            ? null
-            : {
-                sha256: Page.sha256(held),
-                size: held.document.size,
-                // Convex answers `null` for a file stored with no content type.
-                ...(typeof held.document.contentType === "string"
-                  ? { contentType: held.document.contentType }
-                  : {}),
-                creationTime: Math.floor(held.document._creationTime),
-                url,
-              },
-      });
-    }
-    return files;
-  }
-
-  /** A `_storage` document carries its digest base64; the device keeps it hex. */
-  private static sha256(held: StoredFile): string {
-    return Hex.encode(unbase64(held.document.sha256));
   }
 }
