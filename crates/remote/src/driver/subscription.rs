@@ -58,29 +58,6 @@ impl RemoteWrite {
             Self::SubscriptionDelete | Self::Supersede { .. } => None,
         }
     }
-
-    /// docs/spec/sync/pages.yaml, Echo
-    fn echoes(&self, echo: Echo<'_>) -> bool {
-        let Some(page) = self.page() else {
-            return false;
-        };
-        let members = match &page.members {
-            storage::Membership::Whole(members) => members.as_slice(),
-            storage::Membership::Changed { .. } => &[],
-        };
-        page.projections
-            .iter()
-            .map(|row| row.table.as_str())
-            .chain(members.iter().map(|member| member.table.as_str()))
-            .chain(page.withheld.iter().map(|member| member.table.as_str()))
-            .chain(
-                page.results
-                    .iter()
-                    .flat_map(|part| &part.rows)
-                    .map(|row| row.table.as_str()),
-            )
-            .any(|table| echo.holds(table))
-    }
 }
 
 /// A row-sync page's write, and the record a restarted replica knows the page by.
@@ -458,7 +435,7 @@ impl PullLane {
         let Some((generation, front)) = self.writes.front() else {
             return Ok(None);
         };
-        if front.write.echoes(echo) || self.resolve.asked.is_some() {
+        if self.resolve.asked.is_some() {
             return Ok(None);
         }
         let minted = match front.write.page() {

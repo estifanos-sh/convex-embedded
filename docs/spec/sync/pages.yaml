@@ -407,13 +407,13 @@ Echo:
     not committed when the page was read, and a write staged later asks again while such a record is
     unsettled. A record's settlement maps its ids, after which its rows hold none. Until then a row
     landed under a minted id is named on the wire by its hosted id, which its page's capability
-    seals (fields/lineage.yaml, FieldRef). A function a record scheduled waits instead: a page
-    holding a row of `_scheduled_functions` waits for the answer of the call on the wire carrying
-    such a record, or, unless the replay fence holds pushes or the deployment refused the session's
-    tokens, of a call a closed socket took, so the wait never holds a page a push waits on. Nor does
-    it wait on a page: a record a field's landing holds back (fields/log.yaml, Unlanded) waits on
-    the field's feed, read to the bound its own write or an `open` holds (fields/log.yaml, Seeded),
-    never to a page's, and a capability the deployment does not take ends that wait. A record
+    seals (fields/lineage.yaml, FieldRef). A job a record scheduled is never a row a page holds:
+    a query reads `_scheduled_functions` only through `ctx.db.system`, whose rows no page carries,
+    so the device names the job by the id it minted until the record's settlement maps it
+    (mutations/scheduler.yaml, Mapped). Nor does a push wait on a page: a record a field's landing
+    holds back (fields/log.yaml, Unlanded) waits on the field's feed, read to the bound its own
+    write or an `open` holds (fields/log.yaml, Seeded), never to a page's, and a capability the
+    deployment does not take ends that wait. A record
     writing only rows the device files under their hosted ids holds none; one storing a file goes
     only once its upload filed the file under its hosted id (storage/ids.md, Files).
   from:
@@ -425,6 +425,7 @@ Echo:
       fields/lineage.Carried,
       queries/watches.OwnWrites,
       mutations/replay.Based,
+      mutations/scheduler.Mapped,
       principles.Convex,
       principles.Deterministic,
     ]

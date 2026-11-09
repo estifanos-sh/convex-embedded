@@ -1531,7 +1531,7 @@ impl RemoteDriver {
                 Err(error) => return Err(error),
             }
             self.rows_fence_release();
-            let echo = self.pushes.echo(&self.session, self.fenced);
+            let echo = self.pushes.echo(self.fenced);
             let Some(applied) = self.pulls.write_next(&mut self.session, echo)? else {
                 return Ok(tick);
             };

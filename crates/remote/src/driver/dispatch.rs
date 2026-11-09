@@ -53,7 +53,6 @@ impl Call {
 #[derive(Default)]
 struct Born {
     counter: u64,
-    schedules: bool,
     minted: BTreeSet<(String, String)>,
 }
 
@@ -61,12 +60,11 @@ impl Born {
     fn of(sent: &VecDeque<Arc<PushEnvelope>>) -> Option<Self> {
         let mut born: Option<Self> = None;
         for envelope in sent {
-            if envelope.inserts.is_empty() && !envelope.schedules() {
+            if envelope.inserts.is_empty() {
                 continue;
             }
             let held = born.get_or_insert_with(Self::default);
             held.counter = envelope.counter;
-            held.schedules |= envelope.schedules();
             held.minted.extend(
                 envelope
                     .inserts
@@ -79,7 +77,6 @@ impl Born {
 
     fn join(&mut self, other: &Self) {
         self.counter = self.counter.max(other.counter);
-        self.schedules |= other.schedules;
         self.minted.extend(other.minted.iter().cloned());
     }
 }
@@ -89,17 +86,10 @@ impl Born {
 pub(crate) struct Echo<'a> {
     call: Option<&'a Born>,
     crossed: Option<&'a Born>,
-    waits: bool,
     fenced: bool,
 }
 
 impl Echo<'_> {
-    pub(crate) fn holds(&self, table: &str) -> bool {
-        table == storage::SCHEDULED_FUNCTIONS
-            && (self.call.is_some_and(|born| born.schedules)
-                || (self.waits && self.crossed.is_some_and(|born| born.schedules)))
-    }
-
     pub(crate) fn minted(&self) -> impl Iterator<Item = &(String, String)> {
         [self.call, self.crossed]
             .into_iter()
@@ -393,11 +383,10 @@ impl PushLane {
     }
 
     /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn echo(&self, session: &Session, fenced: bool) -> Echo<'_> {
+    pub(crate) fn echo(&self, fenced: bool) -> Echo<'_> {
         Echo {
             call: self.call.as_ref().and_then(Call::bearing),
             crossed: self.crossed.as_ref(),
-            waits: !fenced && !session.refused(),
             fenced,
         }
     }

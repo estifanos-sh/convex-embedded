@@ -88,11 +88,6 @@ pub struct PushEnvelope {
 }
 
 impl PushEnvelope {
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn schedules(&self) -> bool {
-        !self.local_schedule_ids.is_empty()
-    }
-
     pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
         let push = queued.push;
         let rows = push
