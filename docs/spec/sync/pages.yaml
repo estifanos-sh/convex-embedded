@@ -33,10 +33,22 @@ Watch:
     those it names, with the part when its hash differs from the one it names; only that it holds
     when its rows are those it names and its part stands; or `split`; a change
     Convex runs it again for answers the changed rows in that round trip. Once the page holds other
-    rows or another part than its watch names (an answer landed, Untaken),
-    the device subscribes the read again naming what the page holds and lets go of the one it
-    replaces, off the change's path, as a feed answer hands over the next; an answer of a watch
-    naming other rows than the page holds is never taken up. An answer is whole at its own
+    rows or another part than its watch names (an answer landed, Untaken), the device subscribes
+    the read again naming what the page holds and lets go of the one it replaces, off the change's
+    path, as a feed answer hands over the next. Once the page holds other rows than its watch
+    names, its span, part, owed count and bound unchanged, the device subscribes the read again
+    once the watch has answered, and an answer that changes nothing the page holds is that answer;
+    a page whose part, span or bound differs replaces it at once. A result Convex sent for
+    the replaced read in a transition whose query set precedes the one removing it, a change
+    committed while the swap was on the wire, is still the page's answer: no result is thrown
+    away for the swap, and none costs a run of its own. An answer of either read is taken up when
+    it names the page's span, part, owed count and bound and every fingerprint it lists is one it
+    carries or one the page holds; any other waits for the read subscribed again. Such an answer
+    is the run's whole result at its own snapshot: a session's transitions only advance and every
+    result Convex holds in one is valid at the version it reaches, so it reads no earlier snapshot
+    than any answer the page landed, and a fingerprint names its row's content exactly
+    (Fingerprint), so the page it lands is that result, no row in it older than one the page held.
+    An answer is whole at its own
     snapshot, so it lands alone once its transition is past the device's own pushes' fence, and a
     row that changes again never holds it back; the page has answered at that transition
     (Applied) once an answer names what the store then holds. A row whose field needs a later bound

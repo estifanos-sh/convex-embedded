@@ -607,7 +607,7 @@ pub(super) fn unbase64(text: &str) -> Vec<u8> {
 
 /// The fingerprints of the rows `page` carries, in its order (docs/spec/sync/pages.yaml,
 /// Fingerprint).
-fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
+pub(super) fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
     let read = |name: &str| {
         storage::json::value(&page[name].to_string()).map_err(|error| error.to_string())
     };
@@ -1034,6 +1034,7 @@ impl Deployment {
     pub(super) fn watch(&self, id: &str) -> Option<u64> {
         self.watching
             .iter()
+            .rev()
             .find(|(_, page)| page == id)
             .map(|(query, _)| *query)
     }
@@ -1228,47 +1229,57 @@ impl Deployment {
 
     pub(super) fn drain(&mut self) -> Result<(), String> {
         loop {
-            let effects = self.driver.effects();
-            let mut frames = Vec::new();
-            for effect in effects {
-                match effect {
-                    Effect::Send { frame, .. } => frames.push(frame),
-                    Effect::Tick(tick) if tick.pending.is_some() => {
-                        self.refusals += Self::refusals(&tick);
-                        self.results += Self::results(&tick);
-                        self.pending = tick.pending;
-                    }
-                    Effect::Log { logged, .. } => self.printed += logged.lines.len(),
-                    Effect::Tick(tick) => {
-                        self.refusals += Self::refusals(&tick);
-                        self.results += Self::results(&tick);
-                    }
-                    _ => {}
-                }
-            }
+            let frames = self.sent();
             if frames.is_empty() {
                 return Ok(());
             }
-            for frame in frames {
-                let frame: serde_json::Value =
-                    serde_json::from_str(&frame).map_err(|e| e.to_string())?;
-                self.added += frame["modifications"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|add| {
-                        add["type"] == "Add" && add["args"][0]["request"]["kind"] != "identity"
-                    })
-                    .count();
-                self.removed += frame["modifications"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|modification| modification["type"] == "Remove")
-                    .count();
-                self.answer(&frame)?;
+            self.reply(&frames)?;
+        }
+    }
+
+    pub(super) fn sent(&mut self) -> Vec<String> {
+        let effects = self.driver.effects();
+        let mut frames = Vec::new();
+        for effect in effects {
+            match effect {
+                Effect::Send { frame, .. } => frames.push(frame),
+                Effect::Tick(tick) if tick.pending.is_some() => {
+                    self.refusals += Self::refusals(&tick);
+                    self.results += Self::results(&tick);
+                    self.pending = tick.pending;
+                }
+                Effect::Log { logged, .. } => self.printed += logged.lines.len(),
+                Effect::Tick(tick) => {
+                    self.refusals += Self::refusals(&tick);
+                    self.results += Self::results(&tick);
+                }
+                _ => {}
             }
         }
+        frames
+    }
+
+    pub(super) fn reply(&mut self, frames: &[String]) -> Result<(), String> {
+        for frame in frames {
+            let frame: serde_json::Value =
+                serde_json::from_str(frame).map_err(|e| e.to_string())?;
+            self.added += frame["modifications"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|add| {
+                    add["type"] == "Add" && add["args"][0]["request"]["kind"] != "identity"
+                })
+                .count();
+            self.removed += frame["modifications"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|modification| modification["type"] == "Remove")
+                .count();
+            self.answer(&frame)?;
+        }
+        Ok(())
     }
 
     fn resolve(&self, request: &serde_json::Value) -> String {
@@ -3059,7 +3070,9 @@ pub(crate) fn run() -> ExitCode {
         let begun = begun(&dir)?;
         let reopened = super::reopened::run(&dir)?;
         let unlanded = super::lacked::run(&dir)?;
-        let rewatched = super::rewatch::run(&dir)?;
+        let rewatched = super::rewatch::run(&dir)?
+            & super::rewatch::handover_gate(&dir)?
+            & super::rewatch::deferral_gate(&dir)?;
         let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;
         let refused = super::refusal::run(&dir)?;

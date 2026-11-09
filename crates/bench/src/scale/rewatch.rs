@@ -43,6 +43,14 @@
 //! `reasked`: a handler's refusal of a held page, the watch held again naming it: the refusal
 //! writes once and prints once, and its page answers for an applied write's release.
 //!
+//! `handover`: a page's watch answers a change, and the next change reaches the deployment while
+//! the read naming what the page then holds is on the wire, unanswered: the replaced read's answer
+//! lands the change, and one naming a row older than the page holds lands nothing.
+//!
+//! `deferral`: the page changes twice while the read subscribed again is unanswered: one read is
+//! let go of and one subscribed until it answers, and its answer changing nothing swaps it once.
+//!
+//! docs/spec/sync/pages.yaml, Watch
 //! docs/spec/sync/pages.yaml, Unchanged
 //! docs/spec/sync/pages.yaml, Held
 //! docs/spec/sync/pages.yaml, `CatchUp`
@@ -1495,6 +1503,134 @@ fn confirmed(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     )
     .map_err(|error| error.to_string())?;
     Ok((open, stepped(&reopened, 3)?))
+}
+
+fn held_prints(store: &EmbeddedStore) -> Result<Vec<[u8; 8]>, String> {
+    let held = store.remote().held();
+    let mut printed = Vec::new();
+    for page in held.list().map_err(|error| error.to_string())? {
+        if page.result_key == "notes:list:0" {
+            let prints = held
+                .prints(&page.subscription)
+                .map_err(|error| error.to_string())?;
+            printed.extend(prints.iter().map(|print| print.print));
+        }
+    }
+    Ok(printed)
+}
+
+fn answered(known: &[[u8; 8]], body: &str) -> Result<(String, [u8; 8]), String> {
+    let page: serde_json::Value = serde_json::from_str(&Deployment::page(None, 0, "h", body))
+        .map_err(|error| error.to_string())?;
+    let print = *super::driver::printed(&page)?
+        .first()
+        .ok_or("the page holds no row")?;
+    let read = serde_json::json!({
+        "known": { "$bytes": super::driver::base64(&known.concat()) },
+        "result": "h0",
+    });
+    Ok((super::driver::fetched(&page, &read)?, print))
+}
+
+fn handover(dir: &Path) -> Result<(bool, bool), String> {
+    let mut deployment = watching(dir, "handover", 1, None)?;
+    let first = deployment.watch("pg0").ok_or("the page is not watched")?;
+    let (_, x) = answered(&[], "x")?;
+    deployment.silent = true;
+    let parting = deployment.version.0;
+    deployment.transition(
+        parting,
+        &[(first, Deployment::page(Some("pg0"), 0, "h", "a"))],
+    );
+    let replaced = deployment.sent();
+    let (_, a) = answered(&[], "a")?;
+    if held_prints(&deployment.store)? != [a] {
+        return Err("the first change did not land".to_owned());
+    }
+    let (changed, b) = answered(&[x], "b")?;
+    deployment.transition(parting, &[(first, changed)]);
+    deployment.reply(&replaced)?;
+    deployment.drain()?;
+    let carried = held_prints(&deployment.store)? == [b];
+    let second = deployment.watch("pg0").ok_or("the page is not watched")?;
+    let (stale, _) = answered(&[a], "a")?;
+    deployment.transition(deployment.version.0, &[(second, stale)]);
+    deployment.drain()?;
+    let kept = held_prints(&deployment.store)? == if carried { [b] } else { [a] };
+    Ok((carried, kept))
+}
+
+fn deferral(dir: &Path) -> Result<[usize; 4], String> {
+    let mut deployment = watching(dir, "deferral", 1, None)?;
+    let first = deployment.watch("pg0").ok_or("the page is not watched")?;
+    let (_, x) = answered(&[], "x")?;
+    deployment.silent = true;
+    let parting = deployment.version.0;
+    deployment.transition(
+        parting,
+        &[(first, Deployment::page(Some("pg0"), 0, "h", "a"))],
+    );
+    let replaced = deployment.sent();
+    let (changed, b) = answered(&[x], "b")?;
+    deployment.transition(parting, &[(first, changed)]);
+    let before = (deployment.removed, deployment.added);
+    deployment.reply(&replaced)?;
+    deployment.drain()?;
+    let (removed, added) = (deployment.removed - before.0, deployment.added - before.1);
+    let second = deployment.watch("pg0").ok_or("the page is not watched")?;
+    let (unchanged, _) = answered(&[b], "b")?;
+    let before = (deployment.removed, deployment.added);
+    deployment.transition(deployment.version.0, &[(second, unchanged)]);
+    deployment.drain()?;
+    Ok([
+        removed,
+        added,
+        deployment.removed - before.0,
+        deployment.added - before.1,
+    ])
+}
+
+pub(super) fn deferral_gate(dir: &Path) -> Result<bool, String> {
+    let [removed, added, gone, swapped] = deferral(dir)?;
+    println!(
+        "deferral: while the read was unanswered {removed} removed, {added} subscribed; its answer changing nothing removed {gone}, subscribed {swapped}"
+    );
+    let held = (removed, added, gone, swapped) == (1, 1, 1, 1);
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "deferral: a read is replaced once, after it answers",
+            "reads removed and subscribed before the answer, and after one changing nothing",
+            (1, 1),
+            (small(removed + added), small(gone + swapped)),
+            "= 2, 2",
+            held
+        )
+    );
+    Ok(held)
+}
+
+pub(super) fn handover_gate(dir: &Path) -> Result<bool, String> {
+    let (carried, kept) = handover(dir)?;
+    println!(
+        "handover: the replaced read's answer of the change landed {carried}; an answer naming an older row left the page {}",
+        if kept { "as it was" } else { "changed" }
+    );
+    let held = carried && kept;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "handover: a replaced watch's answer lands a change, never an older row",
+            "changes landed by the replaced read, stale answers landed",
+            (1, 0),
+            (u8::from(carried), u8::from(!kept)),
+            "= 1, 0",
+            held
+        )
+    );
+    Ok(held)
 }
 
 fn small(count: usize) -> u8 {

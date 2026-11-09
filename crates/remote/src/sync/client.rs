@@ -97,6 +97,9 @@ pub struct SyncClient {
     /// contract since [`Self::resetting`] last took it.
     resetting: bool,
     heard: Vec<Heard>,
+    /// docs/spec/sync/pages.yaml, Watch
+    parting: BTreeMap<QueryId, u32>,
+    parted: Vec<(QueryId, FunctionResult, Timestamp)>,
 }
 
 impl Default for SyncClient {
@@ -133,6 +136,8 @@ impl SyncClient {
             paused: None,
             refused: BTreeMap::new(),
             resetting: false,
+            parting: BTreeMap::new(),
+            parted: Vec::new(),
             heard: Vec::new(),
         }
     }
@@ -297,6 +302,7 @@ impl SyncClient {
         self.older_queries.remove(&id);
         let removed = self.results.remove(id);
         self.modify(QuerySetModification::Remove { query_id: id });
+        self.parting.insert(id, self.query_set_version);
         removed
     }
 
@@ -527,6 +533,8 @@ impl SyncClient {
     /// name that connection's chains.
     pub fn restart(&mut self, token: Option<AuthenticationToken>) {
         self.outgoing.clear();
+        self.parting.clear();
+        self.parted.clear();
         self.identity_version = 0;
         self.older_auth = false;
         self.authenticated = false;
@@ -710,8 +718,9 @@ impl SyncClient {
                 if end_version.identity > start_version.identity {
                     self.older_auth = false;
                 }
+                self.part(end_version.query_set);
                 for modification in modifications {
-                    self.apply(modification);
+                    self.apply(modification, end_version);
                 }
                 self.version = end_version;
                 while let Some(&(ts, request_id)) = self.landing.first() {
@@ -797,10 +806,10 @@ impl SyncClient {
     }
 
     /// A result reaches its subscribers only while the query is still in the local set; one the
-    /// deployment computed before learning of an unsubscribe is dropped. A refusal while the
-    /// deployment's state is reset to this build's contract reaches none: the query re-runs when
-    /// the reset ends, and its subscribers keep what they held until then.
-    fn apply(&mut self, modification: StateModification) {
+    /// deployment computed before applying an unsubscribe is kept apart ([`Self::parted`]). A
+    /// refusal while the deployment's state is reset to this build's contract reaches none: the
+    /// query re-runs when the reset ends, and its subscribers keep what they held until then.
+    fn apply(&mut self, modification: StateModification, end: StateVersion) {
         let (query_id, result) = match modification {
             StateModification::QueryUpdated {
                 query_id,
@@ -843,7 +852,26 @@ impl SyncClient {
         }
         if self.queries.contains_key(&query_id) {
             self.results.write(query_id, result);
+        } else if self.parting.contains_key(&query_id) {
+            self.parted.push((query_id, result, end.ts));
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn part(&mut self, through: u32) {
+        self.parted.clear();
+        self.parting.retain(|_, removed| *removed > through);
+    }
+
+    /// The results the last transition carried for queries whose removal it had yet to apply.
+    pub fn parted(&mut self) -> Vec<(QueryId, FunctionResult, Timestamp)> {
+        std::mem::take(&mut self.parted)
+    }
+
+    /// Whether the deployment may still answer `query`, let go of before it applied the removal.
+    #[must_use]
+    pub fn parting(&self, query: &QueryId) -> bool {
+        self.parting.contains_key(query)
     }
 
     pub fn take_heard(&mut self) -> Vec<Heard> {

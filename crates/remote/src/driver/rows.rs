@@ -25,10 +25,10 @@ use crate::{
 };
 
 /// The page answers held pages' `rows` subscriptions gave, and the subscription and stamp of the
-/// result each came from, by page.
+/// result each came from, by page; a replaced read's answer has no stamp.
 type Answers = (
     Vec<(PageAnswer, HeldPage)>,
-    Vec<(Arc<str>, SubscriberId, u64)>,
+    Vec<(Arc<str>, SubscriberId, Option<u64>)>,
 );
 const PAGE_KEY: &str = "page:";
 /// The write queue's key for forgetting a superseded page's record, apart from its page's own.
@@ -114,16 +114,20 @@ enum First {
 impl PageWatch {
     /// Whether it names what `held` holds, so its answers name their rows against it.
     fn names(&self, held: &HeldPage) -> bool {
-        self.seam == held.seam
-            && self.owed == held.owed
-            && self.part == held.part
-            && self.since == held.again.as_ref().map(|again| again.since)
+        self.spans(held)
             && (Arc::ptr_eq(&self.prints, &held.prints)
                 || self
                     .prints
                     .iter()
                     .map(|print| print.print)
                     .eq(held.prints.iter().map(|print| print.print)))
+    }
+
+    fn spans(&self, held: &HeldPage) -> bool {
+        self.seam == held.seam
+            && self.owed == held.owed
+            && self.part == held.part
+            && self.since == held.again.as_ref().map(|again| again.since)
     }
 }
 
@@ -706,6 +710,8 @@ pub(crate) struct RowsLane {
     /// pages each one's query answers for: pages naming one span and held state share it.
     watches: BTreeMap<Arc<str>, PageWatch>,
     watching: BTreeMap<QueryId, BTreeSet<Arc<str>>>,
+    /// docs/spec/sync/pages.yaml, Watch
+    handing: BTreeMap<QueryId, (Arc<str>, PageWatch)>,
     opened: BTreeMap<QueryId, (String, String)>,
     /// docs/spec/sync/hosted.yaml, Printed
     rereads: BTreeMap<QueryId, Arc<str>>,
@@ -1766,6 +1772,7 @@ impl RowsLane {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
+        self.handing.clear();
         for failing in std::mem::take(&mut self.failing).into_values() {
             session.base.unsubscribe(failing.subscriber);
         }
@@ -2925,9 +2932,30 @@ impl RowsLane {
         let mut changed = false;
         let mut replaced = BTreeMap::new();
         for page_id in std::mem::take(&mut self.unheld) {
-            if let Some(watch) = self.unwatch(session, &page_id) {
+            let hands = self.unwatched.contains(&page_id) && self.hands(&page_id);
+            if hands
+                && self.watches.get(&page_id).is_some_and(|watch| {
+                    session
+                        .base
+                        .latest_results()
+                        .stamp(&watch.subscriber_id)
+                        .is_none()
+                })
+            {
+                self.unwatched.remove(&page_id);
+                continue;
+            }
+            if let Some(mut watch) = self.unwatch(session, &page_id) {
+                let printed = if hands {
+                    let printed = std::mem::take(&mut watch.printed);
+                    self.handing
+                        .insert(watch.subscriber_id.query(), (Arc::clone(&page_id), watch));
+                    printed
+                } else {
+                    watch.printed
+                };
                 if self.unwatched.contains(&page_id) {
-                    replaced.insert(Arc::clone(&page_id), watch.printed);
+                    replaced.insert(Arc::clone(&page_id), printed);
                 }
                 changed = true;
             }
@@ -2989,6 +3017,15 @@ impl RowsLane {
             }
         }
         Some(watch)
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn hands(&self, page_id: &Arc<str>) -> bool {
+        let (Some(watch), Some(held)) = (self.watches.get(page_id), self.pages.get(&**page_id))
+        else {
+            return false;
+        };
+        !watch.open && held.again.is_none() && watch.spans(held) && !watch.names(held)
     }
 
     /// Subscribes `page_id`'s `rows` read, naming the rows and part it holds, in place of a watch
@@ -3071,6 +3108,7 @@ impl RowsLane {
         }
         let mut answers = (Vec::new(), Vec::new());
         let mut settled = Vec::new();
+        self.parted(session, &mut answers);
         let mut fault = None;
         while answers.0.len() < TAKE_UP {
             let Some(page_id) = self.untaken.pop_first() else {
@@ -3115,25 +3153,15 @@ impl RowsLane {
         else {
             return Ok(());
         };
-        if !watch.names(held) {
-            if !self.unheld.contains(page_id) && !self.unwatched.contains(page_id) {
-                let printed = self.unwatch(session, page_id).map(|watch| watch.printed);
-                self.watch(
-                    session,
-                    Arc::clone(page_id),
-                    printed.is_some(),
-                    printed.flatten(),
-                )?;
-                session.need()?;
-            }
-            return Ok(());
+        let lists = watch.names(held);
+        let answered = session.base.latest_results().stamp(&watch.subscriber_id);
+        let fresh = answered.filter(|latest| Some(*latest) != watch.taken);
+        if !watch.spans(held) || (!lists && (watch.open || (answered.is_some() && fresh.is_none())))
+        {
+            return self.rewatch(session, page_id);
         }
         let subscriber_id = watch.subscriber_id;
-        let results = session.base.latest_results();
-        let Some(latest) = results
-            .stamp(&subscriber_id)
-            .filter(|latest| Some(*latest) != watch.taken)
-        else {
+        let Some(latest) = fresh else {
             return Ok(());
         };
         if let Some(at) = self.pushed.filter(|at| session.base.version().ts < *at) {
@@ -3150,6 +3178,12 @@ impl RowsLane {
             return Ok(());
         };
         let answer = match fetched {
+            Ok(Spanned::Holds)
+            | Err(RemoteError::Storage(storage::StorageError::Desync { .. }))
+                if !lists =>
+            {
+                return self.rewatch(session, page_id);
+            }
             Ok(Spanned::Rows(answer) | Spanned::Refused(answer)) => answer,
             Ok(Spanned::Holds) => {
                 self.refusing.remove(&**page_id);
@@ -3188,11 +3222,13 @@ impl RowsLane {
             self.refusing.remove(&**page_id);
             self.report_again(page_id, *answer);
             self.held(session, page_id, latest);
+            self.drifted(page_id, lists);
             settled.push(subscriber_id);
             return Ok(());
         }
         if held.holds(&answer) {
             self.held(session, page_id, latest);
+            self.drifted(page_id, lists);
             settled.push(subscriber_id);
             return Ok(());
         }
@@ -3205,8 +3241,85 @@ impl RowsLane {
             self.refusing.remove(&**page_id);
         }
         answers.0.push((answer.at(session.results_ts), asked));
-        answers.1.push((Arc::clone(page_id), subscriber_id, latest));
+        answers
+            .1
+            .push((Arc::clone(page_id), subscriber_id, Some(latest)));
         Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn drifted(&mut self, page_id: &Arc<str>, lists: bool) {
+        if !lists {
+            self.unheld.insert(Arc::clone(page_id));
+            self.unwatched.insert(Arc::clone(page_id));
+        }
+    }
+
+    /// Subscribes `page_id`'s watch again naming what the page holds, unless a turn already will.
+    fn rewatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> RemoteResult<()> {
+        if self.unheld.contains(page_id) || self.unwatched.contains(page_id) {
+            return Ok(());
+        }
+        let printed = self.unwatch(session, page_id).map(|watch| watch.printed);
+        self.watch(
+            session,
+            Arc::clone(page_id),
+            printed.is_some(),
+            printed.flatten(),
+        )?;
+        session.need()
+    }
+
+    /// docs/spec/sync/pages.yaml, Watch
+    fn parted(&mut self, session: &mut Session, answers: &mut Answers) {
+        let parted = session.base.parted();
+        if self.handing.is_empty() {
+            return;
+        }
+        let mut taken = BTreeSet::new();
+        for (query, result, ts) in parted.into_iter().rev() {
+            let Some((page_id, watch)) = self.handing.remove(&query) else {
+                continue;
+            };
+            if taken.contains(&page_id) {
+                continue;
+            }
+            let FunctionResult::Value(value) = result else {
+                continue;
+            };
+            let (Some(held), Some(current)) =
+                (self.pages.get(&*page_id), self.watches.get(&page_id))
+            else {
+                continue;
+            };
+            if !watch.spans(held)
+                || self.refusing.contains_key(&*page_id)
+                || self.pushed.is_some_and(|at| ts < at)
+                || self.answered.get(&page_id).is_some_and(|at| ts <= *at)
+                || session
+                    .base
+                    .latest_results()
+                    .stamp(&current.subscriber_id)
+                    .is_some()
+            {
+                continue;
+            }
+            let Ok(Spanned::Rows(answer)) = Span::fetched(value, &page_id, &held.prints) else {
+                continue;
+            };
+            if held.holds(&answer) {
+                continue;
+            }
+            let asked = if answer.stands() {
+                held.standing()
+            } else {
+                held.asked()
+            };
+            answers.0.push((answer.at(Some(ts)), asked));
+            taken.insert(Arc::clone(&page_id));
+            answers.1.push((page_id, watch.subscriber_id, None));
+        }
+        self.handing.retain(|query, _| session.base.parting(query));
     }
 
     /// docs/spec/sync/pages.yaml, Watch
@@ -3536,9 +3649,13 @@ impl RowsLane {
     }
 
     /// Records each answer taken up, by its page and subscription.
-    fn took(&mut self, results: Vec<(Arc<str>, SubscriberId, u64)>) {
+    fn took(&mut self, results: Vec<(Arc<str>, SubscriberId, Option<u64>)>) {
         for (page_id, subscriber_id, latest) in results {
             self.untaken.remove(&page_id);
+            let Some(latest) = latest else {
+                self.applied(&page_id);
+                continue;
+            };
             let Some(watch) = self.watches.get_mut(&page_id) else {
                 continue;
             };
