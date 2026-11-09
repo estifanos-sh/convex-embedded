@@ -75,7 +75,7 @@ const THROWN = 9;
 const NESTED = [
   { n: 0, at: "values/photo", size: 2048 },
   { n: 0, at: "pages/0", size: 3 * 4096 + 1 },
-  { n: 0, at: "pages/1", size: 9 },
+  { n: 0, at: "pages/1", size: 64 },
   { n: 0, at: "cover", size: 777 },
   { n: 1, at: "values/scan", size: 4096 },
   { n: 1, at: "pages/0", size: 333 },
@@ -396,18 +396,26 @@ export class StoredCheck {
 
     // Each answer the device's run gave, offline and then online, against the deployment's replay
     // of the same push: an id the device minted while its file or row is filed under it answers
-    // that minted id there and the hosted id here, and every other answer is the same string.
+    // that minted id there and the hosted id here, a minted spelling of a table row it never
+    // minted null there and an id naming no row here (storage/ids.md, Behind), and every other
+    // answer is the same string.
     const answered = (n: number) =>
       (nestedThere.find((row) => row.n === n)?.held ?? []).map(({ value }) =>
         value === "null" ? null : value,
       );
     const pendingThere = answered(NORMALIZED);
-    const pendingWanted = [null, nestedHosted[0] ?? "", null, pendingThere[3] ?? ""];
+    const pendingWanted = [
+      null,
+      nestedHosted[0] ?? "",
+      pendingThere[2] ?? null,
+      pendingThere[3] ?? "",
+    ];
     if (
       JSON.stringify(pendingThere) !== JSON.stringify(pendingWanted) ||
       JSON.stringify(pending) !== JSON.stringify([null, ids[0], null, pending[3]]) ||
       pending[3] === null ||
       !pending[3].startsWith("folders|") ||
+      pendingThere[2] === null ||
       pendingThere[3] === null
     )
       failures.push(
@@ -435,20 +443,21 @@ export class StoredCheck {
     const settledThere = ((await hosted.query(folders, { run })) as Folder[])
       .find((row) => row.n === NORMALIZED + 1)
       ?.held.map(({ value }) => (value === "null" ? null : value));
-    const settledWanted = [
+    const settledWanted = (stranded: string | null) => [
       null,
       hostedFile,
       hostedFile,
       null,
-      null,
+      stranded,
       hostedRow,
       hostedRow,
       null,
       null,
     ];
     if (
-      JSON.stringify(settled.slice(0, -1)) !== JSON.stringify(settledWanted) ||
-      JSON.stringify(settledThere?.slice(0, -1)) !== JSON.stringify(settledWanted)
+      JSON.stringify(settled.slice(0, -1)) !== JSON.stringify(settledWanted(null)) ||
+      JSON.stringify(settledThere?.slice(0, -1)) !==
+        JSON.stringify(settledWanted(pendingThere[2] ?? null))
     )
       failures.push(
         `normalize: online the device answers ${JSON.stringify(settled)}, the deployment ${JSON.stringify(settledThere ?? null)}`,

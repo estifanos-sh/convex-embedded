@@ -67,7 +67,7 @@ export const list = replicated.query({
   },
 });
 
-/** Each file of `run` and a URL for its bytes, by `n`. */
+/** Each row of `run` whole, with a URL for its file's bytes, by `n` ({@link Unreturned}). */
 export const urls = replicated.query({
   args: { run: v.string() },
   handler: async (ctx, { run }) => {
@@ -76,8 +76,10 @@ export const urls = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .collect();
     return await Promise.all(
-      rows.flatMap(({ n, file }) =>
-        file === undefined ? [] : [ctx.storage.getUrl(file).then((url) => ({ n, url }))],
+      rows.flatMap((row) =>
+        row.file === undefined
+          ? []
+          : [ctx.storage.getUrl(row.file).then((url) => ({ ...row, url }))],
       ),
     );
   },
