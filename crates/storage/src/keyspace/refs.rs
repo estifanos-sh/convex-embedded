@@ -5,7 +5,7 @@
 //! one for each such id its row holds, so the settlement that answers the hosted id rewrites
 //! exactly the rows that name it, never scanning a table. A queued push names its ids as its
 //! mutation ran and is read through their lineage, so it keeps none. A row's plain
-//! fields name their ids again as `[RefsByHolder][identity][holder table][holder id][table][id]`.
+//! fields name their ids again (docs/spec/storage/ids.md, Unnamed).
 
 use super::table::Table;
 use super::Keys;

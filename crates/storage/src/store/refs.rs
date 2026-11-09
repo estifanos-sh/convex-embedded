@@ -365,6 +365,7 @@ impl Txn<'_> {
             if fielded {
                 keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
             }
+            keys.refs_rehold(&identity, row.table, row.minted, row.hosted)?;
             Ok(Some(doc))
         })?;
         let Some(doc) = rekeyed else {
@@ -375,10 +376,6 @@ impl Txn<'_> {
             self.fields_resident_moved(row.table, row.minted, row.hosted)?;
         }
         self.origin_rekey(row)?;
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.refs_rehold(&identity, row.table, row.minted, row.hosted))?;
-        drop(identity);
         let held = self.refs_take(row.table, row.minted)?;
         Ok(Some((doc.map(|doc| (runtime, doc)), held)))
     }

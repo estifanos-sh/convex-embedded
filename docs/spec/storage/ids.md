@@ -125,7 +125,10 @@ A read records one key per such id, a stored row one per id it names, and a pair
 no scan. A row's entries are reclaimed when it is deleted, found by one seek of its
 `[RefsByHolder]` prefix, and a row filed under its hosted id takes them with it; a rewrite leaves them,
 and the pair that finds a row no longer naming the id renames nothing and reruns nothing. An id only
-a collaborative value names keeps its entry.
+a collaborative value names keeps its entry. A row's plain fields name their ids again as
+`[RefsByHolder][identity][holder table][holder id][table][id]`; filing a row under its hosted id
+moves its `[Refs]` and `[RefsByHolder]` entries in the transaction that moves its mapping, so no
+store holds the row under one id and its references under the other.
 
 ## Cost
 
