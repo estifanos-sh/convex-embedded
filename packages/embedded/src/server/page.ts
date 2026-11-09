@@ -10,7 +10,7 @@ import {
 import { Meter } from "../component/meter";
 import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
-import { currentRuntime, stateRefused } from "../contract/wire";
+import { currentRuntime } from "../contract/wire";
 import { fingerprint, hashDocument, withheldPrint } from "../lib/hash";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
@@ -333,6 +333,7 @@ export class Page {
   /** Each piece's answer, its rows the device holds (`known`) named and not sent. */
   private async answers(
     ctx: Reader,
+    bounds: Bounds,
     pieces: ReadonlyArray<Piece>,
     known: ReadonlySet<string>,
   ): Promise<PageResult[]> {
@@ -343,7 +344,7 @@ export class Page {
           ? { pending: true }
           : piece.run.refused !== undefined
             ? Page.refused(piece.run.refused)
-            : await this.paged(ctx, piece, known),
+            : await this.paged(ctx, bounds, piece, known),
       );
     }
     return results;
@@ -352,11 +353,12 @@ export class Page {
   /** {@link Lean} */
   private async paged(
     ctx: Reader,
+    bounds: Bounds,
     piece: { run: Run; named: Named; part: Part },
     known: ReadonlySet<string>,
   ) {
     const { rows } = piece.run;
-    const answer = await this.answer(ctx, piece, known, "page");
+    const answer = await this.answer(ctx, bounds, piece, known, "page");
     return {
       ...(answer.changes.length === rows.length
         ? {}
@@ -391,18 +393,17 @@ export class Page {
     };
   }
 
-  /** {@link Stateless}, {@link Withheld}: any throw but a typed refusal fails the query. */
+  /** {@link Stateless}, {@link Withheld}, {@link Reset}: any throw but a typed refusal fails the query. */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     currentRuntime(request.runtime);
-    await this.ensure(ctx);
-    const bounds = new Bounds(ctx, this.installation.component);
+    const bounds = new Bounds(ctx, this.installation.component.rows.page);
     await bounds.read();
     let pieces: Piece[];
     let pages: PageResult[];
     if (request.kind === "open") {
       try {
         pieces = await this.opened(ctx, request, bounds);
-        pages = await this.answers(ctx, pieces, new Set());
+        pages = await this.answers(ctx, bounds, pieces, new Set());
       } catch (error) {
         const why = Page.failed(error);
         if (why === undefined) throw error;
@@ -411,7 +412,7 @@ export class Page {
     } else {
       const covered = Page.covered(await bounds.open(request));
       pieces = await this.tile(ctx, covered, request.rows, request.pin);
-      pages = await this.answers(ctx, pieces, Page.known(request.known));
+      pages = await this.answers(ctx, bounds, pieces, Page.known(request.known));
     }
     const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
     return { pages: await Page.carried(ctx, pages), spans };
@@ -433,12 +434,6 @@ export class Page {
       code,
       ...(typeof data?.refusal === "string" ? { refusal: data.refusal } : {}),
     };
-  }
-
-  /** {@link Reset}: refuses the read unless the component's state is current. */
-  private async ensure(ctx: Reader): Promise<void> {
-    if ((await ctx.runQuery(this.installation.component.contracts.read, {})) !== "current")
-      throw stateRefused();
   }
 
   /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, as hex. */
@@ -579,21 +574,22 @@ export class Page {
   /**
    * A held page's span run again ({@link Watch}): every row's fingerprint, each row whose
    * fingerprint `known` does not hold, whole, and the part unless its digest is `result`; or that
-   * it holds when its rows are those `known` names and its part is `result`. The caps of the rows
-   * it sends read the stamp, or it is read alone ({@link Reset}).
+   * it holds when its rows are those `known` names and its part is `result`. The keys it seals
+   * under read the stamp ({@link Reset}).
    */
   async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
+    const bounds = new Bounds(ctx, this.installation.component.rows.page);
     let answered: RowsAnswered | undefined;
     try {
-      answered = await this.answered(ctx, request);
+      answered = await this.answered(ctx, bounds, request);
       return answered;
     } finally {
-      if (answered === undefined || !("fingerprints" in answered)) await this.ensure(ctx);
+      if (answered === undefined) await bounds.read();
     }
   }
 
-  private async answered(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
-    const spanned = await this.spanned(ctx, request);
+  private async answered(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<RowsAnswered> {
+    const spanned = await this.spanned(ctx, bounds, request);
     if (!("piece" in spanned)) return spanned;
     const { piece, prints } = spanned;
     const known = Page.known(request.known);
@@ -605,7 +601,7 @@ export class Page {
       return { holds: true };
     return {
       fingerprints: prints,
-      ...(await this.answer(ctx, piece, known, "rows")),
+      ...(await this.answer(ctx, bounds, piece, known, "rows")),
       ...(piece.part.resultHash === request.result ? {} : Page.part(piece)),
     };
   }
@@ -613,13 +609,14 @@ export class Page {
   /** The span's one piece and its fingerprints, or why it answers none. */
   private async spanned(
     ctx: Reader,
+    bounds: Bounds,
     request: RowsRequest,
   ): Promise<
     | { piece: { run: Run; named: Named; part: Part }; prints: ArrayBuffer }
     | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
   > {
     currentRuntime(request.runtime);
-    const covered = Page.covered(await new Bounds(ctx, this.installation.component).open(request));
+    const covered = Page.covered(await bounds.open(request));
     const pieces = await this.tile(ctx, covered, request.rows, request.pin);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { split: true };
@@ -798,11 +795,11 @@ export class Page {
   }
 
   /**
-   * {@link Fingerprint}, {@link Unreturned}; a page's answer sends its withheld rows whole, and a
-   * rows answer's caps read the stamp ({@link Reset}).
+   * {@link Fingerprint}, {@link Unreturned}; a page's answer sends its withheld rows whole.
    */
   private async answer(
     ctx: Reader,
+    bounds: Bounds,
     { run, named }: { run: Run; named: Named },
     known: ReadonlySet<string>,
     of: "page" | "rows",
@@ -821,14 +818,9 @@ export class Page {
     );
     const upTo = ctx.meta.getSnapshotTs();
     const identity = await Identities.of(ctx);
-    const caps =
-      fields.length === 0 && of === "page"
-        ? []
-        : await ctx.runQuery(this.installation.component.fields.caps, {
-            ...(identity === undefined ? {} : { identity }),
-            fields,
-            upTo,
-          });
+    const caps = await Promise.all(
+      fields.map(async (field) => await bounds.cap(identity, field, upTo)),
+    );
     let at = 0;
     return {
       changes: sent.map(({ row, files }) => {

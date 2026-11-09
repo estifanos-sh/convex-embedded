@@ -134,13 +134,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<string>,
         Name
       >;
-      caps: FunctionReference<
-        "query",
-        "internal",
-        { fields: Array<string>; identity?: string; upTo: bigint },
-        Array<string>,
-        Name
-      >;
       check: FunctionReference<
         "query",
         "internal",
@@ -1482,11 +1475,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rows: {
+      page: FunctionReference<
+        "query",
+        "internal",
+        {},
+        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
+        Name
+      >;
       span: FunctionReference<
         "query",
         "internal",
         {},
-        { key: ArrayBuffer; mac: ArrayBuffer },
+        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
         Name
       >;
     };

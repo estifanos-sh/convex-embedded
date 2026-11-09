@@ -114,9 +114,8 @@ reruns as that job's state moves (Identity).
 Until the reset ends, every device's call on that state (a page read, a push, a feed or snapshot, an
 upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing; a refused
 query reads the stamp, so its next run is the reset's end. A pull checks its runtime first, then
-the stamp: an open or a re-run reads it before its runs; a feed reads it in its feed call, and a
-page's rows in the caps of the rows it sends, or alone after its runs where it sends none, a
-refusal replacing what the runs answered or threw. A device needs the reset done:
+the stamp: an open, a re-run or a page's rows reads it in the call that reads the keys it seals
+under, before its runs (or alone after a throw before that); a feed reads it in its feed call. A device needs the reset done:
 what it holds names state the reset clears. No hosted call is refused (Hosted).
 
 ## Loading

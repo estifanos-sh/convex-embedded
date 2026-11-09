@@ -3,7 +3,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
 import { base64, unbase64 } from "../lib/base64";
-import { Hasher } from "../lib/digest";
+import { Hasher, Seal } from "../lib/digest";
 import { Keyed } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import type { EmbeddedComponent } from "./define";
@@ -20,6 +20,7 @@ interface Keys {
   id: Uint8Array;
   mac: Hasher;
   key: CryptoKey;
+  caps: Hasher;
 }
 
 const ID = 4;
@@ -35,7 +36,7 @@ export class Bounds {
 
   constructor(
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
-    private readonly component: EmbeddedComponent,
+    private readonly keys: EmbeddedComponent["rows"]["span" | "page"],
   ) {}
 
   async seal<T extends Bounded>(span: T): Promise<T> {
@@ -44,6 +45,10 @@ export class Bounds {
 
   async open<T extends Bounded>(span: T): Promise<T> {
     return { ...span, ...(await this.#each(span, async (bound) => await this.#open(bound))) };
+  }
+
+  async cap(identity: string | undefined, field: string, upTo: bigint): Promise<string> {
+    return Seal.cap((await this.read()).caps, identity, field, upTo);
   }
 
   async cursor(position: Position): Promise<string> {
@@ -104,9 +109,10 @@ export class Bounds {
   }
 
   read(): Promise<Keys> {
-    this.#keys ??= this.ctx.runQuery(this.component.rows.span, {}).then(async ({ mac, key }) => {
+    this.#keys ??= this.ctx.runQuery(this.keys, {}).then(async ({ mac, key, caps }) => {
       const hasher = Hasher.keyed(Keyed.SPAN, new Uint8Array(mac));
       return {
+        caps: Seal.hasher(new Uint8Array(caps)),
         id: hasher.copy().finish().slice(0, ID),
         mac: hasher,
         key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]),

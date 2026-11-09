@@ -1,4 +1,6 @@
-import { Domain, type Keyed } from "./domain";
+import { Bytes } from "../component/sequenced/bytes";
+import { Domain, Keyed } from "./domain";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 const INITIAL = new Int32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -203,6 +205,34 @@ export class Hex {
       out[at] = high * 16 + low;
     }
     return out;
+  }
+}
+
+/** {@link Capability}: a capability, the first 16 bytes of the keyed seal of its three parts. */
+export class Seal {
+  /** Bytes a capability or a handle keeps of its seal. */
+  static readonly BYTES = 16;
+
+  static hasher(this: void, key: Uint8Array): Hasher {
+    return Hasher.keyed(Keyed.CAPABILITY, key);
+  }
+
+  static cap(
+    this: void,
+    hasher: Hasher,
+    identity: string | undefined,
+    field: string,
+    upTo: bigint,
+  ): string {
+    return Hex.encode(
+      hasher
+        .copy()
+        .text(identity ?? "")
+        .text(field)
+        .fixed(Bytes.u64(upTo))
+        .finish()
+        .subarray(0, Seal.BYTES),
+    );
   }
 }
 

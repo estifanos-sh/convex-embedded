@@ -117,7 +117,7 @@ export class Capture implements HostedWriter {
   ) {
     this.real = ctx.db;
     this.meter = new Meter(ctx);
-    this.bounds = new Bounds(ctx, installation.component);
+    this.bounds = new Bounds(ctx, installation.component.rows.span);
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;

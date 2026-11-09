@@ -27,7 +27,8 @@ Capability:
   rule: >-
     A page discloses `{field, cap, upTo}` for each field of a row it returns (Returned;
     sync/pages.yaml, Unreturned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, field
-    and the page run's snapshot, never because the run read or returned the field on another row. A
+    and the page run's snapshot, under a key derived from its secret that the page read already
+    holds (sync/pages.yaml, Sealed), never because the run read or returned the field on another row. A
     feed answers only rows committed at or below `upTo`, so losing access stops what a device can
     read at the last page it was given: it reads no later row, and no capability is refused for age,
     a stale one simply reading what it named. A row the run read and did not return is withheld: no

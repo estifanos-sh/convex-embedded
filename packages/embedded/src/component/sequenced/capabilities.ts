@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 
 import { stateRefused } from "../../contract/wire";
-import { Hasher, Hex } from "../../lib/digest";
+import { Hasher, Hex, Seal } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
@@ -20,9 +20,6 @@ export type CapabilityRefusal = {
   refusal: CapabilityCode;
   message: string;
 };
-
-/** Bytes a capability or a handle keeps of its seal. */
-const SEAL = 16;
 
 /** {@link Capability} */
 export class Capabilities {
@@ -46,15 +43,7 @@ export class Capabilities {
   }
 
   cap(identity: string | undefined, field: string, upTo: bigint): string {
-    return Hex.encode(
-      (this.#caps ??= Hasher.keyed(Keyed.CAPABILITY, this.#secret))
-        .copy()
-        .text(identity ?? "")
-        .text(field)
-        .fixed(Bytes.u64(upTo))
-        .finish()
-        .subarray(0, SEAL),
-    );
+    return Seal.cap((this.#caps ??= Seal.hasher(Secret.caps(this.#secret))), identity, field, upTo);
   }
 
   handle(replicaId: string, counter: number): string {
@@ -63,7 +52,7 @@ export class Capabilities {
         .text(replicaId)
         .fixed(Bytes.u64(counter))
         .finish()
-        .subarray(0, SEAL),
+        .subarray(0, Seal.BYTES),
     );
   }
 
