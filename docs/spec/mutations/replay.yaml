@@ -50,6 +50,22 @@ Admitted:
   from: [Alone, mutations/admission.Verdict, principles.Cost]
   checked: [edited]
 
+Calls:
+  rule: >-
+    A write crosses from the application into the component as few times as Convex lets it. A hosted
+    run makes one component mutation for all the fields it writes: it compiles them on the run's
+    snapshot by a stale query of its own, for Convex reads a snapshot outside the read set only so
+    (fields/log.yaml, Snapshot), and logs them. A pushed record makes three nested calls: `_settle:row`
+    reads each row it names on the snapshot, an application query, for a component reads no
+    application table; `fields/view` answers its handler's reads before the handler runs and
+    `fields/push` logs its writes after, for the handler is the application's code and runs in the
+    application's context between them. A batch reads no admission before its records, each
+    record's push reading its own, as Admitted designs it. Handed what each row holds, the mutation
+    that logs a rendered row names the digest the row renders to and raises what it leaves unmoved,
+    so the run stamps a digest again only where hosting the ids its cuts placed moves it; a row
+    holding an id whose hosting moves is handed nothing, and its run stamps it.
+  from: [Admitted, fields/log.Hosted, fields/log.Snapshot, fields/log.Rendered, principles.Cost]
+
 Run:
   rule: >-
     Each admitted record runs its mutation through its transport in a nested `ctx.runMutation` of its

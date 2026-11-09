@@ -151,57 +151,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      compile: FunctionReference<
-        "query",
-        "internal",
-        {
-          writes: Array<{
-            digest: string;
-            field: string;
-            head?: any;
-            headDigest?: string;
-            kind: any;
-            written?: any;
-          }>;
-        },
-        Array<{
-          adopted?: { digest: string; row?: ArrayBuffer };
-          cuts: Array<
-            | {
-                after: string;
-                before: string;
-                kind: "text";
-                marks?: Array<{
-                  from: number;
-                  key: string;
-                  to: number;
-                  value: any;
-                }>;
-                offset: number;
-                path: Array<string>;
-                removed: number;
-                rich: boolean;
-              }
-            | { key: string; kind: "key"; path: Array<string>; value?: any }
-            | {
-                kind: "member";
-                member: any;
-                path: Array<string>;
-                present: boolean;
-              }
-            | { kind: "value"; path: Array<string>; value?: any }
-            | {
-                field: any;
-                kind: "presence";
-                path: Array<string>;
-                present: boolean;
-              }
-          >;
-          field: string;
-          written?: { digest: string; row?: ArrayBuffer };
-        }>,
-        Name
-      >;
       control: FunctionReference<
         "query",
         "internal",
@@ -349,12 +298,51 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           bump: Array<{ rowId: string; table: string }>;
           writes: Array<{
-            adopted?: { digest: string; row?: ArrayBuffer };
+            digest: string;
             field: string;
-            written?: { digest: string; row?: ArrayBuffer };
+            head?: any;
+            headDigest?: string;
+            held?: any;
+            kind: any;
+            written?: any;
           }>;
         },
-        null | Array<{ field: string; log: string }>,
+        null | Array<{
+          cuts: Array<
+            | {
+                after: string;
+                before: string;
+                kind: "text";
+                marks?: Array<{
+                  from: number;
+                  key: string;
+                  to: number;
+                  value: any;
+                }>;
+                offset: number;
+                path: Array<string>;
+                removed: number;
+                rich: boolean;
+              }
+            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                kind: "member";
+                member: any;
+                path: Array<string>;
+                present: boolean;
+              }
+            | { kind: "value"; path: Array<string>; value?: any }
+            | {
+                field: any;
+                kind: "presence";
+                path: Array<string>;
+                present: boolean;
+              }
+          >;
+          digest: string;
+          field: string;
+          log: string;
+        }>,
         Name
       >;
       lineages: FunctionReference<
@@ -428,6 +416,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             compile?: { digest?: string; head?: any; written?: any };
             digest?: string;
             field: string;
+            held?: { value?: any };
             kind: any;
             owner: { name: string; rowId: string; table: string };
             refused?: true;
@@ -586,6 +575,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   present: boolean;
                 }
             >;
+            digest?: string;
             field: string;
             log: string;
             passed: boolean;

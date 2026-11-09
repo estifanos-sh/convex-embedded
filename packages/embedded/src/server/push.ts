@@ -183,6 +183,8 @@ export class Push {
     const answers: RecordAnswer[] = [];
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
     let reclaimed: number | undefined;
+    /** {@link Admitted} */
+    let through = -1;
     const written = new Map<string, { table: string; rowId: string }>();
     const tails = new Map<string, Handed>();
     const woken = new Set<string>();
@@ -213,10 +215,11 @@ export class Push {
         },
       );
       answer({ ...refused, rows: [] });
-      if (!admitted && (refused.outcome === "reclaimed" || refused.outcome === "acked"))
+      if (admitted) return;
+      through = Math.max(through, refused.readyThrough);
+      if (refused.outcome === "reclaimed" || refused.outcome === "acked")
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
-    const through = await ctx.runQuery(this.installation.component.receipts.through, { writer });
     let most: Partial<Usage> = {};
     let ran: Usage | undefined;
     let fieldsMost = 0;

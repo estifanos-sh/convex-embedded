@@ -127,7 +127,7 @@ export class PushCalls {
       const texts = lines.map((line) =>
         Array.isArray(line.messages) ? (line.messages as string[]) : [],
       );
-      if (!texts.some((text) => text.some((part) => part.includes("receipts/through")))) continue;
+      if (!texts.some((text) => text.some((part) => part.includes("fields/push")))) continue;
       const runs: Run[] = [];
       const components: Completion["components"] = {};
       for (const text of texts) {

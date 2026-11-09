@@ -103,7 +103,7 @@ export class Writes {
     field,
     ref,
     inserted,
-  }: Written): Promise<{ value: Value; digest: string } | undefined> {
+  }: Written): Promise<{ value: Value; digest: string; hosted: Value } | undefined> {
     if (inserted) return undefined;
     const row = await this.capture.base(table, rowId);
     if (row === null)
@@ -114,6 +114,7 @@ export class Writes {
       : {
           value: await this.capture.lineages.lineage(table, field, held, ref),
           digest: hashValue(Domain.PLAIN, held),
+          hosted: held,
         };
   }
 

@@ -174,41 +174,32 @@ export class Mutation {
       await run.close();
       const bump = run.capture.fenced();
       const logged = writes.filter(({ inserted }) => !inserted);
-      const compiled =
-        logged.length === 0
-          ? []
-          : await ctx.runQuery(
-              component.fields.compile,
-              {
-                writes: await Promise.all(
-                  logged.map(async (write) => {
-                    const held = await author.head(write);
-                    return {
-                      field: write.ref,
-                      kind: write.kind,
-                      ...(held === undefined ? {} : { head: held.value, headDigest: held.digest }),
-                      ...(write.written === undefined ? {} : { written: write.written }),
-                      digest: hashValue(Domain.PLAIN, write.value ?? null),
-                    };
-                  }),
-                ),
-              },
-              { useStaleSnapshot: true },
-            );
       const appended =
         logged.length === 0 && bump.length === 0
           ? []
           : await ctx.runMutation(component.fields.hosted, {
-              writes: compiled.map(({ field, adopted, written }) => ({
-                field,
-                ...(adopted === undefined ? {} : { adopted }),
-                ...(written === undefined ? {} : { written }),
-              })),
+              writes: await Promise.all(
+                logged.map(async (write) => {
+                  const held = await author.head(write);
+                  return {
+                    field: write.ref,
+                    kind: write.kind,
+                    ...(held === undefined
+                      ? {}
+                      : {
+                          head: held.value,
+                          headDigest: held.digest,
+                          ...(held.value === held.hosted ? {} : { held: held.hosted }),
+                        }),
+                    ...(write.written === undefined ? {} : { written: write.written }),
+                    digest: hashValue(Domain.PLAIN, write.value ?? null),
+                  };
+                }),
+              ),
               bump,
             });
       const stands = appended !== null;
-      const logs = new Map((appended ?? []).map(({ field, log }) => [field, log]));
-      const cuts = new Map(compiled.map((entry) => [entry.field, entry.cuts]));
+      const logs = new Map((appended ?? []).map((entry) => [entry.field, entry]));
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
         const log = logs.get(ref);
@@ -216,11 +207,11 @@ export class Mutation {
         const stored =
           log === undefined || row === null
             ? value
-            : await this.#rendered(run.capture, row, table, field, cuts.get(ref) ?? []);
+            : await this.#rendered(run.capture, row, table, field, log.cuts);
         await run.capture.store(table, rowId, field, stored);
         const digest = hashValue(Domain.PLAIN, stored ?? null);
-        if (log !== undefined && digest !== hashValue(Domain.PLAIN, value ?? null))
-          stamped.push({ log, digest, raises: false });
+        if (log !== undefined && digest !== log.digest)
+          stamped.push({ log: log.log, digest, raises: false });
         if (stands) await Settle.wake(ctx, ref);
       }
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
@@ -346,6 +337,7 @@ export class Mutation {
               rendering && verdict.verdict === "merge" && verdict.at !== undefined
                 ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
                 : undefined,
+              rendering ? await Mutation.#held(capture, verdict) : undefined,
             ),
           ),
         ),
@@ -364,10 +356,7 @@ export class Mutation {
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, rendered, digests);
-      if (writes.length > 0)
-        await ctx.runMutation(component.fields.rendered, {
-          writes: writes.map(({ log, digest, raises }) => ({ log, digest, raises })),
-        });
+      if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     const woken = new Set([...replay.woken, ...unlogged]);
     const fresh = [
@@ -456,12 +445,28 @@ export class Mutation {
     return out;
   }
 
+  /** {@link Rendered} */
+  static async #held(
+    this: void,
+    capture: Capture,
+    verdict: Verdict,
+  ): Promise<{ value?: Value } | undefined> {
+    if (verdict.verdict === "refused" || verdict.inserted) return undefined;
+    const row = await capture.base(verdict.table, verdict.rowId);
+    if (row === null) return undefined;
+    const value = fieldValue(row, verdict.field) as Value | undefined;
+    const [moved = []] = await capture.lineages.ids(verdict.table, verdict.field, [value]);
+    if (moved.length > 0) return undefined;
+    return value === undefined ? {} : { value };
+  }
+
   static #field(
     this: void,
     verdict: Verdict,
     started: boolean,
     head: { value: Value; digest: string } | undefined,
     rendered: Cut[] | undefined,
+    held: { value?: Value } | undefined,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
     const base = {
@@ -469,6 +474,7 @@ export class Mutation {
       owner: { table, rowId, name: field },
       kind,
       started,
+      ...(held === undefined ? {} : { held }),
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),
       ...(rendered === undefined ? {} : { rendered }),
@@ -497,11 +503,17 @@ export class Mutation {
   async #store(
     capture: Capture,
     verdicts: readonly Verdict[],
-    rendered: readonly { field: string; cuts: Cut[]; log: string; passed: boolean }[],
+    rendered: readonly {
+      field: string;
+      cuts: Cut[];
+      log: string;
+      passed: boolean;
+      digest?: string;
+    }[],
     digests: Map<string, string>,
-  ): Promise<{ log: string; digest: string; field: string; raises: boolean }[]> {
+  ): Promise<{ log: string; digest: string; raises: boolean }[]> {
     const held = new Map(rendered.map((entry) => [entry.field, entry]));
-    const writes: { log: string; digest: string; field: string; raises: boolean }[] = [];
+    const writes: { log: string; digest: string; raises: boolean }[] = [];
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
@@ -513,8 +525,8 @@ export class Mutation {
       const digest = hashValue(Domain.PLAIN, value ?? null);
       digests.set(ref, digest);
       const moved = digest !== hashValue(Domain.PLAIN, fieldValue(row, field) ?? null);
-      if (entry !== undefined)
-        writes.push({ log: entry.log, digest, field: ref, raises: !moved && entry.passed });
+      if (entry !== undefined && entry.digest !== digest)
+        writes.push({ log: entry.log, digest, raises: !moved && entry.passed });
     }
     return writes;
   }
