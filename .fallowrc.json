@@ -31,6 +31,7 @@
     "packages/embedded/bench/run.ts",
     "packages/embedded/bench/compat/v8.ts",
     "packages/embedded/bench/native/diagnose.ts",
+    "demos/notes/swift/Probe/drive.ts",
     "packages/embedded/bench/native/index.tsx",
     "packages/embedded/bench/race.ts",
     "packages/embedded/bench/merge.ts",
