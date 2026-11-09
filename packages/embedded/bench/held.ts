@@ -11,6 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -62,8 +63,8 @@ type Attached = { n: number }[];
  *    Each stays held by its write: the slow writes apply and keep every keystroke, the refused
  *    ones are archived once as `rejected` revisions, nothing else is archived, and once every
  *    held page has answered after the writes settled the moved notes leave the store while the
- *    notes still listed stay. Each applied keystroke's answer carries its note as the deployment
- *    left it, though the keystroke wrote only the note's collaborative text.
+ *    notes still listed stay. Each applied keystroke's answer carries no row: the keystroke
+ *    patched its note, which no answer carries ({@link Written}).
  * 3. `unmade`: offline, the device inserts a row its deployment's run does not make (`jot`), then
  *    renumbers every row of that run, the new one included, without naming it (`renumber`). Once
  *    the writes settle the row the run did not make has left the store, and the device's rows are
@@ -174,11 +175,13 @@ export class HeldCheck {
     const keystrokes = device.settled.filter(
       (settled) => String(settled.function).endsWith(":edit") && settled.outcome === "applied",
     );
-    const bare = keystrokes.filter((settled) => settled.rows !== 1).length;
+    const carried = keystrokes.filter((settled) => settled.rows !== 0).length;
     if (keystrokes.length !== HEAVY)
       failures.push(`pending: ${keystrokes.length} of ${HEAVY} slow keystrokes settled applied`);
-    if (bare > 0)
-      failures.push(`pending: ${bare} applied keystrokes settled without their note in the answer`);
+    if (carried > 0)
+      failures.push(
+        `pending: ${carried} applied keystrokes settled carrying the note they patched`,
+      );
     // An applied keystroke renders on the deployment once its record is placed, which may follow
     // the device's settlement.
     const read = () =>
@@ -297,7 +300,7 @@ export class HeldCheck {
       },
       stats: {
         swap,
-        pending: { reads, left: left.size, early, keystrokes: keystrokes.length, bare },
+        pending: { reads, left: left.size, early, keystrokes: keystrokes.length, carried },
         unmade: { held: unmade },
       },
     };

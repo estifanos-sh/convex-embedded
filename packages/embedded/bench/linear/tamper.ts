@@ -19,8 +19,8 @@ import { Writer } from "../../src/lib/writer";
  * - `{ mutation }`: each call of the deployment's mutation `mutation` never leaves the device, as
  *   `pushes`, and each identity answer the device has taken in is counted beside them (the
  *   `epochs` check).
- * - `answer`: the first answer of an `embedded:push` that Heads a record and names the fields its
- *   Head waits in never reaches the device, its socket dying with it: the device sends the push
+ * - `answer`: the first answer of an `embedded:push` that Heads a record and names the fields it
+ *   waits in never reaches the device, its socket dying with it: the device sends the push
  *   again on its next connection, which the deployment answers from the record's receipt (the
  *   `blocks` check).
  * - `answers`: each answer of an `embedded:push` carries its first record's answer twice, more
@@ -636,8 +636,8 @@ function foreign(value: unknown): boolean {
   return found;
 }
 
-/** Whether `answer`, one record's of a push, Heads it and names the fields its Head waits in. */
+/** Whether `answer`, one record's of a push, Heads it and names the fields it waits in. */
 function headed(answer: unknown): boolean {
   const fields = record(answer);
-  return fields?.outcome === "head" && Array.isArray(fields.heads) && fields.heads.length > 0;
+  return fields?.outcome === "head" && Array.isArray(fields.fields) && fields.fields.length > 0;
 }

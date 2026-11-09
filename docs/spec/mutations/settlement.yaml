@@ -65,7 +65,7 @@ Written:
       principles.Deterministic,
       principles.Authorization,
     ]
-  checked: [watch, disclose]
+  checked: [watch, disclose, held]
 
 Urls:
   rule: >-

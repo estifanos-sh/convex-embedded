@@ -18,7 +18,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Release } from "../../../docs/spec/sync/pages.yaml";
+import type { Release, Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { States } from "../../../docs/spec/sync/status.yaml";
 import type { Pending } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
@@ -51,6 +51,7 @@ const paper = makeFunctionReference<"mutation">("papers:create");
 const paragraphs = makeFunctionReference<"mutation">("papers:seed");
 const split = makeFunctionReference<"mutation">("papers:split");
 const outline = makeFunctionReference<"query">("papers:outline");
+const titled = makeFunctionReference<"query">("papers:get");
 const paged = makeFunctionReference<"query">("papers:page");
 const order = makeFunctionReference<"mutation">("papers:order");
 
@@ -145,8 +146,9 @@ type Folder = {
  * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.
  * In a step between, a device whose watch of `attachments:urls` answered a run's one URL meets a
  * second file of that run whose download answers 404: each of `PULLS` local commits after it
- * resolves, the watch answering no `null` ({@link Holds}). In the next, a device holding a paper's
- * page and outline makes a split the deployment's replay refuses, one it leaves unwritten, and
+ * resolves, the watch answering no `null` ({@link Holds}). In the next, a device holding a paper,
+ * as a screen showing its title does ({@link Unreturned}), and its page and outline makes a split
+ * the deployment's replay refuses, one it leaves unwritten, and
  * `AFTER` more, each once the last one's block refiled or left, so it lands while the watches hold
  * their answers: each resolves, and both answer the deployment's blocks ({@link Holds}).
  * In step 11 a device whose every transfer is refused at connect, uploads and downloads alike, as an
@@ -746,6 +748,10 @@ export class StoredCheck {
         pageMatched = resolve;
         if (pageShows()) resolve();
       });
+    await bounded(
+      "the paper to land",
+      paging.hold(titled, { paper: papered }, (held) => held !== null).then(() => {}),
+    );
     await bounded("the page's first answer", matched());
     const resolved: { write: string; ms: number }[] = [];
     let last: string = first[0];

@@ -47,7 +47,8 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * so that it learns of the stamp only after them, types on into new blocks: its reset ran under the
  * store, which must replay those writes and converge again ({@link Epoch}), though the first
  * answer Heading a replayed record is lost with its socket (`tamper.ts`, `answer`): the resend's
- * answer from the receipt must hold A's idle until the Head is placed ({@link Settles}). No answer
+ * answer from the receipt must hold A's idle until each field it waits in brings its entry
+ * ({@link Settles}). No answer
  * of B's watch names a block by an id A minted ({@link Named}). Last, A inserts into a paper it
  * holds nothing of and types into the block the deployment answered before any page delivers it
  * ({@link Unheld}). It writes `PREFIX.backend.SCALE.blocks.json` and exits 1 when red.
