@@ -528,7 +528,7 @@ export class FieldLog {
     }
   }
 
-  async traced(work: () => Promise<void>): Promise<Record<string, unknown>[]> {
+  async traced(work: () => Promise<void>, own = false): Promise<Record<string, unknown>[]> {
     const since = await this.#marks.fence(this.hosted);
     await work();
     await this.idle();
@@ -538,7 +538,7 @@ export class FieldLog {
       return (
         Number(event.timestamp) <= until &&
         !id.startsWith("sequencer:mark") &&
-        !id.startsWith("fieldlog:")
+        (own || !id.startsWith("fieldlog:"))
       );
     });
   }

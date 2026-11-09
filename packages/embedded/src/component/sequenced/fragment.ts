@@ -9,7 +9,7 @@ import { Seat } from "./seat";
 import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Runs } from "../../../../../docs/spec/fields/log.yaml";
+import type { Edges, Runs } from "../../../../../docs/spec/fields/log.yaml";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -509,12 +509,45 @@ export class Fragment {
     return hi > lo ? [lo, hi] : [0, 0];
   }
 
-  render(known: Known): readonly [text: string, stretches: Stretch[], scalars: number] {
+  /** {@link Edges} */
+  changes(
+    before: Known,
+    after: Known,
+  ): { spans: (readonly [from: number, to: number, rank: number])[]; scalars: number } {
+    const spans: (readonly [number, number, number])[] = [];
+    let rank = 0;
+    let open: readonly [number, number] | undefined;
+    for (const [at, run] of this.runs.entries()) {
+      const [lo, hi] = Fragment.#shown(run, before);
+      const [from, to] = Fragment.#shown(run, after);
+      const same =
+        lo === from &&
+        hi === to &&
+        (lo === hi ||
+          run.marks.every(
+            ({ writer, counter }) => before(writer, counter) === after(writer, counter),
+          ));
+      if (!same) open ??= [at, rank];
+      else if (hi > lo && open !== undefined) {
+        spans.push([open[0], at, open[1]]);
+        open = undefined;
+      }
+      rank += hi - lo;
+    }
+    if (open !== undefined) spans.push([open[0], this.runs.length, open[1]]);
+    return { spans, scalars: rank };
+  }
+
+  render(
+    known: Known,
+    from = 0,
+    to = this.runs.length,
+  ): readonly [text: string, stretches: Stretch[], scalars: number] {
     let text = "";
     let rank = 0;
     const stretches: Stretch[] = [];
     const open = new Map<string, readonly [number, Value]>();
-    for (const run of this.runs) {
+    for (const run of this.runs.slice(from, to)) {
       const [lo, hi] = Fragment.#shown(run, known);
       if (lo === hi) continue;
       const winners = new Map<string, Mark>();

@@ -261,6 +261,13 @@ Runs:
       what: a sequence stored as runs of a value and its count, here of a clock and its counters' steps
       url: https://en.wikipedia.org/wiki/Run-length_encoding
 
+Edges:
+  rule: >-
+    A view answers a text as one cut per span of runs its two views render apart, the spans parted
+    at each run both show alike and a plain text's trimmed to the scalars that differ, so what a view
+    returns and what applying it copies is what the rows changed, never the pages around it.
+  from: [Runs, Rendered, principles.Cost]
+
 Absorbed:
   rule: >-
     A push's tail may hold a text slot's absorbed runs: per writer the counters between which the rows

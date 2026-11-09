@@ -42,8 +42,8 @@ const grant = makeFunctionReference<"mutation">("fieldlog:grant");
 const push = makeFunctionReference<"mutation">("embedded:push");
 const putKind = makeFunctionReference<"mutation">("kinds:put");
 
-/** Past the round trip of a push, and short of Convex's second of user time. */
-const SPINS = 150_000_000;
+/** About 250 ms of user time: twice a push's 100 ms start and round trip, a quarter of Convex's second. */
+const SPINS = 75_000_000;
 const BEGUN_MS = 100;
 const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 
@@ -128,6 +128,18 @@ export class FieldHeads {
     );
   }
 
+  /** The slow folds a push's commit retried, each one whose transaction the push overlapped. */
+  async #overlapped(work: () => Promise<void>): Promise<number> {
+    const events = await this.gate.traced(work, true);
+    const folds = events.filter(({ identifier }) => String(identifier).endsWith(":slow"));
+    const retried = folds.filter(({ occInfo }) => occInfo !== null && occInfo !== undefined);
+    const user = folds.map(({ userExecutionTime }) => Math.round(Number(userExecutionTime) * 1000));
+    print(
+      `  ${retried.length} of ${folds.length} fold attempts overlapped the push; user ms ${user.join(", ")}`,
+    );
+    return retried.length;
+  }
+
   /** {@link Shown}: a fold on a snapshot under a record that left the row as it found it. */
   async unmoved(): Promise<void> {
     const { gate } = this;
@@ -138,12 +150,15 @@ export class FieldHeads {
     const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
     await a.send([a.whole("abc")]);
     const named = { table: "notes", rowId: a.id, field: "plain", ref: a.ref };
-    const fold = gate.hosted.mutation(slow, { ...named, spins: SPINS }, { skipQueue: true });
-    await new Promise((resolve) => setTimeout(resolve, BEGUN_MS));
-    const [answer] = await a.send([a.whole("ab", a.run)]);
-    await fold;
-    await gate.hosted.mutation(release, { job, ...named });
-    await gate.idle();
+    let answer: Answered | undefined;
+    const overlapped = await this.#overlapped(async () => {
+      const fold = gate.hosted.mutation(slow, { ...named, spins: SPINS }, { skipQueue: true });
+      await new Promise((resolve) => setTimeout(resolve, BEGUN_MS));
+      [answer] = await a.send([a.whole("ab", a.run)]);
+      await fold;
+      await gate.hosted.mutation(release, { job, ...named });
+    });
+    gate.check(overlapped > 0, "unmoved: the push committed outside the fold's transaction");
     await a.catchUp();
     const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
     gate.check(answer?.outcome === "merge", `unmoved: the record answered ${answer?.outcome}`);
@@ -171,13 +186,16 @@ export class FieldHeads {
       limit: 1,
       keep: true,
     });
-    const fold = gate.hosted.mutation(slow, { ...named, spins: SPINS }, { skipQueue: true });
-    await new Promise((resolve) => setTimeout(resolve, BEGUN_MS));
-    const [answer] = await a.send([a.whole("ab", a.run)]);
-    await fold;
-    await gate.hosted.mutation(release, { job: kept, ...named });
-    await gate.hosted.mutation(release, { job, ...named });
-    await gate.idle();
+    let answer: Answered | undefined;
+    const overlapped = await this.#overlapped(async () => {
+      const fold = gate.hosted.mutation(slow, { ...named, spins: SPINS }, { skipQueue: true });
+      await new Promise((resolve) => setTimeout(resolve, BEGUN_MS));
+      [answer] = await a.send([a.whole("ab", a.run)]);
+      await fold;
+      await gate.hosted.mutation(release, { job: kept, ...named });
+      await gate.hosted.mutation(release, { job, ...named });
+    });
+    gate.check(overlapped > 0, "stamped: the push committed outside the fold's transaction");
     await a.catchUp();
     const held = (await gate.hosted.query(row, { id: a.id })) as { plain?: string } | null;
     gate.check(answer?.outcome === "merge", `stamped: the record answered ${answer?.outcome}`);

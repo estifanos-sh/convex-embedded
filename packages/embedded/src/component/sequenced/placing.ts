@@ -18,7 +18,7 @@ import type {
   Moved,
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Edges, Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -433,55 +433,65 @@ export class Placing {
     }
   }
 
-  /** {@link Rendered} */
+  /** {@link Rendered}, {@link Edges} */
   cuts(path: readonly string[], rich: boolean, before: Known, after: Known): Cut[] {
     const out: Cut[] = [];
     let shift = 0;
-    for (const group of this.groups) {
-      const [was, stretchedBefore, removed] = group.fragment.render(before);
-      const [now, stretches] = group.fragment.render(after);
-      const offset = group.offset + shift;
-      shift += removed - group.shown;
-      const unchanged =
-        was === now && JSON.stringify(stretchedBefore) === JSON.stringify(stretches);
-      if (unchanged) continue;
-      if (rich)
-        out.push({
-          kind: "text",
-          path: [...path],
-          rich,
-          offset,
-          before: was,
-          after: now,
-          removed,
-          marks: stretches.map(([from, to, key, value]) => ({ from, to, key, value })),
-        });
-      else {
-        let prefix = 0;
-        const limit = Math.min(was.length, now.length);
-        while (prefix < limit && was.charCodeAt(prefix) === now.charCodeAt(prefix)) prefix++;
-        if (prefix > 0 && (was.charCodeAt(prefix - 1) & 0xfc00) === 0xd800) prefix--;
-        let suffix = 0;
-        while (
-          suffix < limit - prefix &&
-          was.charCodeAt(was.length - 1 - suffix) === now.charCodeAt(now.length - 1 - suffix)
-        )
-          suffix++;
-        if (suffix > 0 && (was.charCodeAt(was.length - suffix) & 0xfc00) === 0xdc00) suffix--;
-        const lead = Scalars.count(was.slice(0, prefix));
-        const gone = was.slice(prefix, was.length - suffix);
-        out.push({
-          kind: "text",
-          path: [...path],
-          rich,
-          offset: offset + lead,
-          before: gone,
-          after: now.slice(prefix, now.length - suffix),
-          removed: Scalars.count(gone),
-        });
+    for (const { fragment, offset: start, shown } of this.groups) {
+      const { spans, scalars } = fragment.changes(before, after);
+      const offset = start + shift;
+      shift += scalars - shown;
+      for (const [from, to, rank] of spans) {
+        const [was, stretchedBefore, removed] = fragment.render(before, from, to);
+        const [now, stretches] = fragment.render(after, from, to);
+        if (was === now && JSON.stringify(stretchedBefore) === JSON.stringify(stretches)) continue;
+        out.push(
+          rich
+            ? {
+                kind: "text",
+                path: [...path],
+                rich,
+                offset: offset + rank,
+                before: was,
+                after: now,
+                removed,
+                marks: stretches.map(([from, to, key, value]) => ({ from, to, key, value })),
+              }
+            : Placing.#trimmed(path, offset + rank, was, now),
+        );
       }
     }
     return out;
+  }
+
+  static #trimmed(
+    this: void,
+    path: readonly string[],
+    offset: number,
+    was: string,
+    now: string,
+  ): Cut {
+    let prefix = 0;
+    const limit = Math.min(was.length, now.length);
+    while (prefix < limit && was.charCodeAt(prefix) === now.charCodeAt(prefix)) prefix++;
+    if (prefix > 0 && (was.charCodeAt(prefix - 1) & 0xfc00) === 0xd800) prefix--;
+    let suffix = 0;
+    while (
+      suffix < limit - prefix &&
+      was.charCodeAt(was.length - 1 - suffix) === now.charCodeAt(now.length - 1 - suffix)
+    )
+      suffix++;
+    if (suffix > 0 && (was.charCodeAt(was.length - suffix) & 0xfc00) === 0xdc00) suffix--;
+    const gone = was.slice(prefix, was.length - suffix);
+    return {
+      kind: "text",
+      path: [...path],
+      rich: false,
+      offset: offset + Scalars.count(was.slice(0, prefix)),
+      before: gone,
+      after: now.slice(prefix, now.length - suffix),
+      removed: Scalars.count(gone),
+    };
   }
 
   async persist(

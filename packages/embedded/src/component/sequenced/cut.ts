@@ -136,13 +136,21 @@ export class Cuts {
     const rich = cuts[0]?.rich === true;
     const fields = rich ? object(held) : undefined;
     const body = rich ? fields?.text : held;
-    let text = typeof body === "string" ? body : "";
-    let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
-    for (const cut of [...cuts].sort((a, b) => b.offset - a.offset)) {
-      const start = Scalars.unit(text, cut.offset);
-      if (!text.startsWith(cut.before, start))
+    const text = typeof body === "string" ? body : "";
+    const ordered = [...cuts].sort((a, b) => a.offset - b.offset);
+    const pieces: string[] = [];
+    let [unit, scalar] = [0, 0];
+    for (const cut of ordered) {
+      const start = unit + Scalars.unit(text.slice(unit), cut.offset - scalar);
+      if (cut.offset < scalar || !text.startsWith(cut.before, start))
         throw broken("a field's rendered value differs from its state");
-      text = text.slice(0, start) + cut.after + text.slice(start + cut.before.length);
+      pieces.push(text.slice(unit, start), cut.after);
+      unit = start + cut.before.length;
+      scalar = cut.offset + cut.removed;
+    }
+    pieces.push(text.slice(unit));
+    let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
+    for (const cut of ordered.reverse()) {
       if (rich)
         marks = Cuts.#marks(
           marks,
@@ -152,7 +160,7 @@ export class Cuts {
           cut.marks ?? [],
         );
     }
-    return rich ? { marks, text } : text;
+    return rich ? { marks, text: pieces.join("") } : pieces.join("");
   }
 
   static #marks(
