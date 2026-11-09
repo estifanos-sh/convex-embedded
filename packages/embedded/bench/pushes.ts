@@ -11,10 +11,11 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Followed, Seeded } from "../../../docs/spec/fields/log.yaml";
+import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const typeAll = makeFunctionReference<"mutation">("notes:typeAll");
-const list = makeFunctionReference<"query">("notes:list");
+const list = makeFunctionReference<"query">("notes:rows");
 const type = makeFunctionReference<"mutation">("notes:type");
 
 const PAGE = 50;
@@ -33,11 +34,12 @@ type Session = {
 };
 
 /**
- * The `pushes` product check: `scale` notes, half typed into. Device `rest` pages every note, goes
- * idle and types once: its pushes before the keystroke write nothing, for a page's field is not
- * followed until it is written ({@link Followed}). Device `backlog` types as its last page lands:
- * the keystroke's call writes no more than `rest`'s, and the field's first settle starts from the
- * row's rendered value ({@link Seeded}). Counted off the function log.
+ * The `pushes` product check: `scale` notes, half typed into. Each device pages the notes whole, as
+ * an editor's list does, so its keystroke runs on the device ({@link Unreturned}). Device `rest`
+ * pages every note, goes idle and types once: its pushes before the keystroke write nothing, for a
+ * page's field is not followed until it is written ({@link Followed}). Device `backlog` types as
+ * its last page lands: the keystroke's call writes no more than `rest`'s, and the field's first
+ * settle starts from the row's rendered value ({@link Seeded}). Counted off the function log.
  */
 export class PushesCheck {
   constructor(private readonly setting: Setting) {}
