@@ -55,6 +55,7 @@ import type {
   Unshown,
   Stated,
   Wedged,
+  Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
@@ -477,10 +478,11 @@ const hostedValidator = v.union(
     ),
     named: v.array(namedValidator),
     read: readValidator,
+    woken: v.array(v.string()),
   }),
 );
 
-/** {@link Hosted}, {@link Calls}, {@link Snapshot} */
+/** {@link Hosted}, {@link Calls}, {@link Snapshot}, {@link Woken} */
 export const hosted = mutation({
   args: { writes: v.array(hostingValidator), bump: v.array(rowValidator) },
   returns: hostedValidator,
@@ -500,6 +502,7 @@ export const hosted = mutation({
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
     const named = compiled.flatMap((step) => step.named ?? []);
     const hostedOf = new Map(named.map(({ id, lineage }) => [lineage, id]));
+    const woken: string[] = [];
     for (const { field, adopted, written, cuts } of compiled) {
       if (adopted?.row !== undefined)
         await writing.hosted(field, Row.decode(Bytes.of(adopted.row)), adopted.digest);
@@ -512,8 +515,9 @@ export const hosted = mutation({
         const log = await writing.hosted(field, Row.decode(Bytes.of(written.row)), digest);
         logged.push({ field, log, digest, cuts });
       } else if (written !== undefined) await writing.shown(field, written.digest);
+      if (adopted?.row !== undefined || written?.row !== undefined) woken.push(field);
     }
-    return { logged, named, read };
+    return { logged, named, read, woken };
   },
 });
 

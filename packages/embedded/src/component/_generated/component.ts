@@ -362,6 +362,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             databaseQueries: number;
             documentsRead: number;
           };
+          woken: Array<string>;
         },
         Name
       >;

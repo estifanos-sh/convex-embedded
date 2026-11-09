@@ -753,11 +753,13 @@ Exit:
 Woken:
   rule: >-
     A push wakes each field it logs rows to once a call, however many of its records wrote it, a
-    field it folds whole (Born) not at all, and a run no device made wakes each field it wrote: the job names the field's ref alone, and the
+    field it folds whole (Born) not at all, and a run no device made wakes each field it logged a
+    row to, never a field not started, whose patch stores the row alone (Hosted) and leaves no row
+    to fold: the job names the field's ref alone, and the
     control document, which names the row and field its value renders into from the field's start,
     gives the settle the rest. A wake is never skipped, for only a read in the push's own read set
     could order it against a settle's idle commit, and that read is a push-side conflict (Idle).
-  from: [Control, Started, Idle, Exit]
+  from: [Control, Started, Idle, Exit, Hosted]
 
 Settled:
   rule: >-

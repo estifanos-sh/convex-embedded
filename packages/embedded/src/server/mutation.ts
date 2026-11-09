@@ -176,14 +176,14 @@ export class Mutation {
       const logged = writes.filter(({ inserted }) => !inserted);
       const appended =
         logged.length === 0 && bump.length === 0
-          ? { logged: [], named: [], read: Meter.UNREAD }
+          ? { logged: [], named: [], read: Meter.UNREAD, woken: [] }
           : await ctx.runMutation(component.fields.hosted, {
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               bump,
             });
-      const stands = appended !== null;
       if (appended !== null) run.capture.lineages.hand(appended.named, [], appended.read);
       const logs = new Map((appended?.logged ?? []).map((entry) => [entry.field, entry]));
+      const woken = new Set(appended?.woken);
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
         const log = logs.get(ref);
@@ -196,7 +196,7 @@ export class Mutation {
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== log.digest)
           stamped.push({ log: log.log, digest, raises: false });
-        if (stands) await Settle.wake(ctx, ref);
+        if (woken.has(ref)) await Settle.wake(ctx, ref);
       }
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
