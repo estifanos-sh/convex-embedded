@@ -739,6 +739,11 @@ const fieldsRace = async (prefix: string): Promise<void> => {
     await workspace.must("node", ["--no-warnings", walker, "fence"]);
     await workspace.must("node", ["--no-warnings", walker, "fieldlog", backend.url, log], {
       tails: [logs],
+      env: workspace.environment({
+        ...backend.env,
+        FIELDLOG_CONVEX: workspace.bin("convex"),
+        FIELDLOG_PROJECT: project,
+      }),
     });
   } finally {
     await logs.close();

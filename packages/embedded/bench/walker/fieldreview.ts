@@ -1,8 +1,12 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
 import type { Value } from "convex/values";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { canonicalJson } from "../../src/lib/hash";
+import { Fragment } from "../../src/component/sequenced/fragment";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Kinds } from "../../src/server/kinds";
 import type { Edit } from "../../src/sequence/op";
@@ -17,6 +21,7 @@ import type {
   Exit,
   Feed,
   Moved,
+  Filed,
   Settled,
   Split,
   Unplaced,
@@ -74,6 +79,39 @@ const folded = (events: readonly Record<string, unknown>[]): Folds => {
   }
   return out;
 };
+
+const table = async (name: string): Promise<Record<string, unknown>[]> => {
+  const { stdout } = await promisify(execFile)(
+    process.env.FIELDLOG_CONVEX ?? "convex",
+    [
+      "data",
+      name,
+      "--component",
+      "embedded",
+      "--format",
+      "jsonLines",
+      "--limit",
+      "100000",
+      "--order",
+      "asc",
+    ],
+    { cwd: process.env.FIELDLOG_PROJECT, env: process.env, maxBuffer: 1 << 30 },
+  );
+  return stdout
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+};
+
+interface Keys {
+  readonly pages: number;
+  readonly rows: number;
+  readonly most: number;
+  readonly runsThere: number;
+  readonly runs: number;
+  readonly over: number;
+  readonly unplaced: number;
+}
 
 const print = (line: string): void => {
   process.stdout.write(`${line}\n`);
@@ -137,6 +175,7 @@ export class FieldReview {
       ["review writers: a field's writers ever", () => review.writers()],
       ["review lifetime: a text's root over 1,000 writers", () => review.lifetime()],
       ["review tipped: one row's ops tipping 36 full pages", () => review.tipped()],
+      ["review rows at a key: fieldIds rows against a page's runs", () => review.keyed()],
     ];
   }
 
@@ -1013,6 +1052,138 @@ export class FieldReview {
     gate.check(refused === 0, `tipped: ${refused} records not merged`);
     gate.check(a.flipped.size === 0, `tipped: ${a.flipped.size} rows flipped`);
     await gate.converged(a, "tipped");
+  }
+
+  async #keys(ref: string): Promise<Keys> {
+    const mine = (docs: Record<string, unknown>[]) => docs.filter(({ field }) => field === ref);
+    const [ids, nodes, pages, roots] = await Promise.all([
+      table("fieldIds"),
+      table("fieldNodes"),
+      table("fieldPages"),
+      table("fieldRoots"),
+    ]);
+    const bodies = new Map(
+      mine(pages).map((page) => [String(page._id), String(page.body)] as const),
+    );
+    const leaf = new Map<string, string>();
+    const containers = mine(roots).flatMap(({ containers: held }) =>
+      Array.isArray(held) ? held : [],
+    );
+    for (const holder of [...mine(nodes), ...containers] as {
+      entries?: { k: string; id: string }[];
+    }[])
+      for (const { k, id } of holder.entries ?? []) if (bodies.has(id)) leaf.set(k, id);
+    const rowsAt = new Map<string, number>();
+    for (const { k } of mine(ids) as { k: string }[]) rowsAt.set(k, (rowsAt.get(k) ?? 0) + 1);
+    const runsOf = new Map<string, number>();
+    for (const [k, id] of leaf) runsOf.set(k, Fragment.load([bodies.get(id) ?? ""]).runs.length);
+    let [most, runsThere, over, unplaced] = [0, 0, 0, 0];
+    for (const [k, rows] of rowsAt) {
+      const runs = runsOf.get(k);
+      if (runs === undefined) unplaced += 1;
+      else if (rows > runs) over += 1;
+      if (rows > most) [most, runsThere] = [rows, runs ?? 0];
+    }
+    return {
+      pages: leaf.size,
+      rows: mine(ids).length,
+      most,
+      runsThere,
+      runs: Math.max(0, ...runsOf.values()),
+      over,
+      unplaced,
+    };
+  }
+
+  /** {@link Filed}, {@link Split} */
+  async keyed(): Promise<void> {
+    const { gate } = this;
+    const BATCH = 10;
+    const BOUND = 256;
+    const sample = async (a: Author, seen: Keys[]): Promise<void> => {
+      await gate.idle();
+      seen.push(await this.#keys(a.ref));
+    };
+    const outcome = new Map<
+      number,
+      { most: number; runsThere: number; runs: number; pages: number; rows: number }
+    >();
+    for (const batches of [10, 100]) {
+      const a = await gate.note();
+      await a.send([a.whole("abcdefghij".repeat(100))]);
+      await gate.idle();
+      await a.catchUp();
+      const typist = new Author(gate, a.id, a.cap, a.table, a.field);
+      const seen: Keys[] = [];
+      let refused = 0;
+      const send = async (author: Author, edits: Edit[]): Promise<void> => {
+        const [answer] = await author.send([author.edits(edits)]);
+        if (answer?.outcome !== "merge") refused += 1;
+      };
+      const from = (): Author => {
+        const other = new Author(gate, a.id, a.cap, a.table, a.field);
+        other.fold = Fold.decode(a.kind, Fold.TOP, a.fold.encode());
+        return other;
+      };
+      for (let batch = 0; batch < batches; batch += 1) {
+        const length = a.text.length;
+        await Promise.all(
+          Array.from({ length: BATCH - 2 }, async (_, at) => {
+            const rank = (batch * 131 + at * 977) % (length + 1);
+            await send(from(), [{ path: [], change: { kind: "insert", rank, text: "w" } }]);
+          }),
+        );
+        await typist.catchUp();
+        const last = typist.text.lastIndexOf("T");
+        await send(typist, [{ path: [], change: { kind: "insert", rank: last + 1, text: "T" } }]);
+        await a.catchUp();
+        const gone = a.text.indexOf("w", (batch * 37) % Math.max(1, a.text.length));
+        if (gone >= 0)
+          await send(from(), [{ path: [], change: { kind: "delete", rank: gone, len: 1 } }]);
+        if (batch % 10 === 9) {
+          await typist.catchUp();
+          const first = typist.text.indexOf("T");
+          let len = 0;
+          while (typist.text[first + len] === "T") len += 1;
+          if (first >= 0)
+            await send(typist, [{ path: [], change: { kind: "delete", rank: first, len } }]);
+        }
+        await a.catchUp();
+        if (batch % 10 === 9) await gate.idle();
+        if (batches > 10 && batch % 25 === 24) await sample(a, seen);
+      }
+      if (seen.length === 0 || batches === 10) await sample(a, seen);
+      const worst = seen.reduce((top, held) => (held.most > top.most ? held : top));
+      const over = seen.reduce((sum, held) => sum + held.over, 0);
+      const unplaced = seen.reduce((sum, held) => sum + held.unplaced, 0);
+      outcome.set(batches * BATCH, worst);
+      print(
+        `  ${batches * BATCH} edits: ${seen.length} samples; at the worst the most rows at a key ${worst.most} against ${worst.runsThere} runs on that page (the most runs on any page ${worst.runs}, ${worst.pages} pages, ${worst.rows} rows); ${over} keys with more rows than runs, ${unplaced} keys no page holds; ${refused} records not merged; ${a.flipped.size} rows flipped`,
+      );
+      gate.check(
+        over === 0,
+        `keyed: ${over} keys at ${batches * BATCH} edits hold more fieldIds rows than their page's runs`,
+      );
+      gate.check(
+        unplaced === 0,
+        `keyed: ${unplaced} keys at ${batches * BATCH} edits hold rows and no page`,
+      );
+      gate.check(
+        worst.most <= BOUND,
+        `keyed: ${worst.most} rows at one key at ${batches * BATCH} edits, past ${BOUND} (twice a chunk's runs)`,
+      );
+      gate.check(refused === 0, `keyed: ${refused} records not merged`);
+      await gate.converged(a, "keyed");
+    }
+    const [few, many] = [outcome.get(100), outcome.get(1000)];
+    if (few === undefined || many === undefined) throw new Error("keyed: no measurement");
+    print(
+      `  the most rows at a key: ${few.most} at 100 edits, ${many.most} at 1,000 (${(many.most / Math.max(1, few.most)).toFixed(2)}x); the most runs on a page: ${few.runs} and ${many.runs}; pages ${few.pages} and ${many.pages}; rows ${few.rows} and ${many.rows}`,
+    );
+    gate.check(
+      many.most - few.most <= many.runs - few.runs || many.most <= few.runs,
+      `keyed: the most rows at a key grew ${few.most} to ${many.most} while the most runs on a page grew ${few.runs} to ${many.runs}`,
+    );
   }
 
   async #lost(text: string, secret: string): Promise<Note & { carol: Caller; writes: Author }> {
