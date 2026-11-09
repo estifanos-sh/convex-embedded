@@ -51,6 +51,7 @@ import type {
   Shown,
   Slice,
   Snapshot,
+  Split,
   Unshown,
   Stated,
   Wedged,
@@ -605,7 +606,7 @@ const controlled = (ctx: { db: Parameters<typeof Field.open>[0] }, field: string
     .withIndex("by_field", (q) => q.eq("field", field))
     .unique();
 
-/** {@link Slice}, {@link Control}, {@link Idle}, {@link Adopted} */
+/** {@link Slice}, {@link Split}, {@link Control}, {@link Idle}, {@link Adopted} */
 export const fold = mutation({
   args: {
     field: v.string(),
@@ -629,6 +630,12 @@ export const fold = mutation({
     if (opened.rendered === null) return { cuts: [], more: false, term: held.term };
     const shown = opened.digest ?? NOTHING;
     if (shown !== seen) return { cuts: [], more: false, term: held.term, moved: true as const };
+    if (opened.moving) {
+      await opened.file(ctx.db);
+      const term = held.term + 1;
+      await ctx.db.replace("fieldControl", held._id, cleared(held, term));
+      return { cuts: [], more: true, term };
+    }
     const slice = await Log.slice(ctx.db, field, opened.past, snapshot, opened.shown, limit);
     if (slice.length === 0) {
       if (opened.burying) {
@@ -669,13 +676,14 @@ export const hand = mutation({
   },
 });
 
-/** {@link Unshown}, {@link Answered} */
+/** {@link Unshown}, {@link Answered}, {@link Split} */
 export const flip = mutation({
   args: { field: v.string(), kind: v.any(), term: v.number() },
   returns: v.boolean(),
   handler: async (ctx, { field, kind, term }) => {
     if ((await controlled(ctx, field))?.term !== term) return false;
     const opened = await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs());
+    if (opened.moving) return false;
     const doc = await Log.next(ctx.db, field, opened.past);
     if (doc === null || doc.refused === true) return false;
     if (opened.shown.knows(doc.writer, doc.counter)) return false;

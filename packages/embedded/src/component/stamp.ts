@@ -31,6 +31,7 @@ export const CLEARED = [
   "fieldReached",
   "fieldKeys",
   "fieldIds",
+  "fieldMoves",
   "fieldNodes",
   "fieldPages",
   "fieldLog",

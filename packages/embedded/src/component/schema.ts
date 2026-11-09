@@ -55,6 +55,7 @@ export default defineSchema({
     seeded: v.optional(v.bytes()),
     remainder: v.optional(v.number()),
     purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
+    moving: v.optional(v.array(v.string())),
     containers: v.array(containerValidator),
     removed: v.optional(v.literal(true)),
     digest: v.optional(v.string()),
@@ -96,6 +97,11 @@ export default defineSchema({
   })
     .index("by_lo", ["field", "writer", "lo"])
     .index("by_k", ["field", "k"]),
+  fieldMoves: defineTable({
+    field: v.string(),
+    k: v.string(),
+    moved: v.array(v.object({ writer: v.string(), lo: v.number(), hi: v.number(), k: v.string() })),
+  }).index("by_k", ["field", "k"]),
   fieldKeys: defineTable({
     field: v.string(),
     slot: v.string(),

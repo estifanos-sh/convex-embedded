@@ -215,22 +215,31 @@ Filed:
   rule: >-
     A placed run's ids are filed at the key of the page it lands in, and a run continuing the clocks
     of a row its fold looked up at that key extends that row rather than filing another, so the ids
-    filed at a page are about one row per run it holds, never one per push that typed into it.
+    filed at a page are about one row per run it holds, never one per push that typed into it, and a
+    split page's ids are filed anew in a settle step of their own (Split), never in the fold that
+    split it.
   from: [Paged, Highest, principles.Cost]
 
 Split:
   rule: >-
-    A page split as it grows keeps its key for its first part, and the ids filed at it are
-    rewritten from one ranged read of them, each moved run's to its part and spans that continue
-    each other at one key joined, so a fold's id work is the pages it splits, never a query per
-    moved run, the ids a split reads are about one row per run (Filed), and a split moving an id no
-    row files at the page is `EMBEDDED_INVARIANT`. A split still rewrites one row for each moved run
-    whose clocks continue no other's, about half the page's runs when distinct writers hold them, so
-    a row whose ops tip about 30 such pages at once meets Convex's index ranges in its own fold and
-    is flipped (Settled) for the pages' work, not its own. Only a fold splits, and a settle or a
-    field's birth runs it, never a push between its records, so a key a push keeps (Highest) names
-    the page holding its id for the whole push.
-  from: [Paged, Highest, Filed, principles.Cost]
+    A page split as it grows keeps its key for its first part, and the fold that splits it writes
+    one moves document at that key, each moved run's span with its part's key, and names the key
+    moving on the root: a fold writes one document of id work per page it splits, so what it costs is
+    the pages its own rows touch and split, never the ids those pages hold, and no row is flipped
+    (Settled) for the ids a split moves. An id resolves through its filed row overlaid by the moves
+    at that row's key, every slot's, all read on one snapshot (Snapshot); the root names each key
+    that has moves, so a lookup at a key it does not name reads the row alone. A settle files one
+    moving key a step, before any fold: the ids filed at it are rewritten from one ranged read of
+    them, each moved run's to its part and spans that continue each other at one key joined, about
+    one row per run (Filed), so a step writes at most about twice a page's runs (Paged), and it
+    deletes the key's moves and drops it from the root in the same transaction, so every snapshot
+    sees a key moving with its moves or its ids filed anew. The steps together write what filing in
+    the fold would, a few documents more per page, each within its own call. A fold never starts
+    while a key is moving, so a split moves only ids filed at its own page, and a moved id no row
+    files there is `EMBEDDED_INVARIANT` when its key is filed; no row flips while a key is moving,
+    so a step that fails is Wedged, never narrowed onto a row. Only a fold splits, and a settle or a field's birth runs it, never a push between its
+    records, so a key a push keeps (Highest) names the page holding its id for the whole push.
+  from: [Paged, Highest, Filed, Snapshot, principles.Cost]
 
 Runs:
   rule: >-
@@ -320,7 +329,8 @@ Highest:
     every id kept for the fields it is handed, for its view, its head write's compile and an adopt's
     render place every row past the root, its tail's among them, and those rows name the ids kept: a
     push reads an id once however many of its records resolve it, so what a record reads does not grow
-    with the records before it, and reads ids only where a page splits. The map holds replica writers
+    with the records before it, and reads ids only where a page splits, with a moving key's moves once
+    (Split). The map holds replica writers
     alone: a Head writer's clock names no record, and its origins are always looked up.
   from: [Root, Tail, principles.Cost]
 
@@ -709,7 +719,8 @@ Woken:
 
 Settled:
   rule: >-
-    A settle folds what a push admitted, writing state and rendering the row in one transaction. A
+    A settle folds what a push admitted, writing state and rendering the row in one transaction,
+    once no key of the field is moving (Split): a fold's limits meet only its own rows' pages. A
     row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit, Convex's
     user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from
     1,024 rows to one, each attempt its own settle; a fold of one row that still fails hands a settle
@@ -757,8 +768,8 @@ Unshown:
 Collected:
   rule: >-
     Deleting a row with collaborative fields, through a replicated function, starts a component pass
-    that deletes each field's rendered, log, pages, nodes, ids, keys, lists, seeds, root and control
-    documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
+    that deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root and
+    control documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
     concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
     field being collected answers nothing from the pass's first step, as it did when the rendered
     document went first, and none reads a log the pass has begun as one a restore moved back

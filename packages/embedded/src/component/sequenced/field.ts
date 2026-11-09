@@ -35,6 +35,7 @@ import type {
   Bounded,
   Root as RootLaw,
   Shown,
+  Split,
   Started,
   Stated,
   State,
@@ -296,7 +297,21 @@ export class Field {
 
   #ids(known?: Map<string, string | undefined>): Ids {
     const clocks = this.root === null ? new View() : View.decode(this.root.clocks);
-    return new Ids(this.db, this.ref, new Map(clocks.held), known);
+    return new Ids(this.db, this.ref, new Map(clocks.held), new Set(this.root?.moving), known);
+  }
+
+  /** {@link Split} */
+  get moving(): boolean {
+    return (this.root?.moving?.length ?? 0) > 0;
+  }
+
+  /** {@link Split} */
+  async file(db: MutationCtx["db"]): Promise<void> {
+    const { root } = this;
+    const [from, ...rest] = root?.moving ?? [];
+    if (root === null || from === undefined) return;
+    await this.#ids().file(db, from);
+    await db.patch("fieldRoots", root._id, { moving: rest.length === 0 ? undefined : rest });
   }
 
   #tree(slot: string): Tree {
@@ -775,6 +790,7 @@ export class Field {
     const { root, rendered } = this;
     if (root === null || rendered === null)
       throw new EmbeddedInvariantError("a fold of a field with no root");
+    if (this.moving) throw new EmbeddedInvariantError("a fold of a field whose ids are moving");
     await this.#reach(db, slice);
     const before = this.shown;
     const keep = this.state;
@@ -881,6 +897,7 @@ export class Field {
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
       ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
       ...(digest === undefined ? {} : { digest }),
+      ...(ids.split.length === 0 ? {} : { moving: ids.split }),
     });
     const shows = !after.same(before);
     if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });

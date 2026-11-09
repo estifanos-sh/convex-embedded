@@ -1011,7 +1011,7 @@ export class FieldReview {
       `  ${FILL} rows each one run in ${PAGES} pages of ${PAGE} scalars, filling each to ${FILL + 2} runs: the tipping row's settle ran ${tip.folds} folds, the most ${tip.queries} queries and ${tip.documents} documents; ${refused} records not merged; ${a.flipped.size} rows flipped`,
     );
     gate.check(refused === 0, `tipped: ${refused} records not merged`);
-    gate.red("dhome", a.flipped.size === 0, `tipped: ${a.flipped.size} rows flipped`);
+    gate.check(a.flipped.size === 0, `tipped: ${a.flipped.size} rows flipped`);
     await gate.converged(a, "tipped");
   }
 

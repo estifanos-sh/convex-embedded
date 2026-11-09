@@ -18,11 +18,14 @@ export class Ids {
   readonly #known: Map<string, string | undefined>;
   readonly #reading = new Map<string, Promise<string | undefined>>();
   readonly #ends = new Map<string, End>();
+  readonly #moves = new Map<string, Promise<Doc<"fieldMoves">[]>>();
+  readonly split: string[] = [];
 
   constructor(
     private readonly db: QueryCtx["db"],
     private readonly field: string,
     private readonly highest: ReadonlyMap<string, number>,
+    private readonly moving: ReadonlySet<string>,
     known = new Map<string, string | undefined>(),
   ) {
     this.#known = known;
@@ -47,9 +50,30 @@ export class Ids {
       .first();
     const found = run !== null && run.hi >= id.clock;
     if (found) this.#ends.set(`${run.writer}:${run.hi}`, { id: run._id, k: run.k });
-    const key = found ? run.k : undefined;
+    const key = found ? await this.#moved(run.k, id) : undefined;
     this.#known.set(id.key, key);
     return key;
+  }
+
+  /** {@link Split} */
+  async #moved(k: string, id: Id): Promise<string> {
+    if (!this.moving.has(k)) return k;
+    const moves = this.#moves.get(k) ?? this.#pending(this.db, k);
+    this.#moves.set(k, moves);
+    for (const { moved } of await moves) {
+      const span = moved.find(
+        ({ writer, lo, hi }) => writer === id.writer.hex && lo <= id.clock && id.clock <= hi,
+      );
+      if (span !== undefined) return span.k;
+    }
+    return k;
+  }
+
+  async #pending(db: QueryCtx["db"], k: string): Promise<Doc<"fieldMoves">[]> {
+    return await db
+      .query("fieldMoves")
+      .withIndex("by_k", (q) => q.eq("field", this.field).eq("k", k))
+      .collect();
   }
 
   /** {@link Filed} */
@@ -76,8 +100,27 @@ export class Ids {
     moved: ReadonlyMap<string, readonly (readonly [number, number, string])[]>,
   ): Promise<void> {
     if (moved.size === 0) return;
-    this.#ends.clear();
+    await db.insert("fieldMoves", {
+      field: this.field,
+      k: from,
+      moved: [...moved].flatMap(([writer, spans]) =>
+        spans.map(([lo, hi, k]) => ({ writer, lo, hi, k })),
+      ),
+    });
+    if (!this.split.includes(from)) this.split.push(from);
+  }
+
+  /** {@link Split} */
+  async file(db: MutationCtx["db"], from: string): Promise<void> {
     const { field } = this;
+    const moves = await this.#pending(db, from);
+    const moved = new Map<string, (readonly [number, number, string])[]>();
+    for (const { writer, lo, hi, k } of moves.flatMap((doc) => doc.moved)) {
+      const spans = moved.get(writer) ?? [];
+      spans.push([lo, hi, k]);
+      moved.set(writer, spans);
+    }
+    for (const spans of moved.values()) spans.sort(([a], [b]) => a - b);
     const writers = new Map<string, Doc<"fieldIds">[]>();
     for (const row of await db
       .query("fieldIds")
@@ -103,6 +146,7 @@ export class Ids {
       }
       for (const row of rows.slice(pieces.length)) await db.delete("fieldIds", row._id);
     }
+    await Promise.all(moves.map(async ({ _id }) => await db.delete("fieldMoves", _id)));
   }
 
   static #pieces(
