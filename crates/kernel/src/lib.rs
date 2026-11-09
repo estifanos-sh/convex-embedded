@@ -732,6 +732,13 @@ impl Core {
         self.watches.causes()
     }
 
+    /// The watch `subscriber` shares, whose runs [`Self::watch_causes`] names.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn watch_of(&self, subscriber: u32) -> Option<u32> {
+        self.outbox.fan.watch_of(subscriber)
+    }
+
     /// The copied rows' entries the readers re-filed so far, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]

@@ -665,10 +665,16 @@ pub(super) fn fetched(
     let part = if page["resultHash"] == read["result"] {
         String::new()
     } else {
-        ["result", "resultRows", "resultKeys", "resultHash"]
-            .iter()
-            .filter_map(|name| page.get(*name).map(|value| format!(r#","{name}":{value}"#)))
-            .collect()
+        [
+            "result",
+            "resultRows",
+            "resultKeys",
+            "withheld",
+            "resultHash",
+        ]
+        .iter()
+        .filter_map(|name| page.get(*name).map(|value| format!(r#","{name}":{value}"#)))
+        .collect()
     };
     if changes.is_empty()
         && part.is_empty()
@@ -706,7 +712,13 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
     }
     page["changes"] = serde_json::Value::Array(rows);
     if changed.get("result").is_some() {
-        for name in ["result", "resultRows", "resultKeys", "resultHash"] {
+        for name in [
+            "result",
+            "resultRows",
+            "resultKeys",
+            "withheld",
+            "resultHash",
+        ] {
             match changed.get(name) {
                 Some(value) => page[name] = value.clone(),
                 None => {

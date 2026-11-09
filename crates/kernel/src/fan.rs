@@ -243,6 +243,11 @@ impl Fan {
     }
 
     #[cfg(feature = "bench")]
+    pub(crate) fn watch_of(&self, subscriber: u32) -> Option<u32> {
+        self.by_subscriber.get(&subscriber).copied()
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn shed_answers(&mut self) {
         for shared in self.shared.values_mut() {
             shared.last = None;

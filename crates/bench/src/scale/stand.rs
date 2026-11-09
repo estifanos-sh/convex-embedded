@@ -2638,7 +2638,8 @@ struct Titled {
     query_set: u64,
     served: super::driver::Served,
     refs: Vec<u64>,
-    windows: Vec<(u64, serde_json::Value)>,
+    windows: Vec<u64>,
+    window: Option<serde_json::Value>,
     edited: BTreeMap<u32, String>,
     landed: u32,
     skipped: Option<u32>,
@@ -2655,6 +2656,7 @@ impl Titled {
             served: super::driver::Served::default(),
             refs: Vec::new(),
             windows: Vec::new(),
+            window: None,
             edited: BTreeMap::new(),
             landed: 0,
             skipped: None,
@@ -2688,11 +2690,16 @@ impl Titled {
         let rows: Vec<u32> = (0..self.present)
             .filter(|at| (lo..hi).contains(&f64::from(*at)) && self.skipped != Some(*at))
             .collect();
-        let members: Vec<String> = rows
+        let unreturned = Self::id(self.present + 1);
+        let mut members: Vec<String> = rows
             .iter()
             .map(|at| format!(r#"{{"table":"titles","rowId":"{}"}}"#, Self::id(*at)))
             .collect();
-        let changes: Vec<String> = rows.iter().map(|at| self.row(*at)).collect();
+        members.push(format!(r#"{{"table":"titles","rowId":"{unreturned}"}}"#));
+        let mut changes: Vec<String> = rows.iter().map(|at| self.row(*at)).collect();
+        changes.push(format!(
+            r#"{{"table":"titles","rowId":"{unreturned}","withheld":true}}"#
+        ));
         let spliced: Vec<String> = rows
             .iter()
             .enumerate()
@@ -2704,7 +2711,7 @@ impl Titled {
             })
             .collect();
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0}}]}}"#,
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"withheld":true,"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}],"spans":[{{"at":0,"query":"titles:window"}}]}}"#,
             members.join(","),
             changes.join(","),
             vec!["null"; rows.len()].join(","),
@@ -2733,7 +2740,7 @@ impl Titled {
         changes.push(self.row(absent));
         let ns: Vec<String> = (0..self.present).map(|at| at.to_string()).collect();
         format!(
-            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"withheld":true,"result":{{"ns":[{}],"shown":null}},"resultRows":[{{"path":"/shown","table":"titles","rowId":"{}"}}],"resultHash":"refs:{}"}}],"spans":[{{"at":0}}]}}"#,
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"withheld":true,"result":{{"ns":[{}],"shown":null}},"resultRows":[{{"path":"/shown","table":"titles","rowId":"{}"}}],"resultHash":"refs:{}"}}],"spans":[{{"at":0,"query":"titles:refs"}}]}}"#,
             members.join(","),
             changes.join(","),
             ns.join(","),
@@ -2755,14 +2762,20 @@ impl Titled {
         self.query_set = new;
         let mut updates = Vec::new();
         for add in frame["modifications"].as_array().into_iter().flatten() {
+            let query = add["queryId"].as_u64().unwrap_or(0);
+            if add["type"] == "Remove" {
+                self.windows.retain(|open| *open != query);
+                self.refs.retain(|open| *open != query);
+                self.served.remove(query);
+            }
             if add["type"] != "Add" {
                 continue;
             }
-            let query = add["queryId"].as_u64().unwrap_or(0);
             let request = &add["args"][0]["request"];
             let value = match (request["kind"].as_str(), request["functionName"].as_str()) {
                 (Some("open"), Some("titles:window")) => {
-                    self.windows.push((query, request.clone()));
+                    self.windows.push(query);
+                    self.window = Some(request.clone());
                     self.window(request)
                 }
                 (Some("identity"), _) => format!(
@@ -2795,24 +2808,33 @@ impl Titled {
         Ok(Some(text))
     }
 
-    fn mutated(&self, frame: &serde_json::Value) -> Option<String> {
+    /// The push of `titles:seed` inserting the absent row, answered under the id the copy names
+    /// it by, or of `titles:edit` of that row, which the gates edit only at its end.
+    fn mutated(&mut self, frame: &serde_json::Value) -> Option<String> {
         let records = frame["args"][0]["request"]["records"].as_array()?;
-        if !records
-            .iter()
-            .all(|record| record["functionName"] == "titles:seed")
-        {
-            return None;
-        }
         let (at, id) = (self.present, Self::id(self.present));
-        let answers: Vec<String> = records
-            .iter()
-            .map(|record| {
-                let counter = record["counter"].as_i64().unwrap_or(-1);
-                format!(
-                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"s"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"titles","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
-                )
-            })
-            .collect();
+        let mut answers = Vec::new();
+        for record in records {
+            let counter = record["counter"].as_i64().unwrap_or(-1);
+            let inserts = match record["functionName"].as_str() {
+                Some("titles:seed") => format!(r#"[{{"ordinal":0,"table":"titles","id":"{id}"}}]"#),
+                Some("titles:edit") if record["args"]["id"].as_str() == Some(id.as_str()) => {
+                    let mut title = self
+                        .edited
+                        .get(&at)
+                        .cloned()
+                        .unwrap_or_else(|| "s".to_owned());
+                    title.push_str(record["args"]["text"].as_str()?);
+                    self.edited.insert(at, title);
+                    "[]".to_owned()
+                }
+                _ => return None,
+            };
+            let title = self.edited.get(&at).map_or("s", String::as_str);
+            answers.push(format!(
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"{title}"}},"plainHash":"h"}}],"effects":{{"inserts":{inserts},"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            ));
+        }
         Some(format!(
             r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}}}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
@@ -2872,6 +2894,22 @@ impl Titled {
         format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#)
     }
 
+    /// Each open of the span `query` names and each `rows` read of it, answered `value`.
+    fn updates(&mut self, value: &str, query: &str, opens: &[u64]) -> Result<Vec<String>, String> {
+        self.served.keep(value);
+        let mut updates: Vec<String> = opens
+            .iter()
+            .map(|open| Self::updated(*open, value))
+            .collect();
+        for (read, answer) in self
+            .served
+            .spanned(&serde_json::json!({ "at": 0, "query": query }))?
+        {
+            updates.push(Self::updated(read, &answer));
+        }
+        Ok(updates)
+    }
+
     /// Row `at` retitled `title` in the deployment's pages: every `titles:refs` read answered
     /// again when it is the absent row, else every `titles:window` read.
     fn retitle(&mut self, driven: &mut Driven, at: u32, title: &str) -> Result<(), String> {
@@ -2879,29 +2917,28 @@ impl Titled {
         if at == self.present {
             self.landed += 1;
             let value = self.refs();
-            self.served.keep(&value);
-            let updates: Vec<String> = self
-                .refs
-                .iter()
-                .map(|query| Self::updated(*query, &value))
-                .collect();
+            let updates = self.updates(&value, "titles:refs", &self.refs.clone())?;
             return self.transition(driven, &updates);
         }
         self.rewrite(driven)
     }
 
     fn rewrite(&mut self, driven: &mut Driven) -> Result<(), String> {
-        let mut updates = Vec::new();
-        for (query, request) in self.windows.clone() {
-            let value = self.window(&request);
-            self.served.keep(&value);
-            updates.push(Self::updated(query, &value));
-        }
+        let updates = match self.window.clone() {
+            Some(request) => {
+                let value = self.window(&request);
+                self.updates(&value, "titles:window", &self.windows.clone())?
+            }
+            None => Vec::new(),
+        };
         self.transition(driven, &updates)
     }
 }
 
-fn ran(driven: &Driven, from: usize, watch: u32) -> u64 {
+fn ran(driven: &Driven, from: usize, subscriber: u32) -> u64 {
+    let Some(watch) = driven.core.watch_of(subscriber) else {
+        return 0;
+    };
     let runs = driven
         .core
         .watch_causes()
@@ -2925,6 +2962,8 @@ struct Copies {
 struct Minted {
     rekeyed: u64,
     edited: u64,
+    settled: u64,
+    landed: u64,
     shown: String,
 }
 
@@ -3065,7 +3104,12 @@ fn minted(pack: &str, dir: &Path, count: u32) -> Result<Minted, String> {
             ("text", Value::String("e".to_owned())),
         ]),
     )?;
+    let edited = ran(&driven, from, REFS);
+    let from = driven.core.watch_causes().len();
     deployment.answer(&mut driven)?;
+    let settled = ran(&driven, from, REFS);
+    let from = driven.core.watch_causes().len();
+    deployment.retitle(&mut driven, count, "se")?;
     let shown = match answered(&driven, REFS)
         .and_then(|answer| answer.get("shown").cloned())
         .and_then(|row| row.get("title").cloned())
@@ -3075,7 +3119,9 @@ fn minted(pack: &str, dir: &Path, count: u32) -> Result<Minted, String> {
     };
     Ok(Minted {
         rekeyed,
-        edited: ran(&driven, from, REFS),
+        edited,
+        settled,
+        landed: ran(&driven, from, REFS),
         shown,
     })
 }
@@ -3100,23 +3146,13 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         few.window,
         many.window
     );
-    let (few_minted, many_minted) = (
-        minted(pack, &dir.join("minted-n"), n)?,
-        minted(pack, &dir.join("minted-10n"), 10 * n)?,
-    );
     println!(
-        "stand {n} and {} rows: {} and {} copied entries re-filed when one row of the window's copy joins, {} and {} when it leaves; the absent row inserted here and answered under its hosted id took {} and {} watch runs, its later edit {} and {}, showing {} and {}",
+        "stand {n} and {} rows: {} and {} copied entries re-filed when one row of the window's copy joins, {} and {} when it leaves",
         10 * n,
         few.joined,
         many.joined,
         few.left,
-        many.left,
-        few_minted.rekeyed,
-        many_minted.rekeyed,
-        few_minted.edited,
-        many_minted.edited,
-        few_minted.shown,
-        many_minted.shown
+        many.left
     );
     let item = "Copied";
     let mut pass = few.joined > 0 && few.left > 0;
@@ -3134,21 +3170,6 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     ] {
         pass &= super::flat(item, name, "entries", u64::from(n), few, many);
     }
-    for (name, few, many) in [
-        (
-            "watch runs of a copy-answered watch when the row it splices is inserted here and answered under its hosted id",
-            few_minted.rekeyed,
-            many_minted.rekeyed,
-        ),
-        (
-            "watch runs of a copy-answered watch when this device then edits that row",
-            few_minted.edited,
-            many_minted.edited,
-        ),
-    ] {
-        pass &= super::one(item, name, "runs", u64::from(n), few, many);
-    }
-    pass &= few_minted.shown == "se" && many_minted.shown == "se";
     for (name, few, many) in [
         (
             "watch runs of a copy-answered watch reading rows by id when a page rewrites one it does not show",
@@ -3175,6 +3196,55 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     }
     let shown = "sx t0x";
     Ok(pass && few.shown == shown && many.shown == shown)
+}
+
+/// docs/spec/queries/watches.yaml, Copied
+fn rekeys(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        minted(pack, &dir.join("minted-n"), n)?,
+        minted(pack, &dir.join("minted-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows: the absent row inserted here and answered under its hosted id took {} and {} watch runs, its later edit {} and {}, the edit's push answered {} and {}, the copy after it {} and {}, showing {} and {}",
+        10 * n,
+        few.rekeyed,
+        many.rekeyed,
+        few.edited,
+        many.edited,
+        few.settled,
+        many.settled,
+        few.landed,
+        many.landed,
+        few.shown,
+        many.shown
+    );
+    let item = "Copied";
+    let mut pass = true;
+    for (name, at, at_m) in [
+        (
+            "watch runs of a copy-answered watch when the row it splices is inserted here and answered under its hosted id",
+            few.rekeyed,
+            many.rekeyed,
+        ),
+        (
+            "watch runs of a copy-answered watch when this device then edits that row",
+            few.edited,
+            many.edited,
+        ),
+        (
+            "watch runs of a copy-answered watch when the deployment answers that edit's push",
+            few.settled,
+            many.settled,
+        ),
+        (
+            "watch runs of a copy-answered watch when the copy lands that row as this device edited it",
+            few.landed,
+            many.landed,
+        ),
+    ] {
+        pass &= super::one(item, name, "runs", u64::from(n), at, at_m);
+    }
+    Ok(pass && few.shown == "se" && many.shown == "se")
 }
 
 #[expect(clippy::too_many_lines, reason = "one gate after another")]
@@ -3272,6 +3342,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= bumped(pack, dir, n)?;
     pass &= shared(pack, dir, n)?;
     pass &= copies(pack, dir, 50)?;
+    pass &= rekeys(pack, dir, 50)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",
