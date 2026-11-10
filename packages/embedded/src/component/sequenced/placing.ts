@@ -471,11 +471,12 @@ export class Placing {
     keep: Known,
     floor: Known,
     garbage: string[],
+    deleted: View,
   ): Promise<void> {
     await tree.load(hits);
     for (const hit of hits) {
       const { runs } = Fragment.load([hit.body ?? EMPTY_PAGE]);
-      const { body, n, vis, live } = Fragment.encode(runs, keep, floor);
+      const { body, n, vis, live } = Fragment.encode(runs, keep, floor, deleted);
       if (body === hit.body) continue;
       const id = await db.insert("fieldPages", { field, body });
       if (hit.id !== undefined) garbage.push(hit.id);

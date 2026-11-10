@@ -859,17 +859,21 @@ Dead:
 
 Released:
   rule: >-
-    A pass that leaves a page or more deleted but not dead records on the root the state its last
-    step ran at, which every scalar it left was deleted at or below, and its pinners, the device
-    writers whose latest logged row does not cover that state; a pass that leaves less records
-    neither, nor does one whose pinners are none and whose floor reached the state. A fold drops a pinner whose row covers it and adds a writer whose row does not,
-    frontiers only rising, so the pinners are always exactly the writers holding the meet below it,
-    and the fold that drops the last one is the event that releases the pin: the settle it ends in
-    starts a pass. A pass of several steps applies the floor its first step met, so where every
-    writer covered the state by its last step its pinners are already none and the next settle
-    starts that pass at once. Either pass frees at least what the last one left, so it walks less
-    than three times what it frees. No count of writers or elapsed time decides it, and a writer
-    that never returns keeps the pin as Dead says.
+    A pass that leaves a page or more deleted but not dead records on the root the clocks its
+    remainder was deleted at, the join of the deleters of every scalar its walk left and of every
+    delete a fold took in while it ran, and its pinners, the device writers whose latest logged row
+    does not cover those clocks; a pass that leaves less records neither, nor does one whose pinners
+    are none and whose floor covers them. Freeing the remainder needs the floor to cover its
+    deletions alone, never the state, so a writer that covers them but not a later insert pins
+    nothing. A fold drops a pinner whose row covers the clocks and adds a writer whose row does not,
+    frontiers only rising, so the pinners are always exactly the writers holding the meet below
+    them, and the fold that drops the last one is the event that releases the pin: the settle it
+    ends in starts a pass. A pass of several steps applies the floor its first step met, so where
+    every writer covered the deletions by its last step its pinners are already none and the next
+    settle starts that pass at once. The released pass's floor covers the clocks, so it frees at
+    least what the last one left and walks less than three times what it frees, and with no write
+    between them it leaves nothing a pin is recorded for. No count of writers or elapsed time
+    decides it, and a writer that never returns keeps the pin as Dead says.
   from: [Dead, fields/merge.Floor, principles.Events, principles.Cost]
 
 Listed:

@@ -6,6 +6,7 @@ import { Id, Writer } from "../../sequence/id";
 import { Ops, type Side } from "../../sequence/fold/row";
 import type { Placed } from "../../sequence/fold/positions";
 import { Seat } from "./seat";
+import type { View } from "./view";
 import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -660,6 +661,7 @@ export class Fragment {
     runs: readonly Run[],
     keep: Known,
     floor: Known,
+    deleted?: View,
   ): { body: string; n: number; vis: number; live: number } {
     const writers = new Map<string, number>();
     const name = (hex: string): number => {
@@ -682,6 +684,9 @@ export class Fragment {
       n += run.len;
       if (!run.dead) live += run.len;
       if (!run.dead && run.deleters.length === 0) vis += run.len;
+      if (!run.dead && deleted !== undefined)
+        for (const { writer, counter, rise } of run.deleters)
+          deleted.raise(writer, rise > 0 ? counter + rise * (run.len - 1) : counter);
       const held = [
         name(run.first.writer.hex),
         run.first.clock,

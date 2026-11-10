@@ -74,6 +74,7 @@ export class FieldFinish {
       ["pinned: a silent writer holds the floor", () => finish.pinned()],
       ["released: writers catch up inside a pass", () => finish.released()],
       ["silent: a pinner that never writes again", () => finish.silent()],
+      ["typing: a lone writer types inside a pass", () => finish.typing()],
       ["costs: each at n and 10n", () => finish.costs()],
       ["hosted: an insert starts no field", () => finish.hosted()],
     ];
@@ -772,35 +773,66 @@ export class FieldFinish {
     await this.#steps(a, trace);
     const before = trace[inside];
     if (before === undefined) throw new Error("no step recorded");
-    const [lagged, ...more] = FieldFinish.#ends(trace.slice(inside + 1), before);
+    const [lagged, freed, ...more] = FieldFinish.#ends(trace.slice(inside + 1), before);
     FieldLog.print(
-      `  b caught up inside the pass: ${trace.length - 1 - inside} steps to its end, which left ${lagged?.remainder} deleted not dead, pinners ${lagged?.pinners}, ${more.length} further pass ends`,
+      `  b caught up inside the pass: ${trace.length - 1 - inside} steps; its end left ${lagged?.remainder} deleted not dead, pinners ${lagged?.pinners}; the next pass left deleted ${freed?.deleted}, remainder ${freed?.remainder}, pinned ${freed?.pinned}; ${more.length} further pass ends`,
     );
-    gate.check(more.length === 0, `${more.length} passes ended after the one b caught up inside`);
     gate.check(
-      lagged !== undefined && lagged.pinned && lagged.remainder > 64 * 16_384,
-      "the pass over more than 64 pages records its pin",
+      lagged !== undefined &&
+        lagged.pinned &&
+        lagged.pinners === 0 &&
+        lagged.remainder > 64 * 16_384,
+      `the pass over more than 64 pages ended with pinners ${lagged?.pinners}, though every writer covers its deletions`,
     );
-    const pinned = trace.length;
+    gate.check(
+      freed !== undefined && freed.deleted === 0 && freed.remainder === 0 && !freed.pinned,
+      `the settle after the pin's release left ${freed?.deleted} deleted scalars not dead`,
+    );
+    gate.check(more.length === 0, `${more.length} passes ended after the release`);
+    await this.#quiet(a, "the release");
+  }
+
+  async typing(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const trace: Root[] = [];
+    await this.#sent(a, random(RELEASE_TEXT));
+    await this.#steps(a, []);
     await a.catchUp();
-    await this.#sent(a, `${a.text}!`);
-    const standing = FieldFinish.#root(a.ref);
+    await gate.hosted.mutation(hold, { field: a.ref });
+    for (let at = 0; at < 3; at += 1) await a.send([a.whole(random(RELEASE_TEXT))]);
+    await gate.idle();
+    await this.#steps(a, trace, (root) => root.purging);
+    gate.check(trace.at(-1)?.purging === true, "three rewrites' pass took one step");
+    const inside = trace.length - 1;
+    await a.catchUp();
+    await this.#sent(a, random(RELEASE_TEXT));
     await this.#steps(a, trace);
-    const ends = FieldFinish.#ends(trace.slice(pinned), standing);
-    const last = trace.at(-1);
+    const before = trace[inside];
+    if (before === undefined) throw new Error("no step recorded");
+    const [typed, freed, ...more] = FieldFinish.#ends(trace.slice(inside + 1), before);
     FieldLog.print(
-      `  the last pinner wrote: ${trace.length - pinned} steps, ${ends.length} pass ends; the root ends at deleted ${last?.deleted}, remainder ${last?.remainder}, pinned ${last?.pinned}`,
+      `  a typed inside the pass: ${trace.length - 1 - inside} steps; its end left ${typed?.remainder} deleted not dead, pinners ${typed?.pinners}; the next pass left deleted ${freed?.deleted}, remainder ${freed?.remainder}, pinned ${freed?.pinned}; ${more.length} further pass ends`,
     );
-    gate.check(ends.length === 1, `${ends.length} passes ran after the last pinner wrote, not one`);
     gate.check(
-      last !== undefined && last.deleted === 0 && last.remainder === 0 && !last.pinned,
-      `the release left ${last?.deleted} deleted scalars not dead`,
+      typed !== undefined && typed.pinned && typed.pinners === 0 && typed.remainder >= 16_384,
+      `the pass a typed inside ended with remainder ${typed?.remainder}, pinners ${typed?.pinners}`,
     );
-    const settled = FieldFinish.#root(a.ref);
-    gate.check(!(await this.#step(a)), "a settle after the release had more");
     gate.check(
-      JSON.stringify(FieldFinish.#root(a.ref)) === JSON.stringify(settled),
-      "a settle after the release changed the root",
+      freed !== undefined && freed.deleted === 0 && freed.remainder === 0 && !freed.pinned,
+      `the release after a lone writer's pass left ${freed?.deleted} deleted scalars not dead`,
+    );
+    gate.check(more.length === 0, `${more.length} passes ended after the release`);
+    await this.#quiet(a, "the release");
+  }
+
+  async #quiet(author: Author, after: string): Promise<void> {
+    const settled = FieldFinish.#root(author.ref);
+    for (let again = 0; again < 3; again += 1)
+      this.gate.check(!(await this.#step(author)), `a settle after ${after} had more`);
+    this.gate.check(
+      JSON.stringify(FieldFinish.#root(author.ref)) === JSON.stringify(settled),
+      `a settle after ${after} changed the root`,
     );
   }
 
@@ -827,13 +859,7 @@ export class FieldFinish {
       last?.pinned === true && last.pinners === 1 && last.remainder > 0,
       "b's pin did not stay",
     );
-    const settled = FieldFinish.#root(a.ref);
-    for (let again = 0; again < 3; again += 1)
-      gate.check(!(await this.#step(a)), "a settle with a silent pinner had more");
-    gate.check(
-      JSON.stringify(FieldFinish.#root(a.ref)) === JSON.stringify(settled),
-      "a settle with a silent pinner changed the root",
-    );
+    await this.#quiet(a, "a silent pinner's pass");
   }
 
   async #one(label: string, work: () => Promise<void>): Promise<void> {

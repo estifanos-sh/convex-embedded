@@ -56,7 +56,7 @@ export default defineSchema({
     remainder: v.optional(v.number()),
     pinned: v.optional(v.bytes()),
     pinners: v.optional(v.array(v.string())),
-    purging: v.optional(v.object({ slot: v.string(), after: v.string() })),
+    purging: v.optional(v.object({ slot: v.string(), after: v.string(), deleted: v.bytes() })),
     moving: v.optional(v.array(v.string())),
     containers: v.array(containerValidator),
     removed: v.optional(v.literal(true)),

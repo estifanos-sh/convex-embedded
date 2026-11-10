@@ -226,11 +226,11 @@ export class Field {
   }
 
   /** {@link FloorLaw}, {@link Released} */
-  async #meet(): Promise<{ floor: View; pinners: string[] }> {
+  async #meet(): Promise<{ floor: View; latest: Map<string, View> }> {
     const { state } = this;
     const deployment = Writer.deployment().hex;
     let floor: View | undefined;
-    const pinners: string[] = [];
+    const latest = new Map<string, View>();
     for (const [writer] of this.shown.held) {
       if (writer === deployment) continue;
       const counter = state.get(writer);
@@ -245,7 +245,7 @@ export class Field {
         .first();
       if (doc === null) continue;
       const authored = View.authored(Row.decode(Bytes.of(doc.row)));
-      if (state.past(authored).length > 0) pinners.push(writer);
+      latest.set(writer, authored);
       floor =
         floor === undefined
           ? authored
@@ -256,7 +256,7 @@ export class Field {
         floor === undefined
           ? state
           : new View(floor.held.map(([named, at]) => [named, Math.min(at, state.get(named))])),
-      pinners,
+      latest,
     };
   }
 
@@ -266,23 +266,24 @@ export class Field {
     if (root === null) return false;
     const met = root.purging === undefined ? await this.#meet() : undefined;
     const floor = met === undefined ? this.floor : this.floor.union(met.floor);
+    const deleted = root.purging === undefined ? new View() : View.decode(root.purging.deleted);
     const { knows: keep } = this.state;
     const containers = new Map(root.containers.map((held) => [held.slot, held]));
     const order = [...containers.keys()].sort();
     const garbage: string[] = [];
     let left = BURY_PAGES;
-    let next: { slot: string; after: string } | undefined;
+    let next: { slot: string; after: string; deleted: ArrayBuffer } | undefined;
     for (const slot of order) {
       if (root.purging !== undefined && slot < root.purging.slot) continue;
       const tree = this.#tree(slot);
       const after = root.purging?.slot === slot ? root.purging.after : "";
       const hits = await tree.buried(after, left);
-      await Placing.bury(db, this.ref, tree, hits, keep, floor.knows, garbage);
+      await Placing.bury(db, this.ref, tree, hits, keep, floor.knows, garbage, deleted);
       left -= hits.length;
       containers.set(slot, await tree.rewrite(db, garbage, slot));
       const last = hits.at(-1);
       if (left <= 0 && last !== undefined) {
-        next = { slot, after: last.k };
+        next = { slot, after: last.k, deleted: deleted.bytes };
         break;
       }
     }
@@ -298,14 +299,20 @@ export class Field {
             0,
           )
         : (root.remainder ?? 0);
-    const pinners =
+    const latest =
       next !== undefined || remainder < PAGE_SCALARS
         ? undefined
-        : (met ?? (await this.#meet())).pinners;
-    const pins =
-      pinners === undefined || (pinners.length === 0 && this.state.past(floor).length === 0)
+        : (met ?? (await this.#meet())).latest;
+    const pinners =
+      latest === undefined
         ? undefined
-        : { pinned: this.state.bytes, pinners };
+        : [...latest].flatMap(([writer, authored]) =>
+            deleted.past(authored).length > 0 ? [writer] : [],
+          );
+    const pins =
+      pinners === undefined || (pinners.length === 0 && deleted.past(floor).length === 0)
+        ? undefined
+        : { pinned: deleted.bytes, pinners };
     await db.replace("fieldRoots", root._id, {
       ...(next === undefined ? unpinned : rest),
       ...pins,
@@ -834,9 +841,12 @@ export class Field {
     const clocks = View.decode(root.clocks);
     const pinned = root.pinned === undefined ? undefined : View.decode(root.pinned);
     const pinners = new Set(root.pinners);
+    const deleted = root.purging === undefined ? undefined : View.decode(root.purging.deleted);
     const deployment = Writer.deployment().hex;
     for (const { row } of slice) {
       keep.raise(row.writer.hex, row.counter);
+      if (deleted !== undefined && row.ops.some(({ form }) => form.kind === "delete"))
+        deleted.raise(row.writer.hex, row.counter);
       if (pinned !== undefined && row.writer.hex !== deployment) {
         if (pinned.past(View.authored(row)).length === 0) pinners.delete(row.writer.hex);
         else pinners.add(row.writer.hex);
@@ -943,6 +953,9 @@ export class Field {
       ...(digest === undefined ? {} : { digest }),
       ...(ids.split.length === 0 ? {} : { moving: [...ids.split] }),
       ...(pinned === undefined ? {} : { pinners: [...pinners] }),
+      ...(root.purging === undefined || deleted === undefined
+        ? {}
+        : { purging: { ...root.purging, deleted: deleted.bytes } }),
     });
     const shows = !after.same(before);
     if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });
