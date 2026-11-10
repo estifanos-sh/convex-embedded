@@ -208,8 +208,9 @@ impl View {
         let ran = store.job(&mut |store| {
             pages = store.remote().doc().pages(&entry.key);
         });
-        if let Ok(pages) = ran.and(pages) {
-            heard.pages(watch, &mut self.heard, pages);
+        match ran.and(pages) {
+            Ok(pages) => heard.pages(watch, &mut self.heard, pages),
+            Err(_) => heard.unread(watch),
         }
     }
 

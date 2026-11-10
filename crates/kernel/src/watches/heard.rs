@@ -27,6 +27,7 @@ pub(super) struct Heard {
     edits: FxHashMap<Arc<str>, BTreeSet<Watch>>,
     results: FxHashMap<Arc<str>, BTreeSet<Watch>>,
     pages: FxHashMap<u64, BTreeSet<Watch>>,
+    unread: BTreeSet<Watch>,
 }
 
 impl Heard {
@@ -48,10 +49,19 @@ impl Heard {
     }
 
     pub(super) fn pages(&mut self, watch: Watch, filed: &mut Filed, mut pages: Vec<u64>) {
+        self.unread.remove(&watch);
         pages.sort_unstable();
         pages.dedup();
         refile(&mut self.pages, watch, &filed.pages, &pages);
         filed.pages = pages;
+    }
+
+    pub(super) fn unread(&mut self, watch: Watch) {
+        self.unread.insert(watch);
+    }
+
+    pub(super) fn unread_watches(&self) -> impl Iterator<Item = Watch> + '_ {
+        self.unread.iter().copied()
     }
 
     pub(super) fn unfile<'a>(
@@ -81,11 +91,11 @@ impl Heard {
     }
 
     pub(super) fn withholds(&self) -> bool {
-        !self.pages.is_empty()
+        !self.pages.is_empty() || !self.unread.is_empty()
     }
 
     pub(super) fn holders(&self) -> impl Iterator<Item = Watch> + '_ {
-        self.pages.values().flatten().copied()
+        self.pages.values().flatten().chain(&self.unread).copied()
     }
 }
 

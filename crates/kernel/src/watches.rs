@@ -524,10 +524,13 @@ impl Watches {
                 }
             };
             match ran.and(pages) {
-                Ok(pages) => pages
-                    .iter()
-                    .flat_map(|page| heard.page(*page))
-                    .for_each(&mut withhold),
+                Ok(pages) => {
+                    pages
+                        .iter()
+                        .flat_map(|page| heard.page(*page))
+                        .for_each(&mut withhold);
+                    heard.unread_watches().for_each(&mut withhold);
+                }
                 Err(_) => heard.holders().for_each(withhold),
             }
         }
