@@ -331,6 +331,64 @@ pub struct PullPage {
     /// carried them, never one the turn reached afterwards.
     pub read_at: Option<Timestamp>,
     pub seam: Option<Value>,
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub tails: Vec<PullTail>,
+}
+
+/// docs/spec/fields/feeds.yaml, Tail: one tail a `rows` answer carries, by its `fieldRef`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullTail {
+    pub field: String,
+    pub tail: storage::Tail,
+    pub up_to: i64,
+    pub named: Vec<storage::RemoteIdMapping>,
+    /// docs/spec/fields/log.yaml, Reread
+    pub shown: Option<u64>,
+}
+
+impl PullTail {
+    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
+        let mut tail = Fields::exact(
+            value,
+            "page tail",
+            &[
+                "field", "rows", "cursor", "more", "named", "diverged", "shown", "upTo",
+            ],
+        )?;
+        // docs/spec/sync/drift.yaml, Diverged
+        if tail.optional_boolean("diverged")?.unwrap_or(false) {
+            return Err(RemoteError::Epoch);
+        }
+        let field = tail.string("field")?;
+        let rows = each(tail.array("rows")?, |row| {
+            let mut row = Fields::exact(row, "tail row", &["row", "refused"])?;
+            Ok(storage::TailRow {
+                row: row.bytes("row")?,
+                refused: row.optional_boolean("refused")?.unwrap_or(false),
+            })
+        })?;
+        let cursor = match tail.required("cursor")? {
+            Value::Null => None,
+            cursor => {
+                let mut cursor = Fields::exact(cursor, "tail cursor", &["ts", "seq"])?;
+                Some(storage::Cursor {
+                    ts: cursor.integer("ts")?,
+                    seq: cursor.integer("seq")?,
+                })
+            }
+        };
+        Ok(Self {
+            field,
+            tail: storage::Tail {
+                rows,
+                cursor,
+                more: tail.boolean("more")?,
+            },
+            up_to: tail.integer("upTo")?,
+            named: named(tail.array("named")?)?,
+            shown: tail.optional_count("shown")?,
+        })
+    }
 }
 
 impl PullPage {
@@ -495,6 +553,7 @@ impl PullPage {
             result: Some(result),
             read_at: None,
             seam,
+            tails: Vec::new(),
         })
     }
 }

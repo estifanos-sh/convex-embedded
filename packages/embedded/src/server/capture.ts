@@ -106,6 +106,7 @@ export class Capture implements HostedWriter {
   measured: Measured | undefined;
   /** {@link Grown} */
   room: number | undefined;
+  tails = false;
   bounds: Bounds;
   minted: Minted[] = [];
   /**
@@ -137,7 +138,7 @@ export class Capture implements HostedWriter {
 
   async walk(table: string): Promise<Budget> {
     const fields = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
-    return await Budget.open(this.meter, this.room, fields);
+    return await Budget.open(this.meter, this.room, fields, this.tails);
   }
 
   get placements(): Installation["placements"] {

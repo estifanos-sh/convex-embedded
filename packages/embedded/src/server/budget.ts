@@ -1,12 +1,22 @@
-import { WARNING, type Meter } from "../component/meter";
+import { Meter, WARNING } from "../component/meter";
+import { Log } from "../component/sequenced/log";
 import { Seal } from "../lib/digest";
+import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Tail, Walked } from "../../../../docs/spec/fields/feeds.yaml";
 
 /** {@link Grown}: what a page's walk may still read of its transaction and return in its answer. */
 export class Budget {
   static readonly LINE = Math.floor(WARNING * LIMITS.functionResultBytes);
+  /** {@link Tail}, {@link Walked}: what a walk naming `follows` leaves its tails to read and return. */
+  static readonly TAILS: Partial<Usage> = Meter.plus(Meter.CALL, {
+    documentsRead: Log.PAGE.documents + Log.FIELD.documents,
+    databaseQueries: Log.PAGE.ranges + Log.FIELD.ranges,
+    bytesRead: Log.PAGE.bytes + LIMITS.documentBytes,
+  });
+  static readonly TAILED = Log.PAGE.bytes + LIMITS.documentBytes;
 
   #bytes = 0;
   #rows = 0;
@@ -25,12 +35,14 @@ export class Budget {
     meter: Meter,
     room: number | undefined,
     fields: readonly string[],
+    tails = false,
   ): Promise<Budget> {
-    const { bytesRead, documentsRead } = await meter.residual();
+    const { bytesRead, documentsRead } = await meter.residual(tails ? Budget.TAILS : {});
     let capped = DocumentSize.value(fields);
     for (const field of fields)
       capped += DocumentSize.value({ field, cap: "0".repeat(2 * Seal.BYTES), upTo: 0n });
-    return new Budget(bytesRead, documentsRead, room ?? Number.POSITIVE_INFINITY, capped);
+    const line = room ?? Number.POSITIVE_INFINITY;
+    return new Budget(bytesRead, documentsRead, tails ? line - Budget.TAILED : line, capped);
   }
 
   /** What the walk predicts its rows return. */

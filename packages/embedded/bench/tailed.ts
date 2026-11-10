@@ -145,6 +145,21 @@ export class TailedCheck {
         `unheld: ${unheld.asked.changes} changes and tails ${JSON.stringify(unheld.asked.tails)}`,
       );
 
+    const [change] = TailedCheck.items(unheld.answer?.changes);
+    const [cap] = TailedCheck.items(change?.caps);
+    const [carried] = TailedCheck.items(unheld.answer?.tails);
+    if (typeof carried?.upTo !== "bigint" || carried.upTo !== cap?.upTo)
+      failures.push(
+        `unheld: the tail's upTo ${TailedCheck.text(carried?.upTo)} is not its row's capability bound ${TailedCheck.text(cap?.upTo)}`,
+      );
+
+    const own = "0123456789abcdef0123456789abcdef";
+    const owed = await held("held, own", [{ field: returned, cursor, own }]);
+    cases.push(owed.asked);
+    const [shown] = TailedCheck.items(owed.answer?.tails);
+    if (shown?.field !== returned || typeof shown.shown !== "number" || shown.more !== false)
+      failures.push(`held, own: the tail answered ${TailedCheck.text(shown)}, no shown`);
+
     const foreign = Lineage.ref("titles", first, "body");
     const withheld = await held("withheld and unlisted", [
       { field: unreturned, cursor: null, behind: true },

@@ -84,6 +84,7 @@ fn page(table: &str, subscription: &str, ids: &[String]) -> RemotePageWrite {
         stands: false,
         observed: None,
         read_at: None,
+        tails: Vec::new(),
     }
 }
 
@@ -133,7 +134,6 @@ fn written(store: &EmbeddedStore, table: &str, ids: &[String]) -> Result<(), Fai
 
 struct Dropped {
     operations: u64,
-    heard: u64,
     followed: u64,
     landed: u64,
 }
@@ -173,13 +173,11 @@ fn dropped(dir: &Path, table: &str, members: usize, pages: usize) -> Result<Drop
     let before = store.maintenance().counters().operations;
     store.remote().page().write(page(table, "dropped", &[]))?;
     let operations = store.maintenance().counters().operations - before;
-    let (heard, _) = store.fields().ended()?;
-    let heard: std::collections::BTreeSet<String> = heard.into_iter().collect();
     let follows: Vec<_> = store
         .fields()
         .followed()?
         .into_iter()
-        .filter(|follow| heard.contains(&follow.name))
+        .filter(|follow| follow.table == table)
         .collect();
     let before = store.maintenance().counters().operations;
     for follow in &follows {
@@ -194,7 +192,6 @@ fn dropped(dir: &Path, table: &str, members: usize, pages: usize) -> Result<Drop
     let landed = store.maintenance().counters().operations - before;
     Ok(Dropped {
         operations,
-        heard: heard.len() as u64,
         followed: follows.len() as u64,
         landed,
     })
@@ -202,7 +199,6 @@ fn dropped(dir: &Path, table: &str, members: usize, pages: usize) -> Result<Drop
 
 struct Exit {
     past: u64,
-    heard: u64,
     followed: u64,
     landed: u64,
 }
@@ -211,13 +207,12 @@ fn exited(dir: &Path, members: usize, pages: usize) -> Result<Exit, Failed> {
     let fielded = dropped(dir, FIELDED, members, pages)?;
     let plain = dropped(dir, PLAIN, members, pages)?;
     println!(
-        "exited: {members} members, {pages} pages: write {} operations, plain {}; heard {}, \
-         followed {}, land {} operations",
-        fielded.operations, plain.operations, fielded.heard, fielded.followed, fielded.landed
+        "exited: {members} members, {pages} pages: write {} operations, plain {}; followed {}, \
+         land {} operations",
+        fielded.operations, plain.operations, fielded.followed, fielded.landed
     );
     Ok(Exit {
         past: fielded.operations.saturating_sub(plain.operations),
-        heard: fielded.heard,
         followed: fielded.followed,
         landed: fielded.landed,
     })
@@ -231,7 +226,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
     let fields = FIELDS.len() as u64;
     let named = |exit: &Exit, members: usize| {
         let want = members as u64 * fields;
-        exit.heard == want && exit.followed == want
+        exit.followed == want
     };
     let all = named(&small, members) && named(&large, 10 * members) && named(&crowded, members);
     let n = members as u64;
@@ -239,10 +234,10 @@ pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
         "{}",
         super::gate(
             15,
-            "exited: fields heard and followed",
+            "exited: fields followed",
             "fields",
             (n, 10 * n),
-            (small.heard, large.heard),
+            (small.followed, large.followed),
             "= members x fields",
             all,
         )

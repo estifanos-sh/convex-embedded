@@ -64,30 +64,7 @@ impl Id<'_> {
         if named.is_empty() {
             return Ok((Vec::new(), None));
         }
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut filed = Vec::new();
-                for pair in named {
-                    let (table, hosted, lineage) = (
-                        pair.table.as_str(),
-                        pair.server_document_id.as_str(),
-                        pair.local_document_id.as_str(),
-                    );
-                    txn.store().validate_id_mapping_table(table)?;
-                    if txn.id_read(table, lineage)?.is_some()
-                        || txn.lineage_read(table, hosted)?.as_deref() == Some(lineage)
-                    {
-                        continue;
-                    }
-                    let identity = txn.identity_key.read();
-                    txn.driver
-                        .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
-                    filed.push(lineage.to_owned());
-                }
-                let commit = txn.refs_paired(&filed)?;
-                Ok((filed, commit))
-            })
-        })
+        self.store.read(|txn| txn.atomic(|| txn.id_name(named)))
     }
 
     /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica

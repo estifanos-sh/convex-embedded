@@ -49,6 +49,7 @@ mod scope;
 pub(crate) mod session;
 mod settle;
 mod subscription;
+mod tails;
 pub(crate) mod uploads;
 
 use crate::sync::{Asked, Timestamp};
@@ -387,6 +388,8 @@ pub struct RemoteDriver {
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
     last_observed_pending: Option<RemotePending>,
     attempts_checked: bool,
+    /// docs/spec/fields/feeds.yaml, Tail
+    landed: bool,
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
     fenced: bool,
@@ -435,6 +438,7 @@ impl RemoteDriver {
             attach: Retry::Clear,
             last_observed_pending: None,
             attempts_checked: false,
+            landed: false,
             fenced: false,
             authenticating: false,
             held: Vec::new(),
@@ -481,7 +485,8 @@ impl RemoteDriver {
         [
             format!("head: {}", shown(head)),
             format!("push: {}", self.pushes.stall()),
-            format!("feeds: {}", self.pulls.feeds.stall(&self.session)),
+            format!("feeds: {}", self.pulls.feeds.stall()),
+            format!("rows: {}", self.rows.stall(&self.session)),
             format!(
                 "unlanded: {}",
                 shown(unlanded.map(|fields| fields.join("; ")))
@@ -1414,7 +1419,8 @@ impl RemoteDriver {
                     Retry::Waiting
                 };
                 if answer.is_ok() {
-                    self.pulls.feeds.reset(&mut self.session);
+                    self.pulls.feeds.reset();
+                    self.rows.untail();
                 }
                 let authenticated = answer.is_ok() && self.authenticating;
                 self.answer(call, answer.map(Answered::Identity));
@@ -1448,22 +1454,40 @@ impl RemoteDriver {
         if !self.authenticating && !mismatched {
             self.lanes(tick)?;
         }
-        self.unreachable();
-        for page in self.rows.woken() {
-            self.pulls.feeds.wake(&self.session, &page)?;
+        if std::mem::take(&mut self.landed) && !self.authenticating && !mismatched {
+            self.settle_and_dispatch(tick)?;
         }
-        let lulled = self.rows.lulled();
-        self.pulls
-            .feeds
-            .lull(&mut self.session, &lulled, &|key| self.rows.awake(key))?;
+        self.unreachable();
         if !mismatched {
             self.pulls.feeds.forward(&self.session)?;
-            self.pulls.feeds.follow(&mut self.session)?;
-            if self.pulls.feeds.take_stood(&mut self.session, tick)?
-                && !self.authenticating
-                && !self.fenced
-            {
-                tick.merge(self.pushes.dispatch(&mut self.session)?);
+            let rows = &self.rows;
+            let followed = self
+                .pulls
+                .feeds
+                .follow(&mut self.session, &|page| rows.awake(page))?;
+            for at in &followed.reopened {
+                self.rows.tails.stalled(at);
+            }
+            self.rows.followed(&mut self.session, &followed.pages)?;
+            for at in followed.owing {
+                self.rows.owed_field(&mut self.session, &at)?;
+            }
+            if self.rows.lingered {
+                self.rows.unlinger(&self.session)?;
+            }
+            let mut relisted = self.rows.tails.relisted();
+            for place in self.rows.tails.dropped() {
+                self.session
+                    .store
+                    .read(|store| Ok(store.fields().unfollowed(&place)?))?;
+                relisted.push(place);
+            }
+            let rows = &self.rows;
+            self.pulls
+                .feeds
+                .relist(&self.session, &relisted, &|page| rows.awake(page))?;
+            for (at, shown, more) in self.rows.tails.shown() {
+                self.pulls.feeds.shown(&self.session, &at, shown, more)?;
             }
             self.reread()?;
         }
@@ -1559,9 +1583,7 @@ impl RemoteDriver {
 
     fn require_attempts_resolved(&mut self) -> RemoteResult<()> {
         self.resolve_attempts()?;
-        self.pulls
-            .feeds
-            .restore(&self.session, &|key| self.rows.awake(key))
+        self.pulls.feeds.restore(&self.session)
     }
 
     fn resolve_attempts(&mut self) -> RemoteResult<()> {
@@ -1720,9 +1742,13 @@ impl RemoteDriver {
     /// Settle what the socket delivered, take up the feeds' answers and install what they could
     /// not continue, then let the push lane send its next batch.
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let answered = self.pushes.answered;
         let pushed = self.pushes.settle(&mut self.session)?;
         tick.merge(pushed);
-        self.pulls.feeds.take_up(&mut self.session, tick)?;
+        if self.pushes.answered != answered {
+            self.rows.unpark(&mut self.session)?;
+            self.rows.unlinger(&self.session)?;
+        }
         if !self.fenced {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
@@ -1730,7 +1756,7 @@ impl RemoteDriver {
     }
 
     /// The tick a landed page write reports, and a file it left waiting is read.
-    fn complete_write(&mut self, applied: Applied) -> RemoteResult<RemoteTick> {
+    fn complete_write(&mut self, mut applied: Applied) -> RemoteResult<RemoteTick> {
         let subscription = applied.subscription.clone();
         let read_at = applied.read_at;
         let generation = applied.generation;
@@ -1761,12 +1787,43 @@ impl RemoteDriver {
                 return Ok(tick);
             }
         }
-        let tick = PullLane::complete_write(applied)?;
+        let fed = applied
+            .result
+            .as_mut()
+            .map_or_else(|_| Vec::new(), |result| std::mem::take(&mut result.fed));
+        let mut tick = PullLane::complete_write(applied)?;
+        let stood = fed.iter().any(|(_, fed)| {
+            matches!(
+                fed,
+                storage::Fed::Wait(_) | storage::Fed::Applied { stalled: true, .. }
+            )
+        });
+        for (at, fed) in fed {
+            match fed {
+                storage::Fed::Wait(_) => self.rows.tails.park(&at),
+                storage::Fed::Unseeded => self.pulls.feeds.fed(&mut self.session, &at, &fed)?,
+                storage::Fed::Applied { moved, stalled } => {
+                    if stalled {
+                        self.rows.tails.stalled(&at);
+                    }
+                    if moved {
+                        self.landed = true;
+                        tick.row(crate::tick::ChangedRow {
+                            table: at.0,
+                            id: at.1,
+                            fields: vec![at.2],
+                            paged: false,
+                        });
+                    }
+                }
+            }
+        }
         if downloads {
             self.downloads.owe();
         }
         if committed {
             self.rows.landed(&subscription, read_at, generation);
+            self.rows.tailed(&subscription, stood);
             if rewritten {
                 self.rows.rewritten(&subscription);
             }

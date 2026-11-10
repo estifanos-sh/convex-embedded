@@ -1,7 +1,7 @@
 use sequence::Writer;
 
 use super::scoped;
-use crate::fields::{Fed, Follow, Tail};
+use crate::fields::{Fed, Follow, Followed, Tail};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
@@ -70,6 +70,11 @@ impl Fields<'_> {
         })
     }
 
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub fn follows(&self, members: &[(&str, &str)]) -> Result<Vec<Followed>, StorageError> {
+        self.store.read(|txn| txn.fields_follows(members))
+    }
+
     /// docs/spec/sync/pages.yaml, Closing
     pub fn disclosed(&self, subscription: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosed(subscription))
@@ -101,7 +106,7 @@ impl Fields<'_> {
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
     )]
-    pub fn ended(&self) -> Result<(Vec<String>, Vec<String>), StorageError> {
+    pub fn ended(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_ended())
     }
 
@@ -221,15 +226,6 @@ impl Fields<'_> {
     )]
     pub fn stall(&self) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_stall())
-    }
-
-    #[cfg(feature = "bench")]
-    pub fn stall_tail(
-        &self,
-        place: &FieldPlace,
-        tail: &crate::fields::Tail,
-    ) -> Result<String, StorageError> {
-        self.store.read(|txn| txn.fields_stall_tail(place, tail))
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: how many fields let their unlanded writes run at head.

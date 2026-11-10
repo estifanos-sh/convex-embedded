@@ -290,6 +290,8 @@ pub(crate) struct PushLane {
     replica: Option<ReplicaId>,
     /// docs/spec/mutations/admission.yaml, Unbound
     unbound: bool,
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) answered: u64,
 }
 
 impl PushLane {
@@ -454,7 +456,10 @@ impl PushLane {
                 .write(session),
             };
             match written {
-                Ok(written) => tick.merge(written),
+                Ok(written) => {
+                    self.answered = self.answered.wrapping_add(1);
+                    tick.merge(written);
+                }
                 Err(error) => {
                     call.answers
                         .get_or_insert_with(VecDeque::new)

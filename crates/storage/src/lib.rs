@@ -37,7 +37,7 @@ pub use driver::{cuts, fenced, filled, withdrawn, Cuts, Filled};
 pub use error::{panic_message, StorageError};
 #[cfg(feature = "bench")]
 pub use fields::Kinds;
-pub use fields::{Cursor, Fed, Follow, Tail, TailRow};
+pub use fields::{Cursor, Fed, Follow, Followed, Tail, TailRow};
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
@@ -75,10 +75,10 @@ pub use types::{
     FileStoreInput, Filing, Fingerprint, HeldRow, Holding, HostedFile, IdMapping, IdMappingContent,
     IndexDef, JobCompletion, Lease, Membership, MergeFieldDef, MergeFieldKind, MigrationCandidate,
     MigrationStep, MutationRecord, MutationStatus, Order, OriginCursor, Overlay, OverlayRow, Page,
-    PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer, Queued, QueuedPush, ReadSpec,
-    Refusal, Rejection, RemoteFile, RemoteFileState, RemoteHeldPage, RemoteIdMapping, RemoteMember,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemotePrint, RemoteRevisionMapping, RemoteRowTarget,
+    PageLimits, PageTail, PendingDownload, PendingUpload, Plan, PlanAnswer, Queued, QueuedPush,
+    ReadSpec, Refusal, Rejection, RemoteFile, RemoteFileState, RemoteHeldPage, RemoteIdMapping,
+    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemotePrint, RemoteRevisionMapping, RemoteRowTarget,
     RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince, RetainedRevision, RowChange,
     RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects, RunFinish, RunFinished,

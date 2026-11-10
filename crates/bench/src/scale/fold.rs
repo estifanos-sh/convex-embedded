@@ -258,6 +258,7 @@ impl Device {
             stands: false,
             observed: None,
             read_at: None,
+            tails: Vec::new(),
         })?;
         Ok(())
     }
@@ -1187,6 +1188,7 @@ pub(super) fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Dev
         stands: false,
         observed: None,
         read_at: None,
+        tails: Vec::new(),
     })?;
     device.store.fields().grant_all(&[(
         NOTES.to_owned(),
@@ -2211,6 +2213,7 @@ fn returned(dir: &Path) -> Result<bool, Failed> {
         stands: false,
         observed: None,
         read_at: None,
+        tails: Vec::new(),
     })?;
     let whole = device.store.doc().returned(PAGES, &[id], &[]);
     let keyed =
@@ -2264,13 +2267,10 @@ fn unspent(dir: &Path) -> Result<bool, Failed> {
     Ok(pass)
 }
 
-/// docs/spec/fields/disclosure.yaml, Forwarded: `n` followed fields each read their feed, and the
-/// deployment refuses every capability: each read leaves, none comes back until a page hands
-/// another, and a frame beside them all costs what it costs beside none. Answers the reads the
-/// driver put on the wire and removed, the fields left with a capability, and a frame's
-/// allocations before and after.
-fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), String> {
-    let (store, entropy) = super::driver::store(dir, &format!("fold-refusing-{n}"))?;
+/// `n` followed fields under a capability, with unlanded writes: a frame beside them all costs
+/// what it costs beside none. Answers a frame's allocations.
+fn followed(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, entropy) = super::driver::store(dir, &format!("fold-followed-{n}"))?;
     let failed = |error: StorageError| error.to_string();
     store.migration().prepare(&schema()).map_err(failed)?;
     let ids: Vec<String> = (1..=n).map(convex_id).collect();
@@ -2314,6 +2314,7 @@ fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), Str
             stands: false,
             observed: None,
             read_at: None,
+            tails: Vec::new(),
         })
         .map_err(failed)?;
     for (at, chunk) in ids.chunks(64).enumerate() {
@@ -2373,7 +2374,6 @@ fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), Str
         })
         .collect();
     store.fields().grant_all(&grants).map_err(failed)?;
-    let read = std::sync::Arc::clone(&store);
     let (mut driver, socket) = super::driver::scoped(store, entropy, Vec::new())?;
     let ping = |driver: &mut remote::RemoteDriver| {
         driver.input(
@@ -2385,69 +2385,9 @@ fn refusing(dir: &Path, n: usize) -> Result<(usize, usize, usize, u64, u64), Str
         );
     };
     ping(&mut driver);
-    let mut reads = Vec::new();
-    let mut version = 0;
-    let frames = |effects: &[remote::Effect]| -> Vec<serde_json::Value> {
-        effects
-            .iter()
-            .filter_map(|effect| match effect {
-                remote::Effect::Send { frame, .. } => serde_json::from_str(frame).ok(),
-                _ => None,
-            })
-            .collect()
-    };
-    for frame in frames(&driver.effects()) {
-        if frame["type"] != "ModifyQuerySet" {
-            continue;
-        }
-        version = frame["newVersion"].as_u64().unwrap_or(version);
-        for add in frame["modifications"].as_array().into_iter().flatten() {
-            if add["type"] == "Add" && add["args"][0]["request"]["kind"] == "feed" {
-                reads.push(add["queryId"].as_u64().unwrap_or(0));
-            }
-        }
-    }
-    let (before, ()) = HEAP.measure(|| ping(&mut driver));
-    let failures: Vec<String> = reads
-        .iter()
-        .map(|query| {
-            format!(
-                r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
-            )
-        })
-        .collect();
-    let text = format!(
-        r#"{{"type":"Transition","startVersion":{{"querySet":0,"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
-        super::driver::timestamp(0),
-        super::driver::timestamp(1),
-        failures.join(",")
-    );
-    driver.input(
-        value::Time::ZERO,
-        remote::Input::Frame {
-            socket,
-            text: &text,
-        },
-    );
-    let mut again = 0;
-    for frame in frames(&driver.effects()) {
-        for add in frame["modifications"].as_array().into_iter().flatten() {
-            if add["type"] == "Add" {
-                again += 1;
-            }
-        }
-    }
-    let left = read
-        .fields()
-        .followed()
-        .map_err(failed)?
-        .iter()
-        .filter(|follow| follow.cap.is_some())
-        .count();
-    ping(&mut driver);
     driver.effects();
-    let (after, ()) = HEAP.measure(|| ping(&mut driver));
-    Ok((reads.len(), again, left, before.blocks, after.blocks))
+    let (frame, ()) = HEAP.measure(|| ping(&mut driver));
+    Ok(frame.blocks)
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -2559,36 +2499,15 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
     let (let_go, wrong, kept) = unreachable_base(dir, 16)?;
     println!("unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions");
     held &= let_go == 1 && wrong == 0 && kept == 16;
-    let refused = |n| refusing(dir, n).map_err(invariant);
-    let (small, large) = (refused(100)?, refused(1_000)?);
-    println!(
-        "refusing: {} and {} reads, {} and {} again, {} and {} capabilities left",
-        small.0, large.0, small.1, large.1, small.2, large.2
-    );
-    held &= small.0 == 100 && large.0 == 1_000;
-    held &= super::none(
-        "S5",
-        "refused capabilities: reads again",
-        "reads",
-        100,
-        u64::try_from(small.1 + small.2).unwrap_or(u64::MAX),
-        u64::try_from(large.1 + large.2).unwrap_or(u64::MAX),
-    );
+    let followed = |n| followed(dir, n).map_err(invariant);
+    let (small, large) = (followed(100)?, followed(1_000)?);
     held &= super::flat(
         "B1",
         "followed fields: a frame",
         "allocations",
         100,
-        small.3,
-        large.3,
-    );
-    held &= super::flat(
-        "B1",
-        "refused capabilities: a frame",
-        "allocations",
-        100,
-        small.4,
-        large.4,
+        small,
+        large,
     );
     Ok(held)
 }

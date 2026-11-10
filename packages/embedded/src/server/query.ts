@@ -344,6 +344,7 @@ class QueryRun {
     if (transport?.boundary !== undefined) capture.seek = transport.boundary;
     if (transport?.measure !== undefined) capture.measure = transport.measure;
     capture.room = transport?.ask?.bytes;
+    capture.tails = transport?.ask?.follows !== undefined;
     const appCtx = {
       ...ctx,
       db: capture,
@@ -555,7 +556,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
 }
 
 function componentIdentity(component: EmbeddedComponent): string {
-  const path = referencePath(component.fields.feed);
+  const path = referencePath(component.fields.tails);
   if (path === undefined) {
     throw hostedError(
       "EMBEDDED_INVARIANT",

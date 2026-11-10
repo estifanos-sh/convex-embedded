@@ -18,7 +18,7 @@ const ROW: &str = "r0";
 const CAP: &str = "00112233445566778899aabbccddeeff";
 const BODY: &str = "hello";
 const OPENS: usize = 64;
-const REREADS: usize = 16;
+const OTHER: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
 
 fn subscription(function: &str) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
@@ -35,8 +35,8 @@ enum Answers {
     Now,
     Withheld,
     Refused,
-    Revoked,
     Ungranted,
+    Walked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,10 @@ const fn pull() -> Command {
 type Ended = Option<Result<(), String>>;
 type Compared = (Option<Value>, Result<Value, String>, usize, Ended);
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the fake deployment: what it seals, answers and withholds"
+)]
 struct Played {
     driver: RemoteDriver,
     socket: u32,
@@ -94,15 +98,18 @@ struct Played {
     rows: Vec<ChangedRow>,
     ended: Ended,
     served: Served,
-    feeds: BTreeSet<u64>,
+    feeds: BTreeMap<u64, (serde_json::Value, String)>,
     seeds: usize,
     reads: usize,
+    /// Every rows read the driver added.
+    watches: usize,
+    /// Leaves every query set change unanswered.
+    deaf: bool,
     granted: BTreeSet<String>,
     pushes: Pushes,
     seeding: bool,
     pushed: usize,
     log: Vec<String>,
-    asked: BTreeMap<u64, usize>,
     calls: Option<Calls>,
     bound: u64,
     settlements: usize,
@@ -114,6 +121,14 @@ struct Played {
     rereads: usize,
     known: usize,
     revisions: usize,
+    refusals: usize,
+    /// How far past the bound a page's run reads its tails.
+    ahead: u64,
+    /// How many rows of the log stand at or under the bound.
+    under: Option<usize>,
+    unbounded: std::cell::Cell<bool>,
+    /// A rerun's tail reads every row from the cursor its watch names to the log's end.
+    whole: bool,
 }
 
 #[derive(Default)]
@@ -130,6 +145,7 @@ struct Calls {
     moved: Option<u64>,
     replicas: Vec<(Writer, usize)>,
     late: Option<(&'static str, Option<&'static str>)>,
+    others: Vec<u64>,
 }
 
 impl Played {
@@ -204,7 +220,7 @@ impl Played {
     }
 
     fn drain(&mut self) -> Result<(), String> {
-        loop {
+        for _ in 0..100_000 {
             let mut frames = Vec::new();
             for effect in self.driver.effects() {
                 match effect {
@@ -237,6 +253,7 @@ impl Played {
                 self.answer(&frame)?;
             }
         }
+        Err("the driver sent frames without end".to_owned())
     }
 
     fn transition(&mut self, updates: &[String]) {
@@ -251,11 +268,89 @@ impl Played {
         self.feed(&text);
     }
 
-    fn tail(&self, query: u64) -> String {
-        let at = self.asked.get(&query).copied().unwrap_or(0);
+    fn tail(&self, query: u64, moved: bool) -> String {
+        let Some((request, page)) = self.feeds.get(&query) else {
+            return String::new();
+        };
+        let tails = request["follows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|follow| {
+                moved
+                    || follow["behind"] == true
+                    || follow.get("own").is_some()
+                    || follow.get("upTo").is_some()
+            })
+            .map(|follow| self.tailed(follow))
+            .collect::<Vec<_>>()
+            .join(",");
+        let page = if page.contains(r#""holds":true"#) {
+            format!(
+                r#"{{"fingerprints":{},"changes":[],"files":[]}}"#,
+                request["known"]
+            )
+        } else {
+            page.clone()
+        };
+        let page = page.strip_suffix('}').unwrap_or(&page);
+        format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{page},"tails":[{tails}]}},"logLines":[]}}"#
+        )
+    }
+
+    fn tailed(&self, follow: &serde_json::Value) -> String {
+        if self.answers == Answers::Walked {
+            return format!(
+                r#"{{"field":{},"rows":[],"cursor":{},"more":true,"named":[],"upTo":{}}}"#,
+                follow["field"],
+                follow["cursor"],
+                self.up_to(follow)
+            );
+        }
+        let at = Self::integer(&follow["cursor"]["ts"]);
+        if self.unbounded.take() {
+            let rows = self
+                .log
+                .iter()
+                .skip(at)
+                .map(|row| format!(r#"{{"row":{{"$bytes":"{row}"}}}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            return format!(
+                r#"{{"field":{},"rows":[{rows}],"cursor":{{"ts":{},"seq":0}},"more":false,"named":[],"upTo":{}}}"#,
+                follow["field"],
+                self.log.len(),
+                self.bound + self.ahead
+            );
+        }
+        let up_to = self.up_to(follow);
+        if self.whole {
+            let rows = self
+                .log
+                .iter()
+                .skip(at)
+                .map(|row| format!(r#"{{"row":{{"$bytes":"{row}"}}}}"#))
+                .collect::<Vec<_>>();
+            let cursor = if rows.is_empty() {
+                "null".to_owned()
+            } else {
+                format!(r#"{{"ts":{},"seq":0}}"#, self.log.len())
+            };
+            return format!(
+                r#"{{"field":{},"rows":[{}],"cursor":{cursor},"more":false,"named":[],"upTo":{up_to}}}"#,
+                follow["field"],
+                rows.join(",")
+            );
+        }
+        let bounded = self
+            .under
+            .filter(|_| up_to < self.bound + self.ahead)
+            .unwrap_or(self.log.len());
         let reached = self
             .reach
-            .map_or(self.log.len(), |reach| reach.min(self.log.len()));
+            .map_or(self.log.len(), |reach| reach.min(self.log.len()))
+            .min(bounded);
         let (rows, cursor, more) = self.log.get(at).filter(|_| at < reached).map_or_else(
             || (String::new(), "null".to_owned(), false),
             |row| {
@@ -271,17 +366,28 @@ impl Played {
                 )
             },
         );
-        let shown = if self.owned.contains(&query) {
+        let shown = if follow.get("own").is_some() {
             format!(r#","shown":{}"#, self.shown)
         } else {
             String::new()
         };
         format!(
-            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"tails":[{{"rows":[{rows}],"cursor":{cursor},"more":{more},"named":[]{shown}}}]}},"logLines":[]}}"#
+            r#"{{"field":{},"rows":[{rows}],"cursor":{cursor},"more":{more},"named":[],"upTo":{up_to}{shown}}}"#,
+            follow["field"],
         )
     }
 
+    fn up_to(&self, follow: &serde_json::Value) -> u64 {
+        let snapshot = self.bound + self.ahead;
+        follow.get("upTo").map_or(snapshot, |bound| {
+            u64::try_from(Self::integer(bound)).map_or(snapshot, |bound| bound.min(snapshot))
+        })
+    }
+
     fn integer(number: &serde_json::Value) -> usize {
+        if let Some(number) = number.as_u64() {
+            return usize::try_from(number).unwrap_or(0);
+        }
         let bytes = super::driver::unbase64(number["$integer"].as_str().unwrap_or(""));
         <[u8; 8]>::try_from(bytes.as_slice()).map_or(0, |bytes| {
             usize::try_from(i64::from_le_bytes(bytes)).unwrap_or(0)
@@ -291,14 +397,6 @@ impl Played {
     fn rotated(query: u64) -> String {
         format!(
             r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"","identity":null,"epoch":{{"id":"rotated","first":false}},"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
-            storage::CURRENT_WIRE_CONTRACT_ID
-        )
-    }
-
-    /// docs/spec/sync/pages.yaml, Sealed
-    fn foreign(query: u64) -> String {
-        format!(
-            r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"foreign","logLines":[],"errorData":{{"code":"EMBEDDED_PROTOCOL_MISMATCH","expected":["{}"],"message":"foreign"}}}}"#,
             storage::CURRENT_WIRE_CONTRACT_ID
         )
     }
@@ -313,6 +411,13 @@ impl Played {
                 return Ok(());
             }
             if self.seeds > OPENS {
+                return Ok(());
+            }
+            if self.answers == Answers::Refused {
+                self.refusals += 1;
+                self.feed(&format!(
+                    r#"{{"type":"MutationResponse","requestId":{id},"success":false,"result":"refused","errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
+                ));
                 return Ok(());
             }
         }
@@ -346,6 +451,7 @@ impl Played {
     fn answer(&mut self, frame: &str) -> Result<(), String> {
         let frame: serde_json::Value = serde_json::from_str(frame).map_err(|e| e.to_string())?;
         match frame["type"].as_str() {
+            Some("ModifyQuerySet") if self.deaf => {}
             Some("ModifyQuerySet") => {
                 let new = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let mut updates = Vec::new();
@@ -360,17 +466,10 @@ impl Played {
                     if add["type"] != "Add" {
                         continue;
                     }
-                    if request["kind"] == "rows" && self.answers == Answers::Refused {
-                        updates.push(Self::foreign(query));
-                        continue;
-                    }
                     if request["kind"] == "identity" && self.answers == Answers::Refused {
                         updates.push(Self::rotated(query));
                     }
                     if request["kind"] == "rows" && request.get("since").is_some() {
-                        if self.answers == Answers::Revoked && self.rereads >= REREADS {
-                            continue;
-                        }
                         self.rereads += 1;
                         self.bound += 1;
                         self.reach = None;
@@ -382,28 +481,43 @@ impl Played {
                             .map_err(|error: serde_json::Error| error.to_string())?;
                         self.served.repage(request, page);
                     }
-                    if request["kind"] == "feed" {
-                        self.feeds.insert(query);
-                        self.reads += 1;
-                        if request["fields"][0].get("own").is_some() {
-                            self.owned.insert(query);
-                        }
-                        let cursor = &request["fields"][0]["cursor"]["ts"];
-                        self.asked.insert(query, Self::integer(cursor));
-                        if matches!(self.answers, Answers::Refused | Answers::Revoked) {
-                            updates.push(format!(
-                                r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
-                            ));
-                        } else if self.answers == Answers::Withheld {
-                            self.withheld.push(query);
-                        } else {
-                            updates.push(self.tail(query));
-                        }
+                    if request["kind"] == "rows" {
+                        self.watches += 1;
+                    }
+                    if request["kind"] == "rows" && self.answers == Answers::Refused {
+                        let function = request["query"].as_str().unwrap_or("");
+                        let page = serde_json::from_str(&self.page(function))
+                            .map_err(|error: serde_json::Error| error.to_string())?;
+                        self.served.repage(request, page);
                     }
                     if let Some(answer) = self.served.answer(query, request) {
+                        let answer = answer?;
+                        let follows = &request["follows"];
+                        if follows
+                            .as_array()
+                            .is_some_and(|follows| !follows.is_empty())
+                        {
+                            self.reads += 1;
+                            if follows[0].get("own").is_some() {
+                                self.owned.insert(query);
+                            }
+                            self.feeds.insert(query, (request.clone(), answer.clone()));
+                            if matches!(
+                                self.answers,
+                                Answers::Now
+                                    | Answers::Ungranted
+                                    | Answers::Refused
+                                    | Answers::Walked
+                            ) {
+                                updates.push(self.tail(query, false));
+                                continue;
+                            }
+                            if self.answers == Answers::Withheld {
+                                self.withheld.push(query);
+                            }
+                        }
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
-                            answer?
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{answer},"logLines":[]}}"#
                         ));
                     }
                     if request["kind"] != "open" {
@@ -433,6 +547,16 @@ impl Played {
             Some("Mutation") => self.mutated(&frame)?,
             _ => {}
         }
+        Ok(())
+    }
+
+    /// Another device's edit past the bound, which the next tail answers as a watch named
+    /// before the device's writes would: read to the snapshot, whatever bound it names.
+    fn edited(&mut self, text: &str) -> Result<(), String> {
+        self.under = Some(self.log.len());
+        self.other(text)?;
+        self.ahead = 1;
+        self.unbounded.set(true);
         Ok(())
     }
 
@@ -501,6 +625,9 @@ impl Played {
                 ));
             } else {
                 calls.stamp += 1;
+                calls
+                    .others
+                    .push(Self::names(record, &Writer::replica(OTHER)));
                 calls.unstated += self.logs(record, 100 + calls.stamp)?;
                 if calls.writer.is_some_and(|first| first != writer) {
                     let first = calls.writer.unwrap_or(writer);
@@ -539,25 +666,29 @@ impl Played {
 
     /// docs/spec/fields/merge.yaml, Frontier: a second writer's row over the whole log.
     fn other(&mut self, text: &str) -> Result<(), String> {
+        self.other_at(text, 1)
+    }
+
+    fn other_at(&mut self, text: &str, counter: u64) -> Result<(), String> {
         let spent = self
             .calls
             .as_ref()
             .map_or_else(Vec::new, |calls| calls.spent.clone());
         let mut fold = self.folded(&spent)?;
-        let writer = Writer::replica("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+        let writer = Writer::replica(OTHER);
         let frontier = fold.frontier();
         let ops = fold
             .write(
                 None,
-                (&writer, 1),
-                (&writer, 1),
+                (&writer, counter),
+                (&writer, 1000 * counter),
                 &Value::String(text.to_owned()),
             )
             .map_err(|error| error.to_string())?;
         let row = Row {
             writer,
-            counter: 1,
-            stamp: 900,
+            counter,
+            stamp: 900 + counter,
             frontier,
             ops,
         };
@@ -640,7 +771,11 @@ impl Played {
 
     fn tails(&mut self) -> Result<(), String> {
         for _ in 0..16 {
-            let updates: Vec<String> = self.feeds.iter().map(|query| self.tail(*query)).collect();
+            let updates: Vec<String> = self
+                .feeds
+                .keys()
+                .map(|query| self.tail(*query, true))
+                .collect();
             if !updates.is_empty() {
                 self.transition(&updates);
                 self.drain()?;
@@ -708,7 +843,7 @@ impl Played {
         self.sealing = false;
         let updates = std::mem::take(&mut self.withheld)
             .into_iter()
-            .map(|query| self.tail(query))
+            .map(|query| self.tail(query, false))
             .collect::<Vec<_>>();
         if !updates.is_empty() {
             self.transition(&updates);
@@ -723,27 +858,36 @@ impl Played {
         self.feeds.len()
     }
 
+    /// Each watched page answered again, handing its capabilities under the bound it holds now.
+    fn handed(&mut self) -> Result<(), String> {
+        let queries = self.feeds.keys().copied().collect::<Vec<_>>();
+        for query in &queries {
+            let request = self.feeds[query].0.clone();
+            let page = serde_json::from_str(&self.page(request["query"].as_str().unwrap_or("")))
+                .map_err(|error: serde_json::Error| error.to_string())?;
+            self.served.repage(&request, page);
+            if let Some(answer) = self.served.answer(*query, &request) {
+                let answer = answer?;
+                if let Some((_, held)) = self.feeds.get_mut(query) {
+                    *held = answer;
+                }
+            }
+        }
+        let updates = queries
+            .iter()
+            .map(|query| self.tail(*query, true))
+            .collect::<Vec<_>>();
+        self.transition(&updates);
+        Ok(())
+    }
+
     fn passed(&mut self) -> Result<(), String> {
         self.shown = self.authored;
         let updates = self
             .owned
             .clone()
             .into_iter()
-            .map(|query| self.tail(query))
-            .collect::<Vec<_>>();
-        self.transition(&updates);
-        self.drain()
-    }
-
-    fn revoked(&mut self) -> Result<(), String> {
-        let updates = self
-            .feeds
-            .iter()
-            .map(|query| {
-                format!(
-                    r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign","message":"refused"}}}}"#
-                )
-            })
+            .map(|query| self.tail(query, false))
             .collect::<Vec<_>>();
         self.transition(&updates);
         self.drain()
@@ -770,7 +914,12 @@ impl Played {
                 r#"{{"type":"QueryUpdated","queryId":{query},"value":{moved},"logLines":[]}}"#
             ));
         }
-        updates.extend(self.owned.clone().into_iter().map(|query| self.tail(query)));
+        updates.extend(
+            self.owned
+                .clone()
+                .into_iter()
+                .map(|query| self.tail(query, true)),
+        );
         self.transition(&updates);
         self.drain()
     }
@@ -844,15 +993,16 @@ impl Played {
             rows: Vec::new(),
             ended: None,
             served: Served::default(),
-            feeds: BTreeSet::new(),
+            feeds: BTreeMap::new(),
             seeds: 0,
             reads: 0,
+            watches: 0,
+            deaf: false,
             granted: BTreeSet::new(),
             pushes: setup.pushes,
             seeding: setup.sealing,
             pushed: 0,
             log: rows(setup.pages)?,
-            asked: BTreeMap::new(),
             bound: 0,
             settlements: 0,
             calls: None,
@@ -866,6 +1016,11 @@ impl Played {
             rereads: 0,
             known: 0,
             revisions: 0,
+            refusals: 0,
+            ahead: 0,
+            under: None,
+            unbounded: std::cell::Cell::new(false),
+            whole: false,
         };
         played.drain()?;
         Ok((played, reader))
@@ -1093,38 +1248,6 @@ fn flipped(dir: &Path) -> Result<[usize; 3], String> {
     Ok([played.rereads, played.settlements, played.revisions])
 }
 
-/// docs/spec/fields/feeds.yaml, Unrevoked
-fn revoked(dir: &Path) -> Result<[usize; 3], String> {
-    let setup = Setup {
-        pushes: Pushes::Merged,
-        pages: 1,
-        reach: Some(1),
-        ..Setup::default()
-    };
-    let (mut played, reader) = Played::open(dir, "revoked", setup, &["notes:get"])?;
-    let value = format!("{}y", played.body());
-    written(&mut played, &reader, "m1", &value)?;
-    let owed = played.settlements;
-    played.revoked()?;
-    Ok([owed, played.rereads, played.settlements])
-}
-
-/// docs/spec/mutations/online.yaml, Barrier
-fn refused_again(dir: &Path) -> Result<[usize; 2], String> {
-    let setup = Setup {
-        pushes: Pushes::Merged,
-        pages: 1,
-        reach: Some(1),
-        ..Setup::default()
-    };
-    let (mut played, reader) = Played::open(dir, "refused-again", setup, &["notes:get"])?;
-    let value = format!("{}y", played.body());
-    written(&mut played, &reader, "m1", &value)?;
-    played.answers = Answers::Revoked;
-    played.revoked()?;
-    Ok([played.rereads, played.settlements])
-}
-
 fn attached(dir: &Path) -> Result<[usize; 3], String> {
     let setup = Setup {
         pushes: Pushes::Merged,
@@ -1286,8 +1409,8 @@ fn paged_gate(dir: &Path) -> Result<bool, String> {
                 "feed reads sent, a read a page",
                 "feed reads",
                 (small.0, large.0),
-                "= pages",
-                small.0 as u64 == few && large.0 as u64 == many,
+                "= pages + 2, the last tail's and the landing's",
+                small.0 as u64 == few + 2 && large.0 as u64 == many + 2,
             ),
             (
                 "a run reads the field its write landed on",
@@ -1430,6 +1553,315 @@ fn unanswered_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// docs/spec/fields/feeds.yaml, Tail: a write waiting under its `open`'s bound, its page's runs
+/// reading the tail at a later snapshot than the bound, as each run after the open does.
+fn past(dir: &Path, ahead: u64) -> Result<(usize, usize), String> {
+    let setup = Setup {
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("ahead-{ahead}"), setup, &["notes:get"])?;
+    played.ahead = ahead;
+    written(&mut played, &reader, "m1", "hellox")?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    let landed = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.landed)
+        .count();
+    Ok((waiting, landed))
+}
+
+fn past_gate(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for (shift, name) in [
+        (
+            0,
+            "a write under its open's bound, its tail read at the bound",
+        ),
+        (
+            1,
+            "a write under its open's bound, its tail read past the bound",
+        ),
+    ] {
+        let (waiting, landed) = past(dir, shift)?;
+        let pass = waiting == 0;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "writes waiting unlanded",
+                (1, 1),
+                (waiting, waiting),
+                &format!("= 0, {landed} landed"),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
+/// docs/spec/fields/feeds.yaml, Tail: a rerun of the watch a write's bound replaces, read past
+/// the bound, files nothing the writes could not stand on.
+fn resubscribed(dir: &Path) -> Result<(usize, u64, usize), String> {
+    let setup = Setup {
+        pages: 2,
+        pushes: Pushes::Merged,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "resubscribed", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    super::lacked::put(&reader, "m1", ROW, &value)?;
+    played.edited("there")?;
+    played.call(
+        9,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    played.tails()?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok((waiting, reader.fields().let_go(), played.pushed))
+}
+
+fn resubscribed_gate(dir: &Path) -> Result<bool, String> {
+    let (waiting, let_go, pushed) = resubscribed(dir)?;
+    let pass = waiting == 0 && let_go == 0 && pushed == 1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "resubscribed: another device's edit past the bound of waiting writes",
+            "writes let go to run at head",
+            (1, 1),
+            (let_go, let_go),
+            &format!("= 0, {waiting} waiting, {pushed} pushed"),
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/feeds.yaml, Walked: a page whose run carries none of `n` fields' tails.
+fn crowded(dir: &Path, n: usize) -> Result<(usize, u64, usize), String> {
+    let setup = Setup {
+        answers: Answers::Walked,
+        count: n,
+        pushes: Pushes::Merged,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("crowded-{n}"), setup, &["notes:get"])?;
+    let first = played.reads;
+    for at in 0..n {
+        super::lacked::put(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
+    }
+    played.call(
+        9,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok((waiting, reader.fields().let_go(), played.reads - first))
+}
+
+fn crowded_gate(dir: &Path) -> Result<bool, String> {
+    const N: usize = 3;
+    let (small, large) = (crowded(dir, N)?, crowded(dir, 10 * N)?);
+    println!(
+        "H1 crowded: {N} fields, {} waiting, {} let go, {} reads; {} fields, {} waiting, {} let go, {} reads",
+        small.0,
+        small.1,
+        small.2,
+        10 * N,
+        large.0,
+        large.1,
+        large.2
+    );
+    let n = u64::try_from(N).unwrap_or(0);
+    let waiting = small.0 == 0 && large.0 == 0 && small.1 == n && large.1 == 10 * n;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "crowded: fields' writes waiting on a page that carries no tail",
+            "writes waiting unlanded",
+            (n, 10 * n),
+            (small.0, large.0),
+            "= 0, every field let go",
+            waiting
+        )
+    );
+    let reads = small.2 == large.2;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "crowded: rows reads to let them go",
+            "rows reads",
+            (n, 10 * n),
+            (small.2, large.2),
+            "equal at n and 10n",
+            reads
+        )
+    );
+    Ok(waiting && reads)
+}
+
+/// docs/spec/fields/feeds.yaml, Unrevoked: `n` followed fields under capabilities on one page,
+/// half with writes waiting, every `open` refused in a frame of its own, then the page handing the
+/// same capabilities again. Answers the rows reads from the refusals on and the opens the handing
+/// sent again; `sealed` instead holds the opens on the wire while the page hands a newer bound and
+/// answers the writes made after the refusals, before any page hands again, that wait under a
+/// capability.
+fn unrevoked(dir: &Path, n: usize, sealed: bool) -> Result<[usize; 3], String> {
+    let setup = Setup {
+        answers: Answers::Withheld,
+        count: n,
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(
+        dir,
+        &format!("unrevoked-{n}-{sealed}"),
+        setup,
+        &["notes:get"],
+    )?;
+    for at in (0..n).step_by(2) {
+        super::lacked::put(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
+    }
+    played.answers = Answers::Refused;
+    played.sealing = sealed;
+    let (watches, refusals) = (played.watches, played.refusals);
+    let withheld = std::mem::take(&mut played.withheld);
+    let updates = withheld
+        .iter()
+        .map(|query| played.tail(*query, true))
+        .collect::<Vec<_>>();
+    played.transition(&updates);
+    played.drain()?;
+    if sealed {
+        played.bound += 1;
+        played.handed()?;
+        played.drain()?;
+    }
+    played.sealing = false;
+    for frame in std::mem::take(&mut played.sealed) {
+        played.answer(&frame)?;
+    }
+    if sealed {
+        played.deaf = true;
+        played.drain()?;
+        for at in (0..n).step_by(2) {
+            super::lacked::put(&reader, &format!("w{at}"), &format!("r{at}"), "helloxy")?;
+        }
+        let capped = reader
+            .fields()
+            .followed()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|follow| follow.cap.is_some() && !follow.landed)
+            .count();
+        let refused = played.refusals - refusals;
+        println!("H1 unrevoked {n} sealed: {refused} refused, {capped} waiting under a capability");
+        return Ok([0, 0, capped]);
+    }
+    played.drain()?;
+    played.call(
+        9,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    let reads = played.watches - watches;
+    let refused = played.refusals - refusals;
+    let seeds = played.seeds;
+    played.call(
+        11,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    played.handed()?;
+    played.drain()?;
+    let again = played.seeds - seeds;
+    println!("H1 unrevoked {n}: {refused} refused, {reads} reads, {again} opens again");
+    Ok([reads, again, 0])
+}
+
+fn unrevoked_gate(dir: &Path) -> Result<bool, String> {
+    const N: usize = 4;
+    let (small, large) = (unrevoked(dir, N, false)?, unrevoked(dir, 10 * N, false)?);
+    let (early, late) = (unrevoked(dir, N, true)?, unrevoked(dir, 10 * N, true)?);
+    let n = u64::try_from(N).unwrap_or(0);
+    let reads = small[0] == large[0];
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "unrevoked: rows reads from the refusals on, one page held",
+            "rows reads",
+            (n, 10 * n),
+            (small[0], large[0]),
+            "equal at n and 10n",
+            reads
+        )
+    );
+    let again = small[1] + large[1] == 0;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "unrevoked: opens sent again when the page hands the refused capability",
+            "opens",
+            (n, 10 * n),
+            (small[1], large[1]),
+            "= 0",
+            again
+        )
+    );
+    let capped = early[2] + late[2] == 0;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "unrevoked: writes after the refusal waiting under a capability",
+            "follows",
+            (n, 10 * n),
+            (early[2], late[2]),
+            "= 0",
+            capped
+        )
+    );
+    Ok(reads && again && capped)
+}
+
 /// docs/spec/sync/drift.yaml, Rotated
 fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     let (store, mut entropy) = fresh(dir, "rotated", Setup::default())?;
@@ -1443,6 +1875,7 @@ fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     drop(driver.retire());
     let setup = Setup {
         answers: Answers::Refused,
+        pushes: Pushes::Unanswered,
         ..Setup::default()
     };
     let (mut played, _) = Played::over(reader, &mut entropy, setup, &["notes:get"])?;
@@ -1450,13 +1883,13 @@ fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     played.drain()?;
     played.call(4, Command::Identity);
     played.drain()?;
-    Ok((played.reads, played.ended))
+    Ok((played.refusals, played.ended))
 }
 
 fn rotated_gate(dir: &Path) -> Result<bool, String> {
     let (refused, ended) = rotated(dir)?;
     let reset = matches!(&ended, Some(Err(why)) if why.contains("reset"));
-    println!("H1 rotated: {refused} feed reads refused, the epoch ended the driver: {reset}");
+    println!("H1 rotated: {refused} opens refused, the epoch ended the driver: {reset}");
     let pass = refused == 1 && reset;
     println!(
         "{}",
@@ -1987,13 +2420,304 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// docs/spec/fields/feeds.yaml, Tail
+fn frontier(dir: &Path, n: u64) -> Result<u64, String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("frontier-{n}"), setup, &["notes:get"])?;
+    played.calls = Some(Calls::default());
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    for counter in 1..=n {
+        played.other_at("y", counter)?;
+        played.tails()?;
+    }
+    super::lacked::put(&reader, "m1", ROW, "xab")?;
+    played.scoped(7, pull())?;
+    played.tails()?;
+    played
+        .calls
+        .as_ref()
+        .and_then(|calls| calls.others.last().copied())
+        .ok_or_else(|| "no record named the second writer".to_owned())
+}
+
+fn frontier_gate(dir: &Path) -> Result<bool, String> {
+    const N: u64 = 8;
+    let (small, large) = (frontier(dir, N)?, frontier(dir, 10 * N)?);
+    let pass = small == N && large == 10 * N;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "frontier: another writer's counter a record names",
+            "behind that writer's last row, with none in flight",
+            (N, 10 * N),
+            (N - small.min(N), 10 * N - large.min(10 * N)),
+            "= 0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/feeds.yaml, Walked
+fn walked(dir: &Path) -> Result<[usize; 5], String> {
+    let setup = Setup {
+        pages: 1,
+        answers: Answers::Walked,
+        pushes: Pushes::Merged,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "walked", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    let first = played.reads;
+    played.tails()?;
+    let stood = played.reads - first;
+    let value = format!("{value}z");
+    written(&mut played, &reader, "m2", &value)?;
+    let landed = played.reads - first - stood;
+    Ok([
+        first,
+        stood,
+        landed,
+        played.pushed,
+        usize::from(read(&reader)? == "readable"),
+    ])
+}
+
+fn walked_gate(dir: &Path) -> Result<bool, String> {
+    let [first, stood, landed, pushed, readable] = walked(dir)?;
+    println!(
+        "H1 walked: {first} reads to the first answer, {stood} once it answered more unread, {landed} once a device write landed, {pushed} writes pushed, the row readable {readable}"
+    );
+    let mut held = true;
+    for (name, measured, expected, pass) in [
+        (
+            "walked: reads once the field answered more unread",
+            stood,
+            "<= 1",
+            stood <= 1,
+        ),
+        (
+            "walked: reads once a device write landed",
+            landed,
+            "<= 1",
+            landed <= 1,
+        ),
+        (
+            "walked: the row reads its value",
+            readable,
+            "= 1",
+            readable == 1,
+        ),
+        (
+            "walked: both device writes pushed",
+            pushed,
+            "= 2",
+            pushed == 2,
+        ),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "rows reads",
+                (1, 1),
+                (measured, measured),
+                expected,
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
+}
+
+/// docs/spec/fields/feeds.yaml, Tail
+fn overlap(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("overlap-{n}"), setup, &["notes:get"])?;
+    played.calls = Some(Calls::default());
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    let place = ("notes".to_owned(), ROW.to_owned(), "body".to_owned());
+    let cursor = |reader: &EmbeddedStore| -> Result<i64, String> {
+        Ok(reader
+            .fields()
+            .followed()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .find(|follow| {
+                (&follow.table, &follow.row, &follow.field) == (&place.0, &place.1, &place.2)
+            })
+            .and_then(|follow| follow.cursor)
+            .map_or(0, |cursor| cursor.ts))
+    };
+    let before = cursor(&reader)?;
+    let mut carried = 0;
+    for counter in 1..=n {
+        played.other_at("y", u64::try_from(counter).unwrap_or(0))?;
+        let updates: Vec<String> = played
+            .feeds
+            .keys()
+            .map(|query| played.tail(*query, true))
+            .collect();
+        carried += 2 * updates
+            .iter()
+            .map(|update| update.matches(r#"{"row":"#).count())
+            .sum::<usize>();
+        played.transition(&updates);
+        played.transition(&updates);
+        played.drain()?;
+    }
+    let moved = usize::try_from(cursor(&reader)? - before).unwrap_or(0);
+    Ok((carried, moved))
+}
+
+/// docs/spec/fields/feeds.yaml, Tail: another device's edits, each rerunning the page's watch,
+/// whose tail reads from the cursor the watch names to the log's end.
+fn reran(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("reran-{n}"), setup, &["notes:get"])?;
+    played.calls = Some(Calls::default());
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    played.whole = true;
+    let place = ("notes".to_owned(), ROW.to_owned(), "body".to_owned());
+    let cursor = |reader: &EmbeddedStore| -> Result<i64, String> {
+        Ok(reader
+            .fields()
+            .followed()
+            .map_err(|error| error.to_string())?
+            .iter()
+            .find(|follow| {
+                (&follow.table, &follow.row, &follow.field) == (&place.0, &place.1, &place.2)
+            })
+            .and_then(|follow| follow.cursor)
+            .map_or(0, |cursor| cursor.ts))
+    };
+    let before = cursor(&reader)?;
+    let reads = played.reads;
+    let mut carried = 0;
+    for counter in 1..=n {
+        played.other_at("y", u64::try_from(counter).unwrap_or(0))?;
+        let updates: Vec<String> = played
+            .feeds
+            .keys()
+            .map(|query| played.tail(*query, true))
+            .collect();
+        carried += updates
+            .iter()
+            .map(|update| update.matches(r#"{"row":"#).count())
+            .sum::<usize>();
+        played.transition(&updates);
+        played.drain()?;
+    }
+    let moved = usize::try_from(cursor(&reader)? - before).unwrap_or(0);
+    Ok((carried, moved, played.reads - reads))
+}
+
+fn reran_gate(dir: &Path) -> Result<bool, String> {
+    const N: usize = 8;
+    let (small, large) = (reran(dir, N)?, reran(dir, 10 * N)?);
+    println!(
+        "H1 reran: {N} edits, {} rows carried, {} filed, {} watches; {} edits, {} rows carried, {} filed, {} watches",
+        small.0,
+        small.1,
+        small.2,
+        10 * N,
+        large.0,
+        large.1,
+        large.2
+    );
+    let carried = small.1 == N && large.1 == 10 * N && small.0 * large.1 == large.0 * small.1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "reran: rows a rerun's tail carried a row filed",
+            "rows carried over rows filed",
+            (
+                u64::try_from(N).unwrap_or(0),
+                u64::try_from(10 * N).unwrap_or(0)
+            ),
+            (small.0 / small.1.max(1), large.0 / large.1.max(1)),
+            "equal at n and 10n, every row filed",
+            carried
+        )
+    );
+    let churn = small.2 <= N && large.2 <= 10 * N;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "reran: watches an edit",
+            "rows reads",
+            (
+                u64::try_from(N).unwrap_or(0),
+                u64::try_from(10 * N).unwrap_or(0)
+            ),
+            (small.2, large.2),
+            "<= 1 an edit",
+            churn
+        )
+    );
+    Ok(carried && churn)
+}
+
+fn overlap_gate(dir: &Path) -> Result<bool, String> {
+    const N: usize = 8;
+    let (small, large) = (overlap(dir, N)?, overlap(dir, 10 * N)?);
+    println!(
+        "H1 overlap: {N} rows, {} carried, {} filed; {} rows, {} carried, {} filed",
+        small.0,
+        small.1,
+        10 * N,
+        large.0,
+        large.1
+    );
+    let pass = small.1 == N && large.1 == 10 * N && small.0 * large.1 == large.0 * small.1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "overlap: rows the tails carried a row filed",
+            "rows carried over rows filed, each answer given twice",
+            (
+                u64::try_from(N).unwrap_or(0),
+                u64::try_from(10 * N).unwrap_or(0)
+            ),
+            (small.0 / small.1.max(1), large.0 / large.1.max(1)),
+            "equal at n and 10n, every row filed",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
-    let mut held = copied_gate(dir)?;
+    let mut held = frontier_gate(dir)?;
+    held &= overlap_gate(dir)?;
+    held &= reran_gate(dir)?;
+    held &= walked_gate(dir)?;
+    held &= copied_gate(dir)?;
     held &= rotations_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;
-    held &= unanswered_gate(dir)?;
-    held &= rotated_gate(dir)?;
+    held &= unanswered_gate(dir)? & past_gate(dir)?;
+    held &= resubscribed_gate(dir)? & crowded_gate(dir)?;
+    held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(
         "H1 reopened field: {manifest}, {opened}, {closed}, {reopened}; first landing named the row {landed}, the second {again}, {whole} rows moved whole"
@@ -2125,11 +2849,9 @@ fn lagged_gate(dir: &Path) -> Result<bool, String> {
     let [two, undone_owed, _, _, undone_read, _, undone] = unmoved(dir, "undone", true)?;
     let [moved_read, moved] = changed(dir)?;
     let [flip_read, flip_owed, flips] = flipped(dir)?;
-    let [revoked_owed, revoked_read, revoked] = revoked(dir)?;
-    let [again_read, again] = refused_again(dir)?;
     let [left, back, attached] = attached(dir)?;
     println!(
-        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; unmoved: {one} pushed, {owed} owed, {naming} feed naming its writer, {read} page read again naming {known} bytes of fingerprints, {stuck} owed once its row came; undone: {two} pushed, {undone_read} read, {undone} owed; moved: {moved_read} read, {moved} owed; flipped: {flip_read} read, {flip_owed} owed, {flips} kept; revoked: {revoked_read} read, {revoked} owed; refused again: {again_read} read, {again} owed; attached: {left} owed left, {back} back, {attached} landed"
+        "H7 lagged: {pushed} pushed, {answered} owed once answered, {landed} once the feed brought its row; unmoved: {one} pushed, {owed} owed, {naming} feed naming its writer, {read} page read again naming {known} bytes of fingerprints, {stuck} owed once its row came; undone: {two} pushed, {undone_read} read, {undone} owed; moved: {moved_read} read, {moved} owed; flipped: {flip_read} read, {flip_owed} owed, {flips} kept; attached: {left} owed left, {back} back, {attached} landed"
     );
     for (name, shown, expected) in [
         ("lagged: the record goes", pushed, 1),
@@ -2151,11 +2873,6 @@ fn lagged_gate(dir: &Path) -> Result<bool, String> {
         ("flipped: the fold reads the page", flip_read, 1),
         ("flipped: its row refused: idle", flip_owed, 0),
         ("flipped: a revision kept", flips, 1),
-        ("revoked: owed", revoked_owed, 1),
-        ("revoked: no page read for it", revoked_read, 0),
-        ("revoked: the call goes without it", revoked, 0),
-        ("refused again: no page read for it", again_read, 0),
-        ("refused again: the call goes without it", again, 0),
         ("attached: no page lists it: owed nothing", left, 0),
         ("attached: a page lists it again: owed", back, 1),
         ("attached: its row brought: idle", attached, 0),

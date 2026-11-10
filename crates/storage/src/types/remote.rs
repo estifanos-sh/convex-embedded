@@ -495,6 +495,22 @@ pub struct RemotePageWrite {
     /// The deployment timestamp the page was read at, the stamp of its part of the result
     /// (docs/spec/queries/pagination.yaml, Complete).
     pub read_at: Option<i64>,
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub tails: Vec<PageTail>,
+}
+
+/// docs/spec/fields/feeds.yaml, Tail
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageTail {
+    pub table: String,
+    pub row: String,
+    pub field: String,
+    pub tail: crate::fields::Tail,
+    pub up_to: i64,
+    pub named: Vec<RemoteIdMapping>,
+    /// docs/spec/fields/feeds.yaml, Walked: the answer's first tail, in the deployment's order,
+    /// says `more` having read no row, so its run carries none of the answer's tails.
+    pub walked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -656,6 +672,10 @@ pub struct RemotePageWriteResult {
     pub files: Vec<String>,
     /// Whether the page left a file waiting for its bytes.
     pub downloads: bool,
+    pub fed: Vec<((String, String, String), crate::fields::Fed)>,
+    pub tailed: Vec<CommitResult>,
+    pub flipped: Vec<RetainedRevision>,
+    pub filed: Vec<String>,
 }
 
 /// One hosted/local document-ID binding accepted with an applied push verdict.

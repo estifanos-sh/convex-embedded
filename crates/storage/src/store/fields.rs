@@ -10,14 +10,14 @@ use value::{Domain, Hasher, Hex, Object, Value};
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
-    engine, Deferred, Fed, Follow, Grant, Kept, Logged, Meta, Names, Refused, Renames, Tail, Typed,
-    Unlanded,
+    engine, Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Refused, Renames,
+    Tail, Typed, Unlanded,
 };
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite,
-    IdMappingContent, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
+    IdMappingContent, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -34,7 +34,6 @@ pub(crate) struct Residents {
     answering: FxHashSet<Vec<u8>>,
     wanted: FxHashSet<FieldPlace>,
     changed: FxHashSet<FieldPlace>,
-    answered: FxHashSet<String>,
     left: FxHashSet<FieldPlace>,
     /// docs/spec/storage/fields/cost.md, Resident
     reading: FxHashSet<Vec<u8>>,
@@ -1001,21 +1000,16 @@ impl Txn<'_> {
             keys.field_forget(at)?;
             Ok(key)
         })?;
-        self.store().fields.lock().leave(&key);
+        {
+            let mut residents = self.store().fields.lock();
+            residents.leave(&key);
+            residents.left.insert(place.clone());
+        }
         self.fields_forget_local(&local_place(place))?;
-        self.fields_heard(place);
         self.store()
             .let_go
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
-    }
-
-    fn fields_heard(&self, place: &FieldPlace) {
-        self.store()
-            .fields
-            .lock()
-            .answered
-            .insert(super::reference(&place.0, &place.1, &place.2));
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: no frontier under the bound renders what the writes
@@ -1199,59 +1193,21 @@ impl Txn<'_> {
                     )
                 },
             );
+            let grant = self
+                .driver
+                .keys(&mut |keys| keys.field_grant_read(at_place(&identity, &place)))?
+                .map_or(-1, |grant| grant.up_to);
             out.push(format!(
-                "{}.{}.{} landed={} next={} unlanded[{unlanded}]",
-                place.0, place.1, place.2, meta.landed, meta.next
+                "{}.{}.{} landed={} next={} cursor={:?} grant={grant} unlanded[{unlanded}]",
+                place.0,
+                place.1,
+                place.2,
+                meta.landed,
+                meta.next,
+                meta.cursor.map(|cursor| cursor.ts)
             ));
         }
         Ok(out)
-    }
-
-    #[cfg(feature = "bench")]
-    pub(crate) fn fields_stall_tail(
-        &self,
-        place: &FieldPlace,
-        tail: &Tail,
-    ) -> Result<String, StorageError> {
-        let identity = self.fields_identity();
-        let meta = self
-            .driver
-            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
-            .unwrap_or_default();
-        let name = |writer: &Writer| format!("{:02x}{:02x}", writer.0[0], writer.0[1]);
-        let rows = tail
-            .rows
-            .iter()
-            .take(8)
-            .map(|held| {
-                let row = Row::decode(&held.row).map_err(|_| corrupt("a feed's row"))?;
-                let frontier = row
-                    .frontier
-                    .entries()
-                    .iter()
-                    .map(|(writer, counter)| format!("{}:{counter}", name(writer)))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                Ok(format!(
-                    "{}:{} refused={} covered={} frontier={frontier}",
-                    name(&row.writer),
-                    row.counter,
-                    held.refused,
-                    known_covers(&meta.known, &row)
-                ))
-            })
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        let cursor = |at: Option<crate::fields::Cursor>| {
-            at.map_or_else(|| "none".to_owned(), |at| format!("{}.{}", at.ts, at.seq))
-        };
-        Ok(format!(
-            "rows={} more={} cursor={} at={} {}",
-            tail.rows.len(),
-            tail.more,
-            cursor(tail.cursor),
-            cursor(meta.cursor),
-            rows.join(" / ")
-        ))
     }
 
     /// What each write's field holds before the commit, as a fold reads it, for a field the device
@@ -1592,6 +1548,10 @@ impl Txn<'_> {
             up_to,
             landed: meta.landed,
             unlanded: meta.unlanded.is_some(),
+            opened: meta
+                .unlanded
+                .as_ref()
+                .is_some_and(|unlanded| unlanded.opened),
         })
     }
 
@@ -1644,6 +1604,60 @@ impl Txn<'_> {
             }
         }
         Ok(names)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn fields_follows(
+        &self,
+        members: &[(&str, &str)],
+    ) -> Result<Vec<Followed>, StorageError> {
+        let identity = self.fields_identity();
+        let mut tables = FxHashMap::default();
+        let mut out = Vec::new();
+        for (table, hosted) in members {
+            let runtime = match self.store().runtime(table) {
+                Ok(runtime) => runtime,
+                Err(StorageError::InvalidIdent(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            let followed = if let Some(followed) = tables.get(table) {
+                *followed
+            } else {
+                let followed = !runtime.def.merge_fields.is_empty()
+                    && self
+                        .driver
+                        .keys(&mut |keys| keys.field_metas_in(&identity, table))?;
+                tables.insert(*table, followed);
+                followed
+            };
+            if !followed {
+                continue;
+            }
+            let Some(mapping) = self.id_hosted(table, hosted)? else {
+                continue;
+            };
+            let row = self.fields_row_now(table, &mapping.local_id)?;
+            for def in &runtime.def.merge_fields {
+                let place = ((*table).to_owned(), row.clone(), def.field.clone());
+                let Some(meta) = self
+                    .driver
+                    .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
+                else {
+                    continue;
+                };
+                let owed = self.fields_owed(&place)?.is_some();
+                let unanswered = self.fields_unanswered(&place)?;
+                out.push(Followed {
+                    reference: super::reference(table, hosted, &def.field),
+                    place,
+                    cursor: meta.cursor,
+                    owed,
+                    unanswered,
+                    bound: meta.unlanded.as_ref().map(|unlanded| unlanded.grant.up_to),
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn fields_hosted(&self, table: &str, row: &str) -> Result<String, StorageError> {
@@ -1776,13 +1790,8 @@ impl Txn<'_> {
         })
     }
 
-    pub(crate) fn fields_ended(&self) -> Result<(Vec<String>, Vec<String>), StorageError> {
-        let (answered, left) = {
-            let mut residents = self.store().fields.lock();
-            let answered: Vec<String> = residents.answered.drain().collect();
-            let left: Vec<FieldPlace> = residents.left.drain().collect();
-            (answered, left)
-        };
+    pub(crate) fn fields_ended(&self) -> Result<Vec<String>, StorageError> {
+        let left: Vec<FieldPlace> = self.store().fields.lock().left.drain().collect();
         let identity = self.fields_identity();
         let mut gone = Vec::with_capacity(left.len());
         for place in left {
@@ -1795,7 +1804,58 @@ impl Txn<'_> {
                 gone.push(super::reference(&place.0, &place.1, &place.2));
             }
         }
-        Ok((answered, gone))
+        Ok(gone)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail, Walked
+    pub(super) fn fields_page_tails(
+        &self,
+        tails: &[crate::types::PageTail],
+        out: &mut crate::types::RemotePageWriteResult,
+    ) -> Result<(), StorageError> {
+        if tails.is_empty() {
+            return Ok(());
+        }
+        let identity = self.fields_identity();
+        for page in tails {
+            let place = (page.table.clone(), page.row.clone(), page.field.clone());
+            let at = at_place(&identity, &place);
+            let held = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+            let covered = held
+                .as_ref()
+                .and_then(|meta| meta.cursor)
+                .is_some_and(|cursor| page.tail.cursor.is_none_or(|end| end <= cursor));
+            let past = held
+                .as_ref()
+                .and_then(|meta| meta.unlanded.as_ref())
+                .is_some_and(|unlanded| page.up_to > unlanded.grant.up_to);
+            let dropped;
+            let tail = if covered || past {
+                dropped = Tail {
+                    rows: Vec::new(),
+                    cursor: None,
+                    more: page.tail.more,
+                };
+                &dropped
+            } else {
+                if held.is_some() {
+                    let (filed, commit) = self.id_name(&page.named)?;
+                    out.filed.extend(filed);
+                    out.tailed.extend(commit);
+                }
+                &page.tail
+            };
+            let (fed, committed) =
+                self.fields_tail(&place, tail, Some(page.up_to), &mut out.flipped)?;
+            out.tailed.extend(committed);
+            if page.walked && page.tail.more && page.tail.rows.is_empty() {
+                self.fields_unreached(&place)?;
+            }
+            self.store().fields.lock().changed.insert(place.clone());
+            out.fed.push((place, fed));
+        }
+        self.fields_settled();
+        Ok(())
     }
 
     /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
@@ -1829,7 +1889,7 @@ impl Txn<'_> {
             return Ok((
                 Fed::Applied {
                     moved: false,
-                    next: None,
+                    stalled: false,
                 },
                 Vec::new(),
             ));
@@ -1930,7 +1990,7 @@ impl Txn<'_> {
             if let Some((by, counter)) = passing {
                 meta.pass(writer, by, counter);
             }
-            meta.cursor = tail.cursor.or(meta.cursor);
+            meta.cursor = tail.cursor.max(meta.cursor);
         }
         let bound = match &meta.unlanded {
             Some(unlanded) => Some(unlanded.grant.up_to),
@@ -1966,17 +2026,13 @@ impl Txn<'_> {
                 return Ok((
                     Fed::Applied {
                         moved: false,
-                        next: None,
+                        stalled,
                     },
                     committed,
                 ));
             }
-            if let Some(handed) = handed {
-                let stands = self.driver.keys(&mut |keys| keys.field_grant_read(at))?;
-                if stands.is_none_or(|grant| grant.cap != handed.cap || grant.up_to != handed.up_to)
-                {
-                    self.store().fields.lock().changed.insert(place.clone());
-                }
+            if handed.is_some() {
+                self.store().fields.lock().changed.insert(place.clone());
             }
         }
         let render = meta.landed && (moved || landing || meta.unrendered);
@@ -1992,7 +2048,7 @@ impl Txn<'_> {
         Ok((
             Fed::Applied {
                 moved: landing || !committed.is_empty(),
-                next: meta.cursor.filter(|_| tail.more && !stalled),
+                stalled,
             },
             committed,
         ))
@@ -2151,7 +2207,6 @@ impl Txn<'_> {
         let (writer, counter) = (row.writer, row.counter);
         let same = mine.frontier == row.frontier && Op::bytes(&mine.ops) == Op::bytes(&row.ops);
         let (mut listed, mut flipped) = (None, Vec::new());
-        self.fields_heard(place);
         if refused {
             if let Some(deferred) = deferred {
                 listed = self.fields_flip_archive(
@@ -2861,6 +2916,11 @@ impl Txn<'_> {
         let mut places = Vec::with_capacity(push.fields.len());
         let moved = self.fields_answer(push, resolved, flips, &mut places)?;
         self.fields_answering(count(push.counter) + 1, &places)?;
+        self.store()
+            .fields
+            .lock()
+            .changed
+            .extend(places.iter().cloned());
         self.fields_settled();
         Ok(moved)
     }
@@ -2935,7 +2995,6 @@ impl Txn<'_> {
             };
             let kind = self.fields_kind(&place.0, &place.2)?;
             let reference = super::reference(&place.0, &place.1, &place.2);
-            self.fields_heard(&place);
             let named = match resolved {
                 SettledRows::Stamped { named, .. } => {
                     let answer = named.iter().find(|answer| answer.field == reference);
@@ -3358,22 +3417,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag
-    pub(super) fn fields_exited(&self, member: &RemoteMember) -> Result<(), StorageError> {
-        let runtime = self.store().runtime(&member.table)?;
-        if runtime.def.merge_fields.is_empty() {
-            return Ok(());
-        }
-        let Some(mapping) = self.id_hosted(&member.table, &member.server_document_id)? else {
-            return Ok(());
-        };
-        let row = self.fields_row_now(&member.table, &mapping.local_id)?;
-        for def in &runtime.def.merge_fields {
-            self.fields_heard(&(member.table.clone(), row.clone(), def.field.clone()));
-        }
-        Ok(())
-    }
-
     /// A row left the device: nothing of its fields stays unless a queued record's rows stand.
     pub(super) fn fields_row_left(&self, table: &str, row: &str) -> Result<(), StorageError> {
         let identity = self.fields_identity();
@@ -3392,9 +3435,6 @@ impl Txn<'_> {
             })?;
         }
         if standing {
-            for def in &runtime.def.merge_fields {
-                self.fields_heard(&(table.to_owned(), row.to_owned(), def.field.clone()));
-            }
             return Ok(());
         }
         for def in &runtime.def.merge_fields {

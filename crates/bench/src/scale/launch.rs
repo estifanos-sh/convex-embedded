@@ -63,6 +63,7 @@ fn held(
             stands: false,
             observed: None,
             read_at: None,
+            tails: Vec::new(),
         },
         &RemotePageReceipt {
             page_id: page_id.to_owned(),

@@ -343,7 +343,9 @@ Closing:
     is unanswered, or its feed waits on an answer: a read on the wire, the log's next page
     (fields/log.yaml, Unrendered), an answer held behind a push, an `open` on the wire
     (fields/log.yaml, Followed). Followed on through those, it stops once they
-    end. A row a page in use drops while only dormant pages list it stops its fields being followed
+    end; its feed rides its pages' watches (fields/feeds.yaml, Tail), so a page of such a field
+    keeps its watch, and a dormant page holding a row whose field a write follows anew is watched
+    again, each until a push answer leaves no record of the field unanswered. A row a page in use drops while only dormant pages list it stops its fields being followed
     the same way, the page write that dropped it reading those fields' disclosers. A read on the
     wire that lands a left page follows nothing. It follows on from the
     cursor the store holds once a page disclosing it is subscribed

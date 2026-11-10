@@ -367,6 +367,23 @@ export class Log {
     return fed(false);
   }
 
+  /** {@link Tail}: a feed page's allowance within `room`, its first row exempt only where `room` holds a whole page. */
+  static within(
+    this: void,
+    room: { readonly bytes: number; readonly documents: number; readonly ranges: number },
+  ): Allowance {
+    const whole =
+      room.bytes >= Log.PAGE.bytes &&
+      room.documents >= Log.PAGE.documents &&
+      room.ranges >= Log.PAGE.ranges;
+    return {
+      bytes: Math.min(Log.PAGE.bytes, room.bytes),
+      documents: Math.min(Log.PAGE.documents, room.documents),
+      ranges: Math.min(Log.PAGE.ranges, room.ranges),
+      ...(whole ? {} : { taken: true as const }),
+    };
+  }
+
   /** {@link Tail}: whether `left` holds another field's read. */
   static affords(this: void, left: Allowance): boolean {
     return (

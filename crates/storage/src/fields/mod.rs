@@ -12,7 +12,7 @@ mod renames;
     expect(unreachable_pub, reason = "the bench alone reaches it")
 )]
 pub use kinds::Kinds;
-pub use meta::{Cursor, Fed, Follow, Tail, TailRow};
+pub use meta::{Cursor, Fed, Follow, Followed, Tail, TailRow};
 pub(crate) use meta::{Deferred, Grant, Kept, Logged, Meta, Refused, Replica, Typed, Unlanded};
 pub(crate) use names::Names;
 pub(crate) use renames::Renames;

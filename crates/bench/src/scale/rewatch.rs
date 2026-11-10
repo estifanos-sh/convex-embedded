@@ -83,12 +83,25 @@ fn commits(store: &EmbeddedStore) -> Result<u64, String> {
 }
 
 /// The first run of a reopened store holding `n` pages, the first `changed` of whose answers carry
-/// a row.
-fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> {
-    let name = format!("rewatch-{n}-{changed}");
+/// a row, the first page's row holding a field a write follows when `followed`.
+fn rewatched(dir: &Path, n: usize, changed: usize, followed: bool) -> Result<Rewatched, String> {
+    let name = format!("rewatch-{n}-{changed}-{followed}");
     let path = dir.join(&name).join("store").to_string_lossy().into_owned();
     let seeded = watching(dir, &name, n, None)?;
     let (store, pages) = seeded.close();
+    if followed {
+        store
+            .fields()
+            .grant_all(&[(
+                "notes".to_owned(),
+                "r0".to_owned(),
+                "body".to_owned(),
+                "00112233445566778899aabbccddeeff".to_owned(),
+                0,
+            )])
+            .map_err(|error| error.to_string())?;
+        super::lacked::put(&store, "m1", "r0", "x")?;
+    }
     let (driver, socket) = relaunch(&store, n)?;
     let before = (commits(&store)?, super::store::files(&path));
     let mut deployment = Deployment::new(driver, Arc::clone(&store), socket).holding(pages);
@@ -126,6 +139,9 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
         .sum();
     deployment.reply(&first)?;
     deployment.drain()?;
+    if followed && deployment.feeds.is_empty() {
+        return Err("no watch named the followed field".to_owned());
+    }
     if deployment.fetches != changed {
         return Err(format!(
             "{} of {changed} changed pages were read",
@@ -556,6 +572,7 @@ fn torn_page(
         stands: false,
         observed: None,
         read_at: None,
+        tails: Vec::new(),
     };
     (record, write)
 }
@@ -1352,7 +1369,10 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
 
 pub(super) fn taken_gate(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let (small, large) = (rewatched(dir, n, n)?, rewatched(dir, 10 * n, 10 * n)?);
+    let (small, large) = (
+        rewatched(dir, n, n, false)?,
+        rewatched(dir, 10 * n, 10 * n, false)?,
+    );
     let held = super::driver::report(
         "rewatch: every answer taken in its turn",
         "re-runs asked in the turn of one transition",
@@ -1377,7 +1397,8 @@ pub(super) fn taken_gate(dir: &Path) -> Result<bool, String> {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let mut held = left_gate(dir, n)? & rehold_gate(dir, n)? & reasked_gate(dir, n)?;
+    let mut held = written_gate(dir, n)? & left_gate(dir, n)? & rehold_gate(dir, n)?;
+    held &= reasked_gate(dir, n)?;
     held &= untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)? & confirmed_gate(dir, n)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
@@ -1450,31 +1471,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         "= 1",
         small == 1 && large == 1,
     );
-    for (changed, name) in [(0, "rewatch: unchanged"), (1, "rewatch: one changed")] {
-        let (small, large) = (
-            rewatched(dir, n, changed)?,
-            rewatched(dir, 10 * n, changed)?,
-        );
-        held &= super::driver::report(
-            name,
-            "commits",
-            n,
-            i64::try_from(small.commits).unwrap_or(i64::MAX),
-            i64::try_from(large.commits).unwrap_or(i64::MAX),
-            "equal",
-            small.commits == large.commits,
-        );
-        println!(
-            "rewatch: {changed} changed of {n} pages: {} allocations, {} bytes, {} bytes written; of {}: {} allocations, {} bytes, {} bytes written",
-            small.blocks,
-            small.allocated,
-            small.written,
-            10 * n,
-            large.blocks,
-            large.allocated,
-            large.written
-        );
-    }
+    held &= rewatched_gate(dir, n)?;
     Ok(held)
 }
 
@@ -1692,4 +1689,130 @@ pub(super) fn handover_gate(dir: &Path) -> Result<bool, String> {
 
 fn small(count: usize) -> u8 {
     u8::try_from(count).unwrap_or(u8::MAX)
+}
+
+/// A field first written while its row's page is held: with the page's watch answered, and with
+/// its watch on the wire, unanswered, when the write lands. Returns the `rows` reads that named
+/// the field once the write landed.
+fn written_live(dir: &Path, n: usize, inflight: bool) -> Result<usize, String> {
+    let name = format!("written-{n}-{inflight}");
+    let mut deployment = watching(dir, &name, n, None)?;
+    deployment.feeds.clear();
+    if inflight {
+        let query = deployment.watch("pg0").ok_or("the page is not watched")?;
+        deployment.silent = true;
+        let query_set = deployment.version.0;
+        deployment.transition(
+            query_set,
+            &[(query, Deployment::page(Some("pg0"), 0, "c", "changed"))],
+        );
+        deployment.drain()?;
+    }
+    deployment
+        .store
+        .fields()
+        .grant_all(&[(
+            "notes".to_owned(),
+            "r0".to_owned(),
+            "body".to_owned(),
+            "00112233445566778899aabbccddeeff".to_owned(),
+            0,
+        )])
+        .map_err(|error| error.to_string())?;
+    super::lacked::put(&deployment.store, "m1", "r0", "x")?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    if inflight {
+        deployment.silent = false;
+        let query = deployment.watch("pg0").ok_or("the page is not watched")?;
+        let query_set = deployment.version.0;
+        deployment.transition(
+            query_set,
+            &[(
+                query,
+                r#"{"pageId":"pg0","removed":[],"changes":[],"files":[]}"#.to_owned(),
+            )],
+        );
+        deployment.drain()?;
+    }
+    Ok(deployment.feeds.len())
+}
+
+fn written_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
+    for (inflight, name) in [
+        (
+            false,
+            "written: a field first written beside its page's answered watch",
+        ),
+        (
+            true,
+            "written: a field first written while its page's watch is on the wire",
+        ),
+    ] {
+        let (small, large) = (
+            written_live(dir, n, inflight)?,
+            written_live(dir, 10 * n, inflight)?,
+        );
+        held &= super::driver::report(
+            name,
+            "rows reads naming the field",
+            n,
+            i64::try_from(small).unwrap_or(i64::MAX),
+            i64::try_from(large).unwrap_or(i64::MAX),
+            ">= 1",
+            small >= 1 && large >= 1,
+        );
+    }
+    Ok(held)
+}
+
+fn rewatched_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
+    for (changed, followed, name) in [
+        (0, false, "rewatch: unchanged"),
+        (1, false, "rewatch: one changed"),
+        (1, true, "rewatch: one changed, a field followed"),
+    ] {
+        let (small, large) = (
+            rewatched(dir, n, changed, followed)?,
+            rewatched(dir, 10 * n, changed, followed)?,
+        );
+        if followed {
+            held &= super::driver::report(
+                &format!("{name}: re-runs asked"),
+                "re-runs asked in the turn of one transition",
+                n,
+                i64::try_from(small.reads).unwrap_or(i64::MAX),
+                i64::try_from(large.reads).unwrap_or(i64::MAX),
+                "= 1",
+                small.reads == 1 && large.reads == 1,
+            );
+        }
+        held &= super::driver::report(
+            name,
+            "commits",
+            n,
+            i64::try_from(small.commits).unwrap_or(i64::MAX),
+            i64::try_from(large.commits).unwrap_or(i64::MAX),
+            "equal",
+            small.commits == large.commits,
+        );
+        println!(
+            "rewatch: {changed} changed of {n} pages: {} allocations, {} bytes, {} bytes written; of {}: {} allocations, {} bytes, {} bytes written",
+            small.blocks,
+            small.allocated,
+            small.written,
+            10 * n,
+            large.blocks,
+            large.allocated,
+            large.written
+        );
+    }
+    Ok(held)
 }

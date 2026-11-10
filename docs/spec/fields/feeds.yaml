@@ -17,46 +17,93 @@ Piece:
 
 Tail:
   rule: >-
-    A `rows` read may name each followed field of a row its page holds, `follows`, with the
-    field's cursor, `own` while the device is owed rows of it (fields/log.yaml, Reread), and
-    `behind` once its last tail said `more`, an `open` answered or the field was just followed. Its
-    answer carries a named field's tail, the feed's answer of it bound by the run's snapshot, only
-    when the run returned the row with that field and either the device does not hold the row's
-    fingerprint or the entry names `behind` or `own`: row and tail are one read at one snapshot,
-    disclosed by the run itself, so no capability guards it. The answer reads its tails in one
-    component call after the run, and only an answer carrying one makes it, for the run's keys are
-    read before it and the rows it returns are known only after; a watch naming no such entry reads
-    no log range. A read naming `follows` runs its page holding back what its tails may read and
-    return, one feed page's bytes, documents and index ranges and one field's own reads, so its
-    run ends that much earlier and the tails always fit (queries/pagination.yaml, Grown). The
-    tails share that allowance in the order named, each field's own reads counted, the first row
-    any field reads always read; once a field answers `more`, or what is left holds no other
-    field's read, each later field answers its cursor and `more` unread and is named `behind`
-    again. Entries naming one field read it once.
+    A `rows` read names each followed field of a row its page holds, `follows`, by the `fieldRef` of
+    the row's hosted id, with the field's cursor, `own` while the device is owed rows of it
+    (fields/log.yaml, Reread), `behind` once its last tail said `more`, a push of its own row
+    waited, or the field was not read since the store opened, and `upTo` while writes of it wait
+    unlanded, the bound they wait under (fields/log.yaml, Unlanded); each watch names them starting
+    one entry further on, so no field named first starves the rest, the fields whose writes wait
+    ahead of those whose do not. Its answer carries a named field's tail, the feed's answer of it
+    bound by the run's snapshot or the entry's `upTo` where that is earlier, which it names
+    (`upTo`), only when the run returned the row with that field and either the device does not hold
+    the row's fingerprint or the entry names `behind`, `own` or `upTo`: row and tail are one read at
+    one snapshot, disclosed by the run itself, so no capability guards it. The answer reads its
+    tails in one component call after the run, and only an answer carrying one makes it, for the
+    run's keys are read before it and the rows it returns are known only after; a watch naming no
+    such entry reads no log range. The tails share what the run left in the order named, each
+    field's own reads counted, the first row any field reads always read where that holds a feed
+    page; once a field answers `more`, or what is left holds no other field's read, each later field
+    answers its cursor and `more` unread and is named `behind` again. Entries naming one field read
+    it once. The device files a tail in the page's write, in its transaction, dropping each row at
+    or below its cursor and a tail of a field it no longer follows, or, while writes of the field
+    wait, one read past their bound, keeping its cursor: a watch built before the writes names no
+    bound, and its rerun may read rows the writes were not made on. It lands the field once a tail
+    ends at the bound it waits under, its page's or its `open`'s (fields/log.yaml, Seeded): a run
+    reads at its own snapshot, which no `open`'s commit names, so the entry names the bound and the
+    writes compile on the log as far as it reaches (fields/log.yaml, Unlanded), where a tail read
+    past it would leave them no value to stand on and run them at head; a tail of `more` names the
+    field `behind` in the next watch, one of no row and no `more` clears it. Each event that leaves
+    a field unread asks again, never elapsed time: a tail that read rows watches its page again once
+    the write filing it lands, naming the cursor it filed, as a paginated Convex client subscribes
+    anew with new arguments, for a rerun of the old watch reads again every row since the cursor it
+    named; a tail stopping at the device's own row whose push has not answered files nothing and
+    watches again when a push answers; a tail stopping before a row naming a counter of another
+    writer the field lacks files what preceded it and names the field `behind` in its page's next
+    read; a follow that changes what a page names of its field, the field followed anew, first under
+    a capability, under a bound handed anew while a write of it waits unlanded (fields/log.yaml,
+    Seeded), or whose waiting writes landed or were let go, so its entry names no bound or no field,
+    watches again every held page the store's memberships list for its row, whatever the watches on
+    the wire last named, for the requests built before it name none of it and no change of the row
+    need rerun them, except that a watch still unanswered that names what its page holds stays on
+    the wire and its page is watched again once its answer is taken up, or its watch is replaced or
+    its page let go, an answer that has the page read again (split, desynced, or no longer refused
+    by the store) leaving it to that read's landing, so follows moving k times before a watch
+    answers cost one read, never k; a page holding a followed field is watched by a `rows` read from
+    its first answer, never by its `open`, which names none.
   from:
     [
       fields/log.Feed,
       fields/log.Reread,
       sync/pages.Watch,
       sync/pages.Fingerprint,
-      queries/pagination.Grown,
       principles.Authorization,
       principles.Cost,
     ]
 
+Walked:
+  rule: >-
+    A read naming `follows` holds back what its tails may read and return, one feed page's bytes,
+    documents and index ranges, one document and one field's own reads, only from what its walk may
+    take, where a run ends early as a piece (queries/pagination.yaml, Grown), so a paginated run's
+    tails always fit. A run that cannot end early (a `collect`, `take`, `first` or `get`) is metered
+    by Convex's limits as a read naming none, never refused for its tails; one reading within a
+    field's read of those limits answers that field's tail `more` unread, and the field stays
+    `behind` while no lighter run of a page holding the row reads it. A tail of `more` for a field
+    its read did not name `behind` watches its page again once, for the `behind` it then names, and
+    the watch stands, as any watch does, until what it read changes: nothing spins and nothing times
+    out. Reads stay the deployment's copy, the run returning the row with its rendered value, and no
+    write is lost, a device's write of the field merging at the deployment on its push
+    (fields/merge.yaml, Head): the first tail of an answer, in the order the deployment answered,
+    that says `more` having read no row is the run's word that it carries none of the answer's
+    tails, so every tail of that answer that says `more` having read no row, for a field whose
+    writes wait to land (fields/log.yaml, Unlanded), is let go in that one page write and its writes
+    run at head. Such an answer names each tail's `upTo` as any tail does, the entry's where that is
+    earlier than the snapshot. The turn that writes the page watches each page holding a let-go
+    field's row again once, in that same turn, the write being the event that ends the wait.
+  from: [Tail, principles.Convex, principles.Events, principles.Deterministic, principles.NoLoss]
+
 CapabilityRefused:
   rule: >-
-    A field a feed reads under no capability, or another caller's or field's, is refused
-    `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`).
+    A field an `open` or a push names under no capability, or another caller's or field's, is
+    refused `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`).
   from: [fields/disclosure.Capability, principles.Typed]
 
 Unrevoked:
   rule: >-
     The device reports such a refusal, drops the capability until a page discloses the field under
-    another, and stays online, the deployment being reachable; any other feed failure is the
-    session's. A device owed rows of the field no longer waits on them (mutations/online.yaml,
-    Barrier) and reads no page again for the field, so a page handing back the refused capability
-    costs one refused feed read per handing, never a loop of reads.
+    another, and stays online, the deployment being reachable; a device owed rows of the field no
+    longer waits on them (mutations/online.yaml, Barrier), so a page handing back the refused
+    capability costs one refused `open` per handing, never a loop of reads.
   from: [CapabilityRefused, principles.Events]
 
 Durable:
@@ -66,14 +113,6 @@ Durable:
     follows every disclosed field again once a subscribed page discloses it and releases the rest. The
     capability a page hands is stored with its row, in its transaction, so a reopened store follows
     each field under the newest it held. The page's write also keeps which held pages disclose each
-    field, and a reopen reads each field the device follows and the pages holding its row, to start
-    asleep those no watched page lists (sync/pages.yaml, Closing), so a reopen costs the fields
-    followed, never a field held and not followed.
+    field, so a reopen costs the fields followed, never a field held and not followed.
   from: [fields/log.Followed, principles.NoLoss, principles.Cost]
   checked: [install]
-
-Taken:
-  rule: >-
-    A disclosure is held only once its page's rows land, and a feed answer is taken up only once its
-    rows are filed in one transaction.
-  from: [fields/log.Feed, principles.Deterministic]

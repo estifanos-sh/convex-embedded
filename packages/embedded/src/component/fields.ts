@@ -11,7 +11,6 @@ import { Stamp } from "./stamp";
 import {
   answerValidator,
   cursorValidator,
-  feedValidator,
   tailedValidator,
   type Committed,
   effectsValidator,
@@ -27,7 +26,7 @@ import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import { Lineage, namedValidator, positionsValidator } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
-import { type Allowance, Log } from "./sequenced/log";
+import { Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
@@ -44,7 +43,6 @@ import type {
   Dead,
   Delta,
   Faithful,
-  Feed,
   Fence,
   Hosted,
   Idle,
@@ -828,49 +826,7 @@ export const wedge = mutation({
   },
 });
 
-/** {@link Feed}, {@link Capability} */
-export const feed = query({
-  args: {
-    identity: v.optional(v.string()),
-    fields: v.array(
-      v.object({
-        field: v.string(),
-        cursor: v.union(cursorValidator, v.null()),
-        cap: v.optional(v.string()),
-        upTo: v.optional(v.int64()),
-        own: v.optional(v.string()),
-      }),
-    ),
-  },
-  returns: v.array(feedValidator),
-  handler: async (ctx, { identity, fields }) => {
-    const capabilities = await Capabilities.open(ctx.db);
-    const lineage = new Lineage(ctx.db);
-    return await Promise.all(
-      fields.map(async ({ field, cursor, cap, upTo, own }) => {
-        const bound = capabilities.check(identity, field, upTo, cap);
-        const showing = new Showing(ctx.db, field);
-        const { rows, past, more, values, diverged } = await Log.feed(
-          ctx.db,
-          field,
-          cursor,
-          bound,
-          showing,
-        );
-        return {
-          rows,
-          cursor: past,
-          more,
-          named: await lineage.pairs(values),
-          ...(diverged === undefined ? {} : { diverged }),
-          ...(own === undefined ? {} : { shown: await showing.get(Writer.replica(own).hex) }),
-        };
-      }),
-    );
-  },
-});
-
-/** {@link TailLaw}: the tails of the fields a page's run returned, bound by its snapshot. */
+/** {@link TailLaw}: the tails of the fields a page's run returned, bound by its snapshot or each field's `upTo`. */
 export const tails = query({
   args: {
     fields: v.array(
@@ -878,21 +834,23 @@ export const tails = query({
         field: v.string(),
         cursor: v.union(cursorValidator, v.null()),
         own: v.optional(v.string()),
+        upTo: v.optional(v.int64()),
       }),
     ),
-    bytes: v.number(),
+    room: v.object({ bytes: v.number(), documents: v.number(), ranges: v.number() }),
   },
   returns: v.array(tailedValidator),
-  handler: async (ctx, { fields, bytes }) => {
-    const upTo = ctx.meta.getSnapshotTs();
+  handler: async (ctx, { fields, room }) => {
+    const snapshot = ctx.meta.getSnapshotTs();
     const lineage = new Lineage(ctx.db);
-    let left: Allowance = { ...Log.PAGE, bytes: Math.min(Log.PAGE.bytes, bytes) };
+    let left = Log.within(room);
     let stopped = false;
     const out: Infer<typeof tailedValidator>[] = [];
-    for (const { field, cursor, own } of fields) {
+    for (const { field, cursor, own, upTo: bound } of fields) {
+      const upTo = bound !== undefined && bound < snapshot ? bound : snapshot;
       stopped ||= !Log.affords(left);
       if (stopped) {
-        out.push({ field, rows: [], cursor, more: true, named: [] });
+        out.push({ field, rows: [], cursor, more: true, named: [], upTo });
         continue;
       }
       const showing = new Showing(ctx.db, field);
@@ -905,6 +863,7 @@ export const tails = query({
         cursor: fed.past,
         more: fed.more,
         named: await lineage.pairs(fed.values),
+        upTo,
         ...(fed.diverged === undefined ? {} : { diverged: fed.diverged }),
         ...(own === undefined ? {} : { shown: await showing.get(Writer.replica(own).hex) }),
       });

@@ -121,6 +121,7 @@ export const rowsRequestValidator = v.object({
         cursor: v.union(cursorValidator, v.null()),
         own: v.optional(v.string()),
         behind: v.optional(v.literal(true)),
+        upTo: v.optional(v.int64()),
       }),
     ),
   ),
@@ -246,13 +247,6 @@ export class Page {
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
   static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true };
   static readonly #UNASKED = new ArrayBuffer(0);
-  /** {@link Tail} */
-  static readonly #TAILS: Partial<Usage> = Meter.plus(Meter.CALL, {
-    documentsRead: Log.PAGE.documents + Log.FIELD.documents,
-    databaseQueries: Log.PAGE.ranges + Log.FIELD.ranges,
-    bytesRead: Log.PAGE.bytes + LIMITS.documentBytes,
-  });
-  static readonly #TAILED = Log.PAGE.bytes + LIMITS.documentBytes;
 
   constructor(private readonly installation: Installation) {}
 
@@ -443,10 +437,7 @@ export class Page {
         bounds,
         next.span,
         next.rows,
-        {
-          ...asking,
-          bytes: Budget.LINE - returned - (ask.follows === undefined ? 0 : Page.#TAILED),
-        },
+        { ...asking, bytes: Budget.LINE - returned },
         next.pin,
       );
       returned += run.bytes ?? 0;
@@ -612,18 +603,45 @@ export class Page {
       ),
     );
     const named = new Set<string>();
-    const fields = follows.flatMap(({ field, cursor, own, behind }) => {
+    const fields = follows.flatMap(({ field, cursor, own, behind, upTo }) => {
       if (named.has(field)) return [];
       named.add(field);
-      return returned.has(field) && (sent.has(field) || behind === true || own !== undefined)
-        ? [{ field, cursor, ...(own === undefined ? {} : { own }) }]
+      return returned.has(field) &&
+        (sent.has(field) || behind === true || own !== undefined || upTo !== undefined)
+        ? [
+            {
+              field,
+              cursor,
+              ...(own === undefined ? {} : { own }),
+              ...(upTo === undefined ? {} : { upTo }),
+            },
+          ]
         : [];
     });
     if (fields.length === 0) return [];
-    return await ctx.runQuery(this.installation.component.fields.tails, {
-      fields,
-      bytes: Budget.LINE - bytes,
-    });
+    const left = await new Meter(ctx).residual(
+      Meter.plus(Meter.CALL, {
+        documentsRead: Log.FIELD.documents,
+        databaseQueries: Log.FIELD.ranges,
+      }),
+    );
+    const room = {
+      bytes: Math.min(Budget.LINE - bytes, left.bytesRead - LIMITS.documentBytes),
+      documents: left.documentsRead,
+      ranges: left.databaseQueries,
+    };
+    if (!Log.affords({ ...room, taken: true })) {
+      const snapshot = ctx.meta.getSnapshotTs();
+      return fields.map(({ field, cursor, upTo }) => ({
+        field,
+        rows: [],
+        cursor,
+        more: true,
+        named: [],
+        upTo: upTo !== undefined && upTo < snapshot ? upTo : snapshot,
+      }));
+    }
+    return await ctx.runQuery(this.installation.component.fields.tails, { fields, room });
   }
 
   /** {@link Reduced}: the span's one piece as its run reduced it, or why it answers none. */
@@ -730,9 +748,7 @@ export class Page {
         span.query,
         args,
         ask,
-        await new Meter(ctx).residual(
-          asking.follows === undefined ? Meter.CALL : Meter.plus(Meter.CALL, Page.#TAILS),
-        ),
+        await new Meter(ctx).residual(Meter.CALL),
         span.boundary,
         measure,
         await bounds.ring(),

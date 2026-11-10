@@ -160,29 +160,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
-      feed: FunctionReference<
-        "query",
-        "internal",
-        {
-          fields: Array<{
-            cap?: string;
-            cursor: { seq: number; ts: bigint } | null;
-            field: string;
-            own?: string;
-            upTo?: bigint;
-          }>;
-          identity?: string;
-        },
-        Array<{
-          cursor: { seq: number; ts: bigint } | null;
-          diverged?: true;
-          more: boolean;
-          named: Array<{ id: string; lineage: string; table: string }>;
-          rows: Array<{ refused?: true; row: ArrayBuffer }>;
-          shown?: number;
-        }>,
-        Name
-      >;
       flip: FunctionReference<
         "mutation",
         "internal",
@@ -668,12 +645,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          bytes: number;
           fields: Array<{
             cursor: { seq: number; ts: bigint } | null;
             field: string;
             own?: string;
+            upTo?: bigint;
           }>;
+          room: { bytes: number; documents: number; ranges: number };
         },
         Array<{
           cursor: { seq: number; ts: bigint } | null;
@@ -683,6 +661,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           named: Array<{ id: string; lineage: string; table: string }>;
           rows: Array<{ refused?: true; row: ArrayBuffer }>;
           shown?: number;
+          upTo: bigint;
         }>,
         Name
       >;

@@ -75,6 +75,16 @@ impl Keys<'_> {
         Ok(())
     }
 
+    pub(crate) fn field_metas_in(&self, identity: &str, table: &str) -> Result<bool, StorageError> {
+        let prefix = self.table_named(self.scoped(Table::FieldMeta, identity)?, table)?;
+        let mut any = false;
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+            any = true;
+            Ok(false)
+        })?;
+        Ok(any)
+    }
+
     /// Every followed field of `identity`, with its meta.
     pub(crate) fn field_metas(
         &self,

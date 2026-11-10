@@ -767,7 +767,7 @@ impl Served {
             .flatten()
             .filter(|(name, _)| {
                 ![
-                    "dirty", "kind", "runtime", "owed", "known", "result", "since",
+                    "dirty", "kind", "runtime", "owed", "known", "result", "since", "follows",
                 ]
                 .contains(&name.as_str())
             })
@@ -1459,6 +1459,15 @@ impl Deployment {
                         }
                         Some("rows") => {
                             let id = format!("pg{}", request["at"]);
+                            self.feeds.extend(
+                                request["follows"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|follow| {
+                                        follow["field"].as_str().map(str::to_owned)
+                                    }),
+                            );
                             self.fetched = request.to_string().len();
                             self.knowns.push(
                                 unbase64(request["known"]["$bytes"].as_str().unwrap_or("")).len()
@@ -1477,13 +1486,6 @@ impl Deployment {
                             self.asked += 1;
                         }
                         Some("identity") => self.identity = Some(query),
-                        Some("feed") => self.feeds.extend(
-                            request["fields"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|field| field["field"].as_str().map(str::to_owned)),
-                        ),
                         Some("resolve") => updates.push((query, self.resolve(request))),
                         Some("rerun") => {
                             if self.reasked.contains(&query) {
@@ -2334,6 +2336,7 @@ fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError>
         stands: false,
         observed: None,
         read_at: None,
+        tails: Vec::new(),
     })?;
     let grants: Vec<_> = ids
         .iter()

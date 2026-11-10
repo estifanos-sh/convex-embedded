@@ -1318,9 +1318,6 @@ impl Txn<'_> {
         }
 
         if !exited.is_empty() {
-            for member in &exited {
-                self.fields_exited(member)?;
-            }
             self.driver.keys(&mut |keys| {
                 let Some(page) = keys.membership_page(&identity, subscription)? else {
                     return Ok(());
@@ -1796,6 +1793,10 @@ impl Txn<'_> {
                     stale: true,
                     files: Vec::new(),
                     downloads: false,
+                    fed: Vec::new(),
+                    tailed: Vec::new(),
+                    flipped: Vec::new(),
+                    filed: Vec::new(),
                 });
             }
             fresh.push(Cow::Owned(record));
@@ -1848,23 +1849,32 @@ impl Txn<'_> {
                 pull.received_time,
             )?
         };
-
-        for holding in pull.holdings.iter().filter(|held| !held.grants.is_empty()) {
-            let member = &holding.member;
-            if let Some(row) = self.id_hosted(&member.table, &member.server_document_id)? {
-                self.fields_page_grants(&member.table, &row.local_id, &holding.grants)?;
-            }
-        }
+        self.remote_page_grants(pull)?;
         let result_changed = self.remote_results_write(results, &dropped, pull.read_at)?;
-
-        Ok(RemotePageWriteResult {
+        let mut written = RemotePageWriteResult {
             projection,
             projection_deleted,
             result_changed,
             stale: false,
             files,
             downloads,
-        })
+            fed: Vec::new(),
+            tailed: Vec::new(),
+            flipped: Vec::new(),
+            filed: Vec::new(),
+        };
+        self.fields_page_tails(&pull.tails, &mut written)?;
+        Ok(written)
+    }
+
+    fn remote_page_grants(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {
+        for holding in pull.holdings.iter().filter(|held| !held.grants.is_empty()) {
+            let member = &holding.member;
+            if let Some(row) = self.id_hosted(&member.table, &member.server_document_id)? {
+                self.fields_page_grants(&member.table, &row.local_id, &holding.grants)?;
+            }
+        }
+        Ok(())
     }
 
     /// What the result parts a page write lands and drops disclose, before and after: the parts

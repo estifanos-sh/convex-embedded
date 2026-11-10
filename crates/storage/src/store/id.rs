@@ -155,6 +155,33 @@ impl Txn<'_> {
             }))
     }
 
+    /// docs/spec/fields/lineage.yaml, Pair: files each pair `named` the store lacks.
+    pub(crate) fn id_name(
+        &self,
+        named: &[crate::types::RemoteIdMapping],
+    ) -> Result<(Vec<String>, Option<crate::types::CommitResult>), StorageError> {
+        let mut filed = Vec::new();
+        for pair in named {
+            let (table, hosted, lineage) = (
+                pair.table.as_str(),
+                pair.server_document_id.as_str(),
+                pair.local_document_id.as_str(),
+            );
+            self.store().validate_id_mapping_table(table)?;
+            if self.id_read(table, lineage)?.is_some()
+                || self.lineage_read(table, hosted)?.as_deref() == Some(lineage)
+            {
+                continue;
+            }
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
+            filed.push(lineage.to_owned());
+        }
+        let commit = self.refs_paired(&filed)?;
+        Ok((filed, commit))
+    }
+
     /// The other id of the lineage pair `id` is one of in `table`: a hosted id's lineage, or the
     /// hosted id a lineage names, for a row the store files under its hosted id that another
     /// replica inserted offline (docs/spec/fields/lineage.yaml, Pair).

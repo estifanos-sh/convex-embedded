@@ -3,7 +3,7 @@ use sequence::{Writer, WRITER};
 use value::{Reader, Refusal, Writer as Bytes};
 
 /// docs/spec/fields/log.yaml, Cursor
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cursor {
     pub ts: i64,
     pub seq: i64,
@@ -422,6 +422,22 @@ pub struct Follow {
     pub up_to: Option<i64>,
     pub landed: bool,
     pub unlanded: bool,
+    /// docs/spec/fields/log.yaml, Seeded: the unlanded writes' bound is an `open`'s.
+    pub opened: bool,
+}
+
+/// docs/spec/fields/feeds.yaml, Tail
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Followed {
+    pub reference: String,
+    pub place: (String, String, String),
+    pub cursor: Option<Cursor>,
+    /// docs/spec/fields/log.yaml, Reread
+    pub owed: bool,
+    /// docs/spec/sync/pages.yaml, Closing
+    pub unanswered: bool,
+    /// docs/spec/fields/log.yaml, Unlanded: the bound its unlanded writes wait under.
+    pub bound: Option<i64>,
 }
 
 /// One row of a feed's answer.
@@ -448,7 +464,6 @@ pub enum Fed {
     /// docs/spec/fields/log.yaml, Seeded: the row holds a value and the log no row; nothing lands
     /// until a push seeds it and a fresher page's capability reaches the row it seeds.
     Unseeded,
-    /// Applied: whether the document's value changed, and the cursor the log's next page starts
-    /// past when the answer names one (docs/spec/fields/log.yaml, Unrendered).
-    Applied { moved: bool, next: Option<Cursor> },
+    /// docs/spec/fields/feeds.yaml, Tail
+    Applied { moved: bool, stalled: bool },
 }

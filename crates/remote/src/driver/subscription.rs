@@ -257,6 +257,7 @@ impl PullLane {
             stands: false,
             observed: session.observed(),
             read_at: authoritative_at.map(i64::from),
+            tails: Vec::new(),
         };
         (write, pull_changes)
     }
@@ -532,6 +533,19 @@ impl PullLane {
         }
         if let Some(key) = apply.result_changed {
             tick.result(key);
+        }
+        tick.revisions(apply.flipped);
+        tick.named.extend(apply.filed);
+        for row in apply.tailed.iter().flat_map(|commit| &commit.rows) {
+            tick.row(ChangedRow {
+                table: row.table.clone(),
+                id: row.document_id.clone(),
+                fields: Vec::new(),
+                paged: false,
+            });
+        }
+        for commit in &apply.tailed {
+            tick.committed(commit);
         }
         Ok(tick)
     }

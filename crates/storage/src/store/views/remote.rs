@@ -19,6 +19,10 @@ fn unwritten() -> RemotePageWriteResult {
         stale: false,
         files: Vec::new(),
         downloads: false,
+        fed: Vec::new(),
+        tailed: Vec::new(),
+        flipped: Vec::new(),
+        filed: Vec::new(),
     }
 }
 
@@ -99,6 +103,10 @@ impl Subscription<'_> {
                     stale: false,
                     files,
                     downloads: false,
+                    fed: Vec::new(),
+                    tailed: Vec::new(),
+                    flipped: Vec::new(),
+                    filed: Vec::new(),
                 })
             })?;
             txn.store()

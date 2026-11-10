@@ -641,8 +641,9 @@ Answered:
 
 Feed:
   rule: >-
-    A device feeds a field by `(ts, seq)` from `null` under a capability bound to `upTo`, the rows
-    at or below that bound the row renders at or past its cursor, so its frontier never passes the
+    A device feeds a field by `(ts, seq)` from `null` through the tail a page's answer carries
+    (fields/feeds.yaml, Tail), bound to its run's snapshot, `upTo`, the rows at or below that bound
+    the row renders at or past its cursor, so its frontier never passes the
     row's save for its own rows, and every anchor it reads is held; the cursor stops before the
     first row the row does not yet render, so a later read may name the rows after it again, and
     `shown` comes only once a row is read. A page stops before a row past a slice's bytes, or past
@@ -650,16 +651,15 @@ Feed:
     each distinct minted id its rows name, a range and the two documents its hosted id may read
     (runtime/limits/transactions.yaml, Query), so a device catching up a long log reads it in pages
     that each cost what a page may, never one read that grows with the log. A later bound comes
-    from the page a row's change reruns, from a page read again for it (Reread), or from Seeded;
-    a page's own answer may carry the tail at its run's snapshot (fields/feeds.yaml, Tail).
+    from the page a row's change reruns, from a page read again for it (Reread), or from Seeded.
   from: [Cursor, Rendered, Shown, fields/disclosure.Capability, runtime/limits/transactions.Query]
 
 Reread:
   rule: >-
     A fold can pass a device's rows and write no row: rows that cancel in one slice, a key left as
     it stood, a flip (Unmoved, Settled), so no page reruns and no bound reaches them. While a device
-    is owed rows of a field (fields/sequencer.yaml, Lag) its feed read names its replica, `own`, and
-    answers `shown`, the highest counter the field shows of the writer that replica hashes to
+    is owed rows of a field (fields/sequencer.yaml, Lag) the field's entry in the watch of a page
+    holding its row names its replica, `own`, and its tail answers `shown`, the highest counter the field shows of the writer that replica hashes to
     (fields/ids.yaml, Owner), on that writer's last flagged row and its last mark past it
     (Shown), never the rendered document or the root, as every feed read of what is shown reads it: a fold that writes
     the root alone, a digest it passes included, reruns no feed, and a device owed nothing costs nothing. `shown` is answered past the capability's bound and never

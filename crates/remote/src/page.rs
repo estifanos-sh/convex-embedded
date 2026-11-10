@@ -4,7 +4,7 @@
 use crate::{
     codec::Object,
     fields::Fields,
-    pull::{Listed, PullMember, PullPage, PullPart},
+    pull::{Listed, PullMember, PullPage, PullPart, PullTail},
     push::RuntimeWireIdentity,
     sync::{Timestamp, Value},
     ConvexArgs, RemoteError, RemoteResult,
@@ -148,6 +148,43 @@ fn seam(answer: &mut ::value::Object, registered: &Value) {
 /// read now and the rows of it the device does not hold (docs/spec/sync/pages.yaml, Watch).
 pub struct Span;
 
+/// docs/spec/fields/feeds.yaml, Tail: one followed field a `rows` read names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Follows {
+    pub field: String,
+    pub cursor: Option<storage::Cursor>,
+    pub own: Option<String>,
+    pub behind: bool,
+    pub up_to: Option<i64>,
+}
+
+impl Follows {
+    fn value(&self) -> Value {
+        let cursor = self.cursor.map_or(Value::Null, |cursor| {
+            Object::default()
+                .value("ts", Value::Int64(cursor.ts))
+                .value(
+                    "seq",
+                    Value::Float64(crate::codec::Number::encode(cursor.seq)),
+                )
+                .finish()
+        });
+        let mut entry = Object::default()
+            .text("field", &self.field)
+            .value("cursor", cursor);
+        if let Some(own) = &self.own {
+            entry = entry.text("own", own);
+        }
+        if self.behind {
+            entry = entry.value("behind", Value::Boolean(true));
+        }
+        if let Some(up_to) = self.up_to {
+            entry = entry.value("upTo", Value::Int64(up_to));
+        }
+        entry.finish()
+    }
+}
+
 /// What a `rows` read answered: the rows the device does not hold, that it holds just the rows and
 /// part it named, that the span no longer fits one page and is to be re-run, or its refusal.
 #[derive(Debug, Clone, PartialEq)]
@@ -166,9 +203,8 @@ impl Span {
         runtime: &RuntimeWireIdentity,
         seam: &::value::Object,
         known: Vec<u8>,
-        result: Option<&str>,
-        owed: bool,
-        since: Option<i64>,
+        (result, owed, since): (Option<&str>, bool, Option<i64>),
+        follows: &[Follows],
     ) -> ConvexArgs {
         let mut rows = Object::of(seam.clone())
             .text("kind", "rows")
@@ -182,6 +218,10 @@ impl Span {
         }
         if let Some(since) = since {
             rows = rows.value("since", Value::Int64(since));
+        }
+        if !follows.is_empty() {
+            let follows = follows.iter().map(Follows::value).collect();
+            rows = rows.value("follows", Value::Array(follows));
         }
         rows.request()
     }
@@ -198,7 +238,16 @@ impl Span {
             Err(fields) => fields,
         };
         let prints = Self::prints(&mut fields)?;
-        let page = PullPage::fields(fields, Listed::Prints(prints, held))?;
+        let tails = match fields.optional("tails") {
+            None => Vec::new(),
+            Some(Value::Array(tails)) => tails
+                .into_iter()
+                .map(PullTail::decode)
+                .collect::<RemoteResult<Vec<_>>>()?,
+            Some(_) => return Err(fields.invalid("tails", "an array")),
+        };
+        let mut page = PullPage::fields(fields, Listed::Prints(prints, held))?;
+        page.tails = tails;
         Ok(Spanned::Rows(Box::new(PageAnswer::Rows {
             page_id: page_id.to_owned(),
             page,

@@ -106,4 +106,8 @@ export const feedValidator = v.object({
 });
 
 /** {@link Tail}: a followed field's tail, as a page's answer carries it. */
-export const tailedValidator = v.object({ field: v.string(), ...feedValidator.fields });
+export const tailedValidator = v.object({
+  field: v.string(),
+  ...feedValidator.fields,
+  upTo: v.int64(),
+});
