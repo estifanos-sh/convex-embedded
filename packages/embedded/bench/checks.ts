@@ -118,7 +118,7 @@ import type {
 } from "../../../docs/spec/sync/pages.yaml";
 import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
-import type { Join } from "../../../docs/spec/mutations/nested.yaml";
+import type { Seated } from "../../../docs/spec/mutations/nested.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { Admitted } from "../../../docs/spec/mutations/replay.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
@@ -181,7 +181,7 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   of each, the device's upload, every read by minted or hosted id answers the bytes, and the
  *   device refuses `ctx.auth.signJwt`, `createFunctionHandle` and `log.audit`
  *   `EMBEDDED_UNSUPPORTED` (`stored.ts`).
- * - `nested`: {@link Join}: what a replicated mutation's run spends, and what its nested calls
+ * - `nested`: {@link Seated}: what a replicated mutation's run spends, and what its nested calls
  *   carry, grow linearly with its nested calls; a call chained off an un-awaited one lands or the
  *   record is refused typed; and a run past Convex's 16 MiB of reads is refused where Convex's
  *   reads cross its limit, never for the replay's own, while one under it lands (`nested.ts`).

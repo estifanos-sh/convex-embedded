@@ -51,7 +51,7 @@ Rules:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`.
 - `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
-  `ledger.ts`, `component/protocol.ts` and `component/joins.ts` (joins): `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (joins), `docs/spec/mutations/admission.yaml`,
+  `ledger.ts` and `component/protocol.ts`: `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (Seated), `docs/spec/mutations/admission.yaml`,
   `docs/spec/fields/base.yaml`.
 - `server/writes.ts`, `reads.ts`, `kinds.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/hosted.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:

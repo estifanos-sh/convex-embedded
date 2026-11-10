@@ -13,7 +13,7 @@ import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
-import type { Join as JoinLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -142,8 +142,8 @@ export type Replay = Infer<typeof replayValidator>;
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
- * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it stored, revisions it
- * named and times it handed its join values.
+ * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it
+ * stored and revisions it named.
  */
 export const countersValidator = v.object({
   order: v.number(),
@@ -152,32 +152,27 @@ export const countersValidator = v.object({
   uploads: v.number(),
   files: v.number(),
   named: v.number(),
-  flushes: v.number(),
   tables: v.record(v.string(), v.number()),
 });
 export type Counters = Infer<typeof countersValidator>;
 
-/** What a nested call of a device's record reads of its replay ({@link JoinLaw}). */
+/** What a nested call of a device's record reads of its replay ({@link SeatedLaw}). */
 export const joinReplayValidator = v.object({
   counter: v.number(),
   mutationTime: v.number(),
   randomSeed: v.string(),
   files: v.array(v.union(carriedValidator, v.null())),
-  /** Whether the join holds views of the record's fields, which a nested call reads by row. */
-  viewed: v.boolean(),
-  /** Whether the join holds the record's pending revision checkpoints, which a call takes by key. */
-  checkpoints: v.boolean(),
+  /** The record's revision checkpoints no call has taken. */
+  checkpoints: v.array(checkpointValidator),
 });
 export type JoinReplay = Infer<typeof joinReplayValidator>;
 
 /**
- * What a replicated mutation's nested call of another carries to the callee's transport: its
- * caller's join once a flush made one (`component/joins.ts`), how far its caller has gone, a
- * device's record's replay, and the state the nested call's generator starts from, the caller's
- * next draw.
+ * What a replicated mutation's nested call of another carries to the callee's transport: how far
+ * its caller has gone, a device's record's replay, and the state the nested call's generator
+ * starts from, the caller's next draw.
  */
 export const joinValidator = v.object({
-  id: v.optional(v.string()),
   counters: countersValidator,
   replay: v.optional(joinReplayValidator),
   entropy: v.optional(v.number()),
@@ -185,16 +180,47 @@ export const joinValidator = v.object({
 });
 export type Join = Infer<typeof joinValidator>;
 
+/** A row a run wrote: whether it inserted it (and its insert's ordinal), and wrote it plainly. */
+export const touchedValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  inserted: v.boolean(),
+  plain: v.boolean(),
+  order: v.number(),
+  insert: v.optional(v.number()),
+});
+export type Touched = Infer<typeof touchedValidator>;
+
+/** A function scheduled, an upload URL made, or a revision named for a checkpoint, by ordinal. */
+export const effectValidator = v.object({
+  kind: v.union(v.literal("schedule"), v.literal("upload"), v.literal("named")),
+  ordinal: v.number(),
+  id: v.string(),
+  checkpoint: v.optional(v.number()),
+});
+
 /**
- * A nested call's answer to the run it joined: the join once a flush made one, how far the run
- * counted once it returned, its handler's value, and the refusal of that value by the call's
- * return validator.
+ * A nested call's answer to the run it joined ({@link SeatedLaw}): how far the run counted once it
+ * returned, the rows it and its own calls wrote, each collaborative field they wrote, which its row
+ * holds, the value each held before the first of them seated it, their effects and the checkpoints
+ * they took, its handler's value, and the refusal of that value by the call's return validator.
  */
 export const joinedValidator = v.object({
-  id: v.optional(v.string()),
   embeddedJoined: countersValidator,
-  /** The rows the call and its own nested calls wrote in the transaction, plainly or by insert. */
-  wrote: v.array(v.object({ table: v.string(), rowId: v.string() })),
+  rows: v.array(touchedValidator),
+  fields: v.array(
+    v.object({ table: v.string(), rowId: v.string(), field: v.string(), order: v.number() }),
+  ),
+  held: v.array(
+    v.object({
+      table: v.string(),
+      rowId: v.string(),
+      field: v.string(),
+      value: v.optional(v.any()),
+    }),
+  ),
+  effects: v.array(effectValidator),
+  taken: v.array(v.number()),
   unmetered: readValidator,
   value: v.any(),
   refused: v.optional(v.string()),

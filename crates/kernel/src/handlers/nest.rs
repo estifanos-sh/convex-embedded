@@ -11,7 +11,7 @@ use value::{Object, Value};
 
 use super::meter::{Mark, Meter, COUNT, METRICS};
 use super::registry::{canonical, component, scope_of, Placement};
-use super::revision::{CREATE, RESTORE, RETAIN};
+use super::revision::RESTORE;
 use super::session::{fault, invalid, text, typed, unsupported, Fault, Session};
 use super::state::{EffectsMark, Frame};
 
@@ -199,17 +199,9 @@ impl Session<'_, '_> {
 
     fn metered(&mut self, name: &str, mutation: bool, args: &Value) -> Result<(), Fault> {
         self.counted()?;
-        let nested = self.state.frames.len() > 1;
-        let restoring = self.state.top().is_some_and(|frame| frame.name == RESTORE);
-        let takes = match name {
-            CREATE => 1,
-            RETAIN => usize::from(!restoring),
-            RESTORE => 2,
-            _ => 0,
-        };
         self.state
             .meter
-            .called(name, mutation, nested, 2 + args.size(), takes)
+            .called(name, mutation, 2 + args.size())
             .map_err(typed)
     }
 

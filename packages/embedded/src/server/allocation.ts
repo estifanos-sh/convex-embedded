@@ -3,9 +3,8 @@ import { hostedError } from "../lib/error";
 /**
  * The ids one replay allocated through a hosted API the device could only reserve an ordinal
  * for: a scheduled function or an upload URL. The replay carried one reference per ordinal it
- * expected; the count must match once the handler returns. A run whose nested calls joined it
- * holds only the ids allocated since its last nested call, each by its ordinal across the run and
- * its nested calls; its join holds the rest until the run takes them back.
+ * expected; the count must match once the handler returns. A nested call counts on from its
+ * caller's ordinal and answers the ids it allocated, which its caller takes up.
  */
 export class Allocations {
   private readonly ids = new Map<number, string>();
@@ -38,18 +37,17 @@ export class Allocations {
     return [...this.ids].sort(([a], [b]) => a - b).map(([, id]) => id);
   }
 
-  /** The ids allocated since the last nested call, by ordinal. */
-  flush(): Array<{ ordinal: number; id: string }> {
+  /** The ids this run and its nested calls allocated, by ordinal. */
+  answer(): Array<{ ordinal: number; id: string }> {
     return [...this.ids].map(([ordinal, id]) => ({ ordinal, id }));
   }
 
-  /** From a nested call on, the join holds the ids so far, `count` of them. */
+  /** Counts on from `count`, the ids allocated before this run or by its last nested call. */
   hold(count: number): void {
-    this.ids.clear();
     this.#next = count;
   }
 
-  /** Takes back the ids the join held. */
+  /** Takes up the ids a nested call allocated. */
   absorb(ids: ReadonlyArray<{ ordinal: number; id: string }>): void {
     for (const { ordinal, id } of ids) this.ids.set(ordinal, id);
   }

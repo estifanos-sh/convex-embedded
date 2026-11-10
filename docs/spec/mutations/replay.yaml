@@ -72,7 +72,9 @@ Calls:
     record's push reading its own, as Admitted designs it. Handed what each row holds, the mutation
     that logs a rendered row names the digest the row renders to and raises what it leaves unmoved,
     so the run stamps a digest again only where hosting the ids its cuts placed moves it; a row
-    holding an id whose hosting moves is handed nothing, and its run stamps it.
+    holding an id whose hosting moves is handed nothing, and its run stamps it. A record whose
+    handler calls another replicated function seats its values in its rows for the call to read
+    (mutations/nested.yaml, Seated), so a nested call makes no call of the component's.
   from:
     [
       Admitted,

@@ -10,7 +10,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Join } from "../../../docs/spec/mutations/nested.yaml";
+import type { Seated } from "../../../docs/spec/mutations/nested.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const edit = makeFunctionReference<"mutation">("kinds:edit");
@@ -20,7 +20,7 @@ const KINDS = ["text", "rich", "list", "map", "set", "count", "cell", "doc"];
 const SIZES = [1, 10];
 
 /**
- * The `batched` product check ({@link Join}): a push call of one offline edit and
+ * The `batched` product check ({@link Seated}): a push call of one offline edit and
  * of ten, whose documents read per document written the runner holds not to grow (`Verdicts`).
  */
 export class BatchedCheck {

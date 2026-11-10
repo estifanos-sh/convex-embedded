@@ -1,0 +1,38 @@
+id: push-calls
+language: typescript
+severity: error
+message: A pushed record's run calls the component only through the calls listed here.
+note: |
+  docs/spec/mutations/nested.yaml, Seated: a nested call reads the rows its caller seated, so the
+  push path makes no component call to share a run's state. The component functions it may call
+  are `fields.*`, `receipts.refuse`, `rev.*`, `contracts.reset` and `protocol`'s `carried`,
+  `forget`, `reserve` and `bind`; any other is a call the one-call rule has to account for.
+files:
+  - packages/embedded/src/server/run.ts
+  - packages/embedded/src/server/bases.ts
+  - packages/embedded/src/server/mutation.ts
+  - packages/embedded/src/server/push.ts
+  - packages/embedded/src/server/ledger.ts
+rule:
+  all:
+    - any:
+        - pattern: $A.component.$M.$F
+        - pattern: component.$M.$F
+    - not:
+        any:
+          - pattern: $A.component.fields.$F
+          - pattern: component.fields.$F
+          - pattern: $A.component.rev.$F
+          - pattern: component.rev.$F
+          - pattern: $A.component.receipts.refuse
+          - pattern: component.receipts.refuse
+          - pattern: $A.component.contracts.reset
+          - pattern: component.contracts.reset
+          - pattern: $A.component.protocol.carried
+          - pattern: component.protocol.carried
+          - pattern: $A.component.protocol.forget
+          - pattern: component.protocol.forget
+          - pattern: $A.component.protocol.reserve
+          - pattern: component.protocol.reserve
+          - pattern: $A.component.protocol.bind
+          - pattern: component.protocol.bind

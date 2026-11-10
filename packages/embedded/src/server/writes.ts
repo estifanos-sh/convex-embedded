@@ -78,8 +78,16 @@ export class Writes {
     const { ledger } = this.capture;
     const out: Entry[] = [];
     const entries = [
-      ...ledger.initializers().map(({ rowId, ...entry }) => ({ ...entry, rowId, inserted: true })),
-      ...ledger.merged().map(({ id, ...entry }) => ({ ...entry, rowId: id, inserted: false })),
+      ...(await ledger.initializers()).map(({ rowId, ...entry }) => ({
+        ...entry,
+        rowId,
+        inserted: true,
+      })),
+      ...(await ledger.merged()).map(({ id, ...entry }) => ({
+        ...entry,
+        rowId: id,
+        inserted: false,
+      })),
     ];
     for (const { table, rowId, field, value, inserted } of entries) {
       const kind = this.installation.kinds.get(table)?.get(field);

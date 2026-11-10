@@ -99,19 +99,13 @@ export const LIMITS_DECLARATION = {
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
-   * with collaborative fields the run reads or deletes; `join*`, each nested mutation call (its
-   * join's rows, values and counters, and twice at the first, which opens the join; an application
-   * call's `joinIndexRanges`, with its flush and its row's read, and its field's view, fold and
-   * hold, comes to the 41 a call the local backend's replay spends and holds for a nested call
-   * writing a text), and
-   * `joinRowBytes` and `joinValueBytes` each row and value the call's flush carries beyond the
-   * value itself; `componentIndexRanges`, each call of the component's own functions, a
-   * mutation's in the join's place, beyond the reads the device's own run of it counts (the local
-   * backend counts 8 for a `rev.create`, `rev.retain` or `rev.get` past its first);
+   * with collaborative fields the run reads or deletes; `componentIndexRanges`, each call of the
+   * component's own functions beyond the reads the device's own run of it counts (the local
+   * backend counts 8 for a `rev.create`, `rev.retain` or `rev.get` past its first), and
+   * `componentRowBytes` the row a mutation of the component's reads and writes;
    * `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or `rev.list`
    * makes of a row the run did not insert (10 on the local backend), a checkpoint of a row the run
    * inserted reading instead its place as it is taken.
-   * `flushIndexRanges`: the component's `protocol.flush` at a join already open, beyond the row, value and effect ranges the flush itself counts (`bench/ceiling.ts`, stage flush).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
    * application installs it (bundled from its source tree, every call reads 33 more);
@@ -119,8 +113,6 @@ export const LIMITS_DECLARATION = {
    * fold the fields a record names (`fields/born`): the fold's call once a record, and
    * each field's reads in it, its log, root and rendered (3 to 5 on the local backend by kind), and
    * what settling each list or tree its kind declares reads (9);
-   * `takeIndexRanges` and `takeDocumentsRead`, each checkpoint a revision call takes from the run's
-   * join once the run handed it its record (`replays.take`, 8 on the local backend);
    * `viewIndexRanges` and
    * `viewContainerIndexRanges`, each collaborative field a record writes, its `B` view and logged
    * rows, and each list or tree its kind declares. `mintPage`: the ids one `mints` page
@@ -143,21 +135,12 @@ export const LIMITS_DECLARATION = {
   fieldDocumentsWritten: 4,
   fieldBytesWritten: 2048,
   lineageBytesRead: 512,
-  joinDocumentsRead: 16,
-  joinBytesRead: 4096,
-  joinIndexRanges: 16,
-  joinDocumentsWritten: 4,
-  joinBytesWritten: 1024,
-  joinRowBytes: 256,
-  joinValueBytes: 128,
   componentIndexRanges: 7,
-  flushIndexRanges: 6,
+  componentRowBytes: 256,
   loadIndexRanges: 7,
   foldIndexRanges: 12,
   bornIndexRanges: 5,
   bornContainerIndexRanges: 9,
-  takeIndexRanges: 8,
-  takeDocumentsRead: 3,
   addressIndexRanges: 10,
   viewIndexRanges: 13,
   viewContainerIndexRanges: 3,

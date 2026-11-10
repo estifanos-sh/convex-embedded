@@ -125,9 +125,6 @@ export const embeddedManifest = {
     step: { kind: "mutation", placement: "remote", visibility: "public" },
     view: { kind: "query", placement: "remote", visibility: "public" },
   },
-  flushes: {
-    flushed: { kind: "mutation", placement: "remote", visibility: "public" },
-  },
   folders: {
     list: { kind: "query", placement: "replicated", visibility: "public" },
     nest: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -220,9 +217,11 @@ export const embeddedManifest = {
     named: { kind: "mutation", placement: "replicated", visibility: "internal" },
     overflow: { kind: "mutation", placement: "replicated", visibility: "public" },
     overlapped: { kind: "mutation", placement: "replicated", visibility: "public" },
+    peek: { kind: "mutation", placement: "replicated", visibility: "public" },
     pending: { kind: "mutation", placement: "replicated", visibility: "public" },
     poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
     refuse: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    retext: { kind: "mutation", placement: "replicated", visibility: "public" },
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
     scoped: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -485,9 +484,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "66c5634f6c5f9af1c62698b0b903df94a6768637c2c8ec03fe27e1516aa78c95";
+export const moduleGraphHash = "66f15ccead98e422fe417284279fa6b643da4d1cc2ee95315e130b16e628ab0f";
 
-export const schemaHash = "360dd560e57aa178c415ce7067cbb2a5638d0e44394f3dd69bf1b5ec0d2ddf42";
+export const schemaHash = "e1a3ac407282a17daf7079c32d0b7a73d9986be479163d3c685b3843e4875486";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

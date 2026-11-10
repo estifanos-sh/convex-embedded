@@ -1,0 +1,9 @@
+id: push-calls
+valid:
+  - "await ctx.runMutation(this.installation.component.fields.push, args);"
+  - "await ctx.runMutation(component.receipts.refuse, args);"
+  - "await ctx.runMutation(installation.component.protocol.forget, { storageId });"
+invalid:
+  - "await ctx.runMutation(this.installation.component.protocol.flush, args);"
+  - "await ctx.runQuery(installation.component.replays.views, args);"
+  - "await ctx.runQuery(component.protocol.drain, { id });"

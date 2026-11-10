@@ -3,10 +3,10 @@ import { type Infer, v } from "convex/values";
 import { revisionValidator } from "../contract/revision";
 import { Minted } from "../lib/minted";
 import { cutValidator } from "./sequenced/cut";
-import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
-/** One revision checkpoint a device's run made, in run order ({@link Join}). */
+/** One revision checkpoint a device's run made, in run order ({@link Seated}). */
 export const checkpointValidator = v.union(
   v.object({
     ordinal: v.number(),
@@ -62,7 +62,7 @@ export class Pending {
   }
 }
 
-/** {@link Join} */
+/** A view of a record's field: whether it started, and the cuts that move its row's value. */
 export const viewedValidator = v.object({
   field: v.string(),
   started: v.boolean(),
@@ -71,12 +71,3 @@ export const viewedValidator = v.object({
   below: v.boolean(),
 });
 export type Viewed = Infer<typeof viewedValidator>;
-
-/** A view of a record's field as its run answered it, by the row and the field's name. */
-export const replayViewValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  name: v.string(),
-  viewed: viewedValidator,
-});
-export type ReplayView = Infer<typeof replayViewValidator>;

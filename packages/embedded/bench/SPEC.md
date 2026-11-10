@@ -290,12 +290,10 @@ the backend's log read for every search mark it committed, none with another in 
 (`search marks`), `bench/searchhosted.ts`), `batched` (one device's offline edits of a `kinds` row, each reading the row in a
 nested call, go in a push call of one record and of ten; the push's documents read per document
 written, from the function log over each call's window, must not grow from the smaller call to the
-larger, no `protocol/heads` call in either answers empty, for every edit writes the one row, so
-an empty answer read a join no flush had handed a value, and the `protocol/*` calls a record makes
-must not grow from one record to ten, none of them `protocol/join`, `joined` or `checkpoint` (a
-nested call carries its caller's counters and replay, and a flush makes the join), with no push's
-log cut at Convex's 256 lines, each printed as a `gate` line,
-docs/spec/mutations/nested.yaml, Join and Unheld, `bench/batched.ts`), `paged` (a held paginated list of `--scales`
+larger, and a record makes no `protocol/*` or `replays/*` call in either (a nested call reads
+the rows its caller seated and carries its caller's counters and replay), with no push's log cut
+at Convex's 256 lines, each printed as a `gate` line, docs/spec/mutations/nested.yaml, Seated,
+`bench/batched.ts`), `paged` (a held paginated list of `--scales`
 rows in pages of 500, plain and with its items wrapping their rows: each page's rows cross the wire
 once; then the five queries a note's screen subscribes together, the page reads until each
 answers counted; and a 2,000-row list read 64 a page, each page watched the moment the one
@@ -460,7 +458,7 @@ revision checkpoint of each row after its calls, the checkpoints the device's re
 calls carry and answer, as the function log counts them, each grow at most 20x; two sibling calls and a call chained off an
 un-awaited one land every write or refuse the record `EMBEDDED_UNSUPPORTED`; a run whose texts pass 16 MiB of reads is refused
 in Convex's text at the handler's own read that crosses its handed limit, and the same run over texts plain Convex holds under it
-lands, docs/spec/mutations/nested.yaml, Join and Serial, `bench/nested.ts`), `ceiling` (the
+lands, docs/spec/mutations/nested.yaml, Seated and Serial, `bench/nested.ts`), `ceiling` (the
 largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a
 page under it is applied by the deployment, the write a page over it is refused `limitExceeded` on
 the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `hosted-list` (a

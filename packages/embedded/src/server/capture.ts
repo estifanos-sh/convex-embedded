@@ -42,7 +42,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
-import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
@@ -59,7 +59,14 @@ export class Capture implements HostedWriter {
   private readonly real: HostedReader;
   private readonly tables: readonly string[];
   /** What a mutation wrote through this capture. */
-  readonly ledger = new Ledger();
+  readonly ledger = new Ledger(async (table, id, field) => {
+    const row = await this.known(table, id);
+    return (row === null ? undefined : fieldValue(row, field)) ?? null;
+  });
+  /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
+  readonly #before = new Map<string, Map<string, ConvexValue | undefined>>();
+  /** The fields `store` wrote, by row and field. */
+  readonly #stored = new Set<string>();
   /** {@link Collected} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   private readonly captured = new Map<string, QueryRow>();
@@ -306,6 +313,7 @@ export class Capture implements HostedWriter {
     const id = this.real.normalizeId(table, rowId);
     const current = id === null ? null : await this.row(table, id);
     if (id === null || current === null) return;
+    this.#stored.add(`${memberKey(table, id)}\u0000${field}`);
     const stored: GenericDocument = { ...current };
     assignField(stored, field, value === undefined ? DELETE_FIELD : value);
     bounded(stored, id.length);
@@ -314,10 +322,112 @@ export class Capture implements HostedWriter {
     this.#wrote(table, id, stored);
   }
 
-  /** {@link Inserted} */
-  async seat(): Promise<void> {
-    for (const { table, id, field, value } of this.ledger.unseated())
-      await this.store(table, id, field, value ?? undefined);
+  /**
+   * {@link Seated}, {@link Inserted}: writes each value the run holds that its row does not (of the
+   * rows it inserted alone when `inserted`), and each of `views`, one patch a row, first keeping
+   * what each field it writes held.
+   */
+  async seat(
+    views: readonly {
+      table: string;
+      rowId: string;
+      field: string;
+      value: ConvexValue | undefined;
+    }[] = [],
+    inserted = false,
+  ): Promise<number> {
+    const rows = new Map<string, { table: string; id: string; fields: Map<string, unknown> }>();
+    const at = (table: string, id: string) => {
+      const held = rows.get(memberKey(table, id));
+      if (held !== undefined) return held.fields;
+      const fields = new Map<string, unknown>();
+      rows.set(memberKey(table, id), { table, id, fields });
+      return fields;
+    };
+    for (const { table, rowId, field, value } of views) at(table, rowId).set(field, value);
+    for (const { table, id, fields } of this.ledger.unseated(inserted))
+      for (const { field, value } of fields) at(table, id).set(field, value ?? undefined);
+    let seated = 0;
+    for (const { table, id: rowId, fields } of rows.values()) {
+      const id = this.real.normalizeId(table, rowId);
+      const current = id === null ? null : await this.row(table, id);
+      this.ledger.seated(table, rowId);
+      if (id === null || current === null) continue;
+      const key = memberKey(table, id);
+      const held = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
+      this.#before.set(key, held);
+      const stored: GenericDocument = { ...current };
+      const tops = new Set<string>();
+      for (const [field, value] of fields) {
+        const before = fieldValue(current, field) as ConvexValue | undefined;
+        if (!held.has(field)) held.set(field, before);
+        if (hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null))
+          continue;
+        assignField(stored, field, value === undefined ? DELETE_FIELD : value);
+        tops.add(root(field));
+      }
+      if (tops.size === 0) continue;
+      bounded(stored, id.length);
+      await this.writer().patch(
+        table,
+        id,
+        Object.fromEntries([...tops].map((top) => [top, stored[top]])),
+      );
+      this.#wrote(table, id, stored);
+      seated++;
+    }
+    return seated;
+  }
+
+  /**
+   * {@link Seated}: what each field a nested call seated first held, as it answers it; and the
+   * caller's taking it up, its own first seat of a field standing.
+   */
+  get held(): Array<{ table: string; rowId: string; field: string; value?: ConvexValue }> {
+    return [...this.#before].flatMap(([key, fields]) => {
+      const [table = "", rowId = ""] = key.split("\u0000");
+      return [...fields].map(([field, value]) =>
+        value === undefined ? { table, rowId, field } : { table, rowId, field, value },
+      );
+    });
+  }
+
+  hold(
+    held: readonly { table: string; rowId: string; field: string; value?: ConvexValue }[],
+  ): void {
+    for (const { table, rowId, field, value } of held) {
+      const key = memberKey(table, rowId);
+      const fields = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
+      this.#before.set(key, fields);
+      if (!fields.has(field)) fields.set(field, value);
+    }
+  }
+
+  /**
+   * {@link Seated}: stores back what each field a seat wrote and no verdict stored held, for a row
+   * the run did not insert, answering how many it stored.
+   */
+  async unseat(): Promise<number> {
+    const inserted = new Set(
+      [...this.ledger.rows()].flatMap(({ table, id, inserted: made }) =>
+        made ? [memberKey(table, id)] : [],
+      ),
+    );
+    let stored = 0;
+    for (const [key, fields] of this.#before) {
+      if (inserted.has(key)) continue;
+      const [table = "", rowId = ""] = key.split("\u0000");
+      const row = await this.known(table, rowId);
+      if (row === null) continue;
+      for (const [field, value] of fields) {
+        if (this.#stored.has(`${key}\u0000${field}`)) continue;
+        const now = fieldValue(row, field) ?? null;
+        if (hashValue(Domain.PLAIN, now) === hashValue(Domain.PLAIN, value ?? null)) continue;
+        await this.store(table, rowId, field, value);
+        stored++;
+      }
+    }
+    return stored;
   }
 
   /** {@link Snapshot} */
@@ -395,8 +505,14 @@ export class Capture implements HostedWriter {
     return await this.source.faithful(pushed, rowId, row, expected);
   }
 
+  /** The row as the run found it: each field a seat wrote holds what it held before ({@link Seated}). */
   async base(table: string, id: string): Promise<GenericDocument | null> {
-    return await this.known(table, id);
+    const row = await this.known(table, id);
+    const held = this.#before.get(memberKey(table, id));
+    if (row === null || held === undefined) return row;
+    const based: GenericDocument = { ...row };
+    for (const [field, value] of held) assignField(based, field, value ?? DELETE_FIELD);
+    return based;
   }
 
   /** `known`, projected as the function sees it. */
@@ -443,11 +559,6 @@ export class Capture implements HostedWriter {
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return values;
-    if (declared !== undefined)
-      await this.ledger.load(
-        table,
-        values.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
-      );
     const out: GenericDocument[] = [];
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
@@ -578,7 +689,7 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** {@link Join} */
+  /** {@link Seated} */
   clearMaterialized(rows?: readonly { table: string; rowId: string }[]): void {
     this.source?.enter();
     if (rows === undefined) {

@@ -1,7 +1,5 @@
 import { v } from "convex/values";
 
-import { Joins } from "./joins";
-import { Meter } from "./meter";
 import { Pass } from "./pass";
 import { Reset } from "./reset";
 import { Collect } from "./sequenced/collect";
@@ -14,10 +12,9 @@ export const pass = internalMutation({
   returns: v.null(),
   handler: async (ctx, { key }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Pass(ctx).run(key, async (work) => {
-      if (work.pass === "collect") return (await new Collect(ctx.db).step(work)) ? work : null;
-      return (await new Joins(ctx.db).sweep(work.join, new Meter(ctx))) ? work : null;
-    });
+    await new Pass(ctx).run(key, async (work) =>
+      (await new Collect(ctx.db).step(work)) ? work : null,
+    );
     return null;
   },
 });

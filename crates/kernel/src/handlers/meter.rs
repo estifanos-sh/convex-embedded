@@ -279,8 +279,8 @@ pub(crate) struct Mark {
     checkpoints: usize,
 }
 
-/// The values a join holds, by table and row: each field's Convex JSON at its longest.
-type Held = FxHashMap<String, FxHashMap<String, FxHashMap<Arc<str>, usize>>>;
+/// Rows by table and id, each with the bytes of its document.
+type Sized = FxHashMap<String, FxHashMap<String, usize>>;
 
 /// The collaborative fields of rows, by table and row.
 type Seen = FxHashMap<String, FxHashMap<String, FxHashSet<Arc<str>>>>;
@@ -302,30 +302,23 @@ fn missing() -> StorageError {
     StorageError::Invariant("a meter entry made a moment ago is gone".to_owned())
 }
 
-/// What one `joinParts` document holds of a value's JSON: half a document (`component/joins.ts`).
-const PART: usize = Limits::DOCUMENT_BYTES / 2;
-
-/// The `joinParts` documents a value's JSON `bytes` long takes.
-fn parts(bytes: usize) -> usize {
-    bytes.div_ceil(PART).max(1)
-}
-
 /// The deployment's replay of a record (`server/mutation.ts` `replay`) beyond what its handler's
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
 /// each stored row a write reads again; each
 /// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
 /// with collaborative fields read or deleted, and each field of a deleted one detached; and each
-/// nested call, its function's load once, a call of the component's, and a mutation's `flush`,
-/// `heads`, `values`, `drain` and `leave` of the run's join (docs/spec/mutations/nested.yaml,
-/// Join), a nested call's value read once more, and each revision call's take from the join. None
-/// of it is rolled back with a nested call's writes, but for what a call carries
+/// nested call, its function's load once, a call of the component's, and the patch that seats each
+/// row the run wrote a collaborative field of since the last, as an application function's call
+/// starts and a nested mutation returns, and at the first call each row whose field the record
+/// names, its view's value (docs/spec/mutations/nested.yaml, Seated). None of it is rolled back
+/// with a nested call's writes, but for what a call carries
 /// (docs/spec/runtime/limits/transactions.yaml, Carried).
 #[derive(Default)]
 struct Replay {
     loaded: FxHashSet<String>,
-    joined: bool,
-    handed: bool,
+    /// Whether the run called an application function, whose first call seated the record's views.
+    called: bool,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
     /// The rows the run read since it last called or left an application function, and the rows it
@@ -335,12 +328,10 @@ struct Replay {
     /// How many fields `fields` holds, and what the push holds back to fold them.
     placed: usize,
     born: usize,
-    /// What the run made since its join last took it up: rows, effects, and values by field.
-    rows: usize,
-    effects: usize,
-    flushes: bool,
-    values: Held,
-    held: Held,
+    /// The rows the run wrote a collaborative field of since its last seat.
+    seats: Sized,
+    /// The rows seated at the first call for a field the record names, which the run wrote after.
+    named: FxHashMap<String, FxHashSet<String>>,
     carried: Option<(usize, String)>,
     files: usize,
     checkpoints: usize,
@@ -446,18 +437,6 @@ impl Meter {
         Ok(())
     }
 
-    /// Adds a cost by metric, as [`Self::predict`] does.
-    fn predict_all(&mut self, cost: [usize; COUNT]) -> Result<(), StorageError> {
-        self.predict(&METRICS.map(|metric| (metric, cost[metric.at()])))
-    }
-
-    /// A row the run writes, which its join carries.
-    fn wrote(&mut self) {
-        if let Some(replay) = &mut self.replay {
-            replay.rows += 1;
-        }
-    }
-
     /// An insert of `id`, a row `size` bytes long, into `table`: its lineage rows, its reading
     /// again, and the `mints` page of its counter when no earlier insert reached it.
     pub(crate) fn inserted(
@@ -482,7 +461,6 @@ impl Meter {
             replay
                 .pages
                 .insert((table.to_owned(), prefix, counter / Limits::MINT_PAGE as u64));
-        self.wrote();
         self.predict(&[
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, size),
@@ -506,55 +484,59 @@ impl Meter {
         ])
     }
 
-    /// A patch or replace of a row `read` bytes long, which the replay reads again, setting the
-    /// collaborative fields of `merged` to values of their JSON's lengths.
+    /// A patch or replace of a row `read` bytes long, which the replay reads again, leaving it
+    /// `size` bytes and setting the collaborative fields of `merged` to values of their JSON's
+    /// lengths.
     pub(crate) fn rewritten(
         &mut self,
         table: &str,
         id: &str,
         read: usize,
+        size: usize,
         merged: &[RunMerged],
     ) -> Result<(), StorageError> {
         if self.replay.is_none() || table.starts_with('_') {
             return Ok(());
         }
-        self.wrote();
         self.predict(&[(Metric::DocumentsRead, 1), (Metric::BytesRead, read)])?;
-        self.merged(table, id, merged)
+        self.merged(table, id, size, merged)
     }
 
-    /// The collaborative fields of `merged` set, each to a value of its JSON's length: its record
-    /// and queue rows, its `B` and its view and its `joinFields` row once a record, what the push
-    /// holds back to fold it, each by the lists and trees its kind declares, and the value a join's
-    /// next flush carries. A record of more fields than a push
-    /// starts one of (`server/push.ts`, its reserve and `Meter.record`) is refused.
+    /// The collaborative fields of `merged` set, each to a value of its JSON's length, in a row
+    /// `size` bytes long: its record and queue rows, its `B` and its view once a record, what the
+    /// push holds back to fold it, each by the lists and trees its kind declares, and the row's
+    /// next seat; a row the run's first call seated a view in besides, when the field is new to
+    /// the record. A record of more fields than a push starts one of (`server/push.ts`, its
+    /// reserve and `Meter.record`) is refused.
     pub(crate) fn merged(
         &mut self,
         table: &str,
         id: &str,
+        size: usize,
         merged: &[RunMerged],
     ) -> Result<(), StorageError> {
         for RunMerged {
             field,
-            json,
+            json: _,
             containers,
         } in merged
         {
             let Some(replay) = &mut self.replay else {
                 return Ok(());
             };
-            let values = slot(slot(&mut replay.values, table)?, id)?;
-            match values.get_mut(&**field) {
-                Some(longest) => *longest = (*longest).max(*json),
-                None => {
-                    values.insert(Arc::clone(field), *json);
-                }
-            }
+            let seats = slot(slot(&mut replay.seats, table)?, id)?;
+            *seats = (*seats).max(size);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
             if seen.contains(&**field) {
                 continue;
             }
             seen.insert(Arc::clone(field));
+            if replay.called && slot(&mut replay.named, table)?.insert(id.to_owned()) {
+                self.patch(size)?;
+            }
+            let Some(replay) = &mut self.replay else {
+                return Ok(());
+            };
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
@@ -569,7 +551,6 @@ impl Meter {
                 let metric = Metric::DatabaseQueries;
                 return Err(refuse(metric, metric.limit()));
             }
-            self.base(1)?;
             self.predict(&[
                 (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ),
                 (Metric::BytesRead, Limits::FIELD_BYTES_READ),
@@ -592,19 +573,30 @@ impl Meter {
         Ok(())
     }
 
-    /// `count` fields of rows the run read or wrote, which a run of the join views once it is open.
-    fn base(&mut self, count: usize) -> Result<(), StorageError> {
-        let Some(replay) = &self.replay else {
+    /// One patch of a row `size` bytes long: its read, and its write of the whole document.
+    fn patch(&mut self, size: usize) -> Result<(), StorageError> {
+        self.predict(&[
+            (Metric::DatabaseQueries, 1),
+            (Metric::DocumentsRead, 1),
+            (Metric::BytesRead, size),
+            (Metric::DocumentsWritten, 1),
+            (Metric::BytesWritten, size),
+        ])
+    }
+
+    /// docs/spec/mutations/nested.yaml, Seated: one patch of each row the run wrote a collaborative
+    /// field of since its last seat.
+    fn seat(&mut self) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        if !replay.joined {
-            return Ok(());
+        let seats = std::mem::take(&mut replay.seats);
+        for rows in seats.into_values() {
+            for size in rows.into_values() {
+                self.patch(size)?;
+            }
         }
-        self.predict(&[
-            (Metric::DocumentsRead, count),
-            (Metric::BytesRead, count * Limits::JOIN_ROW_BYTES),
-            (Metric::DatabaseQueries, count),
-        ])
+        Ok(())
     }
 
     /// A delete of a row with `fields` collaborative fields: its lineage, read, and each field
@@ -613,7 +605,6 @@ impl Meter {
         if self.replay.is_none() {
             return Ok(());
         }
-        self.wrote();
         if fields == 0 {
             return Ok(());
         }
@@ -643,8 +634,7 @@ impl Meter {
         ])
     }
 
-    /// A row `id` of `table`, with `fields` collaborative fields, the run read: its lineage, its
-    /// fields' bases, and once a join is open, the values the join holds of it, read back.
+    /// A row `id` of `table`, with `fields` collaborative fields, the run read: its lineage.
     pub(crate) fn collaborative(
         &mut self,
         table: &str,
@@ -661,26 +651,6 @@ impl Meter {
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, Limits::LINEAGE_BYTES_READ),
             (Metric::DatabaseQueries, 2),
-        ])?;
-        self.base(fields)?;
-        let Some(replay) = &self.replay else {
-            return Ok(());
-        };
-        if !replay.joined {
-            return Ok(());
-        }
-        let held = replay.held.get(table).and_then(|rows| rows.get(id));
-        let (count, bytes, documents) = held.map_or((0, 0, 0), |values| {
-            values
-                .values()
-                .fold((0, 0, 0), |(count, bytes, documents), &json| {
-                    (count + 1, bytes + json, documents + parts(json))
-                })
-        });
-        self.predict(&[
-            (Metric::DocumentsRead, count + documents),
-            (Metric::BytesRead, count * Limits::JOIN_VALUE_BYTES + bytes),
-            (Metric::DatabaseQueries, 1 + count),
         ])
     }
 
@@ -695,40 +665,21 @@ impl Meter {
         self.predict(&[(Metric::DatabaseQueries, Limits::ADDRESS_INDEX_RANGES)])
     }
 
-    /// A revision call of row `id`: the lookup that addresses its revision, or for a row the run
-    /// inserted, the place its take reads once the run handed its join the record.
+    /// A revision call of row `id`: the lookup that addresses its revision, unless the run
+    /// inserted it.
     pub(crate) fn revised(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let Some(replay) = &self.replay else {
-            return Ok(());
-        };
-        if !replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
-            return self.addressed(table, id);
-        }
-        let place = usize::from(replay.handed);
-        self.predict(&[(Metric::DatabaseQueries, place)])
+        self.addressed(table, id)
     }
 
-    /// An effect the run made, which its join carries: a function scheduled or an upload URL.
-    pub(crate) fn effect(&mut self) {
-        if let Some(replay) = &mut self.replay {
-            replay.effects += 1;
-        }
-    }
-
-    /// A nested call of `name`: the `takes` checkpoints it takes from the join once the run handed
-    /// it, the modules it loads, once a function, since a call's reads of them merge with the
-    /// last's; for a query of the component's, the call; for a mutation, its join's reads and writes, or the component's call in their
-    /// place, the join's opening besides at the first, and the flush of what the calling run made
-    /// since the last, a component call of its own once the join is open, its values' JSON when
-    /// `nested`; and for one of the component's, the revision
-    /// it names.
+    /// A nested call of `name`: the modules it loads, once a function, since a call's reads of them
+    /// merge with the last's; for one of the component's, the call and, for a mutation, the
+    /// revision it names; and for an application function's, the seat of what the run wrote
+    /// since its last (docs/spec/mutations/nested.yaml, Seated).
     pub(crate) fn called(
         &mut self,
         name: &str,
         mutation: bool,
-        nested: bool,
         arguments: usize,
-        takes: usize,
     ) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
@@ -738,90 +689,38 @@ impl Meter {
         if mutation && !component && carried > Limits::FUNCTION_ARGUMENT_BYTES {
             return Err(too_large(name, carried));
         }
-        if replay.handed && takes > 0 {
-            self.predict(&[
-                (Metric::DocumentsRead, takes * Limits::TAKE_DOCUMENTS_READ),
-                (
-                    Metric::BytesRead,
-                    takes * Limits::TAKE_DOCUMENTS_READ * Limits::JOIN_ROW_BYTES,
-                ),
-                (Metric::DatabaseQueries, takes * Limits::TAKE_INDEX_RANGES),
-                (Metric::DocumentsWritten, takes),
-            ])?;
-        }
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
         let load = if replay.loaded.insert(name.to_owned()) {
             Limits::LOAD_INDEX_RANGES
         } else {
             0
         };
-        replay.handed |= mutation && !component;
         if !component {
             replay.viewed.clear();
+            replay.called = true;
+            self.seat()?;
         }
-        if !mutation {
-            let call = usize::from(component) * Limits::COMPONENT_INDEX_RANGES;
-            return self.predict(&[(Metric::DatabaseQueries, load + call)]);
+        let call = usize::from(component) * Limits::COMPONENT_INDEX_RANGES;
+        self.predict(&[(Metric::DatabaseQueries, load + call)])?;
+        if mutation && component {
+            self.predict(&[
+                (Metric::DocumentsRead, 1),
+                (Metric::BytesRead, Limits::COMPONENT_ROW_BYTES),
+                (Metric::DocumentsWritten, 1),
+                (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
+            ])?;
         }
-        let opens = !replay.joined;
-        replay.joined = true;
-        let joins = if opens { 2 } else { 1 };
-        let pending =
-            replay.flushes || replay.rows > 0 || replay.effects > 0 || !replay.values.is_empty();
-        let ranges = if component {
-            Limits::COMPONENT_INDEX_RANGES
-        } else {
-            Limits::JOIN_INDEX_RANGES + usize::from(!opens && pending) * Limits::FLUSH_INDEX_RANGES
-        };
-        let component = usize::from(component);
-        replay.effects += component;
-        let mut cost = [0_usize; COUNT];
-        for (metric, added) in [
-            (
-                Metric::DocumentsRead,
-                joins * Limits::JOIN_DOCUMENTS_READ + component,
-            ),
-            (
-                Metric::BytesRead,
-                joins * Limits::JOIN_BYTES_READ + component * Limits::JOIN_ROW_BYTES,
-            ),
-            (Metric::DatabaseQueries, load + joins * ranges),
-            (
-                Metric::DocumentsWritten,
-                joins * Limits::JOIN_DOCUMENTS_WRITTEN + component,
-            ),
-            (
-                Metric::BytesWritten,
-                joins * Limits::JOIN_BYTES_WRITTEN + component * Limits::JOIN_ROW_BYTES,
-            ),
-            (Metric::FunctionsScheduled, usize::from(opens)),
-            (
-                Metric::ScheduledFunctionArgsBytes,
-                usize::from(opens) * Limits::STEP_ARGUMENT_BYTES,
-            ),
-        ] {
-            cost[metric.at()] = added;
-        }
-        self.predict_all(cost)?;
-        if let Some(replay) = &mut self.replay {
-            replay.flushes = component != 0;
-        }
-        self.flush(nested)?;
-        if component == 0 {
+        if mutation && !component {
             self.carries(name, carried);
         }
         Ok(())
     }
 
-    /// A nested mutation's return, which hands its join what it made. A call of the component's
-    /// leaves its revision for the calling run's next flush.
+    /// A nested mutation's return, which seats what it and its own calls wrote.
     pub(crate) fn answered(&mut self, name: &str) -> Result<(), StorageError> {
-        if let Some(replay) = &mut self.replay {
-            replay.flushes &= name.starts_with(COMPONENT);
+        if name.starts_with(COMPONENT) {
+            return Ok(());
         }
-        self.flush(true)
+        self.seat()
     }
 
     /// A nested call of `name` returned or threw: the caller views again what an application
@@ -832,56 +731,6 @@ impl Meter {
                 replay.viewed.clear();
             }
         }
-    }
-
-    /// The flush of what a run made since its join last took it up: each row, effect and value the
-    /// join writes and the record's drain reads back, and, from a `nested` call, each value's JSON,
-    /// which the record's run takes back from the join as it drains it; a value the join held
-    /// before is read, and its parts deleted, first.
-    fn flush(&mut self, nested: bool) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
-        if !replay.joined {
-            return Ok(());
-        }
-        let rows = std::mem::take(&mut replay.rows);
-        let effects = std::mem::take(&mut replay.effects);
-        let mut cost = [0_usize; COUNT];
-        let mut add = |metric: Metric, added: usize| {
-            let at = &mut cost[metric.at()];
-            *at = at.saturating_add(added);
-        };
-        let row = Limits::JOIN_ROW_BYTES;
-        add(Metric::DatabaseQueries, rows);
-        add(Metric::DocumentsRead, 2 * rows + effects);
-        add(Metric::BytesRead, (2 * rows + effects) * row);
-        add(Metric::DocumentsWritten, rows + effects);
-        add(Metric::BytesWritten, (rows + effects) * row);
-        let value = Limits::JOIN_VALUE_BYTES;
-        for (table, rows) in std::mem::take(&mut replay.values) {
-            let held_rows = replay.held.entry(table).or_default();
-            for (id, fields) in rows {
-                let held = held_rows.entry(id).or_default();
-                for (field, json) in fields {
-                    let before = held.insert(Arc::clone(&field), json);
-                    let back = usize::from(nested);
-                    add(Metric::DatabaseQueries, 1 + back);
-                    add(Metric::DocumentsRead, 2 + back * parts(json));
-                    add(Metric::BytesRead, 2 * value + back * json);
-                    add(Metric::DocumentsWritten, 1 + parts(json));
-                    add(Metric::BytesWritten, value + json);
-                    if let Some(before) = before {
-                        held.insert(field, before.max(json));
-                        add(Metric::DatabaseQueries, 1);
-                        add(Metric::DocumentsRead, parts(before));
-                        add(Metric::BytesRead, before);
-                        add(Metric::DocumentsWritten, parts(before));
-                    }
-                }
-            }
-        }
-        self.predict_all(cost)
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Carried
@@ -897,26 +746,16 @@ impl Meter {
         }
     }
 
-    /// The revision checkpoints the run named since the meter last counted them, and once the
-    /// run handed its join the record, the revision each restore's take reads back.
+    /// The revision checkpoints the run named since the meter last counted them, which every
+    /// later nested call carries until one takes them.
     pub(crate) fn checkpoints(&mut self, named: &[Checkpoint]) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
         let fresh = named.get(replay.checkpoints..).unwrap_or_default();
         let bytes = fresh.iter().map(carried).sum();
-        let taken = if replay.handed {
-            fresh
-                .iter()
-                .filter_map(|checkpoint| checkpoint.revision.as_ref())
-                .map(Value::size)
-                .sum()
-        } else {
-            0
-        };
         replay.checkpoints = named.len();
-        self.wider(bytes)?;
-        self.predict(&[(Metric::BytesRead, taken)])
+        self.wider(bytes)
     }
 
     fn wider(&mut self, bytes: usize) -> Result<(), StorageError> {
@@ -1228,7 +1067,6 @@ impl Meter {
                 i64::try_from(size).unwrap_or(i64::MAX),
             ),
         ])?;
-        self.effect();
         Ok(())
     }
 

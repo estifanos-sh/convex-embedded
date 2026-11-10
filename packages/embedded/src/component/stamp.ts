@@ -40,13 +40,6 @@ export const CLEARED = [
   "ancestry",
   "uploads",
   "passes",
-  "joinRows",
-  "joinValues",
-  "joinParts",
-  "joinEffects",
-  "joinViews",
-  "joinCheckpoints",
-  "joins",
 ] as const;
 
 /**

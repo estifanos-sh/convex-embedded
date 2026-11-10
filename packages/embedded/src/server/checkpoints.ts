@@ -36,6 +36,16 @@ export class Checkpoints {
     return this.#carried.get(ordinal);
   }
 
+  /** The ordinals the run and its nested calls took. */
+  get taken(): number[] {
+    return [...this.#taken];
+  }
+
+  /** A nested call took `ordinals`. */
+  drop(ordinals: readonly number[]): void {
+    for (const ordinal of ordinals) this.#taken.add(ordinal);
+  }
+
   get pending(): Checkpoint[] {
     return [...this.#carried.values()].filter(({ ordinal }) => !this.#taken.has(ordinal));
   }

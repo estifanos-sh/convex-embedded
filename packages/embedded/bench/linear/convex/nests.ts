@@ -4,7 +4,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 import { replicated, revisions } from "./_embedded/nests";
 import type {
   Dangling,
-  Join,
+  Seated,
   Random,
   Rollback,
   Serial,
@@ -12,7 +12,7 @@ import type {
 
 /**
  * The `nested` check (`bench/nested.ts`): a replicated mutation whose nested calls each write a
- * row, the deployment's run joining them to its record ({@link Join}), at two scales,
+ * row, the deployment's run seating its writes for them ({@link Seated}), at two scales,
  * and one whose large collaborative writes come before a nested call.
  */
 
@@ -96,6 +96,34 @@ export const stamp = replicated.internalMutation({
   handler: async (ctx, { id, n }) => {
     const row = await ctx.db.get(id);
     if (row !== null) await ctx.db.patch(id, { spent: { n, body: row.body } });
+  },
+});
+
+/** A row turned aside by the deployment's own writer: its plain column set, and its text if given. */
+export const retext = replicated.mutation({
+  args: { id: v.id("nests"), body: v.optional(v.string()) },
+  handler: async (ctx, { id, body }) => {
+    await ctx.db.patch(id, { spent: "turned", ...(body === undefined ? {} : { body }) });
+  },
+});
+
+/**
+ * The first row's text written unless the row was turned aside, then the last row's plain column
+ * by a nested call ({@link Seated}).
+ */
+export const peek = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const rows = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    const [first] = rows;
+    const last = rows.at(-1);
+    if (first === undefined || last === undefined) return null;
+    if (first.spent === undefined) await ctx.db.patch(first._id, { body: `${first.body}!` });
+    await ctx.runMutation(stamped, { id: last._id, n: last.n });
+    return null;
   },
 });
 

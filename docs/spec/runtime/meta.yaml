@@ -30,7 +30,8 @@ Stale:
 Load:
   rule: >-
     On the deployment both forward to Convex's, and a nested call starts only while its transaction
-    holds back a call's pre-handler reads (`Meter.CALL`), else it is refused `EMBEDDED_INADMISSIBLE`
+    holds back a call's pre-handler reads (`Meter.CALL`), past the patches that seated its caller's
+    values, each charged as Convex charges a write, at its whole document's bytes, else it is refused `EMBEDDED_INADMISSIBLE`
     `limitExceeded` with Convex's text, catchable, where Convex's own is an uncatchable system
     error its sync worker retries forever, stalling the session's queries.
   from: [principles.Typed, principles.NoLoss]

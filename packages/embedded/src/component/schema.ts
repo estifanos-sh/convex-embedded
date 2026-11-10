@@ -1,9 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import { joinEffectValidator, joinRowValidator } from "./joins";
 import { workValidator } from "./pass";
-import { checkpointValidator, viewedValidator } from "./viewed";
 import { receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import {
@@ -176,55 +174,6 @@ export default defineSchema({
     "by_writer_and_counter",
     ["writer", "counter"],
   ),
-  /**
-   * Each replicated mutation run whose nested calls join its capture (`server/run.ts`,
-   * `joins.ts`): a row only the run's own transaction holds, made by the first flush of what it or
-   * a nested call wrote and deleted before the run ends, so no call from outside that transaction
-   * can join it. The rows below hold what the run and its nested calls wrote (a value's head, and
-   * its JSON in parts) and their effects, and the views and revision checkpoints a record's run
-   * hands its nested calls (`replays.ts`), each read by the call that reads it, and a `sweep` pass
-   * deletes them once it ended.
-   */
-  joins: defineTable({}),
-  joinRows: defineTable({ join: v.id("joins"), ...joinRowValidator.fields }).index(
-    "by_join_and_row",
-    ["join", "table", "rowId"],
-  ),
-  joinValues: defineTable({
-    join: v.id("joins"),
-    table: v.string(),
-    rowId: v.string(),
-    field: v.string(),
-    order: v.number(),
-    stamp: v.number(),
-  }).index("by_join_and_field", ["join", "table", "rowId", "field"]),
-  joinParts: defineTable({
-    join: v.id("joins"),
-    value: v.id("joinValues"),
-    part: v.number(),
-    json: v.string(),
-  }).index("by_join_and_value", ["join", "value", "part"]),
-  joinEffects: defineTable({ join: v.id("joins"), ...joinEffectValidator.fields }).index(
-    "by_join_and_kind",
-    ["join", "kind", "ordinal"],
-  ),
-  joinViews: defineTable({
-    join: v.id("joins"),
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    viewed: viewedValidator,
-  }).index("by_join_and_row", ["join", "table", "rowId"]),
-  joinCheckpoints: defineTable({
-    join: v.id("joins"),
-    ordinal: v.number(),
-    key: v.string(),
-    place: v.optional(v.string()),
-    checkpoint: checkpointValidator,
-  })
-    .index("by_join_and_key", ["join", "key", "ordinal"])
-    .index("by_join_and_place", ["join", "place", "ordinal"]),
-
   /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),
 

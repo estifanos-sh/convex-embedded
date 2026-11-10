@@ -158,10 +158,9 @@ Tail:
     logged by its transaction's commit, and a row it read, its head write's among them, by the one it was
     committed at, for a `seq` alone repeats across pushes and a key holds one row, and a row the
     push logged keeps its own key when a later record reads it back, so a row holds one key and
-    a joined run is handed every row its caller logged; the push hands each record the tails of the fields it names and of
-    every field a record before it wrote without naming it, and a joined run takes the rows its
-    caller logged and answers it what it added, its views and adopts among them (Delta), so a
-    caller never adopts again under a dot its nested call spent. A view reads from the log only the dots the tail lacks: off the
+    the push hands each record the tails of the fields it names and of every field a record before
+    it wrote without naming it; a nested call views nothing (mutations/nested.yaml, Seated), so no
+    call adopts under a dot another spent. A view reads from the log only the dots the tail lacks: off the
     transaction, those past what it covers; in it, those past what it holds as the transaction reads
     them, which is every row read in it, every row it logged, and a row read off it that its
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
@@ -494,8 +493,8 @@ Adopted:
     transaction (Hosted), naming the value its row held before the handler wrote, so its own row
     compiles from what the field renders and every device converges on the value the handler wrote,
     the plain write's included. A push's record adopts in its view, which its own run makes of every
-    field it names before any nested call, a joined run reading the views it handed (mutations/nested.yaml,
-    Join): its stale view is handed the digest and value of what the row holds as the run read it
+    field it names before any nested call, seating what each moves for the call to read
+    (mutations/nested.yaml, Seated): its stale view is handed the digest and value of what the row holds as the run read it
     on its transaction's snapshot, and that snapshot, and adopts there only where its own snapshot
     is the one named, for the deployment dot an adopt takes is its transaction's (Snapshot); a stale
     view on an older snapshot, or one handed only the digest because the value holds an id whose
@@ -537,15 +536,15 @@ Once:
 
 Inserted:
   rule: >-
-    A row a run inserted ends at the last value the run or a nested call joined to it wrote to each
-    field (Once, mutations/nested.yaml, Join), as Convex's row does. An insert stores what it names; a
+    A row a run inserted ends at the last value the run or a nested call it made wrote to each
+    field (Once, mutations/nested.yaml, Seated), as Convex's row does. An insert stores what it names; a
     patch or replace after it holds its value in the run alone, or keeps what is stored, and nothing
     later renders into such a row: a Hosted run logs no row of it, and a record's fold takes the row
     as holding the record's value (Born). So the run stores each value the row does not hold as it
     closes, before anything is logged or answered, and a digest hashes what the row then holds, or a
     later adoption would revert the log to the insert's value (Adopted). A value the insert stored
     and nothing replaced is not stored twice.
-  from: [Once, Hosted, Born, Adopted, mutations/nested.Join, principles.Convex, principles.NoLoss]
+  from: [Once, Hosted, Born, Adopted, mutations/nested.Seated, principles.Convex, principles.NoLoss]
 
 Removed:
   rule: >-

@@ -98,8 +98,8 @@ Made:
     names the call's operation and row (Inserted), a restore's the one carrying the revision it
     restores, so a run that makes its calls in another order than its device's takes the same
     checkpoints; a call none names takes none and makes the run's own revision, as the replay is the
-    truth. A checkpoint taken is pending no more, in the join too once the run handed it
-    (mutations/nested.yaml, Join). The settlement names the revision the run made for each `create`
+    truth. A checkpoint taken is pending no more, for the run and for every nested call after it
+    (mutations/nested.yaml, Seated). The settlement names the revision the run made for each `create`
     and `retain` checkpoint it took; a device copy the run did not make leaves in the settling
     transaction, the deployment's arriving by pages, so a checkpoint no call took is refused by
     nothing: it names only a device copy, which leaves.

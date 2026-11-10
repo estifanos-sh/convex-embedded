@@ -21,7 +21,7 @@ import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
-import type { ReplayView, Viewed } from "../component/viewed";
+import type { Viewed } from "../component/viewed";
 import { Settle } from "./settle";
 import type {
   Adopted,
@@ -35,7 +35,7 @@ import type {
   Tail as TailLaw,
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
@@ -78,8 +78,8 @@ export class Bases {
   readonly #tails: Map<string, Handed>;
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
-  readonly #looked = new Map<string, Promise<readonly string[]>>();
-  #entered: boolean;
+  #entered = false;
+  #seated = false;
   #unmetered = Meter.UNREAD;
 
   constructor(
@@ -95,11 +95,8 @@ export class Bases {
       ref: string,
     ) => Promise<Value>,
     private readonly lineaged: (table: string, field: string, value: Value) => Value | undefined,
-    entered: boolean,
     tails: readonly { field: string; tail: Tailed }[],
-    private readonly views?: (table: string, rowId: string) => Promise<ReplayView[]>,
   ) {
-    this.#entered = entered;
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
@@ -153,36 +150,26 @@ export class Bases {
     return this.#fresh;
   }
 
-  /** {@link Join} */
-  async hand(
+  /**
+   * {@link Seated}: views every field the record names of a row that stands, answering the value
+   * each view moves its row's to, which the run seats at its first nested call; from then on the
+   * rows hold them and no read applies a view.
+   */
+  async seat(
     read: (table: string, rowId: string) => Promise<GenericDocument | null>,
-  ): Promise<ReplayView[]> {
-    const out: ReplayView[] = [];
-    for (const { table, rowId, field, ref } of this.fields) {
+  ): Promise<{ table: string; rowId: string; field: string; value: Value | undefined }[]> {
+    if (this.#seated) return [];
+    const out: { table: string; rowId: string; field: string; value: Value | undefined }[] = [];
+    for (const { table, rowId, field } of this.fields) {
       const row = await read(table, rowId);
       if (row === null) continue;
-      await this.based(table, rowId, field, row);
-      const viewed = this.#viewed.get(ref);
-      if (viewed !== undefined) out.push({ table, rowId, name: field, viewed });
+      const { value } = await this.based(table, rowId, field, row);
+      const held = Bases.#value(row, field);
+      if (hashValue(Domain.PLAIN, value ?? null) !== hashValue(Domain.PLAIN, held ?? null))
+        out.push({ table, rowId, field, value });
     }
+    this.#seated = true;
     return out;
-  }
-
-  /** {@link Join} */
-  async #look(table: string, rowId: string): Promise<readonly string[]> {
-    const { views } = this;
-    if (views === undefined) return [];
-    const at = key(table, rowId);
-    const held = this.#looked.get(at);
-    if (held !== undefined) return await held;
-    const looked = views(table, rowId).then((found) =>
-      found.map(({ name, viewed }) => {
-        this.#viewed.set(viewed.field, viewed);
-        return name;
-      }),
-    );
-    this.#looked.set(at, looked);
-    return await looked;
   }
 
   #take(ref: string, delta: Tailed): Tailed {
@@ -246,11 +233,9 @@ export class Bases {
   async overlay(table: string, row: GenericDocument): Promise<Record<string, Value | undefined>> {
     const rowId = typeof row._id === "string" ? row._id : "";
     const out: Record<string, Value | undefined> = {};
-    const names = [
-      ...(this.#fields.get(key(table, rowId)) ?? []).map(({ field }) => field),
-      ...(await this.#look(table, rowId)),
-    ];
-    for (const field of names) out[field] = (await this.based(table, rowId, field, row)).value;
+    if (this.#seated) return out;
+    for (const { field } of this.#fields.get(key(table, rowId)) ?? [])
+      out[field] = (await this.based(table, rowId, field, row)).value;
     return out;
   }
 
@@ -259,7 +244,7 @@ export class Bases {
     const held = this.#based.get(ref);
     if (held !== undefined) return await held;
     const value = Bases.#value(row, field);
-    const based = this.#base(table, rowId, field, ref, value);
+    const based = this.#base(table, rowId, field, value);
     this.#based.set(ref, based);
     return await based;
   }
@@ -268,12 +253,8 @@ export class Bases {
     table: string,
     rowId: string,
     field: string,
-    ref: string,
     value: Value | undefined,
   ): Promise<Based> {
-    await this.#look(table, rowId);
-    const seen = this.#viewed.get(ref);
-    if (seen !== undefined) return await this.#moved(table, field, value, seen);
     const named = this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
     return named === undefined
       ? { started: false, value, through: value }

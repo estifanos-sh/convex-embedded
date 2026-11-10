@@ -15,7 +15,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Snapshot } from "../../../docs/spec/fields/log.yaml";
-import type { Join, Serial } from "../../../docs/spec/mutations/nested.yaml";
+import type { Seated, Serial } from "../../../docs/spec/mutations/nested.yaml";
 import type { Made, Stored } from "../../../docs/spec/mutations/revisions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
@@ -58,8 +58,8 @@ function nest(levels: number, tag: string): Value {
  *    retaining that one, and every record applies; a revision of a row within its keys of a document's bytes is refused
  *    `EMBEDDED_INADMISSIBLE` `limitExceeded` with nothing written ({@link Stored}).
  * 4. `rejoined`: a write of `BYTES` bytes the deployment refuses, restored by a record whose run
- *    first makes a nested call, so its join holds the refused revision, applies and lands the
- *    bytes ({@link Join}).
+ *    first makes a nested call, which carries the refused revision, applies and lands the
+ *    bytes ({@link Seated}).
  * 5. `reversed`: a record inserting two rows and taking a revision of each, which the deployment's
  *    run takes in the other order, keeps both revisions on the device, read offline ({@link Made}).
  *

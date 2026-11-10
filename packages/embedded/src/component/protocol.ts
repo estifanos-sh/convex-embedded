@@ -1,13 +1,5 @@
 import { v } from "convex/values";
 
-import {
-  Joins,
-  joinDrainValidator,
-  joinFlushValidator,
-  joinHeldValidator,
-  joinHoldingValidator,
-} from "./joins";
-import { Pass } from "./pass";
 import { epochValidator } from "./sequenced/answers";
 import {
   Uploads,
@@ -17,7 +9,6 @@ import {
 } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
-import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
@@ -65,58 +56,5 @@ export const carried = query({
   handler: async (ctx, { storageIds, ...owner }) => {
     await new Stamp(ctx.db).ensure();
     return await Uploads.carried(ctx.db, owner, storageIds);
-  },
-});
-
-/**
- * Takes up what a joined run wrote since it last wrote to its join, answering the join: the one
- * `id` names, or one this flush makes, admitted to the state a device's record writes or standing
- * as a hosted run's write does ({@link Join}).
- */
-export const flush = mutation({
-  args: { id: v.optional(v.id("joins")), replayed: v.boolean(), flush: joinFlushValidator },
-  returns: v.string(),
-  handler: async (ctx, { id, replayed, flush }) => {
-    const joins = new Joins(ctx.db);
-    let join = id;
-    if (join === undefined) {
-      if (replayed) await Stamp.admit(ctx);
-      else await Stamp.stands(ctx);
-      join = await joins.open();
-    }
-    await joins.flush(join, flush);
-    return join;
-  },
-});
-
-/** Where a joined run's join holds `rows`' collaborative values, with those the run does not hold. */
-export const heads = query({
-  args: { id: v.id("joins"), rows: v.array(joinHoldingValidator) },
-  returns: v.array(joinHeldValidator),
-  handler: (ctx, { id, rows }) => Joins.heads(ctx.db, id, rows),
-});
-
-/** The values a joined run's join holds under `ids`, in their order, as many as its result holds. */
-export const values = query({
-  args: { id: v.id("joins"), ids: v.array(v.id("joinValues")) },
-  returns: v.array(v.any()),
-  handler: (ctx, { id, ids }) => Joins.values(ctx.db, id, ids),
-});
-
-/** A join's ledger, which its run takes back as its handler returns. */
-export const drain = query({
-  args: { id: v.id("joins") },
-  returns: joinDrainValidator,
-  handler: (ctx, { id }) => Joins.drain(ctx.db, id),
-});
-
-/** Ends a run's join before its transaction commits; a pass deletes what it held after. */
-export const leave = mutation({
-  args: { id: v.id("joins") },
-  returns: v.null(),
-  handler: async (ctx, { id }) => {
-    await new Joins(ctx.db).leave(id);
-    await new Pass(ctx).start({ pass: "sweep", join: id });
-    return null;
   },
 });

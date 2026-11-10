@@ -23,7 +23,10 @@ import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { currentRuntime } from "../contract/wire";
 import { Domain } from "../lib/domain";
-import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
+import { EmbeddedDefinitionError, errorMessage, hostedError, inadmissible } from "../lib/error";
+import { Limit } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { validatorJson } from "../schema/meta";
@@ -168,7 +171,7 @@ export class Mutation {
     const run = new Run(ctx, this.installation, undefined);
     try {
       const result = await run.handle(this.handler, authored);
-      await run.drain();
+      await run.settle();
       const author = new Writes(run.capture, this.installation);
       const writes = await author.entries();
       await run.close();
@@ -198,6 +201,7 @@ export class Mutation {
           stamped.push({ log: log.log, digest, raises: false });
         if (woken.has(ref)) await Settle.wake(ctx, ref);
       }
+      await run.capture.unseat();
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
     } catch (error) {
@@ -211,15 +215,21 @@ export class Mutation {
     const handled = await run.handle(this.handler, authored);
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
-    // validator refuses keeps the call's writes: the join keeps them, and the refusal goes back.
+    // validator refuses keeps the call's writes: the rows keep them, and the refusal goes back.
     const refused = this.#refusal(value, run.capture);
     const answered = await run.answer();
-    return {
+    const joined = {
       ...answered,
       value,
       unmetered: run.unmetered,
       ...(refused === undefined ? {} : { refused }),
     };
+    const size = DocumentSize.value([joined]);
+    if (size > LIMITS.functionResultBytes) {
+      const { name } = await ctx.meta.getFunctionMetadata();
+      throw inadmissible("limitExceeded", Limit.result(name, size));
+    }
+    return joined;
   }
 
   #refusal(value: unknown, ids: HostedIds): string | undefined {
@@ -255,7 +265,7 @@ export class Mutation {
     const run = new Run(ctx, this.installation, { replay, files });
     await Tagged.run(pushed.randomSeed, async () => {
       await run.handle(this.handler, authored);
-      await run.drain();
+      await run.settle();
     });
     run.schedules.finish();
     run.uploads.finish();
@@ -340,6 +350,7 @@ export class Mutation {
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, rendered, digests);
+      await capture.unseat();
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     const woken = new Set([...replay.woken, ...unlogged]);

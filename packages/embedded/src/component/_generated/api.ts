@@ -11,7 +11,6 @@
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
 import type * as fields from "../fields.js";
-import type * as joins from "../joins.js";
 import type * as local from "../local.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
@@ -19,7 +18,6 @@ import type * as pages from "../pages.js";
 import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as receipts from "../receipts.js";
-import type * as replays from "../replays.js";
 import type * as replicas from "../replicas.js";
 import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
@@ -74,7 +72,6 @@ const fullApi: ApiFromModules<{
   contracts: typeof contracts;
   definitions: typeof definitions;
   fields: typeof fields;
-  joins: typeof joins;
   local: typeof local;
   meter: typeof meter;
   model: typeof model;
@@ -82,7 +79,6 @@ const fullApi: ApiFromModules<{
   pass: typeof pass;
   protocol: typeof protocol;
   receipts: typeof receipts;
-  replays: typeof replays;
   replicas: typeof replicas;
   reset: typeof reset;
   rev: typeof rev;

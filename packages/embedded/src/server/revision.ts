@@ -43,10 +43,7 @@ type RevisionRow = {
  * revision its replay carried.
  */
 export class RevisionCapture {
-  /**
-   * The revision named for each checkpoint since the run's last nested call, in the order named
-   * across the run and its nested calls; the run's join holds the rest until the run takes them.
-   */
+  /** The revision named for each checkpoint by the run and its nested calls, in the order named. */
   readonly #named = new Map<number, { ordinal: number; revId: string }>();
   #nextNamed = 0;
 
@@ -144,8 +141,8 @@ export class RevisionCapture {
     return { named: this.#nextNamed };
   }
 
-  /** The revisions named since the run's last nested call, by the order they were named in. */
-  flush(): Array<{ ordinal: number; id: string; checkpoint: number }> {
+  /** The revisions the run and its nested calls named, by the order they were named in. */
+  answer(): Array<{ ordinal: number; id: string; checkpoint: number }> {
     return [...this.#named].map(([at, { ordinal, revId }]) => ({
       ordinal: at,
       id: revId,
@@ -153,13 +150,12 @@ export class RevisionCapture {
     }));
   }
 
-  /** From a nested call on, the join holds what was named. */
+  /** Counts on from `named`, the revisions named before this run or by its last nested call. */
   hold({ named }: { named: number }): void {
-    this.#named.clear();
     this.#nextNamed = named;
   }
 
-  /** Takes back the revisions the join held as named. */
+  /** Takes up the revisions a nested call named. */
   absorb(named: ReadonlyArray<{ ordinal: number; id: string; checkpoint: number }>): void {
     for (const { ordinal, id, checkpoint } of named)
       this.#named.set(ordinal, { ordinal: checkpoint, revId: id });

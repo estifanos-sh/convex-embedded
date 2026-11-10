@@ -1150,12 +1150,16 @@ impl<'a, 'e> Session<'a, 'e> {
                 meter
                     .inserted(&def.name, id, written.written)
                     .map_err(typed)?;
-                meter.merged(&def.name, id, &written.merged)
+                meter.merged(&def.name, id, written.written, &written.merged)
             }
             RunWrite::Delete { .. } => meter.deleted(def.merge_fields.len()),
-            RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => {
-                meter.rewritten(&def.name, id, written.read, &written.merged)
-            }
+            RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => meter.rewritten(
+                &def.name,
+                id,
+                written.read,
+                written.written,
+                &written.merged,
+            ),
         }
         .map_err(typed)
     }
@@ -1671,7 +1675,6 @@ impl<'a, 'e> Session<'a, 'e> {
             .urls
             .token(self.env.entropy, &self.state.partition, self.env.now);
         self.state.effects.uploads += 1;
-        self.state.meter.effect();
         Value::String(format!(
             "http://convex-embedded.local/__convex_embedded/upload/{token}"
         ))

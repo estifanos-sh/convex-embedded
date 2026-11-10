@@ -23,7 +23,6 @@ const trio = makeFunctionReference<"mutation">("ceilings:trio");
 const sorts = makeFunctionReference<"mutation">("ceilings:sorts");
 const mixes = makeFunctionReference<"mutation">("ceilings:mixes");
 const keeps = makeFunctionReference<"mutation">("ceilings:keeps");
-const flushed = makeFunctionReference<"mutation">("flushes:flushed");
 const listed = makeFunctionReference<"query">("kinds:listed");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
@@ -126,31 +125,6 @@ export class CeilingCheck {
     const device = new Replica(join(stores, `ceiling-${crypto.randomUUID().slice(0, 8)}.db`), url);
     await device.open(true);
     const hosted = new ConvexHttpClient(url);
-    stage = "flush";
-    const flushes: Record<string, number> = {};
-    for (const [rows, values, effects] of [
-      [0, 0, 0],
-      [1, 0, 0],
-      [0, 1, 0],
-      [0, 0, 1],
-    ])
-      flushes[`${rows}/${values}/${effects}`] = Number(
-        await hosted.mutation(flushed, { rows, values, effects }),
-      );
-    console.log(`ceiling: flush index ranges ${JSON.stringify(flushes)}`);
-    if (flushes["0/0/0"] > LIMITS.flushIndexRanges)
-      failures.push(
-        `flush: the deployment spends ${flushes["0/0/0"]}, the device charges ${LIMITS.flushIndexRanges}`,
-      );
-    for (const [key, charged] of [
-      ["1/0/0", 1],
-      ["0/1/0", 2],
-      ["0/0/1", 0],
-    ] as const)
-      if (flushes[key] - flushes["0/0/0"] > charged)
-        failures.push(
-          `flush ${key}: each spends ${flushes[key] - flushes["0/0/0"]} beyond the fixed part, the device charges ${charged}`,
-        );
     const tried = async (size: Size, dry: boolean): Promise<string> => {
       try {
         await device.mutation(fill, { run: crypto.randomUUID(), ...size, dry });
@@ -513,7 +487,7 @@ export class CeilingCheck {
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
       },
-      stats: { verdicts, spends, plain: ceilings, flushes },
+      stats: { verdicts, spends, plain: ceilings },
     };
     for (const [name, held] of Object.entries(verdicts))
       console.log(`ceiling: ${name} ${JSON.stringify(held)}`);

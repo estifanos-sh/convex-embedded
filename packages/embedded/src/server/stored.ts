@@ -32,7 +32,7 @@ export class Stored {
     return this.#next;
   }
 
-  /** From a nested call on, the run counts from where its join counted. */
+  /** Counts on from `count`, the files stored before this run or by its last nested call. */
   hold(count: number): void {
     this.#next = count;
   }

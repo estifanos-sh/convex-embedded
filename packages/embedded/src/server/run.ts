@@ -12,21 +12,19 @@ import { Meter, type Read } from "../component/meter";
 import type { Carried } from "../component/uploads";
 import { Bases } from "./bases";
 import type { Counters, Join, Joined, JoinReplay, Replay } from "./batch";
-import { Capture, memberKey } from "./capture";
-import type { Held } from "./ledger";
+import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Checkpoints } from "./checkpoints";
-import type { Pending } from "../component/viewed";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
 import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Join as JoinLaw, Serial, Unheld } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -41,8 +39,6 @@ export interface Replayed {
 
 /** {@link RunLaw} */
 export class Run {
-  static readonly #UNHELD: Held = { heads: async () => [], values: async () => [] };
-
   readonly capture: Capture;
   readonly source: Bases | undefined;
   readonly schedules: Allocations;
@@ -51,26 +47,16 @@ export class Run {
   readonly revisions: RevisionCapture;
   readonly #stream: EntropyStream | undefined;
   readonly #time: number | undefined;
-  /** Whether this run's flushes make its join, which it then closes; a joined run carries its caller's. */
-  readonly #owns: boolean;
-  #join: string | undefined;
-  #joined = false;
-  /** Whether the run replays a device's record, which a join its flush makes is admitted for. */
-  readonly #replaying: boolean;
   /** What a joined run's caller carried of its record's replay, which its own nested calls carry. */
-  readonly #replay: JoinReplay | undefined;
+  readonly #replay: Omit<JoinReplay, "checkpoints"> | undefined;
   /** {@link Snapshot} */
   readonly #before: Read;
-  #joins: Read = Meter.UNREAD;
+  #calls: Read = Meter.UNREAD;
   #settling = false;
   #late: Error | undefined;
-  /** {@link JoinLaw} */
-  readonly #wrote = new Map<string, { table: string; rowId: string }>();
-  #handed = false;
-  #viewed = false;
+  #joined = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
-  #held: boolean;
 
   constructor(
     private readonly ctx: Ctx,
@@ -78,37 +64,25 @@ export class Run {
     private readonly replayed: Replayed | undefined,
     joining?: Join,
   ) {
-    this.#owns = joining === undefined;
-    this.#join = joining?.id;
     this.#replay = joining?.replay;
-    this.#replaying = replayed !== undefined || joining?.replay !== undefined;
     this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
-    const hosting = async (table: string, field: string, value: Value) =>
-      await this.capture.lineages.hosted(table, field, value);
-    const join = joining?.id;
-    const views =
-      join === undefined || joining?.replay?.viewed !== true
-        ? undefined
-        : async (table: string, rowId: string) =>
-            await ctx.runQuery(installation.component.replays.views, { id: join, table, rowId });
     this.source =
-      replay !== undefined || joining?.replay !== undefined
-        ? new Bases(
+      replay === undefined
+        ? undefined
+        : new Bases(
             ctx,
             installation,
-            replay === undefined ? [] : Bases.named(replay.pushed.fields),
-            replay?.written ?? [],
-            hosting,
+            Bases.named(replay.pushed.fields),
+            replay.written,
+            async (table: string, field: string, value: Value) =>
+              await this.capture.lineages.hosted(table, field, value),
             async (table: string, field: string, value: Value, ref: string) =>
               await this.capture.lineages.lineage(table, field, value, ref, value),
             (table: string, field: string, value: Value) =>
               this.capture.lineages.held(table, field, value),
-            joining !== undefined,
-            replay?.tails ?? [],
-            views,
-          )
-        : undefined;
+            replay.tails,
+          );
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
     const pushed = replay?.pushed;
@@ -122,24 +96,15 @@ export class Run {
     );
     this.files = new Stored(ctx, replayed?.files ?? joining?.replay?.files ?? []);
     const clocked = pushed ?? joining?.replay;
-    this.#checkpoints = new Checkpoints(pushed?.revisionCheckpoints ?? []);
-    this.#held = joining?.replay?.checkpoints === true;
-    const take = async ({ key, place }: Pending) => {
-      if (pushed !== undefined && !this.#handed) return this.#checkpoints.take({ key, place });
-      const id = this.#join;
-      if (!this.#held || id === undefined) return undefined;
-      const taken = await ctx.runMutation(installation.component.replays.take, {
-        id,
-        key,
-        ...(place === undefined ? {} : { place }),
-      });
-      return taken ?? undefined;
-    };
+    this.#checkpoints = new Checkpoints(
+      pushed?.revisionCheckpoints ?? joining?.replay?.checkpoints ?? [],
+    );
     const clock =
       clocked === undefined
         ? undefined
         : {
-            take,
+            take: async (pending: Parameters<Checkpoints["take"]>[0]) =>
+              this.#checkpoints.take(pending),
             mutationTime: clocked.mutationTime,
             mutationId: String(clocked.counter),
             randomSeed: clocked.randomSeed,
@@ -175,18 +140,27 @@ export class Run {
   }
 
   /**
-   * Hands the join what a nested call wrote as it returns, answering the join and how far the run
-   * counted: all its caller takes up of it.
+   * {@link Seated}: what a nested call answers its caller as it returns, its writes seated: how far
+   * it counted, the rows and fields it and its calls wrote, what each field held before its first
+   * seat, their effects and the checkpoints they took.
    */
-  async answer(): Promise<Pick<Joined, "id" | "embeddedJoined" | "wrote">> {
+  async answer(): Promise<Omit<Joined, "value" | "unmetered" | "refused">> {
     await this.#settled();
     await this.#collect();
-    await this.#flush();
+    await this.capture.seat();
     this.#refuse();
+    const { rows, fields } = this.capture.ledger.answer;
     return {
-      ...(this.#join === undefined ? {} : { id: this.#join }),
       embeddedJoined: this.counters,
-      wrote: [...this.#wrote.values()],
+      rows,
+      fields,
+      held: this.capture.held,
+      effects: [
+        ...this.schedules.answer().map((effect) => ({ kind: "schedule" as const, ...effect })),
+        ...this.uploads.answer().map((effect) => ({ kind: "upload" as const, ...effect })),
+        ...this.revisions.answer().map((effect) => ({ kind: "named" as const, ...effect })),
+      ],
+      taken: this.#checkpoints.taken,
     };
   }
 
@@ -196,37 +170,16 @@ export class Run {
       await this.ctx.runMutation(this.installation.component.fields.collect, dropped);
   }
 
-  /**
-   * Takes back from the run's join everything its nested calls and it wrote, once its handler has
-   * returned, so the run holds its whole ledger again; the join stays open until `close`.
-   */
-  async drain(): Promise<void> {
+  /** {@link Serial}: the run's handler and every nested call it made have returned. */
+  async settle(): Promise<void> {
     await this.#settled();
-    const id = this.#join;
-    if (!this.#owns || id === undefined) return;
-    const { rows, heads, effects } = await this.ctx.runQuery(
-      this.installation.component.protocol.drain,
-      { id },
-    );
-    await this.capture.ledger.absorb(rows, heads);
-    this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));
-    this.uploads.absorb(effects.filter(({ kind }) => kind === "upload"));
-    this.revisions.absorb(
-      effects.flatMap(({ kind, ordinal, id: revId, checkpoint }) =>
-        kind === "named" && checkpoint !== undefined ? [{ ordinal, id: revId, checkpoint }] : [],
-      ),
-    );
     this.#refuse();
   }
 
-  /** Ends the run's join, which no nested call may join once the run's handler has returned. */
+  /** Seats what the rows the run inserted do not hold, once its handler and its calls returned. */
   async close(): Promise<void> {
-    await this.capture.seat();
+    await this.capture.seat([], true);
     await this.#collect();
-    if (this.#owns && this.#join !== undefined) {
-      await this.ctx.runMutation(this.installation.component.protocol.leave, { id: this.#join });
-      this.#join = undefined;
-    }
     this.#refuse();
   }
 
@@ -252,103 +205,23 @@ export class Run {
   /** {@link Snapshot} */
   get unmetered(): Read {
     const { lineages } = this.capture;
-    const own = Meter.more(this.#joins, lineages.unmetered);
+    const own = Meter.more(this.#calls, lineages.unmetered);
     return this.source === undefined ? own : Meter.more(this.source.unmetered, own);
   }
 
   /**
-   * What the run wrote and made since the join last took it up, handed to the join, which the
-   * first such flush makes.
+   * {@link Seated}: seats, before a nested call of the application's, what the run wrote since its
+   * last, and at its first a record's views; a run that seated anything renders.
    */
-  async #flush(open = false): Promise<void> {
-    const { rows, values, stamp } = this.capture.ledger.flush();
-    for (const { table, rowId, plain, inserted } of rows)
-      if (plain || inserted) this.#wrote.set(memberKey(table, rowId), { table, rowId });
-    const effects = [
-      ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
-      ...this.uploads.flush().map((effect) => ({ kind: "upload" as const, ...effect })),
-      ...this.revisions.flush().map((effect) => ({ kind: "named" as const, ...effect })),
-    ];
-    const counters = this.counters;
-    if (
-      rows.length > 0 ||
-      values.length > 0 ||
-      effects.length > 0 ||
-      (open && this.#join === undefined)
-    ) {
-      const reference = this.installation.component.protocol.flush;
-      const path = componentPath(reference) ?? "protocol:flush";
-      const replayed = this.#replaying;
-      let first = true;
-      for (const batch of this.#parts(path, { rows, stamp, effects }, values)) {
-        this.#join = await this.ctx.runMutation(reference, {
-          ...(this.#join === undefined ? {} : { id: this.#join }),
-          replayed,
-          flush: first
-            ? { rows, ...batch, stamp, effects }
-            : { rows: [], ...batch, stamp, effects: [] },
-        });
-        first = false;
-      }
-    }
-    this.#hold(counters);
+  async #seat(): Promise<void> {
+    const views =
+      (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
+      [];
+    if ((await this.capture.seat(views)) > 0) this.#joined = true;
   }
 
-  /** The flush's parts, each within a call's arguments, framed by the join as it stands. */
-  *#parts<Held extends { value: unknown }>(
-    path: string,
-    first: { rows: unknown[]; stamp: number; effects: unknown[] },
-    values: readonly Held[],
-  ): Generator<{ values: Held[] }> {
-    const frame = (rows: unknown[], effects: unknown[]) =>
-      DocumentSize.value([
-        {
-          ...(this.#join === undefined ? {} : { id: this.#join }),
-          replayed: this.#replaying,
-          flush: { rows, values: [], stamp: first.stamp, effects },
-        },
-      ]);
-    let used = frame(first.rows, first.effects);
-    if (used > LIMITS.functionArgumentBytes)
-      throw inadmissible("limitExceeded", Limit.arguments(path, used));
-    let batch: { values: Held[] } = { values: [] };
-    for (const value of values) {
-      const size = DocumentSize.value(value);
-      if (used + size > LIMITS.functionArgumentBytes) {
-        yield batch;
-        batch = { values: [] };
-        used = frame([], []);
-        if (used + size > LIMITS.functionArgumentBytes)
-          throw inadmissible("limitExceeded", Limit.arguments(path, used + size));
-      }
-      batch.values.push(value);
-      used += size;
-    }
-    yield batch;
-  }
-
-  /** From here on the join holds what the run wrote up to `counters` ({@link Unheld}). */
+  /** Counts on from `counters`, how far a nested call or the run's caller counted. */
   #hold(counters: Counters): void {
-    const id = this.#join;
-    const { component } = this.installation;
-    this.capture.ledger.hold(
-      id === undefined || counters.flushes === 0
-        ? Run.#UNHELD
-        : {
-            heads: async (rows) =>
-              rows.length === 0
-                ? []
-                : await this.ctx.runQuery(component.protocol.heads, { id, rows }),
-            values: async (heads) =>
-              heads.length === 0
-                ? []
-                : await this.ctx.runQuery(component.protocol.values, {
-                    id,
-                    ids: heads.map((head) => head.id),
-                  }),
-          },
-      counters,
-    );
     this.schedules.hold(counters.schedules);
     this.uploads.hold(counters.uploads);
     this.files.hold(counters.files);
@@ -375,8 +248,10 @@ export class Run {
           ),
       },
       runQuery: queryCall((reference, args, options) => {
-        if (applicationName(reference) !== undefined) this.#stream?.word();
+        const application = applicationName(reference) !== undefined;
+        if (application) this.#stream?.word();
         return this.capture.turn.queue(async () => {
+          if (application) await this.#seat();
           await this.#guard();
           return await queries(reference, args, options);
         });
@@ -417,7 +292,7 @@ export class Run {
   /**
    * A nested call of an application mutation, which the manifest places as replicated: Convex runs
    * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
-   * device runs it ({@link JoinLaw}), once the run's call before it returned ({@link Serial}).
+   * device runs it ({@link Seated}), once the run's call before it returned ({@link Serial}).
    */
   #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     if (this.#settling)
@@ -452,17 +327,15 @@ export class Run {
     args: Record<string, unknown>,
     entropy: number | undefined,
   ): Promise<unknown> {
+    await this.#seat();
     await this.#guard();
-    await this.#hand();
-    const counters = this.counters;
-    const replay = this.#replay ?? this.#snapshot();
+    const replay = this.#snapshot();
     const name = getFunctionName(reference);
     const carried = {
       ...args,
       [Transport.FIELD]: {
         join: {
-          ...(this.#join === undefined ? {} : { id: this.#join }),
-          counters,
+          counters: this.counters,
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
           unmetered: this.#standing,
@@ -479,52 +352,41 @@ export class Run {
       this.capture.clearMaterialized();
       throw error;
     }
-    const { id, embeddedJoined, value, refused, unmetered, wrote } = joined;
-    this.capture.clearMaterialized(wrote);
-    for (const row of wrote) this.#wrote.set(memberKey(row.table, row.rowId), row);
-    this.#join = id;
-    this.#joins = Meter.more(this.#joins, unmetered);
+    const { embeddedJoined, rows, fields, held, effects, taken, value, refused, unmetered } =
+      joined;
+    this.capture.clearMaterialized([...rows, ...fields]);
+    this.capture.ledger.absorb(rows, fields, embeddedJoined);
+    this.capture.hold(held);
+    this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));
+    this.uploads.absorb(effects.filter(({ kind }) => kind === "upload"));
+    this.revisions.absorb(
+      effects.flatMap(({ kind, ordinal, id, checkpoint }) =>
+        kind === "named" && checkpoint !== undefined ? [{ ordinal, id, checkpoint }] : [],
+      ),
+    );
+    this.#checkpoints.drop(taken);
+    this.#calls = Meter.more(this.#calls, unmetered);
     this.#hold(embeddedJoined);
     if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
     return value;
   }
 
-  /** {@link JoinLaw} */
-  async #hand(): Promise<void> {
-    const pushed = this.#handed ? undefined : this.replayed?.replay.pushed;
-    const views =
-      pushed === undefined
-        ? []
-        : ((await this.source?.hand(
-            async (table, rowId) => await this.capture.base(table, rowId),
-          )) ?? []);
-    const checkpoints = pushed === undefined ? [] : this.#checkpoints.pending;
-    const handing = views.length > 0 || checkpoints.length > 0;
-    await this.#flush(handing);
-    const id = this.#join;
-    if (handing && id !== undefined)
-      await this.ctx.runMutation(this.installation.component.replays.hand, {
-        id,
-        views,
-        checkpoints,
-      });
-    this.#viewed ||= views.length > 0;
-    this.#held ||= checkpoints.length > 0;
-    this.#handed ||= pushed !== undefined;
-  }
-
-  /** {@link JoinLaw}: what a nested call reads of a device's record, beside what its join holds. */
+  /**
+   * {@link Seated}: what a nested call reads of a device's record: its clock, seed and files, and
+   * the checkpoints no call has taken, a restore's revision among them (fields/log.yaml, Carrying).
+   */
   #snapshot(): JoinReplay | undefined {
-    const { replayed } = this;
-    if (replayed === undefined) return undefined;
-    const { pushed } = replayed.replay;
-    return {
-      counter: pushed.counter,
-      mutationTime: pushed.mutationTime,
-      randomSeed: pushed.randomSeed,
-      files: [...replayed.files],
-      viewed: this.#viewed,
-      checkpoints: this.#held,
-    };
+    const pushed = this.replayed?.replay.pushed;
+    const clock =
+      this.#replay ??
+      (pushed === undefined
+        ? undefined
+        : {
+            counter: pushed.counter,
+            mutationTime: pushed.mutationTime,
+            randomSeed: pushed.randomSeed,
+            files: [...(this.replayed?.files ?? [])],
+          });
+    return clock === undefined ? undefined : { ...clock, checkpoints: this.#checkpoints.pending };
   }
 }
