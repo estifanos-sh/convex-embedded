@@ -76,7 +76,7 @@ impl Deployment {
     fn body(&self, at: usize) -> String {
         let id = Self::id(at);
         format!(
-            r#"{{"members":[{{"table":"watch","rowId":"{id}"}}],"changes":[{{"table":"watch","rowId":"{id}","withheld":true}}],"files":[],"result":"{}","resultRows":[],"withheld":true,"resultHash":"b:{at}:{}"}}"#,
+            r#"{{"members":[{{"table":"watch","rowId":"{id}"}}],"changes":[{{"table":"watch","rowId":"{id}"}}],"files":[],"result":"{}","resultRows":[],"withheld":true,"resultHash":"b:{at}:{}"}}"#,
             self.bodies[at], self.bodies[at]
         )
     }
