@@ -335,6 +335,13 @@ export class Lineages {
     await this.#look([...this.#mints(values).values()]);
   }
 
+  /** How many minted ids {@link find} of `values` would look up. */
+  asked(values: unknown): number {
+    return [...this.#mints(values).values()].filter(
+      ({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`),
+    ).length;
+  }
+
   /** {@link Shared} */
   known(): Named[] {
     const out = new Map<string, Named>();
@@ -374,16 +381,25 @@ export class Lineages {
     }
   }
 
+  /** The first of `fields` whose row is an id minted for another table than the field's, or for no replicated one. */
+  stray(fields: readonly { table: string; rowId: string }[]): string | undefined {
+    return fields.find(({ table, rowId }) => {
+      const owner = Minted.owner(rowId);
+      return (
+        owner !== undefined && (owner !== table || !this.installation.tableNames.includes(table))
+      );
+    })?.rowId;
+  }
+
   async bindFields<Field extends { table: string; rowId: string }>(
     fields: readonly Field[],
   ): Promise<Field[]> {
-    const found = await this.#look(
-      fields
-        .filter(({ rowId }) => Minted.owner(rowId) !== undefined)
-        .map(({ table, rowId }) => ({ table, lineage: rowId })),
-    );
+    const mints = this.#mints(fields.map(({ rowId }) => rowId));
+    const found = await this.#look([...mints.values()]);
     return fields.map((field) => {
-      const hosted = found.get(`${field.table}\u0000${field.rowId}`);
+      const minted = mints.get(field.rowId);
+      const hosted =
+        minted === undefined ? undefined : found.get(`${minted.table}\u0000${minted.lineage}`);
       return typeof hosted === "string" ? { ...field, rowId: hosted } : field;
     });
   }

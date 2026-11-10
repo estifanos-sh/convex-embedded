@@ -32,7 +32,6 @@ internal object Limits {
   const val settleBytesRead: Long = 1048576L
   const val settleIndexRanges: Long = 128L
   const val callIndexRanges: Long = 128L
-  const val fieldIndexRanges: Long = 32L
   const val pageDocumentsRead: Long = 2048L
   const val pageBytesRead: Long = 2097152L
   const val pageIndexRanges: Long = 512L
@@ -55,7 +54,7 @@ internal object Limits {
   const val bornIndexRanges: Long = 5L
   const val bornContainerIndexRanges: Long = 9L
   const val addressIndexRanges: Long = 2L
-  const val viewIndexRanges: Long = 13L
+  const val viewIndexRanges: Long = 17L
   const val viewContainerIndexRanges: Long = 3L
   const val mintPage: Long = 32L
   const val stepArgumentBytes: Long = 256L

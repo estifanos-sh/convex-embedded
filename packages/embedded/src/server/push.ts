@@ -222,7 +222,7 @@ export class Push {
     };
     let most: Partial<Usage> = {};
     let ran: Usage | undefined;
-    let fieldsMost = 0;
+    let lookedMost = 0;
     let cut = false;
     let unmetered = Meter.UNREAD;
     const unnamed = new Set<string>();
@@ -230,7 +230,6 @@ export class Push {
       const used = Meter.usage(await meter.metrics());
       if (ran !== undefined) most = Meter.most(most, ran, used);
       ran = used;
-      fieldsMost = Math.max(fieldsMost, pushed.fields.length);
       if (reclaimed !== undefined) {
         answer({ outcome: "out-of-order", readyThrough: reclaimed, rows: [] });
         continue;
@@ -253,10 +252,15 @@ export class Push {
       );
       hold = Meter.max(hold, rows);
       const reserve = Meter.plus(Meter.plus(at === 0 ? Meter.SETTLE : Push.#LATER, folds), rows);
-      const need = Meter.plus(reserve, Meter.record(pushed.fields.length));
-      const limits = await meter.within(need, reserve);
-      if (typeof limits === "string") {
-        if (at === 0) await refuse(pushed, Push.#limited(limits));
+      const { args, ...rest } = pushed;
+      lineages.clear();
+      const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
+      const looked = lineages.asked(ids);
+      lookedMost = Math.max(lookedMost, looked);
+      const need = Meter.plus(reserve, Meter.record(looked));
+      const short = Meter.short(await meter.metrics(), need);
+      if (short !== undefined) {
+        if (at === 0) await refuse(pushed, Push.#limited(short));
         cut = true;
         break;
       }
@@ -268,11 +272,20 @@ export class Push {
         await refuse(pushed, { code: "EMBEDDED_REJECTED", reason: Push.#bounded(pushed.failed) });
         continue;
       }
-      const { args, ...rest } = pushed;
-      lineages.clear();
-      await lineages.find([args, pushed.fields.map(({ rowId }) => rowId)]);
+      const stray = lineages.stray(pushed.fields);
+      if (stray !== undefined) {
+        await refuse(pushed, {
+          code: "EMBEDDED_REJECTED",
+          reason: Push.#bounded(
+            `Embedded field row ${stray} is not an id of its replicated table.`,
+          ),
+        });
+        continue;
+      }
+      await lineages.find(ids);
       const authored = await lineages.bind(recordOf(args) ?? {});
       const fields = await lineages.bindFields(pushed.fields);
+      const limits = await meter.residual(reserve);
       const named = new Set(
         fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
       );
@@ -353,7 +366,7 @@ export class Push {
     }
     const room = cut
       ? 0
-      : await Push.#room(meter, most, ran, Meter.plus(folds, hold), fieldsMost, result);
+      : await Push.#room(meter, most, ran, Meter.plus(folds, hold), lookedMost, result);
     if (born.size > 0) await this.#born(ctx, meter, born);
     return { answers, room };
   }
@@ -381,13 +394,13 @@ export class Push {
     most: Partial<Usage>,
     ran: Usage | undefined,
     held: Partial<Usage>,
-    fields: number,
+    looked: number,
     result: { readonly bytes: number; readonly largest: number },
   ): Promise<number> {
     const metrics = await meter.metrics();
     const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
     const line = Meter.plus(Push.#LATER, held);
-    const need = Meter.max(Meter.plus(line, Meter.record(fields)), Meter.plus(line, each));
+    const need = Meter.max(Meter.plus(line, Meter.record(looked)), Meter.plus(line, each));
     if (Meter.short(metrics, need) !== undefined) return 0;
     const answered =
       result.largest === 0

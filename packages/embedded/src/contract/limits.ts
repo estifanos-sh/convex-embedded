@@ -68,15 +68,13 @@ export const LIMITS_DECLARATION = {
   /**
    * What a push holds back for each record it runs (`component/meter.ts`): `settle*`, what settling
    * a refused record reads after its run; `callIndexRanges`, what the transaction holds free as one
-   * nested call starts, past what its function's modules read; `fieldIndexRanges`, a collaborative
-   * field's reads and writes beyond its nested calls' loads. A device's run of a record it will push
-   * holds the same back.
+   * nested call starts, past what its function's modules read. A device's run of a record it will
+   * push holds the same back.
    */
   settleDocumentsRead: 256,
   settleBytesRead: 1_048_576,
   settleIndexRanges: 128,
   callIndexRanges: 128,
-  fieldIndexRanges: 32,
   /**
    * What one run of a page's query may read beside the rows of its paginated read, which the
    * deployment tiles into pieces, and beside its render of the rows' collaborative fields
@@ -112,16 +110,17 @@ export const LIMITS_DECLARATION = {
    * `foldIndexRanges`, `bornIndexRanges` and `bornContainerIndexRanges`, what a push holds back to
    * fold the fields a record names (`fields/born`): the fold's call once a record, and
    * each field's reads in it, its log, root and rendered (3 to 5 on the local backend by kind), and
-   * what settling each list or tree its kind declares reads (9);
-   * `viewIndexRanges` and
+   * what settling each list or tree its kind declares reads (9); `viewIndexRanges` and
    * `viewContainerIndexRanges`, each collaborative field a record writes, its `B` view and logged
-   * rows, and each list or tree its kind declares. `mintPage`: the ids one `mints` page
-   * files (`component/sequenced/lineage.ts`); `stepArgumentBytes`: the arguments of a step the
-   * component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
-   * key at most; `detach*`, each collaborative field of a row a record deletes
-   * (`component/sequenced/detached.ts`): its marker and head read, then its first pin, or without a
-   * head its first rendered and kept documents, and its marker written. `uploadBytesRead`: the upload row read for each file a record's run stores,
-   * which the replay answers that file by (`component/uploads.ts`).
+   * rows, and each list or tree its kind declares: a text's view on its stale snapshot, a
+   * transaction of its own whose load it counts, read 17 on a cloud deployment (2026-11-10).
+   * `mintPage`: the ids one `mints` page files (`component/sequenced/lineage.ts`);
+   * `stepArgumentBytes`: the arguments of a step the component schedules itself (a sequencer wake,
+   * a field's reap, a pass's run), a `fieldRef` or a key at most; `detach*`, each collaborative
+   * field of a row a record deletes (`component/sequenced/detached.ts`): its marker and head read,
+   * then its first pin, or without a head its first rendered and kept documents, and its marker
+   * written. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
+   * replay answers that file by (`component/uploads.ts`).
    */
   replayDocumentsRead: 16,
   replayBytesRead: 16_384,
@@ -142,7 +141,7 @@ export const LIMITS_DECLARATION = {
   bornIndexRanges: 5,
   bornContainerIndexRanges: 9,
   addressIndexRanges: 2,
-  viewIndexRanges: 13,
+  viewIndexRanges: 17,
   viewContainerIndexRanges: 3,
   mintPage: 32,
   stepArgumentBytes: 256,

@@ -360,9 +360,8 @@ struct Replay {
     /// inserted.
     viewed: FxHashMap<String, FxHashSet<String>>,
     minted: FxHashMap<String, FxHashSet<String>>,
-    /// How many fields `fields` holds, and what the push holds back to fold them.
+    /// How many fields `fields` holds.
     placed: usize,
-    born: usize,
     /// The rows the run wrote a collaborative field of since its last seat.
     seats: Seats,
     /// The record's run, then each nested application call it is in, innermost last.
@@ -558,9 +557,7 @@ impl Meter {
     /// The collaborative fields of `merged` set, each to a value of its JSON's length, in a row
     /// `size` bytes long: its record and queue rows, its `B` and its view once a record, what the
     /// push holds back to fold it, each by the lists and trees its kind declares, and the row's
-    /// next seat; a row the run's first call seated a view in besides, when the field is new to
-    /// the record. A record of more fields than a push starts one of is refused
-    /// (docs/spec/runtime/limits/transactions.yaml, Started).
+    /// next seat.
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -588,16 +585,6 @@ impl Meter {
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
-            replay.born += born;
-            let start = Limits::SETTLE_INDEX_RANGES
-                + 3 * Limits::CALL_INDEX_RANGES
-                + Limits::FOLD_INDEX_RANGES
-                + fields * Limits::FIELD_INDEX_RANGES
-                + replay.born;
-            if start > Limits::INDEX_RANGES {
-                let metric = Metric::DatabaseQueries;
-                return Err(refuse(metric, metric.limit()));
-            }
             self.predict(&[
                 (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ),
                 (Metric::BytesRead, Limits::FIELD_BYTES_READ),

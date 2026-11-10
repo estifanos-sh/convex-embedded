@@ -29,7 +29,6 @@ extension Wire {
     static let settleBytesRead: Int = 1048576
     static let settleIndexRanges: Int = 128
     static let callIndexRanges: Int = 128
-    static let fieldIndexRanges: Int = 32
     static let pageDocumentsRead: Int = 2048
     static let pageBytesRead: Int = 2097152
     static let pageIndexRanges: Int = 512
@@ -52,7 +51,7 @@ extension Wire {
     static let bornIndexRanges: Int = 5
     static let bornContainerIndexRanges: Int = 9
     static let addressIndexRanges: Int = 2
-    static let viewIndexRanges: Int = 13
+    static let viewIndexRanges: Int = 17
     static let viewContainerIndexRanges: Int = 3
     static let mintPage: Int = 32
     static let stepArgumentBytes: Int = 256

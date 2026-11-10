@@ -32,7 +32,6 @@ impl Limits {
     pub const SETTLE_BYTES_READ: usize = 1_048_576;
     pub const SETTLE_INDEX_RANGES: usize = 128;
     pub const CALL_INDEX_RANGES: usize = 128;
-    pub const FIELD_INDEX_RANGES: usize = 32;
     pub const PAGE_DOCUMENTS_READ: usize = 2_048;
     pub const PAGE_BYTES_READ: usize = 2_097_152;
     pub const PAGE_INDEX_RANGES: usize = 512;
@@ -55,7 +54,7 @@ impl Limits {
     pub const BORN_INDEX_RANGES: usize = 5;
     pub const BORN_CONTAINER_INDEX_RANGES: usize = 9;
     pub const ADDRESS_INDEX_RANGES: usize = 2;
-    pub const VIEW_INDEX_RANGES: usize = 13;
+    pub const VIEW_INDEX_RANGES: usize = 17;
     pub const VIEW_CONTAINER_INDEX_RANGES: usize = 3;
     pub const MINT_PAGE: usize = 32;
     pub const STEP_ARGUMENT_BYTES: usize = 256;

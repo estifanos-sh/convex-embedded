@@ -43,8 +43,9 @@ Undercounted:
     Nothing is undercounted, so the device refuses every write the deployment would for what the
     run did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base
     costs more than its bound, replay reads of rows it lacked, a seated row stored again where its
-    push rendered other than its run wrote, a view the first call seats where it moves the value)
-    the replay refuses and archives, never lost.
+    push rendered other than its run wrote, a view the first call seats where it moves the value,
+    a lookup of more minted ids than a push starts a record naming (Started)) the replay refuses
+    and archives, never lost.
   from: [Predicted, principles.NoLoss]
   checked: [ceiling]
 
@@ -86,15 +87,27 @@ Guarded:
 Started:
   rule: >-
     A push starts a record only while its transaction holds back, past a refusal's settling cost and
-    the fold of the fields it names (fields/log.yaml, Born), three nested calls' loads
-    (`callIndexRanges`: the replicated mutation, the `B` it reads, its enqueue) and
-    `fieldIndexRanges` for each field it names, since a call crossing a limit before its handler
-    fails the transaction uncatchably; a first record that cannot is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded` and archived. A device's run of a mutation it will push holds the same back for
-    the fields it has named, from nothing spent, as a push's first record starts, so the field
-    that would carry the record past it is refused there, and the device's ceiling on a record's
-    fields is the deployment's.
+    the fold of the fields it names (fields/log.yaml, Born), what it can spend before the record's
+    handler runs that no guard holds: the load of the record's own call (`callIndexRanges`) and, when
+    the record names ids a replica minted, the load of their lookup, an index range and three
+    `mints` pages (`mintBytes`) for each id, the most a lookup reads. The record's call is handed
+    what the transaction has left past the settling cost and the fold once the lookup ran, so no
+    later step spends what the lookup took. Every later call starts only while a call's load is free
+    (Guarded) and a crossing within a handler is refused typed, so no call crosses a limit as its
+    modules load, which fails the transaction uncatchably; a first record that cannot start is
+    refused `EMBEDDED_INADMISSIBLE` `limitExceeded` and archived. A record naming a field of a row
+    whose minted id is not of the field's replicated table is refused `EMBEDDED_REJECTED` before
+    any lookup. A device's run of a mutation it will push holds no gate of its own: its prediction
+    of a record's fields (Predicted) passes this before the record's start could, so the device's
+    ceiling on a record's fields is the deployment's.
   from: [Convex, Guarded, Predicted]
+  source:
+    - name: convex-backend run_udf
+      what: a nested call's error before its handler upgraded to a system error
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
+    - name: convex-backend Transaction::set_transaction_limits
+      what: a nested call capped at the transaction's usage as it starts plus the budget handed to it
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/database/src/transaction.rs
   checked: [ceiling]
 
 Line:

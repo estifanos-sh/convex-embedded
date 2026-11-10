@@ -113,23 +113,14 @@ export class Meter {
    */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
 
-  /**
-   * The index ranges a record's run reads for each collaborative field it names, beyond its nested
-   * calls' loads: `B` (its version root, two ranges for each of a text's trees, its batch's log
-   * page, the writer's records past the base or its fold cursor, the field's head) and the rows
-   * its enqueue writes and reads (its record, queue entry, named ids and admission), held back
-   * twice over.
-   */
-  static readonly FIELD: Partial<Usage> = { databaseQueries: LIMITS.fieldIndexRanges };
-
-  /**
-   * The most a record's run of `fields` collaborative fields can spend before its handler's own
-   * reads, which a crossing within the handler refuses catchably: three nested calls (the
-   * replicated mutation itself, the `B` it reads when the push did not read it ahead, and its
-   * enqueue), each held back as {@link CALL}, and {@link FIELD} for each field ({@link Started}).
-   */
-  static record(this: void, fields: number): Partial<Usage> {
-    return { databaseQueries: 3 * LIMITS.callIndexRanges + fields * LIMITS.fieldIndexRanges };
+  /** {@link Started}, of a record whose lookup names `looked` minted ids. */
+  static record(this: void, looked: number): Partial<Usage> {
+    if (looked === 0) return { databaseQueries: LIMITS.callIndexRanges };
+    return {
+      databaseQueries: 2 * LIMITS.callIndexRanges + looked,
+      documentsRead: 3 * looked,
+      bytesRead: 3 * looked * LIMITS.mintBytes,
+    };
   }
 
   /** {@link Born}: what a push holds back to fold `rows` rows of `bytes` bytes, their kinds declaring `containers` lists and trees. */
