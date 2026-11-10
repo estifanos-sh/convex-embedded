@@ -94,6 +94,7 @@ export class Bases {
       value: Value,
       ref: string,
     ) => Promise<Value>,
+    private readonly lineaged: (table: string, field: string, value: Value) => Value | undefined,
     entered: boolean,
     tails: readonly { field: string; tail: Tailed }[],
     private readonly views?: (table: string, rowId: string) => Promise<ReplayView[]>,
@@ -341,7 +342,9 @@ export class Bases {
     if (seen !== undefined) return await this.#moved(table, field, value, seen);
     const kind = this.installation.kinds.get(table)?.get(field);
     let held = value;
-    let carried: { value?: Value } | undefined;
+    const known = held === undefined ? undefined : this.lineaged(table, field, held);
+    let carried: { value?: Value } | undefined =
+      held === undefined ? {} : known === undefined ? undefined : { value: known };
     const ask = async (entered: boolean) => {
       const tail = this.#tails.get(ref)?.wire;
       const args = {
@@ -351,6 +354,7 @@ export class Bases {
         holds: {
           digest: hashValue(Domain.PLAIN, held ?? null),
           ...(carried === undefined ? {} : { carried }),
+          ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
         },
         ...(tail === undefined ? {} : { tail }),
         ...(row === undefined ? {} : { row }),

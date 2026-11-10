@@ -123,8 +123,8 @@ Snapshot:
     document for is read in the transaction, for one inserted past that snapshot is there, and an
     id absent from both is never inserted, so that read meets no writer. A stale answer stands
     only where its snapshot is its transaction's: the row a record names is read there only when the
-    stale query answers the transaction's own snapshot (Fence); a view adopts only in its
-    transaction (Adopted); and `pairs`' finding no insertion stands only at the transaction's
+    stale query answers the transaction's own snapshot (Fence); a view adopts only on its
+    transaction's snapshot (Adopted); and `pairs`' finding no insertion stands only at the transaction's
     snapshot, a lineage it finds on any, for an insertion never changes once written
     (fields/lineage.yaml, Unhosted). Nothing reads its own
     transaction through a bound at its snapshot, and a nested write hands its rows, what it showed
@@ -495,11 +495,14 @@ Adopted:
     compiles from what the field renders and every device converges on the value the handler wrote,
     the plain write's included. A push's record adopts in its view, which its own run makes of every
     field it names before any nested call, a joined run reading the views it handed (mutations/nested.yaml,
-    Join): a view handed the digest of what the row holds answers only that it differs, as a stale
-    view always does, for the deployment dot an adopt takes is its transaction's (Snapshot). The
-    record then reads its row in its transaction and asks again there, handed the digest and value
-    of what that row holds, so a stale view whose snapshot was older than the row's read finds no
-    difference there and adopts nothing. Handed the value in its transaction, a view that differs
+    Join): its stale view is handed the digest and value of what the row holds as the run read it
+    on its transaction's snapshot, and that snapshot, and adopts there only where its own snapshot
+    is the one named, for the deployment dot an adopt takes is its transaction's (Snapshot); a stale
+    view on an older snapshot, or one handed only the digest because the value holds an id whose
+    lineage the run has not read, answers only that it differs. The record then reads its row in
+    its transaction and asks again there, handed the digest and value of what that row holds, so a
+    stale view whose snapshot was older than the row's read finds no difference there and adopts
+    nothing. Handed the value in its transaction, a view that differs
     compiles the row at the count past
     what is shown, answers the handler from the field with that row logged, and hands it up; the
     push's transaction logs it before the record's rows. As a hosted run's write, it reads its dot and the log past its

@@ -102,6 +102,7 @@ const viewArgs = v.object({
     v.object({
       digest: v.string(),
       carried: v.optional(v.object({ value: v.optional(v.any()) })),
+      at: v.optional(v.int64()),
     }),
   ),
 });
@@ -129,7 +130,7 @@ const viewed = async (
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
   const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
-  if (differs && (!entered || holds.carried === undefined))
+  if (differs && (holds.carried === undefined || (!entered && holds.at !== snapshot)))
     return {
       tail: opened.tail.delta,
       started: opened.root !== null,

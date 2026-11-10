@@ -671,7 +671,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           after: ArrayBuffer;
           entered: boolean;
           field: string;
-          holds?: { carried?: { value?: any }; digest: string };
+          holds?: { at?: bigint; carried?: { value?: any }; digest: string };
           kind: any;
           render?: true;
           row?: ArrayBuffer;

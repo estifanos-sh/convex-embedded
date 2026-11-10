@@ -121,6 +121,12 @@ export class Lineages {
     return Lineages.#rewrite(field, value, references, named);
   }
 
+  /** `lineage`, when every id `value` holds has its lineage held without a call. */
+  held<T>(table: string, field: string, value: T): T | undefined {
+    const { value: named, ids } = this.placed(table, field, value);
+    return ids.length === 0 ? named : undefined;
+  }
+
   /** {@link Unhosted} */
   placed<T>(table: string, field: string, value: T): { value: T; ids: Positions[] } {
     const references = this.#references(table, field, value);

@@ -62,8 +62,10 @@ Calls:
     reads each row it names on the snapshot, an application query, for a component reads no
     application table; `fields/view` answers its handler's reads before the handler runs and
     `fields/push` logs its writes after, for the handler is the application's code and runs in the
-    application's context between them; a record whose view finds the row differs asks
-    `fields/view` once more in its transaction (fields/log.yaml, Adopted), and an id `fields/pairs`
+    application's context between them, its view adopting a row that differs on the transaction's
+    snapshot; a view whose stale snapshot is older, or that was handed no value for an id the run
+    has no lineage of, finds the row differs and asks `fields/view` once more in its transaction
+    (fields/log.yaml, Adopted), and an id `fields/pairs`
     finds no insertion for on an older snapshot is looked up by `fields/lineages` there
     (fields/lineage.yaml, Unhosted), for a stale snapshot may be older than the transaction's
     (runtime/meta.yaml, Stale). A batch reads no admission before its records, each
