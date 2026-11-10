@@ -496,6 +496,19 @@ CatchUp:
   from: [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost]
   checked: [paged, relaunch]
 
+Known:
+  rule: >-
+    A read hands the fingerprints the device names to its runs until one answers rows, and none to
+    a later run, the rest of the span past it: the device sends them in no page order (sorted, as
+    the store holds them, Unchanged), so no run past the first can be handed only those of its
+    range. The later run answers each row it read, as an open's does, and the re-run leaves out of
+    its answer each row but a withheld one whose fingerprint the device names, naming every member.
+    So a read's runs take the device's fingerprints once, never once a run, and what a later run
+    carries across its call is the rows it read. A `rows` read, which answers `split` for a span
+    its first piece does not hold whole, holds the rest past that piece pending and runs no later
+    run.
+  from: [Reduced, Watch, queries/pagination.Split, principles.Cost]
+
 Cost:
   rule: >-
     A watch costs what the page returns, within a log factor, once for every device holding the
@@ -524,14 +537,14 @@ Reduced:
     read's answer is built from: every row's fingerprint in page order, the rows whose fingerprint
     the device does not name, each with the fields the read seals a capability for, and the part
     unless the device names its hash, an open's or re-run's every withheld row and its members
-    too. So no row crosses the call whole but those the answer carries, and each row is hashed and
-    tested for disclosure once, where it was read. A value the run returns that is no Convex value
+    too. So no row crosses the call whole but those the answer carries and a later run's (Known),
+    and each row is hashed and tested for disclosure once, where it was read. A value the run returns that is no Convex value
     is refused as Convex's own crossing refuses it, and the reads of the files the rows name
     (`_storage`) draw on the same residual budget as the handler's, so a run they carry past it is
     refused alone, `limitExceeded`. A run the tiling drops (it read none of its
     pin's rows, or fewer than its page) answers its cursor and reads alone. A read making a
     further call into the component for what one call returns, or a transport answering rows the
-    answer drops, is a bug.
+    answer drops but a later run's, is a bug.
   from:
     [Transport, Sealed, Cost, Lean, Unreturned, runtime/limits/transactions.Line, principles.Cost]
   source:

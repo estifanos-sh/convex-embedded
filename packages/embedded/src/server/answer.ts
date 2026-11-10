@@ -22,6 +22,7 @@ import { Position } from "./position";
 import type { Minted, QueryRow } from "./query";
 import type {
   Fingerprint,
+  Known,
   Lean,
   Projected,
   Reduced,
@@ -208,6 +209,25 @@ export class Answer {
       files: await Answer.#files(ctx, sent, stored),
       ...(part.resultHash === ask.result ? {} : { part: Answer.#part(value, rows, part) }),
       resultHash: part.resultHash,
+    };
+  }
+
+  /** {@link Known}: a re-run's later run, which named no fingerprints, less each row `known` holds. */
+  static kept(this: void, answered: Answered, known: ReadonlySet<string>): Answered {
+    const prints = new Uint8Array(answered.prints);
+    const changes = answered.changes.filter(
+      (change, at) =>
+        !("fields" in change) || !known.has(Hex.encode(prints.subarray(at * 8, at * 8 + 8))),
+    );
+    if (changes.length === answered.changes.length) return answered;
+    const named = new Set(
+      changes.flatMap((change) => ("files" in change ? (change.files ?? []) : [])),
+    );
+    return {
+      ...answered,
+      members: answered.changes.map(({ table, rowId }) => ({ table, rowId })),
+      changes,
+      files: answered.files.filter(({ storageId }) => named.has(storageId)),
     };
   }
 

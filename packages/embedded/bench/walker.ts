@@ -27,6 +27,8 @@
  *   wholly replaced records, as `walker/runs.ts` does;
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
  *   watched queries, as `walker/shells.ts` does;
+ * - `known` counts the fingerprint bytes a re-run's pieces take and the rows its answer carries
+ *   over a held page of `n` and `10n` rows, as `walker/known.ts` does;
  * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
  *   spends, as `walker/failover.ts` does;
  * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
@@ -58,6 +60,7 @@ import { CarryCost } from "./walker/carry";
 import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { BlockCases } from "./walker/block";
+import { KnownCost } from "./walker/known";
 import { Scale } from "./walker/scale";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -110,6 +113,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "runs") {
   const { lines, flat } = RunsCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "known") {
+  const { lines, flat } = await KnownCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "shells") {

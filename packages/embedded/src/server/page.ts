@@ -27,6 +27,7 @@ import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yam
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Fingerprint,
+  Known,
   Lean,
   Owed,
   Reduced,
@@ -203,8 +204,8 @@ interface Ran {
   journaled?: true;
 }
 
-/** A piece a tiling holds: its page, and the run that read it, unless pending. */
-type Piece = { input: PageInput; run?: Run };
+/** A piece a tiling holds: its page, and the run that read it, unless pending ({@link Known}). */
+type Piece = { input: PageInput; run?: Run; unasked?: true };
 
 /** What is left of a span past a run: where it starts, the rows it owes, and the pin it counts to. */
 interface Rest {
@@ -225,6 +226,7 @@ export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
   static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true };
+  static readonly #UNASKED = new ArrayBuffer(0);
 
   constructor(private readonly installation: Installation) {}
 
@@ -294,20 +296,29 @@ export class Page {
     return await this.tile(ctx, bounds, span, count, Page.#OPENED, pin ?? undefined);
   }
 
+  /** {@link Known} */
   private async answers(
     ctx: Reader,
     bounds: Bounds,
     pieces: ReadonlyArray<Piece>,
+    ask: Ask,
   ): Promise<PageResult[]> {
     const results: PageResult[] = [];
-    for (const { run } of pieces) {
-      results.push(
-        run === undefined
-          ? { pending: true }
-          : run.refused !== undefined
-            ? Page.refused(run.refused)
-            : await this.paged(ctx, bounds, Page.answeredBy(run)),
-      );
+    let known: Set<string> | undefined;
+    for (const { run, unasked } of pieces) {
+      if (run === undefined) results.push({ pending: true });
+      else if (run.refused !== undefined) results.push(Page.refused(run.refused));
+      else {
+        const answered = Page.answeredBy(run);
+        const held = unasked === true ? (known ??= Answer.known(ask.known)) : undefined;
+        results.push(
+          await this.paged(
+            ctx,
+            bounds,
+            held === undefined ? answered : Answer.kept(answered, held),
+          ),
+        );
+      }
     }
     return results;
   }
@@ -340,7 +351,7 @@ export class Page {
     if (request.kind === "open") {
       try {
         pieces = await this.opened(ctx, request, bounds);
-        pages = await this.answers(ctx, bounds, pieces);
+        pages = await this.answers(ctx, bounds, pieces, Page.#OPENED);
       } catch (error) {
         const why = Page.failed(error);
         if (why === undefined) throw error;
@@ -350,7 +361,7 @@ export class Page {
       const covered = Page.covered(await bounds.open(request));
       const ask = { known: request.known, whole: true };
       pieces = await this.tile(ctx, bounds, covered, request.rows, ask, request.pin);
-      pages = await this.answers(ctx, bounds, pieces);
+      pages = await this.answers(ctx, bounds, pieces, ask);
     }
     const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
     return { pages: await Page.carried(ctx, pages), spans };
@@ -378,7 +389,8 @@ export class Page {
    * The pieces `span` is held in at the call's one snapshot ({@link Pass}): one run asking what the
    * device asked, and past it only what that run could not take. What the call's transaction no
    * longer holds back as much as its largest run spent, or what a search's one `paginate` leaves
-   * ({@link Spent}), is one pending page its watch splits.
+   * ({@link Spent}), is one pending page its watch splits, as is what a `rows` read's first piece leaves
+   * ({@link Known}).
    */
   private async tile(
     ctx: Reader,
@@ -392,6 +404,7 @@ export class Page {
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
     let next: Rest | undefined = { span, rows, pin };
+    let asking = ask;
     while (next !== undefined) {
       const before = await meter.used();
       const { tiled, rest, run } = await this.step(
@@ -399,18 +412,23 @@ export class Page {
         bounds,
         next.span,
         next.rows,
-        ask,
+        asking,
         next.pin,
       );
       if (tiled !== undefined)
         pieces.push({
           input: this.piece(tiled.span, tiled.run, tiled.endCursor, next),
           run: tiled.run,
+          ...(asking === ask ? {} : { unasked: true as const }),
         });
+      if (tiled?.run.answered !== undefined && ask.known.byteLength > 0)
+        asking = { ...ask, known: Page.#UNASKED };
       most = Meter.most(most, before, await meter.used());
       if (
         rest !== undefined &&
-        (run.journaled === true || !(await meter.reserve(Meter.plus(most, Page.#LATER))))
+        ((!ask.whole && pieces.length > 0) ||
+          run.journaled === true ||
+          !(await meter.reserve(Meter.plus(most, Page.#LATER))))
       ) {
         pieces.push({ input: this.pending(rest) });
         break;

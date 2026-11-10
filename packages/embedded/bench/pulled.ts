@@ -3,10 +3,11 @@ import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import type { Value } from "convex/values";
+import { convexToJson, type Value } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/generated";
 import { EmbeddedError } from "../src/lib/error";
+import { fingerprint, hashDocument } from "../src/lib/hash";
 import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
@@ -14,7 +15,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Pass } from "../../../docs/spec/queries/pagination.yaml";
 import type { Answers } from "../../../docs/spec/sync/replication.yaml";
-import type { Alone, Standing } from "../../../docs/spec/sync/pages.yaml";
+import type { Alone, Known, Standing } from "../../../docs/spec/sync/pages.yaml";
 
 const seed = makeFunctionReference<"mutation">("pulled:seed");
 const set = makeFunctionReference<"mutation">("pulled:set");
@@ -33,6 +34,9 @@ const SAMPLES = 3;
 const PIECE_ROWS = 24;
 const PIECE_BYTES = 900_000;
 const PIECE_WAIT_MS = 30_000;
+const RERUN = [640, 6_400];
+const WIDE_BYTES = 4_000;
+const WIDE_BATCH = 2_000;
 
 type Json = Record<string, unknown>;
 type Page = { page: { n: number; body: string }[]; isDone: boolean };
@@ -56,6 +60,8 @@ type Sample = { ms: number; execution: number; documents: number; runs: number }
  *    answers reports the refusal, never loading for good.
  * 8. `cost`: an `embedded:pull` open and a `controls:rows` read of the same layout at each size,
  *    interleaved, each past Convex's cache; and a device's own pull of each at the largest table.
+ * 9. `rerun`: pages of 640 and 6,400 rows re-run and watched after one edit: pieces, transport
+ *    argument bytes ({@link Known}), answer bytes and the plain query's.
  */
 export class PulledCheck {
   constructor(private readonly setting: Setting) {}
@@ -230,6 +236,84 @@ export class PulledCheck {
           failures.push(`cost ${size} ${asked}: ${mine.documents} documents`);
       }
     }
+
+    phase = "rerun";
+    const runtime = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+    const bytesOf = (value: unknown): number => JSON.stringify(convexToJson(value as Value)).length;
+    const reran = async (on: string, asked: number): Promise<Json> => {
+      const id = (unique += 1);
+      const opened = record(
+        await hosted.query(pull, {
+          request: {
+            kind: "open",
+            runtime,
+            functionName: "pulled:rows",
+            args: { run: on, paginationOpts: { numItems: asked, cursor: null, id } },
+          },
+        }),
+      );
+      const [first] = (opened?.pages as Json[] | undefined) ?? [];
+      const [input] = (opened?.spans as Json[] | undefined) ?? [];
+      const changes = first?.changes;
+      if (input === undefined || !Array.isArray(changes))
+        return { asked, error: `the open answered ${JSON.stringify(first).slice(0, 200)}` };
+      const known = new Uint8Array(changes.length * 8);
+      for (const [at, change] of (changes as Json[]).entries())
+        known.set(
+          fingerprint(
+            String(change.table),
+            String(change.rowId),
+            hashDocument(change.fields),
+            [],
+            [],
+          ),
+          at * 8,
+        );
+      const { dirty: _dirty, ...span } = input;
+      await hosted.mutation(set, { run: on, n: Math.floor(asked / 2), body: `edited ${id}` });
+      const rerun = { request: { kind: "rerun", runtime, ...span, known: known.buffer } };
+      const watch = {
+        request: { kind: "rows", runtime, ...span, known: known.buffer, result: first?.resultHash },
+      };
+      const again = await sampled("embedded:pull", () => hosted.query(pull, rerun));
+      const watched = await sampled("embedded:pull", () => hosted.query(pull, watch));
+      const answered = (record(again.answer)?.pages as Json[] | undefined) ?? [];
+      const ran = answered.filter((page) => page.pending !== true).length;
+      const plain = await hosted.query(plainRows, {
+        run: on,
+        paginationOpts: { numItems: asked, cursor: null, id },
+      });
+      return {
+        asked,
+        opened: ((opened?.pages as unknown[] | undefined) ?? []).length,
+        pieces: ran,
+        pending: answered.length - ran,
+        prints: changes.length,
+        known: known.byteLength,
+        arguments: {
+          rerun: bytesOf(rerun),
+          rows: bytesOf(watch),
+          transports: ran * known.byteLength,
+        },
+        results: { rerun: bytesOf(again.answer), rows: bytesOf(watched.answer) },
+        split: record(watched.answer)?.split === true,
+        rerun: again.sample,
+        rows: watched.sample,
+        plain: bytesOf(plain),
+      };
+    };
+    const reruns: Json[] = [];
+    for (const asked of RERUN) reruns.push({ layout: BYTES, ...(await reran(table, asked)) });
+    const wide = `${run}-wide`;
+    phase = "rerun seed";
+    for (let from = 0; from < Math.max(...RERUN); from += WIDE_BATCH) {
+      await seeded(seed, { run: wide, from, count: WIDE_BATCH, bytes: WIDE_BYTES });
+      await seeded(plainSeed, { run: wide, count: WIDE_BATCH, bytes: WIDE_BYTES, from });
+    }
+    phase = "rerun wide";
+    for (const asked of RERUN) reruns.push({ layout: WIDE_BYTES, ...(await reran(wide, asked)) });
+    console.log(`check pulled: rerun ${JSON.stringify(reruns)}`);
+    writeFileSync(`${out}.backend.${scale}.pulled-rerun.json`, JSON.stringify(reruns, null, 2));
 
     console.log(`check pulled: cost ${JSON.stringify(table_rows)}`);
     writeFileSync(`${out}.backend.${scale}.pulled-cost.json`, JSON.stringify(table_rows, null, 2));
