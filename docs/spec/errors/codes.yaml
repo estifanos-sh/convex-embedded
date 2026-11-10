@@ -68,8 +68,9 @@ Definition:
 
 Stale:
   rule: >-
-    `EMBEDDED_SNAPSHOT_STALE` is a stale view (`useStaleSnapshot`) answering below its transaction's
-    snapshot; no path reaches it.
+    `EMBEDDED_SNAPSHOT_STALE` is a settle's fold whose stale view (`useStaleSnapshot`) judged a row
+    its transaction reads otherwise (fields/log.yaml, Unmoved): the fold writes nothing and the
+    settle hands a successor, so no caller sees it, and no device path reaches it.
   from: [Typed]
 
 Runtime:

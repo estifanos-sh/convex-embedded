@@ -449,22 +449,29 @@ const compiledValidator = v.object({
       unstarted: v.optional(v.literal(true)),
     }),
   ),
-  read: readValidator,
+  at: v.int64(),
 });
+
+const compiling = async (
+  db: QueryCtx["db"],
+  snapshot: bigint,
+  writes: readonly Infer<typeof hostingValidator>[],
+  entered: boolean,
+): Promise<Infer<typeof compiledValidator>> => {
+  const compiled = [];
+  for (const write of writes) {
+    const step = await Writing.compile(db, snapshot, write, new Tail(), entered);
+    if (step !== undefined) compiled.push({ field: write.field, ...step });
+  }
+  return { compiled, at: snapshot };
+};
 
 /** {@link Hosted}, {@link Snapshot} */
 export const compile = internalQuery({
   args: { writes: v.array(hostingValidator) },
   returns: compiledValidator,
-  handler: async (ctx, { writes }) => {
-    const snapshot = ctx.meta.getSnapshotTs();
-    const compiled = [];
-    for (const write of writes) {
-      const step = await Writing.compile(ctx.db, snapshot, write);
-      if (step !== undefined) compiled.push({ field: write.field, ...step });
-    }
-    return { compiled, read: await Meter.read(ctx.meta) };
-  },
+  handler: async (ctx, { writes }) =>
+    await compiling(ctx.db, ctx.meta.getSnapshotTs(), writes, false),
 });
 
 const hostedValidator = v.union(
@@ -479,7 +486,6 @@ const hostedValidator = v.union(
       }),
     ),
     named: v.array(namedValidator),
-    read: readValidator,
     woken: v.array(v.string()),
   }),
 );
@@ -491,14 +497,16 @@ export const hosted = mutation({
   handler: async (ctx, { writes, bump }): Promise<Infer<typeof hostedValidator>> => {
     if (!(await Stamp.stands(ctx))) return null;
     await Secret.open(ctx.db);
-    const { compiled, read }: Infer<typeof compiledValidator> =
+    const snapshot = ctx.meta.getSnapshotTs();
+    const stale: Infer<typeof compiledValidator> =
       writes.length === 0
-        ? { compiled: [], read: Meter.UNREAD }
+        ? { compiled: [], at: snapshot }
         : await ctx.runQuery(internal.fields.compile, { writes }, { useStaleSnapshot: true });
+    const { compiled } =
+      stale.at < snapshot ? await compiling(ctx.db, snapshot, writes, true) : stale;
     const based = new Map(
       writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
     );
-    const snapshot = ctx.meta.getSnapshotTs();
     const writing = new Writing(ctx.db, snapshot);
     for (const row of bump) await writing.bump(row);
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
@@ -533,7 +541,7 @@ export const hosted = mutation({
       } else if (written !== undefined) await writing.shown(field, written.digest);
       if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
     }
-    return { logged, named, read, woken: [...woken] };
+    return { logged, named, woken: [...woken] };
   },
 });
 

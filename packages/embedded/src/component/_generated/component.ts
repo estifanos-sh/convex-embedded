@@ -348,11 +348,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             log: string;
           }>;
           named: Array<{ id: string; lineage: string; table: string }>;
-          read: {
-            bytesRead: number;
-            databaseQueries: number;
-            documentsRead: number;
-          };
           woken: Array<string>;
         },
         Name

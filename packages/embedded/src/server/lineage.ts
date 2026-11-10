@@ -361,12 +361,7 @@ export class Lineages {
   }
 
   /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */
-  hand(
-    pairs: readonly Named[],
-    numbers: readonly { table: string; number: number }[],
-    read: Read = Meter.UNREAD,
-  ): void {
-    this.#unmetered = Meter.more(this.#unmetered, read);
+  hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
     for (const { table, number } of numbers) this.#numbers.set(table, number);
     for (const { table, id, lineage } of pairs) {
       this.#found.set(`${table}\u0000${lineage}`, id);

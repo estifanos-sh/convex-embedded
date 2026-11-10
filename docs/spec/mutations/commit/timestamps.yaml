@@ -21,10 +21,11 @@ Creation:
 
 Snapshot:
   rule: >-
-    `getSnapshotTs()` is the floor, read at a run's first call and shared with every run it nests; a
+    `getSnapshotTs()` is the floor, read at a run's first call and shared with every run it nests
+    but a stale-snapshot query, whose own is no later and may be older (runtime/meta.yaml, Stale); a
     mutation holds the store's gate, so its commit allocates past its snapshot and no run reads a
     later commit. A run on the deployment reads Convex's clock.
-  from: [Allocate, principles.Convex]
+  from: [Allocate, principles.Convex, runtime/meta.Stale]
 
 Staged:
   rule: >-

@@ -47,6 +47,7 @@ const settleArgs = {
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
   failure: v.optional(v.string()),
+  entered: v.optional(v.literal(true)),
 };
 const foldArgs = {
   table: v.string(),
@@ -54,6 +55,7 @@ const foldArgs = {
   field: v.string(),
   ref: v.string(),
   limit: v.optional(v.number()),
+  entered: v.optional(v.literal(true)),
 };
 const foldReturns = v.object({
   more: v.boolean(),
@@ -64,7 +66,7 @@ type Folded = Infer<typeof foldReturns>;
 const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.string() });
 const drivingReturns = v.object({
   live: v.boolean(),
-  term: v.number(),
+  term: v.optional(v.number()),
   owner: v.optional(ownerValidator),
 });
 type Driving = Infer<typeof drivingReturns>;
@@ -86,6 +88,7 @@ type Named = {
   field: string;
   ref: string;
   limit?: number;
+  entered?: true;
 };
 
 /** {@link Settled}, {@link Exit} */
@@ -110,9 +113,9 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   });
 
   /** {@link Exit} */
-  readonly driving: RegisteredQuery<"internal", { ref: string }, Promise<Driving>>;
+  readonly driving: RegisteredQuery<"internal", { ref: string; at: bigint }, Promise<Driving>>;
 
-  /** {@link Adopted}, {@link Control} */
+  /** {@link Adopted}, {@link Control}, {@link Unmoved} */
   readonly fold: RegisteredMutation<"internal", Named, Promise<Folded>>;
 
   /** {@link Exit}, {@link Wedged} */
@@ -127,12 +130,13 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.#installation = installation;
     const { component } = installation;
     this.driving = internalQueryGeneric({
-      args: { ref: v.string() },
+      args: { ref: v.string(), at: v.int64() },
       returns: drivingReturns,
-      handler: async (ctx: GenericQueryCtx<GenericDataModel>, { ref }) => {
+      handler: async (ctx: GenericQueryCtx<GenericDataModel>, { ref, at }) => {
         const control = await ctx.runQuery(component.fields.control, { field: ref });
         if (control === null) return { live: false, term: 0 };
         const { owner, term, job } = control;
+        if (ctx.meta.getSnapshotTs() < at) return { live: false, owner };
         const id =
           job === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", job);
         const held = id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
@@ -143,15 +147,17 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.fold = internalMutationGeneric({
       args: foldArgs,
       returns: foldReturns,
-      handler: async (ctx: Ctx, { table, rowId, field, ref, limit }) => {
+      handler: async (ctx: Ctx, { table, rowId, field, ref, limit, entered }) => {
         const kind = installation.kinds.get(table)?.get(field);
         if (kind === undefined)
           throw hostedError("EMBEDDED_INVARIANT", `no field ${table}.${field} is declared`);
+        const valueOf = (doc: GenericDocument) => fieldValue(doc, field) as Value | undefined;
         const id = ctx.db.normalizeId(table, rowId);
-        const row =
-          id === null
+        const stale =
+          id === null || entered === true
             ? null
             : await ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true });
+        let row = id === null || stale !== null ? stale : await ctx.db.get(table, id);
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
             table,
@@ -162,8 +168,14 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           });
           return { more: false, term: 0 };
         }
-        const value = fieldValue(row, field) as Value | undefined;
-        const seen = hashValue(Domain.PLAIN, value ?? null);
+        let value = valueOf(row);
+        let seen = hashValue(Domain.PLAIN, value ?? null);
+        const reread = async (): Promise<GenericDocument> => {
+          const held = await ctx.db.get(table, id);
+          if (held === null)
+            throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} is gone since`);
+          return held;
+        };
         const fold = async (tail?: Tailed) =>
           await ctx.runMutation(component.fields.fold, {
             field: ref,
@@ -174,7 +186,9 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           });
         let folded = await fold();
         if (folded.moved === true) {
-          await ctx.db.get(table, id);
+          row = await reread();
+          value = valueOf(row);
+          seen = hashValue(Domain.PLAIN, value ?? null);
           const tail = await ctx.runMutation(component.fields.adopt, {
             field: ref,
             owner: { table, rowId, name: field },
@@ -195,20 +209,25 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           folded = { ...(await fold(tail)), more: true };
         }
         const { cuts, more, term, shows } = folded;
-        if (shows === true) await ctx.db.get(table, id);
-        const digest = await this.#render(ctx, table, id, row, field, cuts);
+        if (shows === true) {
+          row = await reread();
+          if (hashValue(Domain.PLAIN, valueOf(row) ?? null) !== seen)
+            throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} moved since`);
+        }
+        const digest = await this.#render(ctx, table, id, field, cuts, { row, value, seen });
         return { more, term, ...(digest === undefined ? {} : { digest }) };
       },
     });
     this.run = internalMutationGeneric({
       args: settleArgs,
       returns: v.null(),
-      handler: async (ctx: Ctx, { ref, term, limit, failure }) => {
+      handler: async (ctx: Ctx, { ref, term, limit, failure, entered }) => {
         const again = async (
           next: number | undefined,
           at: number,
           failed?: string,
           digest?: string,
+          enter?: true,
         ): Promise<void> => {
           const job = await ctx.scheduler.runAfter(
             0,
@@ -218,6 +237,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
               term: at,
               ...(next === undefined ? {} : { limit: next }),
               ...(failed === undefined ? {} : { failure: failed }),
+              ...(enter === undefined ? {} : { entered: enter }),
             },
           );
           await ctx.runMutation(component.fields.hand, {
@@ -228,8 +248,8 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           });
         };
         const view = await ctx.runQuery(
-          makeFunctionReference<"query", { ref: string }, Driving>(`${MODULE}:driving`),
-          { ref },
+          makeFunctionReference<"query", { ref: string; at: bigint }, Driving>(`${MODULE}:driving`),
+          { ref, at: ctx.meta.getSnapshotTs() },
           { useStaleSnapshot: true },
         );
         const owner =
@@ -245,6 +265,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           field,
           ref,
           ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
+          ...(entered === undefined ? {} : { entered }),
         };
         let folded: Folded;
         try {
@@ -254,12 +275,12 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
             const kind = installation.kinds.get(table)?.get(field);
             const flipped = await ctx.runMutation(
               component.fields.flip,
-              { field: ref, kind, term: view.term },
+              { field: ref, kind, term },
               { transactionLimits: limits },
             );
             if (!flipped)
               throw hostedError("EMBEDDED_INVARIANT", failure ?? "a row no fold passes");
-            await again(1, view.term);
+            await again(1, term);
             return null;
           }
           folded = await ctx.runMutation(
@@ -268,8 +289,12 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
             { transactionLimits: limits },
           );
         } catch (error) {
-          const faulted = !flipping && (await Settle.#faulted(ctx, error));
           const control = await ctx.runQuery(component.fields.control, { field: ref });
+          if (Settle.#code(error) === "EMBEDDED_SNAPSHOT_STALE") {
+            await again(limit, control?.term ?? 0, undefined, undefined, true);
+            return null;
+          }
+          const faulted = !flipping && (await Settle.#faulted(ctx, error));
           if (faulted) {
             await again(
               limit === undefined ? NARROWED : Math.floor(limit / 2),
@@ -299,9 +324,14 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /** {@link Settled}, {@link Wedged} */
   static async #faulted(this: void, ctx: Ctx, error: unknown): Promise<boolean> {
     if (Meter.timed(error) || (await new Meter(ctx).refuse(error)) !== undefined) return true;
-    if (!(error instanceof ConvexError)) return false;
-    const { code } = (error.data ?? {}) as { code?: unknown };
+    const code = Settle.#code(error);
     return code === "EMBEDDED_INVALID_ARGUMENT" || code === "EMBEDDED_INADMISSIBLE";
+  }
+
+  static #code(this: void, error: unknown): unknown {
+    if (!(error instanceof ConvexError)) return undefined;
+    const { code } = (error.data ?? {}) as { code?: unknown };
+    return code;
   }
 
   /** {@link Woken} */
@@ -366,19 +396,18 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     ctx: Ctx,
     table: string,
     id: GenericId<string>,
-    row: GenericDocument,
     field: string,
     cuts: readonly Cut[],
+    { row, value: held, seen }: { row: GenericDocument; value: Value | undefined; seen: string },
   ): Promise<string | undefined> {
     if (cuts.length === 0) return undefined;
-    const held = fieldValue(row, field) as Value | undefined;
     const moved = Cuts.apply(held, cuts);
     const value =
       moved === undefined
         ? undefined
         : await new Lineages(ctx, this.#installation).hosted(table, field, moved);
     const digest = hashValue(Domain.PLAIN, value ?? null);
-    if (digest === hashValue(Domain.PLAIN, held ?? null)) return undefined;
+    if (digest === seen) return undefined;
     const patched: GenericDocument = { ...row };
     if (value === undefined) delete patched[field];
     else patched[field] = value;

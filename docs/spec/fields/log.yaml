@@ -110,21 +110,32 @@ Snapshot:
     (mutations/commit/timestamps.yaml, Snapshot), and a record's rows stand in the transaction only
     in memory: a record the call ran before hands its rows, closed as logged, what it showed and the
     digest it rendered to the next in the call's tail (Tail). A rendering record joins the
-    transaction only by the reads Root names and the rows Tail enters. Convex runs a stale query on
-    a copy of its transaction's begin snapshot with the transaction's own writes dropped, so a run's
-    row read on the snapshot is the row its transaction reads, which `again` adds to its read set,
-    a row its transaction already read standing there unread again: only a query the transaction ran
-    reads a row there, never a `get` the snapshot answered, and a field view always answers
-    the transaction's own snapshot. Nothing reads its own
+    transaction only by the reads Root names and the rows Tail enters. A stale query reads a
+    snapshot no later than its transaction's, and Convex may choose an older one
+    (runtime/meta.yaml, Stale); today it is the transaction's own, with its writes dropped, so a
+    run's row read there is the row its transaction reads, which `again` adds to its read set, a row
+    its transaction already read standing there unread again: only a query the transaction ran
+    reads a row there, never a `get` the snapshot answered. A row the stale snapshot holds no
+    document for is read in the transaction, for one inserted past that snapshot is there, and an
+    id absent from both is never inserted, so that read meets no writer. Still resting on today's
+    begin snapshot, and re-checked nowhere in the transaction: the value of a row a record names,
+    which its handler reads there (a plain value written past an older snapshot is unseen); the
+    deployment dot a view's adopt step takes; and a lineage a stale `pairs` finds unknown. Nothing reads its own
     transaction through a bound at its snapshot, and a nested write hands its rows, what it showed
     and its digest up, as a record's view hands its push the adoption it compiled (Adopted). What an
-    answer carries (fields/merge.yaml, Carried) is measured from the state on the snapshot too, for a state a fold raised after it names only rows
-    the device is then handed again and holds by their dots. Convex counts a read on the snapshot against that query
+    answer carries (fields/merge.yaml, Carried) is measured from the state on the stale snapshot too: a state only rises, so an older
+    one, or one a fold raised after it, names only rows the device is then handed again and holds by their dots. Convex counts a read on the snapshot against that query
     alone, never its transaction, so a push's room counts only what its transaction read, and a
     run's `getTransactionMetrics` adds the documents and ranges each read there spent before it in
     its push, its nested calls' among them, as the reads they stand for; a view read again in the
     transaction counts once, as the transaction's.
-  from: [Deferred, mutations/commit/timestamps.Snapshot, mutations/commit/timestamps.Written]
+  from:
+    [
+      Deferred,
+      mutations/commit/timestamps.Snapshot,
+      mutations/commit/timestamps.Written,
+      runtime/meta.Stale,
+    ]
   source:
     - name: Convex useStaleSnapshot
       what: a nested query reading the transaction's begin snapshot, outside its read set
@@ -551,11 +562,15 @@ Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the
     deployment's writer at head compiled from what the row rendered, counter one past what is
-    shown, compiled on its snapshot as a push reads (Snapshot), so a fold it overlaps conflicts it
-    only by the row (Control). What an adopt needs is compiled there first, at the count before it,
-    and the run's transaction logs both rows, or with no ops shows the digest alone (Adopted). Its
-    transaction reads only what its row depends on: its dot, so two compiled at one count conflict;
-    and the log past its snapshot, so it commits over no row it did not compile from. Its stamp is
+    shown, compiled on a stale snapshot as a push reads (Snapshot), so a fold it overlaps conflicts
+    it only by the row (Control). The compile answers the snapshot it read, and one older than the
+    run's own, which Convex may choose (runtime/meta.yaml, Stale), would miss a row and a
+    deployment dot committed past it, so the run then compiles in its transaction, the same
+    compile, where a fold committing over what it read conflicts it. What an adopt needs is
+    compiled there first, at the count before it, and the run's transaction logs both rows, or with
+    no ops shows the digest alone (Adopted). Besides what it compiles from, its transaction reads its
+    dot, so two compiled at one count conflict, and the log past its snapshot, so it commits over no
+    row it did not compile from. Its stamp is
     its snapshot's, so a row stamped past it was pushed past that snapshot: the row commits before
     this one and meets the log read, or this one logs first. A settle past the first of those
     commits may already have moved a seed past this stamp over the other's row, and then this row
@@ -575,7 +590,7 @@ Hosted:
     (sync/reset.md, Hosted). A row logged stores the view through it, as a rendering record's does, so the
     items it placed stand stamped in the transaction that placed them: a later run reads their ids
     and re-places none, and the settle finds the row already there and leaves it.
-  from: [Whole, Cursor, Fence]
+  from: [Whole, Cursor, Fence, runtime/meta.Stale]
 
 Dot:
   rule: >-
@@ -695,11 +710,13 @@ Control:
     its commit timestamp, past every snapshot a running transaction holds, so no push's insert enters
     a fold's read set. The root and the rendered document are read in the transaction and a push
     writes neither. The application's row is read on the snapshot, and in the transaction only by a
-    fold that renders (Unmoved), so a push or a plain mutation that writes the row conflicts that
-    fold, as two plain mutations of one document conflict, and no other. Every push that inserts log
+    fold that adopts or renders, a settle that finds it absent there, and the successor a stale
+    fold hands (Unmoved), so a push or a plain mutation that writes the row conflicts that fold, as
+    two plain mutations of one document conflict, and no other; a hosted run meets a fold by the
+    row, and by what it compiled from only where its compile's snapshot was older than its own
+    (Hosted). Every push that inserts log
     rows its call does not fold (Born) schedules a settle. A
-    settle that finds a live owner on its snapshot, a stale query reading its transaction's own,
-    exits writing nothing else; one that finds a failed owner takes over. A fold that folds a row,
+    settle that finds a live owner on a snapshot at or past its own exits writing nothing else (Exit); one that finds a failed owner takes over. A fold that folds a row,
     buries pages or adopts hands a successor, so only a fold that found nothing commits without one,
     past Idle's read, and no row waits on a wake that never comes while no job has failed. The settle
     is total (Settled).
@@ -737,19 +754,29 @@ Idle:
 
 Unmoved:
   rule: >-
-    A settle's fold reads the application's row on its snapshot, off its read set. A fold that shows
+    A settle's fold judges the application's row on its stale snapshot, off its read set, and a
+    row absent there on its transaction (Snapshot). A fold that adopts takes the value and digest
+    of the row its transaction reads, and one that shows a row renders onto the row its
+    transaction reads, writing nothing and handing a successor, `EMBEDDED_SNAPSHOT_STALE`, when
+    that row's value is not the one it judged or is gone, for its cuts move only the value it
+    judged (runtime/meta.yaml, Stale). That successor judges the row in its transaction, so it
+    meets the same snapshot it renders on and hands none for that reason, and the successors it
+    hands judge on the stale snapshot again. A fold that shows
     no new row and leaves the rendered value as that row holds it (a list or a field a push already
     rendered) writes neither the row nor its shown digest, which already names that value, and
     commits on the root and the control alone: the row's writers, a push among them, take no
     conflict from a fold that changed nothing they read, and a plain write it missed is the next
     read's to adopt (Adopted). Only a fold that shows a row, or that adopts, reads the row in the
     transaction.
-  from: [Settled, Rendered, Shown]
+  from: [Settled, Rendered, Shown, Snapshot]
 
 Exit:
   rule: >-
     A settle reads the control document and its owner's job off the transaction, with
-    `useStaleSnapshot`, and exits when that job is live on a snapshot at or past its own: an owner live
+    `useStaleSnapshot`, and exits when that job is live on a snapshot at or past its own, which it
+    hands that query: a query on an older one answers no live owner and no term, so the settle folds,
+    serialized by Control, for an owner live there may have committed before the row that woke it
+    (runtime/meta.yaml, Stale). An owner live
     there commits after the row that woke this settle, and either it folded and hands a successor
     whose snapshot is past that commit, or it found nothing and its unbounded read covers that row
     (Idle). A read off the transaction meets no writer, so a settle that finds the control there
@@ -759,7 +786,7 @@ Exit:
     the field conflicts with it and the settle runs again, finding the control. A settle that finds
     the control only there takes its owner as failed, and a fold it duplicates is serialized by
     Control.
-  from: [Control, Idle, Snapshot, Collected, Started]
+  from: [Control, Idle, Snapshot, Collected, Started, runtime/meta.Stale]
 
 Woken:
   rule: >-
@@ -830,9 +857,10 @@ Collected:
     (sync/drift.yaml, Diverged), and the shown marks after the log. A row deleted by a plain mutation has no event of its own: a device's
     refused write to it, or the next settle of one of its fields, finds the row gone and starts the
     pass, and until one of those comes its documents stay. A refused write looks on its push's
-    snapshot, which no limit of the push counts, so a refusal after a run that spent the push's
-    reads still settles, and passes over a row a record before it in the push wrote, which stands
-    or whose delete started the pass.
+    stale snapshot, which no limit of the push counts, so a refusal after a run that spent the push's
+    reads still settles, and a row absent there again in its transaction, as a settle does
+    (Snapshot), so no pass starts on a row inserted past that snapshot; it passes over a row a
+    record before it in the push wrote, which stands or whose delete started the pass.
   from: [Settled, principles.Cost]
 
 Dead:

@@ -218,21 +218,19 @@ export class Bases {
 
   /** {@link Snapshot} */
   async read(table: string, rowId: string): Promise<GenericDocument | null> {
-    if (!this.stale(table, rowId)) {
-      const id = this.ctx.db.normalizeId(table, rowId);
-      return id === null ? null : await this.ctx.db.get(table, id);
-    }
-    const row: GenericDocument | null = await this.ctx.runQuery(
-      Settle.ROW,
-      { table, id: rowId },
-      { useStaleSnapshot: true },
-    );
-    this.#unmetered = Meter.more(this.#unmetered, {
-      databaseQueries: 1,
-      documentsRead: row === null ? 0 : 1,
-      bytesRead: row === null ? 0 : DocumentSize.value(row),
-    });
-    return row;
+    const off = this.stale(table, rowId);
+    const stale: GenericDocument | null = off
+      ? await this.ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true })
+      : null;
+    if (off)
+      this.#unmetered = Meter.more(this.#unmetered, {
+        databaseQueries: 1,
+        documentsRead: stale === null ? 0 : 1,
+        bytesRead: stale === null ? 0 : DocumentSize.value(stale),
+      });
+    if (stale !== null) return stale;
+    const id = this.ctx.db.normalizeId(table, rowId);
+    return id === null ? null : await this.ctx.db.get(table, id);
   }
 
   /** {@link Snapshot} */
