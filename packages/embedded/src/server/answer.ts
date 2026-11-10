@@ -104,6 +104,8 @@ export const askValidator = v.object({
   result: v.optional(v.string()),
   /** The span starts past a row, so a measured run that read none of the pin's rows is no piece. */
   past: v.optional(v.literal(true)),
+  /** The bytes the run's rows may add to the read's answer (`Budget`). */
+  bytes: v.optional(v.number()),
 });
 export type Ask = Infer<typeof askValidator>;
 

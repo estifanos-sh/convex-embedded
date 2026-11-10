@@ -7,6 +7,7 @@ import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
 import { currentRuntime } from "../contract/wire";
 import { Limit } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { Lineage } from "../component/sequenced/lineage";
 import { record } from "../lib/record";
@@ -22,6 +23,7 @@ import {
 } from "./query";
 import { runtimeRequestValidator } from "./batch";
 import { Bounds } from "./bounds";
+import { Budget } from "./budget";
 import { Identities } from "./identities";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
@@ -35,7 +37,7 @@ import type {
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
-import type { Pass, Spent } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Pass, Spent } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
 
 /** {@link Watch} */
@@ -202,6 +204,8 @@ interface Ran {
   measured?: Measured;
   /** It spent its call's one Convex `paginate` (`Capture.journaled`). */
   journaled?: true;
+  /** {@link Grown}: its answer as Convex sizes a return. */
+  bytes?: number;
 }
 
 /** A piece a tiling holds: its page, and the run that read it, unless pending ({@link Known}). */
@@ -231,13 +235,16 @@ export class Page {
   constructor(private readonly installation: Installation) {}
 
   /**
-   * `pages` as one answer carries them: each refusal's data spends the budget the pages' rows do
-   * ({@link Meter.oversize}), and one whose data would cross it is refused `limitExceeded` in its
-   * place, with Convex's text for this function's result, so the answer always fits.
+   * `pages` as one answer carries them beside the `bytes` its runs returned: each refusal's data
+   * spends the same return, and one whose data would carry it past Convex's limit is refused
+   * `limitExceeded` in its place, with Convex's text for this function's result.
    */
-  private static async carried(ctx: Reader, pages: PageResult[]): Promise<PageResult[]> {
-    const meter = new Meter(ctx);
-    let carried = 0;
+  private static async carried(
+    ctx: Reader,
+    pages: PageResult[],
+    bytes: number,
+  ): Promise<PageResult[]> {
+    let carried = bytes;
     const out: PageResult[] = [];
     for (const page of pages) {
       if (!("refused" in page) || page.data === undefined) {
@@ -245,8 +252,7 @@ export class Page {
         continue;
       }
       const size = DocumentSize.value(page.data);
-      const bytes = await meter.oversize(carried + size);
-      if (bytes === undefined) {
+      if (carried + size <= LIMITS.functionResultBytes) {
         carried += size;
         out.push(page);
         continue;
@@ -255,7 +261,7 @@ export class Page {
       const { data: _dropped, ...refused } = page;
       out.push({
         ...refused,
-        refused: Limit.result(name, bytes),
+        refused: Limit.result(name, carried + size),
         code: "EMBEDDED_INADMISSIBLE",
         refusal: "limitExceeded",
       });
@@ -364,7 +370,8 @@ export class Page {
       pages = await this.answers(ctx, bounds, pieces, ask);
     }
     const spans = await Promise.all(pieces.map(async ({ input }) => await bounds.seal(input)));
-    return { pages: await Page.carried(ctx, pages), spans };
+    const bytes = pieces.reduce((sum, { run }) => sum + (run?.bytes ?? 0), 0);
+    return { pages: await Page.carried(ctx, pages, bytes), spans };
   }
 
   private static failed(
@@ -403,6 +410,8 @@ export class Page {
     const pieces: Piece[] = [];
     const meter = new Meter(ctx);
     let most: Partial<Usage> = {};
+    let returned = 0;
+    let largest = 0;
     let next: Rest | undefined = { span, rows, pin };
     let asking = ask;
     while (next !== undefined) {
@@ -412,9 +421,11 @@ export class Page {
         bounds,
         next.span,
         next.rows,
-        asking,
+        { ...asking, bytes: Budget.LINE - returned },
         next.pin,
       );
+      returned += run.bytes ?? 0;
+      largest = Math.max(largest, run.bytes ?? 0);
       if (tiled !== undefined)
         pieces.push({
           input: this.piece(tiled.span, tiled.run, tiled.endCursor, next),
@@ -428,6 +439,7 @@ export class Page {
         rest !== undefined &&
         ((!ask.whole && pieces.length > 0) ||
           run.journaled === true ||
+          returned + largest > Budget.LINE ||
           !(await meter.reserve(Meter.plus(most, Page.#LATER))))
       ) {
         pieces.push({ input: this.pending(rest) });
@@ -646,7 +658,7 @@ export class Page {
               ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
             },
           };
-    const { answered, reads, refused, start, measured, journaled, continueCursor, isDone } =
+    const { answered, reads, refused, start, measured, journaled, bytes, continueCursor, isDone } =
       await invokeQueryCapture(
         ctx,
         this.installation.component,
@@ -682,6 +694,7 @@ export class Page {
       ...(start === undefined ? {} : { start }),
       ...(measured === undefined ? {} : { measured }),
       ...(journaled === undefined ? {} : { journaled }),
+      ...(bytes === undefined ? {} : { bytes }),
     };
     if (refused !== undefined) return { ...ran, refused };
     return answered === undefined ? ran : { ...ran, answered };

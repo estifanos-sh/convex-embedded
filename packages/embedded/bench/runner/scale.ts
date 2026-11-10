@@ -5,6 +5,8 @@
  */
 import { Table } from "./table.ts";
 
+type Count = number | boolean | string;
+
 interface Gate {
   readonly harness: string;
   readonly item: string;
@@ -12,8 +14,8 @@ interface Gate {
   readonly unit: string;
   readonly n: number;
   readonly m: number;
-  readonly at: number;
-  readonly atM: number;
+  readonly at: Count;
+  readonly atM: Count;
   readonly bound: string;
   readonly pass: boolean;
 }
@@ -34,17 +36,57 @@ export class Scale {
     const gates: Gate[] = [];
     const broken: string[] = [];
     for (const { harness, output, code } of runs) {
-      const found = output
-        .split("\n")
-        .filter((line) => line.startsWith("gate "))
-        .map((line) => ({ harness, ...(JSON.parse(line.slice(5)) as Omit<Gate, "harness">) }));
+      const printed = output.split("\n").filter((line) => line.startsWith("gate "));
+      const found = printed.flatMap((line) => Scale.decode(harness, line.slice(5)) ?? []);
       gates.push(...found);
+      if (found.length < printed.length)
+        broken.push(`${harness} printed ${printed.length - found.length} malformed gates`);
       // A harness whose gates all printed may exit non-zero for a red one; that is the gate's.
       if (found.length === 0 || (code !== 0 && found.every((gate) => gate.pass)))
         broken.push(`${harness} exited ${code} with ${found.length} gates`);
     }
     this.gates = gates;
     this.broken = broken;
+  }
+
+  /** A gate line's JSON, or `undefined` when it lacks a name, a count or a verdict. */
+  static decode(harness: string, text: string): Gate | undefined {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const field = (name: string): unknown => Reflect.get(parsed, name);
+    const { item, gate, unit, bound } = {
+      item: field("item"),
+      gate: field("gate"),
+      unit: field("unit"),
+      bound: field("bound"),
+    };
+    const [n, m] = ["n", "m"].map(field);
+    const [at, atM] = ["at", "atM"].map((name) => Scale.count(field(name)));
+    const pass = field("pass");
+    if (
+      typeof item !== "string" ||
+      typeof gate !== "string" ||
+      typeof unit !== "string" ||
+      typeof bound !== "string" ||
+      typeof n !== "number" ||
+      typeof m !== "number" ||
+      at === undefined ||
+      atM === undefined ||
+      typeof pass !== "boolean"
+    )
+      return undefined;
+    return { harness, item, gate, unit, n, m, at, atM, bound, pass };
+  }
+
+  static count(value: unknown): Count | undefined {
+    return typeof value === "number" || typeof value === "boolean" || typeof value === "string"
+      ? value
+      : undefined;
   }
 
   get failures(): string[] {
@@ -57,8 +99,12 @@ export class Scale {
   }
 
   get table(): Table {
-    const count = (value: number): string =>
-      Number.isInteger(value) ? Table.number(value) : Table.number(value, 1);
+    const count = (value: Count): string =>
+      typeof value !== "number"
+        ? String(value)
+        : Number.isInteger(value)
+          ? Table.number(value)
+          : Table.number(value, 1);
     return new Table(
       ["item", "gate", "counts", "N", "at N", "M", "at M", "bound", "verdict", "harness"],
       this.gates.map((gate) => [

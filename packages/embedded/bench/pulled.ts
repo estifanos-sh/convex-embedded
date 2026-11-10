@@ -244,8 +244,8 @@ export class PulledCheck {
       Array.isArray(value) ? value.map(record).filter((item) => item !== undefined) : [];
     const reran = async (on: string, asked: number): Promise<Json> => {
       const id = (unique += 1);
-      const opened = record(
-        await hosted.query(pull, {
+      const open = await sampled("embedded:pull", () =>
+        hosted.query(pull, {
           request: {
             kind: "open",
             runtime,
@@ -254,6 +254,7 @@ export class PulledCheck {
           },
         }),
       );
+      const opened = record(open.answer);
       const [first] = items(opened?.pages);
       const [input] = items(opened?.spans);
       const changes = items(first?.changes);
@@ -288,13 +289,22 @@ export class PulledCheck {
       const watched = await sampled("embedded:pull", () => hosted.query(pull, watch));
       const answered = items(record(again.answer)?.pages);
       const ran = answered.filter((page) => page.pending !== true).length;
-      const plain = await hosted.query(plainRows, {
-        run: on,
-        paginationOpts: { numItems: asked, cursor: null, id },
-      });
+      const plain = await sampled("controls:rows", () =>
+        hosted.query(plainRows, { run: on, paginationOpts: { numItems: asked, cursor: null, id } }),
+      ).then(
+        ({ answer, sample }) => ({ bytes: bytesOf(answer), ...sample }),
+        (thrown: unknown) => ({ error: String(thrown).slice(0, 200) }),
+      );
+      const pages = items(opened?.pages);
       return {
         asked,
-        opened: items(opened?.pages).length,
+        opened: pages.length,
+        open: {
+          ...open.sample,
+          bytes: bytesOf(open.answer),
+          rows: changes.length,
+          pending: pages.filter((piece) => piece.pending === true).length,
+        },
         pieces: ran,
         pending: answered.length - ran,
         prints: changes.length,
@@ -308,7 +318,7 @@ export class PulledCheck {
         split: record(watched.answer)?.split === true,
         rerun: again.sample,
         rows: watched.sample,
-        plain: bytesOf(plain),
+        plain,
       };
     };
     const reruns: Json[] = [];
@@ -576,6 +586,7 @@ export class PulledCheck {
 
     clearTimeout(guard);
     await device.destroy();
+    marks.close();
     const report = {
       browser: "node",
       rows: [],

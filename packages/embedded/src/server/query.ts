@@ -142,6 +142,8 @@ const transportResultValidator = v.union(
   v.object({
     embeddedResult: v.literal("answered"),
     answered: v.optional(answeredValidator),
+    /** `answered` as Convex sizes a return. */
+    bytes: v.optional(v.number()),
     continueCursor: v.union(v.string(), v.null()),
     isDone: v.boolean(),
     reads: v.array(readValidator),
@@ -252,7 +254,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         return {
           embeddedResult: "refused",
           message: disclosed.message,
-          ...("data" in disclosed ? await carried(ctx, name, disclosed.data) : {}),
+          ...("data" in disclosed ? carried(name, disclosed.data) : {}),
           reads: ran.capture?.reads?.list() ?? [],
           ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
         };
@@ -263,6 +265,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         return {
           embeddedResult: "answered",
           ...(answered === undefined ? {} : { answered }),
+          ...(answered === undefined ? {} : { bytes: DocumentSize.value(answered) }),
           continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
           isDone: result?.isDone !== false,
           reads: capture.reads?.list() ?? [],
@@ -340,6 +343,7 @@ class QueryRun {
     );
     if (transport?.boundary !== undefined) capture.seek = transport.boundary;
     if (transport?.measure !== undefined) capture.measure = transport.measure;
+    capture.room = transport?.ask?.bytes;
     const appCtx = {
       ...ctx,
       db: capture,
@@ -472,6 +476,7 @@ export async function invokeQueryCapture(
   start?: Start;
   measured?: Measured;
   journaled?: true;
+  bytes?: number;
 }> {
   const installation = componentIdentity(component);
   const result = transported(
@@ -602,18 +607,14 @@ function errorData(data: unknown): { data?: string } {
 
 /**
  * `data` as the refused run of `name` carries it ({@link errorData}), or in its place Convex's
- * refusal of a return of `name` it would make too large, `limitExceeded`: a page's rows and what
- * its refusal carries share the answer's one budget ({@link Meter.oversize}).
+ * refusal of a return of `name` it would make too large, `limitExceeded`: a refused run returns
+ * its data alone, which the read's answer sizes beside what its runs returned (`Page.carried`).
  */
-async function carried(
-  ctx: GenericQueryCtx<GenericDataModel>,
-  name: string,
-  data: unknown,
-): Promise<{ data?: string }> {
+function carried(name: string, data: unknown): { data?: string } {
   const kept = errorData(data);
   if (kept.data === undefined) return kept;
-  const bytes = await new Meter(ctx).oversize(DocumentSize.value(kept.data));
-  if (bytes === undefined) return kept;
+  const bytes = DocumentSize.value(kept.data);
+  if (bytes <= LIMITS.functionResultBytes) return kept;
   const message = Limit.result(name, bytes);
   return errorData({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
 }

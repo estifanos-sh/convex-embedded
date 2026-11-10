@@ -29,6 +29,7 @@ import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { Turn } from "./turn";
+import { Budget } from "./budget";
 import type {
   Collected,
   Deferred,
@@ -42,6 +43,7 @@ import type {
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Join } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -95,6 +97,8 @@ export class Capture implements HostedWriter {
   measure: Boundary | undefined;
   /** What the paginated read counted up to that boundary. */
   measured: Measured | undefined;
+  /** {@link Grown} */
+  room: number | undefined;
   bounds: Bounds;
   minted: Minted[] = [];
   /**
@@ -122,6 +126,11 @@ export class Capture implements HostedWriter {
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
+  }
+
+  async walk(table: string): Promise<Budget> {
+    const fields = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
+    return await Budget.open(this.meter, this.room, fields);
   }
 
   get placements(): Installation["placements"] {

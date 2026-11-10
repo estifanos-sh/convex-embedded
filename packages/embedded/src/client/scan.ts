@@ -68,9 +68,9 @@ export class Scan<Row extends object> {
   }
 
   /** Counts `row`, read from the index before any filter. */
-  read(row: Row): void {
+  read(row: Row, bytes: number = DocumentSize.value(row)): void {
     this.rows.push(row);
-    this.bytes += DocumentSize.value(row);
+    this.bytes += bytes;
   }
 
   /** The row a page splits after, once it read more than two. */

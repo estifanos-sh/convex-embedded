@@ -25,7 +25,7 @@ import type { Boundary, Measured } from "./query";
 import { Position } from "./position";
 import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
-import type { Spent } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Spent } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
@@ -288,6 +288,7 @@ export class ProjectedQuery implements HostedQuery {
     return await this.capture.paginated(() => this.staged(seek, rebuild, fields, options, end));
   }
 
+  /** {@link Grown} */
   private async staged(
     seek: Seek,
     rebuild: Rebuild,
@@ -340,21 +341,29 @@ export class ProjectedQuery implements HostedQuery {
       const last = rows.at(-1);
       return await page(false, last === undefined ? at : key(last));
     };
+    const budget = await this.capture.walk(this.table);
     for (const range of seek.stages())
       for await (const row of rebuild(range)) {
+        const bytes = DocumentSize.value(row);
+        budget.read(bytes);
         if (!seek.past(row)) continue;
         if (pin !== undefined && this.past(row, fields, pin.near)) return pinned(pin.end);
-        scan.read(row);
+        scan.read(row, bytes);
         this.capture.paged.documentsRead += 1;
-        this.capture.paged.bytesRead += DocumentSize.value(row);
+        this.capture.paged.bytesRead += bytes;
         if (predicates.every((test) => test(row))) {
           rows.push(row);
+          budget.take(this.table, typeof row._id === "string" ? row._id : "", bytes);
           if (end === undefined && rows.length >= options.numItems)
             return await page(false, key(row));
         }
         // Convex reads no further row once a page that is not full spent a limit, whether or not
         // the range holds one (`IndexRange::start_next`), so neither does its stream here.
         if (scan.spent) return await page(false, key(row));
+        if (budget.spent) {
+          scan.cut = true;
+          return await page(false, key(row));
+        }
       }
     if (end !== undefined) return pinned(end);
     const last = rows.at(-1);

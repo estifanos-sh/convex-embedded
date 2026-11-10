@@ -252,8 +252,25 @@ Grown:
     row so far, so a grown page is split, never refused. Its rows render in waves read together,
     each no larger than the rows before it and taken only while the remaining limits hold every row
     of it at the most a wave has spent, the reads of a wave's rows not being told apart, so that
-    spend bounds any one of them.
-  from: [Pin, principles.OnePath]
+    spend bounds any one of them. The deployment's run of a page, pinned or not, takes a row the
+    same way, and only while its walk's prediction of its own rows, each sized as Convex sizes a
+    return (`getConvexSize`) with its fingerprint, member, part slot and capabilities, holds its
+    costliest so far below the line at which Convex warns of a function's return near its 16 MiB
+    limit (`TooLargeFunctionResult`, 80%), less what the read's earlier runs measured to return.
+    The read's answer is what its runs measured to return, never a prediction: a later run starts
+    only while that and its largest run stay below the line, and a refusal's data is refused in
+    its place once it would carry the answer past the limit. A page whose rows exceed one
+    transaction's reads or one return ends at the last row it took, its rest a pending piece, so
+    it opens in pieces and is never refused or answered partial; a single run whose handler
+    returns more than its rows past the limit is refused as Convex refuses it.
+  from: [Pin, principles.OnePath, runtime/limits/transactions.Line]
+  source:
+    - name: Convex limits
+      what: the function return value size limit
+      url: https://docs.convex.dev/production/state/limits
+    - name: convex-backend `crates/isolate/src/environment/udf/mod.rs`
+      what: the `TooLargeFunctionResult` warning at `FUNCTION_LIMIT_WARNING_RATIO` of the return limit
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
 
 Asked:
   rule: No run of a page's query asks for more rows than the device asked for.

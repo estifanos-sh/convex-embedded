@@ -22,16 +22,27 @@ export class Marks {
   #read = 0;
   #partial = "";
 
+  readonly #woken = () => {
+    for (const { check } of this.#waiting) check();
+  };
+  readonly #ending = () => {
+    this.#ended = true;
+    for (const { check } of this.#waiting) check();
+    for (const { fail } of this.#waiting) fail(new LogEnded());
+    this.#waiting.clear();
+  };
+
   constructor(private readonly log: string) {
-    process.stdin.on("data", () => {
-      for (const { check } of this.#waiting) check();
-    });
-    process.stdin.on("end", () => {
-      this.#ended = true;
-      for (const { check } of this.#waiting) check();
-      for (const { fail } of this.#waiting) fail(new LogEnded());
-      this.#waiting.clear();
-    });
+    process.stdin.on("data", this.#woken);
+    process.stdin.on("end", this.#ending);
+  }
+
+  /** Stops reading the wakes, whose pipe the log tail holds open past the check's end. */
+  close(): void {
+    process.stdin.off("data", this.#woken);
+    process.stdin.off("end", this.#ending);
+    process.stdin.pause();
+    process.stdin.unref();
   }
 
   /** The completions from `since` on. */
