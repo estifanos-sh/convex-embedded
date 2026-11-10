@@ -405,13 +405,7 @@ export class Push {
     const { component, kinds } = this.installation;
     for (const { table, rowId } of fields) {
       if (written.has(`${table}\u0000${rowId}`)) continue;
-      const id = ctx.db.normalizeId(table, rowId);
-      if (
-        id !== null &&
-        ((await ctx.runQuery(Settle.ROW, { table, id }, { useStaleSnapshot: true })).row !== null ||
-          (await ctx.db.get(table, id)) !== null)
-      )
-        continue;
+      if ((await Settle.found(ctx, table, rowId)) !== null) continue;
       await ctx.runMutation(component.fields.collect, {
         table,
         rowId,

@@ -111,6 +111,18 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
       },
     });
 
+  /** {@link Stale}, {@link Snapshot} */
+  static async found(ctx: Ctx, table: string, rowId: string): Promise<GenericDocument | null> {
+    const { row, at } = await ctx.runQuery(
+      Settle.ROW,
+      { table, id: rowId },
+      { useStaleSnapshot: true },
+    );
+    if (row !== null && at === ctx.meta.getSnapshotTs()) return row;
+    const id = ctx.db.normalizeId(table, rowId);
+    return id === null ? null : await ctx.db.get(table, id);
+  }
+
   /** {@link Exit} */
   readonly driving: RegisteredQuery<"internal", { ref: string; at: bigint }, Promise<Driving>>;
 
@@ -152,12 +164,12 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           throw hostedError("EMBEDDED_INVARIANT", `no field ${table}.${field} is declared`);
         const valueOf = (doc: GenericDocument) => fieldValue(doc, field) as Value | undefined;
         const id = ctx.db.normalizeId(table, rowId);
-        const stale =
-          id === null || entered === true
+        let row =
+          id === null
             ? null
-            : (await ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true }))
-                .row;
-        let row = id === null || stale !== null ? stale : await ctx.db.get(table, id);
+            : entered === true
+              ? await ctx.db.get(table, id)
+              : await Settle.found(ctx, table, rowId);
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
             table,
