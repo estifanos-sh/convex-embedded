@@ -16,6 +16,7 @@ import type {
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Born, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -125,9 +126,7 @@ export class Meter {
    * The most a record's run of `fields` collaborative fields can spend before its handler's own
    * reads, which a crossing within the handler refuses catchably: three nested calls (the
    * replicated mutation itself, the `B` it reads when the push did not read it ahead, and its
-   * enqueue), each held back as {@link CALL}, and {@link FIELD} for each field. A run starts only
-   * while the transaction holds this back, so none of its nested calls crosses a limit before its
-   * handler, which no caller could catch.
+   * enqueue), each held back as {@link CALL}, and {@link FIELD} for each field ({@link Started}).
    */
   static record(this: void, fields: number): Partial<Usage> {
     return { databaseQueries: 3 * LIMITS.callIndexRanges + fields * LIMITS.fieldIndexRanges };

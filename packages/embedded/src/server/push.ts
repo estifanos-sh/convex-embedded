@@ -47,7 +47,7 @@ import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line, Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = v.union(
@@ -159,7 +159,7 @@ export class Push {
 
   /**
    * {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed}, {@link Delta},
-   * {@link Born}
+   * {@link Born}, {@link Started}
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { manifest } = this.installation;

@@ -83,6 +83,20 @@ Guarded:
   from: [Convex, Predicted, principles.Deterministic]
   checked: [ceiling]
 
+Started:
+  rule: >-
+    A push starts a record only while its transaction holds back, past a refusal's settling cost and
+    the fold of the fields it names (fields/log.yaml, Born), three nested calls' loads
+    (`callIndexRanges`: the replicated mutation, the `B` it reads, its enqueue) and
+    `fieldIndexRanges` for each field it names, since a call crossing a limit before its handler
+    fails the transaction uncatchably; a first record that cannot is refused `EMBEDDED_INADMISSIBLE`
+    `limitExceeded` and archived. A device's run of a mutation it will push holds the same back for
+    the fields it has named, from nothing spent, as a push's first record starts, so the field
+    that would carry the record past it is refused there, and the device's ceiling on a record's
+    fields is the deployment's.
+  from: [Convex, Guarded, Predicted]
+  checked: [ceiling]
+
 Line:
   rule: >-
     A push holds every record after its first, a read-ahead after the first record, its fold and its

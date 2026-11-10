@@ -9,10 +9,12 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import { Meter } from "../src/component/meter";
 import { LIMITS } from "../src/lib/limits";
 import type {
   Guarded,
   Predicted,
+  Started,
   Undercounted,
 } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -97,7 +99,8 @@ type Verdicts = {
  * The `nested` stage holds {@link Undercounted} for `ceilings:saves` over rows a watch holds on
  * the device: the most calls the device runs, whose push the deployment must apply, against the
  * most its replay could, by the room its handler's end left past the load its last call holds
- * back ({@link Guarded}) over what each call cost it. A dry
+ * back ({@link Guarded}) over what each call cost it, and no more than the fields a push starts a
+ * record of ({@link Started}), each call writing one. A dry
  * run the device admits throws, so the deployment decides it as a hosted run
  * (mutations/online.yaml, Deployment): only a refusal is the device's.
  *
@@ -256,10 +259,12 @@ export class CeilingCheck {
       const spent = (replay: Spent) => replay.queries + replay.predicted;
       const call = spent(at.replay) - spent(below.replay);
       const room = LIMITS.indexRanges - LIMITS.callIndexRanges - spent(at.replay);
-      nested.deployment = admitted + Math.floor(room / call);
-      if (room >= PAGE * call)
+      let started = admitted;
+      while (Start.of(started + 1)) started++;
+      nested.deployment = Math.min(admitted + Math.floor(room / call), started);
+      if (nested.deployment >= admitted + PAGE)
         failures.push(
-          `nested: the replay of ${admitted} calls left ${room} index ranges at ${call} a call, so it applies ${admitted + PAGE}, which the device refused`,
+          `nested: the replay of ${admitted} calls left ${room} index ranges at ${call} a call and a push starts a record of ${started} fields, so it applies ${nested.deployment}, which the device refused`,
         );
     }
     stage = "nested spend";
@@ -501,6 +506,17 @@ export class CeilingCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+}
+
+/** {@link Started}: whether a push starts a record naming `fields` text fields, as its first. */
+class Start {
+  static of(this: void, fields: number): boolean {
+    const need = [Meter.SETTLE, Meter.born(fields, 0, 0), Meter.record(fields)].reduce(
+      (sum, usage) => sum + (usage.databaseQueries ?? 0),
+      0,
+    );
+    return need <= LIMITS.indexRanges;
   }
 }
 

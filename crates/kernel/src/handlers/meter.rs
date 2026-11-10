@@ -297,10 +297,12 @@ pub(crate) struct Room {
     pub(crate) written: usize,
 }
 
-/// The metrics a nested mutation's rollback restores: its writes, schedules and files stored.
+/// The metrics a nested mutation's rollback restores: its writes, schedules and files stored, and
+/// whether no seat was pending, as none is once an application call's own seat ran.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     written: [u64; 6],
+    unseated: bool,
 }
 
 /// Rows by table and id, each with the bytes of its document and whether a patch of only its
@@ -348,7 +350,7 @@ fn missing() -> StorageError {
 /// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
 /// patch of the row's collaborative fields alone already charged the write a seat defers. None of
 /// it is rolled back with a nested call's writes, but the rows a caller holds, which a nested call
-/// that threw drops.
+/// that threw drops, and the seats it left pending, which its writes were.
 #[derive(Default)]
 struct Replay {
     loaded: FxHashSet<String>,
@@ -557,8 +559,8 @@ impl Meter {
     /// `size` bytes long: its record and queue rows, its `B` and its view once a record, what the
     /// push holds back to fold it, each by the lists and trees its kind declares, and the row's
     /// next seat; a row the run's first call seated a view in besides, when the field is new to
-    /// the record. A record of more fields than a push starts one of (`server/push.ts`, its
-    /// reserve and `Meter.record`) is refused.
+    /// the record. A record of more fields than a push starts one of is refused
+    /// (docs/spec/runtime/limits/transactions.yaml, Started).
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -588,7 +590,6 @@ impl Meter {
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
             replay.born += born;
             let start = Limits::SETTLE_INDEX_RANGES
-                + Limits::REPLAY_INDEX_RANGES
                 + 3 * Limits::CALL_INDEX_RANGES
                 + Limits::FOLD_INDEX_RANGES
                 + fields * Limits::FIELD_INDEX_RANGES
@@ -826,6 +827,10 @@ impl Meter {
                 self.used[Metric::FilesWritten.at()],
                 self.used[Metric::FileWriteBytes.at()],
             ],
+            unseated: self
+                .replay
+                .as_ref()
+                .is_none_or(|replay| replay.seats.is_empty()),
         }
     }
 
@@ -846,6 +851,9 @@ impl Meter {
         if let Some(replay) = &mut self.replay {
             replay.viewed.clear();
             replay.answering = None;
+            if mark.unseated {
+                replay.seats.clear();
+            }
             if let Some(caller) = replay.frames.last_mut() {
                 caller.held.clear();
             }
