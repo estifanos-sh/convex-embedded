@@ -3,7 +3,8 @@
 //! is watched on connect, as Convex's client runs its query set again, and each watch answers in
 //! one transition. The store's commits from the connect until every answer is taken up stay
 //! those of one page whatever `n` is: an answer that changes nothing writes nothing, and one page
-//! that changed costs its own write. Each count prints one `gate` line.
+//! that changed costs its own write. Each count prints one `gate` line. When every page changed,
+//! every answer is taken in the turn its transition arrives: one re-run asked per answer.
 //!
 //! `relaunch`: the same store opened again while the app subscribes one of its `n` queries: the
 //! launch adds that query's watch alone, never one a held page the app did not ask for.
@@ -67,6 +68,7 @@ use super::driver::{connected, open, queue, split, watching, Deployment};
 /// What a reopened store's first run cost: the store's commits and the bytes its files grew by,
 /// and the driver's allocations and bytes allocated.
 struct Rewatched {
+    reads: usize,
     commits: u64,
     written: u64,
     blocks: u64,
@@ -117,6 +119,12 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
         .collect::<Vec<_>>();
     let query_set = deployment.version.0;
     deployment.transition(query_set, &updates);
+    let first = deployment.sent();
+    let reads = first
+        .iter()
+        .map(|frame| frame.matches(r#""type":"Add""#).count())
+        .sum();
+    deployment.reply(&first)?;
     deployment.drain()?;
     if deployment.fetches != changed {
         return Err(format!(
@@ -125,6 +133,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize) -> Result<Rewatched, String> 
         ));
     }
     Ok(Rewatched {
+        reads,
         commits: commits(&store)? - before.0,
         written: super::store::files(&path).saturating_sub(before.1),
         blocks: deployment.blocks,
@@ -1337,6 +1346,31 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
         i64::try_from(crowded).unwrap_or(i64::MAX),
         "<= 1.2x",
         crowded * 5 <= alone * 6,
+    );
+    Ok(held)
+}
+
+pub(super) fn taken_gate(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (small, large) = (rewatched(dir, n, n)?, rewatched(dir, 10 * n, 10 * n)?);
+    let held = super::driver::report(
+        "rewatch: every answer taken in its turn",
+        "re-runs asked in the turn of one transition",
+        n,
+        i64::try_from(small.reads).unwrap_or(i64::MAX),
+        i64::try_from(large.reads).unwrap_or(i64::MAX),
+        "= n",
+        small.reads == n && large.reads == 10 * n,
+    );
+    println!(
+        "rewatch: {n} changed of {n} pages: {} allocations, {} bytes, {} commits; of {}: {} allocations, {} bytes, {} commits",
+        small.blocks,
+        small.allocated,
+        small.commits,
+        10 * n,
+        large.blocks,
+        large.allocated,
+        large.commits
     );
     Ok(held)
 }

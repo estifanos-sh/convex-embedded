@@ -3072,6 +3072,7 @@ pub(crate) fn run() -> ExitCode {
         let unlanded = super::lacked::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?
             & super::rewatch::handover_gate(&dir)?
+            & super::rewatch::taken_gate(&dir)?
             & super::rewatch::deferral_gate(&dir)?;
         let standing = super::standing::run(&dir)?;
         let launched = super::launch::run(&dir)?;

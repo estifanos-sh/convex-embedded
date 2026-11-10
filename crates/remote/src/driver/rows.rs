@@ -40,8 +40,6 @@ const ORPHAN_KEY: &str = "orphan:";
 /// One segment of a page's position among its entry's pages.
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
-/// `rows` answers one take-up holds; the rest wait, untaken, for the turns after it.
-const TAKE_UP: usize = 6;
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
 /// typed the refusal with, or the `ConvexError` data the application threw, when it did.
@@ -3110,10 +3108,7 @@ impl RowsLane {
         let mut settled = Vec::new();
         self.parted(session, &mut answers);
         let mut fault = None;
-        while answers.0.len() < TAKE_UP {
-            let Some(page_id) = self.untaken.pop_first() else {
-                break;
-            };
+        while let Some(page_id) = self.untaken.pop_first() {
             if let Err(error) = self.watch_answer(session, &page_id, &mut answers, &mut settled) {
                 self.untaken.insert(page_id);
                 fault = Some(error);
