@@ -102,8 +102,11 @@ Made:
     (mutations/nested.yaml, Seated). The settlement names the revision the run made for each `create`
     and `retain` checkpoint it took; a device copy the run did not make leaves in the settling
     transaction, the deployment's arriving by pages, so a checkpoint no call took is refused by
-    nothing: it names only a device copy, which leaves.
-  from: [Derived, Inserted, mutations/replay.Truth]
+    nothing: it names only a device copy, which leaves. A nested call holds only the checkpoints its
+    own calls and it made (mutations/nested.yaml, Framed), so one whose function's calls diverge
+    from its device's, its n-th call of that function not the device's, finds another call's, and a
+    restore none carries reads the deployment's revision, refused where it holds none.
+  from: [Derived, Inserted, mutations/replay.Truth, mutations/nested.Framed]
 
 Stored:
   rule: >-

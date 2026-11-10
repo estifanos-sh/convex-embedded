@@ -157,7 +157,53 @@ impl Unset {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub function: String,
+    pub index: u32,
+}
+
+impl Call {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.function);
+        out.u32(self.index);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            function: input.str()?,
+            index: input.u32()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub ordinal: u32,
+    pub storage_id: String,
+    pub frame: Vec<Call>,
+}
+
+impl File {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.ordinal);
+        out.str(&self.storage_id);
+        out.list(&self.frame, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            ordinal: input.u32()?,
+            storage_id: input.str()?,
+            frame: input.list(&mut |input| Call::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Checkpoint {
+    pub frame: Vec<Call>,
     pub operation: String,
     pub table: String,
     pub row_id: String,
@@ -167,6 +213,9 @@ pub struct Checkpoint {
 
 impl Checkpoint {
     pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.frame, &mut |out, v0| {
+            v0.encode(out);
+        });
         out.str(&self.operation);
         out.str(&self.table);
         out.id(&self.row_id);
@@ -180,6 +229,7 @@ impl Checkpoint {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
+            frame: input.list(&mut |input| Call::decode(input))?,
             operation: input.str()?,
             table: input.str()?,
             row_id: input.id()?,
@@ -207,7 +257,7 @@ pub struct Push {
     pub minted: i64,
     pub fields: Vec<FieldRow>,
     pub uploads: u32,
-    pub files: Vec<String>,
+    pub files: Vec<File>,
     pub after_images: Vec<Image>,
     pub unset: Vec<Unset>,
     pub revision_checkpoints: Vec<Checkpoint>,
@@ -240,7 +290,7 @@ impl Push {
         });
         out.u32(self.uploads);
         out.list(&self.files, &mut |out, v0| {
-            out.str(v0);
+            v0.encode(out);
         });
         out.list(&self.after_images, &mut |out, v0| {
             v0.encode(out);
@@ -271,7 +321,7 @@ impl Push {
             minted: input.i64()?,
             fields: input.list(&mut |input| FieldRow::decode(input))?,
             uploads: input.u32()?,
-            files: input.list(&mut |input| input.str())?,
+            files: input.list(&mut |input| File::decode(input))?,
             after_images: input.list(&mut |input| Image::decode(input))?,
             unset: input.list(&mut |input| Unset::decode(input))?,
             revision_checkpoints: input.list(&mut |input| Checkpoint::decode(input))?,

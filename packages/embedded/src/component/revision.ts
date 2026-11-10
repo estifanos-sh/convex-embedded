@@ -56,7 +56,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       deleted: boolean;
       origin: Origin;
       revId?: string;
-      replay?: { mutationId: string; ordinal: number; createdAt: number };
+      replay?: { mutationId: string; createdAt: number };
     },
   ) {
     const { revId } = args;

@@ -872,8 +872,8 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool
         }
     }
     for file in &mut envelope.files {
-        if let Some(hosted) = named(store, file)?.and_then(Filing::hosted) {
-            *file = hosted;
+        if let Some(hosted) = named(store, &file.storage_id)?.and_then(Filing::hosted) {
+            file.storage_id = hosted;
         }
     }
     for checkpoint in &mut envelope.revision_checkpoints {
@@ -948,7 +948,7 @@ fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<
         return Ok(true);
     }
     for file in &envelope.files {
-        if store.upload().read(file)?.is_some() {
+        if store.upload().read(&file.storage_id)?.is_some() {
             return Ok(true);
         }
     }

@@ -82,7 +82,7 @@ pub use types::{
     RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultRow, ResultSince, RetainedRevision, RowChange,
     RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects, RunFinish, RunFinished,
-    RunMerged, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    RunMerged, RunPush, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchRanked, SearchRow, SearchSpec,
     SettledRows, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
     UploadLeaseWrite, UploadPlace, UploadReceipt, Walk, WriteBatch, SCHEDULED_JOB_RETENTION_MS,

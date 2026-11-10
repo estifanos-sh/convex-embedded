@@ -9,9 +9,8 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Allocations } from "./allocation";
 import { Meter, type Read } from "../component/meter";
-import type { Carried } from "../component/uploads";
 import { Bases } from "./bases";
-import type { Counters, Join, Joined, JoinReplay, Replay } from "./batch";
+import type { Counters, Filed, Join, Joined, JoinReplay, Replay } from "./batch";
 import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
 import type { Installation } from "./installation";
@@ -19,12 +18,13 @@ import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from ".
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Checkpoints } from "./checkpoints";
+import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
 import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -34,7 +34,7 @@ type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unkn
 export interface Replayed {
   readonly replay: Replay;
   /** Each file the record carries as its device's run stored it, by ordinal. */
-  readonly files: ReadonlyArray<Carried | null>;
+  readonly files: readonly Filed[];
 }
 
 /** {@link RunLaw} */
@@ -47,8 +47,8 @@ export class Run {
   readonly revisions: RevisionCapture;
   readonly #stream: EntropyStream | undefined;
   readonly #time: number | undefined;
-  /** What a joined run's caller carried of its record's replay, which its own nested calls carry. */
-  readonly #replay: Omit<JoinReplay, "checkpoints"> | undefined;
+  /** What a joined run's caller carried of its record's clock, which its own nested calls carry. */
+  readonly #replay: Omit<JoinReplay, "checkpoints" | "files"> | undefined;
   /** {@link Snapshot} */
   readonly #before: Read;
   #calls: Read = Meter.UNREAD;
@@ -57,6 +57,8 @@ export class Run {
   #joined = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
+  /** {@link Framed}: how many times the run called each application mutation. */
+  readonly #counted = new Map<string, number>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -64,7 +66,15 @@ export class Run {
     private readonly replayed: Replayed | undefined,
     joining?: Join,
   ) {
-    this.#replay = joining?.replay;
+    const joined = joining?.replay;
+    this.#replay =
+      joined === undefined
+        ? undefined
+        : {
+            counter: joined.counter,
+            mutationTime: joined.mutationTime,
+            randomSeed: joined.randomSeed,
+          };
     this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
     this.source =
@@ -295,6 +305,10 @@ export class Run {
    * device runs it ({@link Seated}), once the run's call before it returned ({@link Serial}).
    */
   #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
+    const name = Frames.function(getFunctionName(reference));
+    const index = this.#counted.get(name) ?? 0;
+    this.#counted.set(name, index + 1);
+    const key = Frames.key(name, index);
     if (this.#settling)
       return Promise.reject(
         (this.#late ??= hostedError(
@@ -309,7 +323,7 @@ export class Run {
       return Promise.reject(error);
     }
     this.#joined = true;
-    return this.capture.turn.queue(async () => await this.#call(reference, args, entropy));
+    return this.capture.turn.queue(async () => await this.#call(reference, args, entropy, key));
   }
 
   /** {@link Serial} */
@@ -326,10 +340,11 @@ export class Run {
     reference: MutationRef,
     args: Record<string, unknown>,
     entropy: number | undefined,
+    key: string,
   ): Promise<unknown> {
     await this.#seat();
     await this.#guard();
-    const replay = this.#snapshot();
+    const replay = this.#snapshot(key);
     const name = getFunctionName(reference);
     const carried = {
       ...args,
@@ -372,10 +387,11 @@ export class Run {
   }
 
   /**
-   * {@link Seated}: what a nested call reads of a device's record: its clock, seed and files, and
-   * the checkpoints no call has taken, a restore's revision among them (fields/log.yaml, Carrying).
+   * {@link Seated}: what the run's nested call `key` reads of a device's record: its clock and seed,
+   * and of its files and the checkpoints no call has taken, a restore's revision among them
+   * (fields/log.yaml, Carrying), those the call and its own calls made ({@link Framed}).
    */
-  #snapshot(): JoinReplay | undefined {
+  #snapshot(key: string): JoinReplay | undefined {
     const pushed = this.replayed?.replay.pushed;
     const clock =
       this.#replay ??
@@ -385,8 +401,9 @@ export class Run {
             counter: pushed.counter,
             mutationTime: pushed.mutationTime,
             randomSeed: pushed.randomSeed,
-            files: [...(this.replayed?.files ?? [])],
           });
-    return clock === undefined ? undefined : { ...clock, checkpoints: this.#checkpoints.pending };
+    return clock === undefined
+      ? undefined
+      : { ...clock, files: this.files.within(key), checkpoints: this.#checkpoints.within(key) };
   }
 }

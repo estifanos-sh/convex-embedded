@@ -842,6 +842,7 @@ impl Handlers {
                             created_at: started,
                             mutation_id: mutation_id.clone(),
                             checkpoints: Vec::new(),
+                            files: Vec::new(),
                         });
                         if state.replay.is_some() {
                             state.meter.replays();
@@ -1091,7 +1092,7 @@ impl Handlers {
         loads: u64,
     ) -> Ran {
         let recorded = call.options.replay.is_some();
-        let finished = state.finished.take();
+        let finished = state.outcome();
         let failure = |cx: &Context<'_>| {
             cx.store.run().finish(RunFinish::Threw).ok();
         };
@@ -1135,9 +1136,7 @@ impl Handlers {
             }
         };
         let now_ms = cx.now.now_ms();
-        let (pushed, checkpoints) = state.replay.take().map_or((None, Vec::new()), |replay| {
-            (Some(replay.mutation_id), replay.checkpoints)
-        });
+        let (pushed, carried) = state.pushed();
         let (files, file_deletes) = state.effects.files_kept();
         let effects = RunEffects {
             schedules: state.effects.schedules.take(),
@@ -1149,7 +1148,7 @@ impl Handlers {
                 now_ms,
             }),
             uploads: state.effects.uploads,
-            checkpoints,
+            pushed: carried,
         };
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
         let commit_ts = pending(&value);

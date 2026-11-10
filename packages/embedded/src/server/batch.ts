@@ -5,7 +5,7 @@ import type { Envelope } from "../component/sequenced/claim";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
-import { checkpointValidator } from "../component/viewed";
+import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { carriedValidator } from "../component/uploads";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
@@ -13,7 +13,7 @@ import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
-import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -61,7 +61,7 @@ export const pushedValidator = v.object({
    * Each file it stored, by the hosted id its upload bound, which the device sends only once the
    * upload completed.
    */
-  files: v.array(v.object({ ordinal: v.number(), storageId: v.string() })),
+  files: v.array(v.object({ ordinal: v.number(), storageId: v.string(), frame: frameValidator })),
   revisionCheckpoints: v.array(checkpointValidator),
   oversize: v.optional(v.number()),
   /**
@@ -156,13 +156,26 @@ export const countersValidator = v.object({
 });
 export type Counters = Infer<typeof countersValidator>;
 
-/** What a nested call of a device's record reads of its replay ({@link SeatedLaw}). */
+/**
+ * A file a device's run stored, by its ordinal among the files the run stored: what the replica's
+ * upload bound, or `null` where none did.
+ */
+export const filedValidator = v.object({
+  ordinal: v.number(),
+  frame: frameValidator,
+  file: v.union(carriedValidator, v.null()),
+});
+export type Filed = Infer<typeof filedValidator>;
+
+/**
+ * What a nested call of a device's record reads of its replay ({@link SeatedLaw}): of its files and
+ * the revision checkpoints no call has taken, those the call and its own calls made ({@link Framed}).
+ */
 export const joinReplayValidator = v.object({
   counter: v.number(),
   mutationTime: v.number(),
   randomSeed: v.string(),
-  files: v.array(v.union(carriedValidator, v.null())),
-  /** The record's revision checkpoints no call has taken. */
+  files: v.array(filedValidator),
   checkpoints: v.array(checkpointValidator),
 });
 export type JoinReplay = Infer<typeof joinReplayValidator>;

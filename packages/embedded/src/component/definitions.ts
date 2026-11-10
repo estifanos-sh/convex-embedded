@@ -20,7 +20,7 @@ const row = {
   value: v.any().optional(),
   deleted: v.boolean(),
 };
-const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() });
+const replay = v.object({ mutationId: v.string(), createdAt: v.number() });
 // `revId` is the content address the replicated function's runtime derives and adds to the call.
 const created = { ...row, revId: v.optional(v.string()), replay: replay.optional() };
 const retained = { ...created, origin: revisionOriginValidator };

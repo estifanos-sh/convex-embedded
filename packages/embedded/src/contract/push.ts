@@ -1,3 +1,4 @@
+import type { Framed } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /**
@@ -7,9 +8,11 @@ import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
  * `storage` and `host` identities. The push endpoint's JSON is built from it only as the request is
  * sent.
  *
- * An insert's, schedule's, upload's, file's and revision checkpoint's ordinal is its place in its
- * list, and each names the record's own mutation. `files` names, by the id the device minted, each
- * file its run stored, which the device uploads before the record and the replay's `store` answers.
+ * An insert's, schedule's, upload's and revision checkpoint's ordinal is its place in its list, and
+ * each names the record's own mutation. `files` names, by the id the device minted, each file its
+ * run stored and kept, which the device uploads before the record and the replay's `store` answers:
+ * its ordinal counts every file the run stored, and its `frame`, like a checkpoint's, names the
+ * nested call that made it ({@link Framed}).
  * A `create` or `retain` checkpoint names the revision by the content address its device gave it,
  * which the replay keeps. `counter`, `clock`, `minted` and `fields` are the record's rows, authored
  * in the commit that queues the push. An image's `collaborative` names the fields the write wrote,
@@ -50,8 +53,11 @@ export const PUSH_DECLARATION = {
       },
     },
     Unset: { fields: { image: "u32", fields: "str[]" } },
+    Call: { fields: { function: "str", index: "u32" } },
+    File: { fields: { ordinal: "u32", storageId: "str", frame: "Call[]" } },
     Checkpoint: {
       fields: {
+        frame: "Call[]",
         operation: "str",
         table: "str",
         rowId: "id",
@@ -77,7 +83,7 @@ export const PUSH_DECLARATION = {
         minted: "i64",
         fields: "FieldRow[]",
         uploads: "u32",
-        files: "str[]",
+        files: "File[]",
         afterImages: "Image[]",
         unset: "Unset[]",
         revisionCheckpoints: "Checkpoint[]",

@@ -30,10 +30,10 @@ Seated:
     record's transaction, which invalidates every subscription that reads it and conflicts with any
     concurrent reader, only where a device behind on a field it named did not write it. A nested
     call carries in its arguments how far its caller has counted, and for a device's record its
-    counter, clock, seed, files and the revision checkpoints no call has taken, a restore's
-    revision among them, which crosses each call until one takes it as a tail's slot does
-    (fields/log.yaml, Carrying): the deployment never holds a write it denied, so the argument is
-    its one place. A call's answer names the rows it and its own calls wrote, plainly, by insert,
+    counter, clock and seed, and of its files and the revision checkpoints no call has taken, a
+    restore's revision among them, those the call and its own calls made (Framed), which cross each
+    call down to the one that made them as a tail's slot does (fields/log.yaml, Carrying): the
+    deployment never holds a write it denied, so the argument is its one place. A call's answer names the rows it and its own calls wrote, plainly, by insert,
     by delete or by seat, each collaborative field they wrote, what each held before the first of
     them seated it, their schedules, upload URLs and named revisions and the checkpoints they took,
     and the caller forgets only those of the rows its transaction already read, so a row read before
@@ -42,6 +42,35 @@ Seated:
     does. The pages a compile reads never cross a call.
   from: [Staged, principles.Convex, principles.Cost]
   checked: [nested, batched]
+
+Framed:
+  rule: >-
+    Each revision checkpoint and stored file of a device's record names its frame: the nested calls
+    of application mutations its run was inside as it made it, outermost first, each as its
+    caller's n-th call of that function, counted on both sides as the call is made, before anything
+    refuses it, so a call that threw counts and its frame holds nothing it rolled back. A nested call
+    carries only what its own frame and those below it hold, so a record's carried bytes are what it
+    made times how deep it was made, never times the calls it made. A run whose calls of one
+    function diverge from its device's, so that its n-th call of that function is not the device's,
+    hands that call another's checkpoints and files, which it takes as any run takes checkpoints it
+    does not match (mutations/revisions.yaml, Made); calls of other functions appearing or vanishing do not.
+  from: [Seated, principles.Cost, principles.Deterministic]
+  checked: [nested]
+
+Depth:
+  rule: >-
+    A replicated function calls no function from Convex's eighth call depth (`MAX_REACTOR_CALL_DEPTH`),
+    the deployment's run of it being one call deep below the push or page that runs it: the device
+    refuses the call `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's words, as the deployment's
+    refuses it, a call of the embedded component's among them. A device-only function, held to no
+    Convex limit, has no such bound.
+  from: [principles.Convex, runtime/limits/transactions.Convex]
+  source:
+    - name: Convex isolate
+      what: >-
+        a nested query or mutation call from reactor depth 8 or more fails
+        `MaximumCallDepthExceeded` (`async_syscall.rs` 694)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/async_syscall.rs
 
 Serial:
   rule: >-
@@ -91,7 +120,8 @@ Rollback:
     A nested call that throws rolls back on both sides (the device rewinds to the call's mark: staged
     rows, edits, effects, checkpoints; Convex drops the subtransaction, its seated rows included), so
     a catching caller goes on as if it never wrote; so does one refused as it returns, a limit its
-    seat or its answer crosses.
+    seat or its answer crosses, but for what it carried, which fails the run whole
+    (runtime/limits/transactions.yaml, Carried).
   from: [principles.Convex]
 
 Dangling:

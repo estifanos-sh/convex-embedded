@@ -7,8 +7,10 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::RunId;
 use rustc_hash::{FxHashMap, FxHashSet};
-use storage::push::Checkpoint;
-use storage::{Bound, ColValue, FileMetadata, JobCompletion, Order, ScheduledJob, TableDef};
+use storage::push::{Call, Checkpoint, File};
+use storage::{
+    Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, TableDef,
+};
 use value::{Object, Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
@@ -21,7 +23,12 @@ pub(crate) struct Frame {
     pub(crate) scope: Scope,
     pub(crate) placement: Placement,
     /// The point a nested mutation's failure rolls back to.
-    pub(crate) mark: Option<(u32, Mark, EffectsMark, usize)>,
+    pub(crate) mark: Option<(u32, Mark, EffectsMark, Staged)>,
+    /// For a call of an application mutation, the call it is of its caller's and the bytes of its
+    /// arguments (docs/spec/mutations/nested.yaml, Framed).
+    pub(crate) call: Option<(Call, usize)>,
+    /// How many times the function called each application mutation.
+    pub(crate) calls: FxHashMap<String, u32>,
     /// The limits in force before this call narrowed them.
     pub(crate) limits: Option<[u64; super::meter::COUNT]>,
     /// For a query run on a stale snapshot: whether the caller was a mutation, and the meter it
@@ -38,6 +45,15 @@ pub(crate) struct Replay {
     pub(crate) created_at: f64,
     pub(crate) mutation_id: String,
     pub(crate) checkpoints: Vec<Checkpoint>,
+    /// Each file the run stored, by its ordinal among them.
+    pub(crate) files: Vec<File>,
+}
+
+/// How many checkpoints and files a replay held.
+#[derive(Clone, Copy)]
+pub(crate) struct Staged {
+    pub(crate) checkpoints: usize,
+    pub(crate) files: usize,
 }
 
 /// What a mutation defers to its outermost commit: the jobs, cancels, file deletes and files
@@ -380,6 +396,9 @@ pub(crate) struct State {
     /// transaction's download of a file once.
     pub(crate) fetched: FxHashSet<String>,
     pub(crate) replay: Option<Replay>,
+    /// docs/spec/runtime/limits/transactions.yaml, Carried: the refusal that fails the run whole,
+    /// whatever its handler caught.
+    pub(crate) late: Option<String>,
     pub(crate) logs: usize,
     pub(crate) finished: Option<Finished>,
     pub(crate) snapshot: Option<i64>,
@@ -405,6 +424,8 @@ impl State {
                 scope: scope_of(name),
                 placement,
                 mark: None,
+                call: None,
+                calls: FxHashMap::default(),
                 limits: None,
                 stale: None,
                 paged: Some(false),
@@ -422,6 +443,7 @@ impl State {
             effects: Effects::default(),
             fetched: FxHashSet::default(),
             replay: None,
+            late: None,
             logs: 0,
             finished: None,
             snapshot: None,
@@ -431,8 +453,43 @@ impl State {
         }
     }
 
+    /// How the handler ended, but for a refusal that failed the run whole.
+    pub(crate) fn outcome(&mut self) -> Option<Finished> {
+        self.late
+            .take()
+            .map(Finished::Exceeded)
+            .or_else(|| self.finished.take())
+    }
+
+    /// The record's mutation and what its push carries beside its rows: the checkpoints, and the
+    /// files the run kept among those it stored.
+    pub(crate) fn pushed(&mut self) -> (Option<String>, Option<Box<RunPushed>>) {
+        let Some(replay) = self.replay.take() else {
+            return (None, None);
+        };
+        let files = replay
+            .files
+            .into_iter()
+            .filter(|file| !self.effects.deletes.contains(&file.storage_id))
+            .collect();
+        let pushed = RunPushed {
+            checkpoints: replay.checkpoints,
+            files,
+        };
+        (Some(replay.mutation_id), Some(Box::new(pushed)))
+    }
+
     pub(crate) fn top(&self) -> Option<&Frame> {
         self.frames.last()
+    }
+
+    /// The calls of application mutations the run is inside, outermost first
+    /// (docs/spec/mutations/nested.yaml, Framed).
+    pub(crate) fn frame(&self) -> Vec<Call> {
+        self.frames
+            .iter()
+            .filter_map(|frame| frame.call.as_ref().map(|(call, _)| call.clone()))
+            .collect()
     }
 
     /// The run is a mutation's: its own function reads any number of pages.

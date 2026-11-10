@@ -85,9 +85,10 @@ impl Session<'_, '_> {
             return Ok(());
         };
         fields.insert("revId", Value::String(rev_id.clone()));
+        let frame = self.state.frame();
         if let Some(replay) = &mut self.state.replay {
-            let ordinal = replay.checkpoints.len();
             replay.checkpoints.push(Checkpoint {
+                frame,
                 operation: operation.to_owned(),
                 table: expected.table,
                 row_id: expected.id,
@@ -97,8 +98,6 @@ impl Session<'_, '_> {
             let mut named = Object::new();
             named.insert("createdAt", Value::Float64(replay.created_at));
             named.insert("mutationId", Value::String(replay.mutation_id.clone()));
-            #[expect(clippy::cast_precision_loss, reason = "an ordinal is a count of calls")]
-            named.insert("ordinal", Value::Float64(ordinal as f64));
             fields.insert("replay", Value::Object(named));
         }
         Ok(())
@@ -122,8 +121,10 @@ impl Session<'_, '_> {
                     retain.insert("origin", Value::String("displaced".to_owned()));
                     return Ok(Value::Object(retain));
                 }
+                let frame = self.state.frame();
                 if let Some(replay) = &mut self.state.replay {
                     replay.checkpoints.push(Checkpoint {
+                        frame,
                         operation: "retain".to_owned(),
                         table: displaced.table,
                         row_id: displaced.id,
@@ -139,8 +140,10 @@ impl Session<'_, '_> {
                 let revision = argument.get("revision").cloned().unwrap_or(Value::Null);
                 let local = self.revision_local(revision)?;
                 let table = text(&local, "table").unwrap_or("").to_owned();
+                let frame = self.state.frame();
                 if let Some(replay) = &mut self.state.replay {
                     replay.checkpoints.push(Checkpoint {
+                        frame,
                         operation: "restore".to_owned(),
                         row_id: text(&local, "rowId").unwrap_or("").to_owned(),
                         table,

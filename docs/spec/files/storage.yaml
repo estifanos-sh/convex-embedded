@@ -39,9 +39,11 @@ Counted:
 
 Replayed:
   rule: >-
-    A record carries its run's stored files in order and waits for their uploads (files/upload.yaml,
-    Order); a replay answers its k-th `store`, across nested calls, with the k-th carried file if the
-    replica's upload bound it with equal sha256 and size, else (or past them) Convex's `store` runs;
+    A record carries the files its run stored and kept, each by its ordinal among every file the run
+    stored and the call that stored it (mutations/nested.yaml, Framed), and waits for their uploads
+    (files/upload.yaml, Order); a replay answers its k-th `store`, across nested calls, with the file
+    carried at ordinal k if the replica's upload bound it with equal sha256 and size, else (or where
+    none is carried, a file the device's run deleted again among them) Convex's `store` runs;
     a carried file no upload bound throws `EMBEDDED_INVALID_ARGUMENT` in the replay, settling the
     record `EMBEDDED_REJECTED` (files/upload.yaml, Named).
   from: [Stored, files/upload.Order, files/upload.Named]

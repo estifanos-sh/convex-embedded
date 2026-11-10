@@ -50,15 +50,16 @@ Undercounted:
 Carried:
   rule: >-
     A device's run of a mutation it will push refuses `EMBEDDED_INADMISSIBLE` `limitExceeded`, with
-    Convex's text for a call's arguments, once a nested call of an application mutation surely
-    carries more than Convex's 16 MiB of a function's arguments as the deployment's run carries it:
-    its own arguments, each file the record stored and each revision checkpoint named from the
-    call's start on that no nested call which threw rolled back; a call refused for its own
-    arguments leaves the run's meter as it found it. What a call answers besides, the
-    value each field it seated held before (mutations/nested.yaml, Seated), the device does not
-    hold as the call answers it: the deployment's run measures it and refuses the record, which is
-    archived, never lost.
-  from: [Predicted, Undercounted, mutations/nested.Seated]
+    Convex's text for a call's arguments, a nested call of an application mutation whose own
+    arguments pass Convex's 16 MiB of a function's arguments, leaving the run's meter as it found
+    it; and as one returns carrying more, as the deployment's run carries it, its own arguments and
+    each file and revision checkpoint it and its own calls made that no call which threw rolled back
+    (mutations/nested.yaml, Framed), the run fails whole, writing nothing, whatever its handler
+    caught, since the call's rollback would leave its record a smaller call than its device ran.
+    What a call answers besides, the value each field it seated held before (mutations/nested.yaml,
+    Seated), the device does not hold as the call answers it: the deployment's run measures it and
+    refuses the record, which is archived, never lost.
+  from: [Predicted, Undercounted, mutations/nested.Seated, mutations/nested.Framed]
 
 Replay:
   rule: >-

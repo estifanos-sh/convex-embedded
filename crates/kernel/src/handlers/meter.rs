@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use storage::push::Checkpoint;
+use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
 use value::{Limits, Minted, Value};
 
@@ -171,11 +171,17 @@ fn refuse(metric: Metric, limit: u64) -> StorageError {
 #[cold]
 #[inline(never)]
 fn too_large(name: &str, bytes: usize) -> StorageError {
-    StorageError::Exceeded(format!(
+    StorageError::Exceeded(arguments_text(name, bytes))
+}
+
+#[cold]
+#[inline(never)]
+fn arguments_text(name: &str, bytes: usize) -> String {
+    format!(
         "Arguments for {name} are too large (actual: {}, limit: {})",
         super::sized(bytes),
         super::sized(Limits::FUNCTION_ARGUMENT_BYTES)
-    ))
+    )
 }
 
 const fn field(name: &str, value: usize) -> usize {
@@ -186,9 +192,23 @@ const fn string(len: usize) -> usize {
     2 + len
 }
 
-/// `server/batch.ts`, `checkpointValidator`.
-fn carried(checkpoint: &Checkpoint) -> usize {
+/// `component/viewed.ts`, `frameValidator`: the calls of `frame` below the one that carries it.
+fn framed(frame: &[Call], depth: usize) -> usize {
+    field(
+        "frame",
+        2 + frame
+            .get(depth..)
+            .unwrap_or_default()
+            .iter()
+            .map(|call| 3 + field("function", string(call.function.len())) + field("index", 9))
+            .sum::<usize>(),
+    )
+}
+
+/// `component/viewed.ts`, `checkpointValidator`, as a call `depth` calls deep carries it.
+pub(crate) fn carried(checkpoint: &Checkpoint, depth: usize) -> usize {
     2 + field("ordinal", 9)
+        + framed(&checkpoint.frame, depth)
         + field("insert", 9)
         + field("operation", string(checkpoint.operation.len()))
         + field("table", string(checkpoint.table.len()))
@@ -199,9 +219,16 @@ fn carried(checkpoint: &Checkpoint) -> usize {
             .map_or(0, |revision| field("revision", revision.size()))
 }
 
-/// `component/uploads.ts`, `carriedValidator`, its storage id counted as empty.
-const FILE: usize =
-    2 + field("storageId", string(0)) + field("sha256", string(44)) + field("size", 9);
+/// `server/batch.ts`, `filedValidator`, as a call `depth` calls deep carries it, its
+/// `component/uploads.ts` `carriedValidator` with its storage id counted as empty.
+pub(crate) fn filed(file: &File, depth: usize) -> usize {
+    2 + field("ordinal", 9)
+        + framed(&file.frame, depth)
+        + field(
+            "file",
+            2 + field("storageId", string(0)) + field("sha256", string(44)) + field("size", 9),
+        )
+}
 
 /// One end of a range over index keys: a key prefix and the side of every key extending it that
 /// the end stands on. The empty prefix stands before every key (`-1`), or after them all (`1`).
@@ -274,9 +301,6 @@ pub(crate) struct Room {
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     written: [u64; 6],
-    widened: usize,
-    files: usize,
-    checkpoints: usize,
 }
 
 /// Rows by table and id, each with the bytes of its document and whether a patch of only its
@@ -325,8 +349,7 @@ fn missing() -> StorageError {
 /// starts and a nested mutation returns, and at the first call each row whose field the record
 /// names, its view's value (docs/spec/mutations/nested.yaml, Seated), but where a patch of the row's
 /// collaborative fields alone already charged the write a seat defers. None of it is rolled back
-/// with a nested call's writes, but for what a call carries
-/// (docs/spec/runtime/limits/transactions.yaml, Carried).
+/// with a nested call's writes.
 #[derive(Default)]
 struct Replay {
     loaded: FxHashSet<String>,
@@ -349,10 +372,6 @@ struct Replay {
     answering: Option<Frame>,
     /// The rows seated at the first call for a field the record names, which the run wrote after.
     named: FxHashMap<String, FxHashSet<String>>,
-    carried: Option<(usize, String)>,
-    files: usize,
-    checkpoints: usize,
-    widened: usize,
 }
 
 pub(crate) struct Meter {
@@ -727,9 +746,8 @@ impl Meter {
             return Ok(());
         };
         let component = name.starts_with(COMPONENT);
-        let carried = arguments.saturating_add(replay.files);
-        if mutation && !component && carried > Limits::FUNCTION_ARGUMENT_BYTES {
-            return Err(too_large(name, carried));
+        if mutation && !component && arguments > Limits::FUNCTION_ARGUMENT_BYTES {
+            return Err(too_large(name, arguments));
         }
         let load = if replay.loaded.insert(name.to_owned()) {
             Limits::LOAD_INDEX_RANGES
@@ -754,9 +772,6 @@ impl Meter {
                 (Metric::DocumentsWritten, 1),
                 (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
             ])?;
-        }
-        if mutation && !component {
-            self.carries(name, carried);
         }
         Ok(())
     }
@@ -796,46 +811,11 @@ impl Meter {
         }
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Carried
-    fn carries(&mut self, name: &str, carried: usize) {
-        if let Some(replay) = &mut self.replay {
-            if replay
-                .carried
-                .as_ref()
-                .is_none_or(|(widest, _)| carried > *widest)
-            {
-                replay.carried = Some((carried, name.to_owned()));
-            }
-        }
-    }
-
-    /// The revision checkpoints the run named since the meter last counted them, which every
-    /// later nested call carries until one takes them.
-    pub(crate) fn checkpoints(&mut self, named: &[Checkpoint]) -> Result<(), StorageError> {
-        let Some(replay) = &mut self.replay else {
-            return Ok(());
-        };
-        let fresh = named.get(replay.checkpoints..).unwrap_or_default();
-        let bytes = fresh.iter().map(carried).sum();
-        replay.checkpoints = named.len();
-        self.wider(bytes)
-    }
-
-    fn wider(&mut self, bytes: usize) -> Result<(), StorageError> {
-        let Some(Replay {
-            carried: Some((widest, name)),
-            widened,
-            ..
-        }) = &mut self.replay
-        else {
-            return Ok(());
-        };
-        *widened = widened.saturating_add(bytes);
-        *widest = widest.saturating_add(bytes);
-        if *widest > Limits::FUNCTION_ARGUMENT_BYTES {
-            return Err(too_large(name, *widest));
-        }
-        Ok(())
+    /// docs/spec/runtime/limits/transactions.yaml, Carried: the refusal of a nested call of `name`
+    /// that returned carrying `bytes`, for a run held to its record's replay.
+    pub(crate) fn carries(&self, name: &str, bytes: usize) -> Option<String> {
+        (self.replay.is_some() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
+            .then(|| arguments_text(name, bytes))
     }
 
     /// Whether the run is held to its record's replay besides.
@@ -858,9 +838,6 @@ impl Meter {
                 self.used[Metric::FilesWritten.at()],
                 self.used[Metric::FileWriteBytes.at()],
             ],
-            widened: self.replay.as_ref().map_or(0, |replay| replay.widened),
-            files: self.replay.as_ref().map_or(0, |replay| replay.files),
-            checkpoints: self.replay.as_ref().map_or(0, |replay| replay.checkpoints),
         }
     }
 
@@ -879,13 +856,6 @@ impl Meter {
             self.used[metric.at()] = used;
         }
         if let Some(replay) = &mut self.replay {
-            let rolled = replay.widened.saturating_sub(mark.widened);
-            if let Some((widest, _)) = &mut replay.carried {
-                *widest = widest.saturating_sub(rolled);
-            }
-            replay.widened = mark.widened;
-            replay.files = mark.files;
-            replay.checkpoints = mark.checkpoints;
             replay.viewed.clear();
         }
     }
@@ -1147,11 +1117,9 @@ impl Meter {
                 i64::try_from(size).unwrap_or(i64::MAX),
             ),
         ])?;
-        let Some(replay) = &mut self.replay else {
+        if self.replay.is_none() {
             return Ok(());
-        };
-        replay.files = replay.files.saturating_add(FILE);
-        self.wider(FILE)?;
+        }
         self.predict(&[
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),

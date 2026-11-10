@@ -76,9 +76,9 @@ pub struct PushEnvelope {
     /// docs/spec/fields/log.yaml, Written: the row each field it wrote logs.
     pub fields: Vec<FieldRow>,
     pub uploads: usize,
-    /// Each file its run stored, by ordinal: the id the device minted, which binding to the
-    /// hosted id its upload answered rewrites.
-    pub files: Vec<String>,
+    /// Each file its run stored and kept, by ordinal, with the call that stored it: the id the
+    /// device minted, which binding to the hosted id its upload answered rewrites.
+    pub files: Vec<storage::push::File>,
     /// Each row the mutation wrote, by table and row id: the call names it by its hosted id.
     pub written: Vec<(String, String)>,
     /// The table and local row id of each row it wrote as the queue holds it, which binding to
@@ -181,11 +181,11 @@ impl PushEnvelope {
                 Json::List(
                     self.files
                         .iter()
-                        .enumerate()
-                        .map(|(at, storage_id)| {
+                        .map(|file| {
                             Json::Object(vec![
-                                ("ordinal", Json::Owned(ordinal(at))),
-                                ("storageId", Json::Text(storage_id)),
+                                ("frame", framed(&file.frame)),
+                                ("ordinal", Json::Owned(count(u64::from(file.ordinal)))),
+                                ("storageId", Json::Text(&file.storage_id)),
                             ])
                         })
                         .collect(),
@@ -432,6 +432,8 @@ impl InsertRef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RevisionCheckpoint {
     pub ordinal: usize,
+    /// docs/spec/mutations/nested.yaml, Framed
+    pub frame: Vec<storage::push::Call>,
     /// `create`, `retain` or `restore`: the deployment judges it, and the push only tells a
     /// restore by the revision it carries.
     pub operation: String,
@@ -448,7 +450,8 @@ pub struct RevisionCheckpoint {
 
 impl RevisionCheckpoint {
     fn json(&self) -> Json<'_> {
-        let mut fields = Vec::with_capacity(6);
+        let mut fields = Vec::with_capacity(7);
+        fields.push(("frame", framed(&self.frame)));
         if let Some(insert) = self.insert {
             fields.push(("insert", Json::Owned(ordinal(insert))));
         }
@@ -466,6 +469,7 @@ impl RevisionCheckpoint {
     fn decode((ordinal, checkpoint): (usize, storage::push::Checkpoint)) -> Self {
         Self {
             ordinal,
+            frame: checkpoint.frame,
             operation: checkpoint.operation,
             table: checkpoint.table,
             row_id: checkpoint.row_id,
@@ -474,6 +478,21 @@ impl RevisionCheckpoint {
             insert: None,
         }
     }
+}
+
+/// docs/spec/mutations/nested.yaml, Framed: each call of the path, outermost first.
+fn framed(frame: &[storage::push::Call]) -> Json<'_> {
+    Json::List(
+        frame
+            .iter()
+            .map(|call| {
+                Json::Object(vec![
+                    ("function", Json::Text(&call.function)),
+                    ("index", Json::Owned(count(u64::from(call.index)))),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// The only public codes a refused record may carry.

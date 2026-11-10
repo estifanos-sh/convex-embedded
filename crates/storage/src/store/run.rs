@@ -19,7 +19,8 @@ use crate::data::Data;
 use crate::query::FieldPath;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
-    RunFinish, RunFinished, RunMerged, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    RunFinish, RunFinished, RunMerged, RunPushed, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
+    RunWritten,
 };
 
 /// One staged row: its plain fields and each collaborative field the run wrote to it, as the
@@ -479,12 +480,13 @@ impl Run {
             .map(|job| job.job_id.clone())
             .collect();
         let uploads = effects.uploads;
-        let files = effects
-            .files
-            .iter()
-            .map(|(metadata, _)| metadata.storage_id.clone())
-            .collect();
-        let revision_checkpoints = std::mem::take(&mut effects.checkpoints);
+        let RunPushed {
+            checkpoints: revision_checkpoints,
+            files,
+        } = effects
+            .pushed
+            .take()
+            .map_or_else(RunPushed::default, |pushed| *pushed);
         let now_ms = crate::clock::millis(self.time);
         Some(CommitPush {
             mutation_id: push.mutation_id.clone(),

@@ -3,13 +3,21 @@ import { type Infer, v } from "convex/values";
 import { revisionValidator } from "../contract/revision";
 import { Minted } from "../lib/minted";
 import { cutValidator } from "./sequenced/cut";
-import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Framed, Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.yaml";
+
+/**
+ * {@link Framed}: the nested calls of application mutations a device's run made something inside,
+ * outermost first, each its caller's `index`-th call of `function`, below the run that holds it.
+ */
+export const frameValidator = v.array(v.object({ function: v.string(), index: v.number() }));
+export type Frame = Infer<typeof frameValidator>;
 
 /** One revision checkpoint a device's run made, in run order ({@link Seated}). */
 export const checkpointValidator = v.union(
   v.object({
     ordinal: v.number(),
+    frame: frameValidator,
     operation: v.union(v.literal("create"), v.literal("retain")),
     table: v.string(),
     rowId: v.string(),
@@ -19,6 +27,7 @@ export const checkpointValidator = v.union(
   // never holds a write it denied.
   v.object({
     ordinal: v.number(),
+    frame: frameValidator,
     operation: v.literal("restore"),
     table: v.string(),
     rowId: v.string(),

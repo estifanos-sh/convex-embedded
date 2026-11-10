@@ -81,7 +81,7 @@ export class RevisionCapture {
         );
       }
       const slot = await this.captured(operation, requested);
-      const replay = this.replayed(slot);
+      const replay = this.replayed();
       const revId = await this.addressed(requested);
       if (slot !== undefined) this.#name(slot.ordinal, revId);
       const { value: _value, ...rest } = args;
@@ -98,7 +98,7 @@ export class RevisionCapture {
     // then the refused revision it carries.
     const displaced = await this.current(args);
     const slot = await this.captured("retain", displaced);
-    const replay = this.replayed(slot);
+    const replay = this.replayed();
     const carried = await this.carried(args);
     const target =
       carried ??
@@ -192,19 +192,10 @@ export class RevisionCapture {
     return this.row({ table, rowId, deleted: false, value });
   }
 
-  /**
-   * The identity the replay gives the revision a call makes: the device named it by the mutation
-   * and the checkpoint's ordinal, so both sides hold one revision under one id.
-   */
-  private replayed(
-    slot: Checkpoint | undefined,
-  ): { createdAt: number; mutationId: string; ordinal: number } | undefined {
+  /** The mutation and time the replay gives the revision a call makes, as its device gave it. */
+  private replayed(): { createdAt: number; mutationId: string } | undefined {
     return this.replay
-      ? {
-          createdAt: this.replay.mutationTime,
-          mutationId: this.replay.mutationId,
-          ordinal: slot?.ordinal ?? this.#nextNamed,
-        }
+      ? { createdAt: this.replay.mutationTime, mutationId: this.replay.mutationId }
       : undefined;
   }
 

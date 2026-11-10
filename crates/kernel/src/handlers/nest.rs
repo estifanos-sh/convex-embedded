@@ -7,16 +7,23 @@
 //! (docs/spec/mutations/nested.yaml, Staged).
 
 use runtime::Kind;
+use storage::push::Call;
+use storage::StorageError;
 use value::{Object, Value};
 
-use super::meter::{Mark, Meter, COUNT, METRICS};
+use super::meter::{carried, filed, Mark, Meter, COUNT, METRICS};
 use super::registry::{canonical, component, scope_of, Placement};
 use super::revision::RESTORE;
 use super::session::{fault, invalid, text, typed, unsupported, Fault, Session};
-use super::state::{EffectsMark, Frame};
+use super::state::{EffectsMark, Frame, Staged};
 
 /// The component function that pages a row's revisions.
 const LIST: &str = "_component/embedded/rev:list";
+
+/// convex-backend `common/src/knobs.rs`, `MAX_REACTOR_CALL_DEPTH`: the depth from which a function
+/// calls no other, the deployment's run of a replicated function being one call deep
+/// (docs/spec/mutations/nested.yaml, Depth).
+const DEPTH: usize = 8;
 
 fn describe(kind: Kind) -> &'static str {
     match kind {
@@ -74,6 +81,7 @@ impl Session<'_, '_> {
     }
 
     pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let call = self.count(argument)?;
         let name = if let Some(named) = text(argument, "name") {
             canonical(named).to_owned()
         } else if let Some(name) = text(argument, "reference").and_then(component) {
@@ -113,13 +121,13 @@ impl Session<'_, '_> {
                 return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
-        self.metered(&name, kind == Kind::Mutation, &args)?;
-        let checkpoints = self.checkpoints();
+        let arguments = self.metered(&name, kind == Kind::Mutation, &args)?;
+        let staged = self.staged();
         self.revision_args(&name, &mut args)?;
         let limits = match self.budget(argument) {
             Ok(limits) => limits,
             Err(error) => {
-                self.forget(checkpoints);
+                self.forget(staged);
                 return Err(error);
             }
         };
@@ -130,7 +138,7 @@ impl Session<'_, '_> {
                     if let Some(limits) = limits {
                         self.state.meter.restore(limits);
                     }
-                    self.forget(checkpoints);
+                    self.forget(staged);
                     return Err(typed(error));
                 }
             };
@@ -138,7 +146,7 @@ impl Session<'_, '_> {
                 mark,
                 self.state.meter.mark(),
                 self.state.effects.mark(),
-                self.checkpoints(),
+                self.staged(),
             ))
         } else {
             None
@@ -157,6 +165,8 @@ impl Session<'_, '_> {
             name: name.clone(),
             placement,
             mark,
+            call: call.map(|call| (call, arguments)),
+            calls: rustc_hash::FxHashMap::default(),
             limits,
             stale,
             paged: (kind == Kind::Query).then_some(false),
@@ -197,34 +207,104 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    fn metered(&mut self, name: &str, mutation: bool, args: &Value) -> Result<(), Fault> {
-        self.counted()?;
+    /// The bytes of a call's `args`, which the meter counts.
+    fn metered(&mut self, name: &str, mutation: bool, args: &Value) -> Result<usize, Fault> {
+        let arguments = 2 + args.size();
         self.state
             .meter
-            .called(name, mutation, 2 + args.size())
-            .map_err(typed)
+            .called(name, mutation, arguments)
+            .map_err(typed)?;
+        Ok(arguments)
     }
 
-    fn counted(&mut self) -> Result<(), Fault> {
-        let state = &mut *self.state;
-        let Some(replay) = &state.replay else {
+    /// docs/spec/mutations/nested.yaml, Framed: a call of an application mutation, counted before
+    /// anything refuses it, as the n-th call its caller made of that function; then a call past
+    /// Convex's depth is refused (docs/spec/mutations/nested.yaml, Depth).
+    fn count(&mut self, argument: &Value) -> Result<Option<Call>, Fault> {
+        let call = self.counted(argument);
+        if self.state.meter.limited() && self.state.frames.len() >= DEPTH {
+            return Err(typed(StorageError::Exceeded(
+                "Cross component call depth limit exceeded. Do you have an infinite loop in your app?"
+                    .to_owned(),
+            )));
+        }
+        Ok(call)
+    }
+
+    fn counted(&mut self, argument: &Value) -> Option<Call> {
+        if text(argument, "kind") != Some("mutation") {
+            return None;
+        }
+        let function = canonical(text(argument, "name")?);
+        let calls = &mut self.state.frames.last_mut()?.calls;
+        let index = match calls.get_mut(function) {
+            Some(count) => count,
+            None => calls.entry(function.to_owned()).or_default(),
+        };
+        let call = Call {
+            function: function.to_owned(),
+            index: *index,
+        };
+        *index = index.saturating_add(1);
+        Some(call)
+    }
+
+    fn staged(&self) -> Staged {
+        self.state.replay.as_ref().map_or(
+            Staged {
+                checkpoints: 0,
+                files: 0,
+            },
+            |replay| Staged {
+                checkpoints: replay.checkpoints.len(),
+                files: replay.files.len(),
+            },
+        )
+    }
+
+    /// Drops the checkpoints and files a call named after `kept`, when the call failed before it
+    /// began.
+    fn forget(&mut self, kept: Staged) {
+        if let Some(replay) = &mut self.state.replay {
+            replay.checkpoints.truncate(kept.checkpoints);
+            replay.files.truncate(kept.files);
+        }
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Carried: what the deployment's run carries into
+    /// `call`, a call of `name` that returned: its arguments and what it and its own calls made
+    /// since `staged`, which past Convex's bound fails the run whole.
+    fn carried(
+        &mut self,
+        name: &str,
+        call: Option<&(Call, usize)>,
+        staged: Staged,
+    ) -> Result<(), Fault> {
+        let (Some((_, arguments)), Some(replay)) = (call, &self.state.replay) else {
             return Ok(());
         };
-        state.meter.checkpoints(&replay.checkpoints).map_err(typed)
-    }
-
-    fn checkpoints(&self) -> usize {
-        self.state
-            .replay
-            .as_ref()
-            .map_or(0, |replay| replay.checkpoints.len())
-    }
-
-    /// Drops the checkpoints a call named after `kept`, when the call failed before it began.
-    fn forget(&mut self, kept: usize) {
-        if let Some(replay) = &mut self.state.replay {
-            replay.checkpoints.truncate(kept);
-        }
+        let depth = 1 + self
+            .state
+            .frames
+            .iter()
+            .filter(|held| held.call.is_some())
+            .count();
+        let checkpoints = replay
+            .checkpoints
+            .get(staged.checkpoints..)
+            .unwrap_or_default();
+        let files = replay.files.get(staged.files..).unwrap_or_default();
+        let bytes = arguments
+            + checkpoints
+                .iter()
+                .map(|checkpoint| carried(checkpoint, depth))
+                .sum::<usize>()
+            + files.iter().map(|file| filed(file, depth)).sum::<usize>();
+        let Some(refusal) = self.state.meter.carries(name, bytes) else {
+            return Ok(());
+        };
+        self.state.late = Some(refusal.clone());
+        Err(typed(StorageError::Exceeded(refusal)))
     }
 
     /// The limits in force before the call's `transactionLimits` narrowed them, when it names any.
@@ -279,8 +359,11 @@ impl Session<'_, '_> {
         self.state.meter.returned(&frame.name);
         if let Some(mark) = frame.mark {
             let answered = self
-                .counted()
-                .and_then(|()| self.state.meter.answered(&frame.name).map_err(typed));
+                .state
+                .meter
+                .answered(&frame.name)
+                .map_err(typed)
+                .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3));
             if let Err(error) = answered {
                 self.rolled(mark)?;
                 return Err(error);
@@ -327,14 +410,12 @@ impl Session<'_, '_> {
     /// docs/spec/mutations/nested.yaml, Rollback
     fn rolled(
         &mut self,
-        (store, meter, effects, checkpoints): (u32, Mark, EffectsMark, usize),
+        (store, meter, effects, staged): (u32, Mark, EffectsMark, Staged),
     ) -> Result<(), Fault> {
         self.env.store.run().rewind(store).map_err(typed)?;
         self.state.meter.rewind(meter);
         self.state.effects.rewind(effects);
-        if let Some(replay) = &mut self.state.replay {
-            replay.checkpoints.truncate(checkpoints);
-        }
+        self.forget(staged);
         Ok(())
     }
 }

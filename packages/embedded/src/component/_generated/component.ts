@@ -1028,7 +1028,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           deleted: boolean;
-          replay?: { createdAt: number; mutationId: string; ordinal: number };
+          replay?: { createdAt: number; mutationId: string };
           revId?: string;
           rowId: string;
           table: string;
@@ -1154,7 +1154,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           deleted: boolean;
           origin: "savepoint" | "rejected" | "displaced" | "delete";
-          replay?: { createdAt: number; mutationId: string; ordinal: number };
+          replay?: { createdAt: number; mutationId: string };
           revId?: string;
           rowId: string;
           table: string;

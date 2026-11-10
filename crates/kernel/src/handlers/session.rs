@@ -1650,6 +1650,15 @@ impl<'a, 'e> Session<'a, 'e> {
             created_time: now,
             updated_time: now,
         };
+        let ordinal = u32::try_from(self.state.effects.files.len()).unwrap_or(u32::MAX);
+        let frame = self.state.frame();
+        if let Some(replay) = &mut self.state.replay {
+            replay.files.push(storage::push::File {
+                ordinal,
+                storage_id: storage_id.clone(),
+                frame,
+            });
+        }
         self.state
             .effects
             .files

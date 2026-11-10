@@ -1,5 +1,6 @@
 import { hostedError } from "../lib/error";
 import { type Checkpoint, Pending } from "../component/viewed";
+import { Frames } from "./frames";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Queue = { readonly ordinals: number[]; at: number };
@@ -10,8 +11,10 @@ export class Checkpoints {
   readonly #named = new Map<string, Queue>();
   readonly #placed = new Map<string, Queue>();
   readonly #taken = new Set<number>();
+  readonly #frames: Frames<Checkpoint>;
 
   constructor(checkpoints: readonly Checkpoint[]) {
+    this.#frames = new Frames(checkpoints);
     for (const checkpoint of [...checkpoints].sort((a, b) => a.ordinal - b.ordinal)) {
       const { ordinal } = checkpoint;
       if (this.#carried.has(ordinal))
@@ -46,8 +49,9 @@ export class Checkpoints {
     for (const ordinal of ordinals) this.#taken.add(ordinal);
   }
 
-  get pending(): Checkpoint[] {
-    return [...this.#carried.values()].filter(({ ordinal }) => !this.#taken.has(ordinal));
+  /** The checkpoints the run's call `key` and its own calls made that the run has not taken. */
+  within(key: string): Checkpoint[] {
+    return this.#frames.within(key).filter(({ ordinal }) => !this.#taken.has(ordinal));
   }
 
   #first(queue: Queue | undefined): number | undefined {

@@ -256,7 +256,7 @@ export class Mutation {
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
     const identity = await Identities.of(ctx);
-    const files =
+    const carried =
       pushed.files.length === 0
         ? []
         : await ctx.runQuery(component.protocol.carried, {
@@ -264,6 +264,11 @@ export class Mutation {
             replicaId: replay.replicaId,
             storageIds: pushed.files.map(({ storageId }) => storageId),
           });
+    const files = pushed.files.map(({ ordinal, frame }, at) => ({
+      ordinal,
+      frame,
+      file: carried[at] ?? null,
+    }));
     const run = new Run(ctx, this.installation, { replay, files });
     await Tagged.run(pushed.randomSeed, async () => {
       await run.handle(this.handler, authored);
