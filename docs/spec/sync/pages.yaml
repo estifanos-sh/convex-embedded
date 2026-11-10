@@ -498,10 +498,9 @@ CatchUp:
 
 Known:
   rule: >-
-    A read hands the fingerprints the device names to its runs until one answers rows, and none to
-    a later run, the rest of the span past it: the device sends them in no page order (sorted, as
-    the store holds them, Unchanged), so no run past the first can be handed only those of its
-    range. The later run answers each row it read, as an open's does, and the re-run leaves out of
+    A read hands the fingerprints the device names to its runs up to the first run that answers
+    rows (not a refusal, nor a cursor alone), and none to any run past it: the device sends them in no page order (sorted, as
+    the store holds them, Unchanged), so no later run can be handed only those of its range. The later run answers each row it read, as an open's does, and the re-run leaves out of
     its answer each row but a withheld one whose fingerprint the device names, naming every member.
     So a read's runs take the device's fingerprints once, never once a run, and what a later run
     carries across its call is the rows it read. A `rows` read, which answers `split` for a span

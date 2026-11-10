@@ -155,10 +155,10 @@ export class PulledCheck {
       paginationOpts: { numItems, cursor: null, id },
     });
     let unique = 0;
-    const sampled = async (
+    const sampled = async <Answer>(
       identifier: string,
-      read: () => Promise<unknown>,
-    ): Promise<{ sample: Sample; answer: unknown }> => {
+      read: () => Promise<Answer>,
+    ): Promise<{ sample: Sample; answer: Answer }> => {
       const since = await marks.fence(hosted);
       const begun = performance.now();
       const answer = await read();
@@ -239,7 +239,9 @@ export class PulledCheck {
 
     phase = "rerun";
     const runtime = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
-    const bytesOf = (value: unknown): number => JSON.stringify(convexToJson(value as Value)).length;
+    const bytesOf = (value: Value): number => JSON.stringify(convexToJson(value)).length;
+    const items = (value: unknown): Json[] =>
+      Array.isArray(value) ? value.map(record).filter((item) => item !== undefined) : [];
     const reran = async (on: string, asked: number): Promise<Json> => {
       const id = (unique += 1);
       const opened = record(
@@ -252,14 +254,15 @@ export class PulledCheck {
           },
         }),
       );
-      const [first] = (opened?.pages as Json[] | undefined) ?? [];
-      const [input] = (opened?.spans as Json[] | undefined) ?? [];
-      const changes = first?.changes;
-      if (input === undefined || !Array.isArray(changes))
+      const [first] = items(opened?.pages);
+      const [input] = items(opened?.spans);
+      const changes = items(first?.changes);
+      if (input === undefined || first === undefined)
         return { asked, error: `the open answered ${JSON.stringify(first).slice(0, 200)}` };
-      const known = new Uint8Array(changes.length * 8);
-      for (const [at, change] of (changes as Json[]).entries())
-        known.set(
+      const known = new ArrayBuffer(changes.length * 8);
+      const prints = new Uint8Array(known);
+      for (const [at, change] of changes.entries())
+        prints.set(
           fingerprint(
             String(change.table),
             String(change.rowId),
@@ -271,13 +274,19 @@ export class PulledCheck {
         );
       const { dirty: _dirty, ...span } = input;
       await hosted.mutation(set, { run: on, n: Math.floor(asked / 2), body: `edited ${id}` });
-      const rerun = { request: { kind: "rerun", runtime, ...span, known: known.buffer } };
+      const rerun = { request: { kind: "rerun", runtime, ...span, known } };
       const watch = {
-        request: { kind: "rows", runtime, ...span, known: known.buffer, result: first?.resultHash },
+        request: {
+          kind: "rows",
+          runtime,
+          ...span,
+          known,
+          ...(typeof first.resultHash === "string" ? { result: first.resultHash } : {}),
+        },
       };
       const again = await sampled("embedded:pull", () => hosted.query(pull, rerun));
       const watched = await sampled("embedded:pull", () => hosted.query(pull, watch));
-      const answered = (record(again.answer)?.pages as Json[] | undefined) ?? [];
+      const answered = items(record(again.answer)?.pages);
       const ran = answered.filter((page) => page.pending !== true).length;
       const plain = await hosted.query(plainRows, {
         run: on,
@@ -285,15 +294,15 @@ export class PulledCheck {
       });
       return {
         asked,
-        opened: ((opened?.pages as unknown[] | undefined) ?? []).length,
+        opened: items(opened?.pages).length,
         pieces: ran,
         pending: answered.length - ran,
         prints: changes.length,
-        known: known.byteLength,
+        known: prints.byteLength,
         arguments: {
           rerun: bytesOf(rerun),
           rows: bytesOf(watch),
-          transports: ran * known.byteLength,
+          transports: ran * prints.byteLength,
         },
         results: { rerun: bytesOf(again.answer), rows: bytesOf(watched.answer) },
         split: record(watched.answer)?.split === true,

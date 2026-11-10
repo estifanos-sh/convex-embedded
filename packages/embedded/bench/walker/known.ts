@@ -3,7 +3,9 @@
  * counts the fingerprint bytes its transports take per held row and the rows its answer carries.
  */
 import { componentsGeneric } from "convex/server";
+import { v } from "convex/values";
 
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { fingerprint, hashDocument } from "../../src/lib/hash";
 import { record } from "../../src/lib/record";
@@ -11,7 +13,8 @@ import { Limit } from "../../src/lib/limit";
 import { Answer, type Ask } from "../../src/server/answer";
 import { Bounds } from "../../src/server/bounds";
 import { referencePath } from "../../src/server/hosted";
-import type { Installation } from "../../src/server/installation";
+import type { EmbeddedComponent } from "../../src/server/define";
+import { Installation } from "../../src/server/installation";
 import { Page } from "../../src/server/page";
 import type { QueryRow } from "../../src/server/query";
 import { Transport } from "../../src/server/transport";
@@ -25,8 +28,11 @@ type Counted = { bytes: number; rows: number; runs: number };
 
 export class KnownCost {
   static async run(rows: number): Promise<Counted & { watched: number }> {
-    const component = componentsGeneric().embedded;
-    const installation = { component, walks: new Map() } as unknown as Installation;
+    const component: EmbeddedComponent = componentsGeneric().embedded as never;
+    const installation = new Installation({
+      component,
+      schema: defineEmbeddedSchema({ notes: replicatedTable({ n: v.number(), body: v.string() }) }),
+    });
     const keysPath = referencePath(component.rows.page);
     const ring = {
       mac: new Uint8Array(32).fill(1).buffer,
@@ -42,11 +48,9 @@ export class KnownCost {
     const now = held.map((row) => (row.n === rows >> 1 ? { ...row, body: "edited" } : row));
     const counted: Counted = { bytes: 0, rows: 0, runs: 0 };
     const position = (at: number) => new Uint8Array([at >> 8, at & 255]).buffer;
-    const reader = {
+    const fake = {
       db: { system: { normalizeId: () => null, get: async () => null } },
       storage: { getUrl: async () => null },
-    } as unknown as Parameters<typeof Answer.of>[0];
-    const ctx = {
       meta: {
         getTransactionMetrics: async () =>
           Object.fromEntries(Limit.METRICS.map((metric) => [metric, { used: 0, remaining: 1e12 }])),
@@ -56,12 +60,15 @@ export class KnownCost {
       runQuery: async (reference: unknown, args: Record<string, unknown>) => {
         if (referencePath(reference) === keysPath) return ring;
         const transport = record(args[Transport.FIELD]);
-        const ask = transport?.ask as Ask;
+        const asked = record(transport?.ask);
+        const held = asked?.known;
+        if (!(held instanceof ArrayBuffer)) throw new TypeError("a transport call names no prints");
+        const ask: Ask = { known: held, whole: asked?.whole === true };
         const pagination = record(args.paginationOpts);
         const from = typeof pagination?.cursor === "string" ? Number(pagination.cursor) : 0;
         const end = typeof pagination?.endCursor === "string" ? Number(pagination.endCursor) : rows;
         const to = Math.min(from + PIECE, end);
-        counted.bytes += ask.known.byteLength;
+        counted.bytes += held.byteLength;
         counted.runs += 1;
         const page = now.slice(from, to);
         const joined: QueryRow[] = page.map((fields) => ({
@@ -72,7 +79,7 @@ export class KnownCost {
         }));
         const continueCursor = String(to);
         const answered = await Answer.of(
-          reader,
+          ctx,
           installation,
           { page, isDone: to >= rows, continueCursor },
           joined,
@@ -95,10 +102,11 @@ export class KnownCost {
         };
       },
     };
+    const ctx = fake as never;
     const known = new Uint8Array(rows * 8);
     for (const [at, row] of held.entries())
       known.set(fingerprint(TABLE, row._id, hashDocument(row), [], []), at * 8);
-    const bounds = new Bounds(ctx as never, component.rows.page, ring);
+    const bounds = new Bounds(ctx, component.rows.page, ring);
     const sealed = await bounds.seal({
       lo: position(0),
       hi: position(rows),
@@ -115,11 +123,11 @@ export class KnownCost {
       known: known.buffer,
     };
     const page = new Page(installation);
-    const answer = await page.read(ctx as never, { kind: "rerun", ...span });
+    const answer = await page.read(ctx, { kind: "rerun", ...span });
     for (const piece of "pages" in answer ? answer.pages : [])
       counted.rows += "changes" in piece ? piece.changes.length : 0;
     const { runs: reran, bytes } = counted;
-    await page.rows(ctx as never, { kind: "rows", ...span });
+    await page.rows(ctx, { kind: "rows", ...span });
     return {
       bytes: Math.round(bytes / rows),
       rows: counted.rows,
