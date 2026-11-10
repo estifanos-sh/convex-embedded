@@ -20,12 +20,21 @@ import type {
   Stated,
   Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
+import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Frontier } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** {@link Slice} */
 const SLICE_BYTES = 2_097_152;
 const SLICE_OPS = 2048;
+
+/** {@link Feed}, {@link Tail}: what one call's feed reads may still spend, every field's together. */
+export interface Allowance {
+  readonly bytes: number;
+  readonly documents: number;
+  readonly ranges: number;
+  readonly taken?: true;
+}
 
 export interface Logged {
   readonly row: Row;
@@ -54,6 +63,13 @@ const OWN = 9_223_372_036_854_775_807n;
 /** {@link Cursor} */
 export class Log {
   static readonly OWN = OWN;
+  static readonly PAGE: Allowance = {
+    bytes: SLICE_BYTES,
+    documents: LIMITS.pageDocumentsRead,
+    ranges: LIMITS.pageIndexRanges,
+  };
+  /** {@link Tail}: a field's reads past its rows: `#moved`, `fieldLive`, two log ranges, `Showing.get`. */
+  static readonly FIELD = { documents: 5, ranges: 7 } as const;
 
   static decode(this: void, doc: Doc<"fieldLog">): Logged {
     return {
@@ -281,12 +297,14 @@ export class Log {
     cursor: Past | null,
     upTo: bigint,
     showing: Showing,
+    room: Allowance = Log.PAGE,
   ): Promise<{
     rows: { row: ArrayBuffer; refused?: true }[];
     past: Past | null;
     more: boolean;
     values: unknown[];
     diverged?: true;
+    left: Allowance;
   }> {
     const rows: { row: ArrayBuffer; refused?: true }[] = [];
     const values: unknown[] = [];
@@ -296,12 +314,13 @@ export class Log {
     let docs = 0;
     const named = new Set<string>();
     const over = (ids: number) =>
-      docs + showing.ranges + ids * Lineage.DOCS >= LIMITS.pageDocumentsRead ||
-      showing.ranges + ids >= LIMITS.pageIndexRanges;
+      docs + showing.ranges + ids * Lineage.DOCS >= room.documents ||
+      showing.ranges + ids >= room.ranges;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
       bytes += doc.row.byteLength;
       docs += 1;
-      if ((rows.length > 0 || !holding) && (bytes > SLICE_BYTES || over(named.size))) return false;
+      const exempt = rows.length === 0 && holding && room.taken !== true;
+      if (!exempt && (bytes > room.bytes || over(named.size))) return false;
       if (!(await showing.knows(doc))) {
         holding = false;
         return true;
@@ -311,15 +330,28 @@ export class Log {
         if ("value" in form) carried.push(form.value);
         else if ("values" in form) carried.push(...form.values);
       const ids = new Set([...named, ...Lineage.minting(carried).keys()]);
-      if ((rows.length > 0 || !holding) && over(ids.size)) return false;
+      if (!exempt && over(ids.size)) return false;
       for (const id of ids) named.add(id);
       if (holding) past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
       rows.push({ row: doc.row, ...(doc.refused === true ? { refused: true as const } : {}) });
       values.push(...carried);
       return true;
     };
-    if (cursor !== null && (await Log.#moved(db, field, cursor)))
-      return { rows, past, more: false, values, diverged: true };
+    const fed = (more: boolean, diverged?: true) => ({
+      rows,
+      past,
+      more,
+      values,
+      ...(diverged === undefined ? {} : { diverged }),
+      left: {
+        bytes: room.bytes - bytes,
+        documents:
+          room.documents - Log.FIELD.documents - docs - showing.ranges - named.size * Lineage.DOCS,
+        ranges: room.ranges - Log.FIELD.ranges - showing.ranges - named.size,
+        ...(room.taken === true || rows.length > 0 ? { taken: true as const } : {}),
+      },
+    });
+    if (cursor !== null && (await Log.#moved(db, field, cursor))) return fed(false, true);
     const after = cursor ?? { ts: 0n, seq: 0 };
     if (after.ts <= upTo)
       for await (const doc of db
@@ -327,12 +359,21 @@ export class Log {
         .withIndex("by_cursor", (q) =>
           q.eq("field", field).eq("ts", after.ts).gt("seq", after.seq),
         ))
-        if (!(await read(doc))) return { rows, past, more: holding, values };
+        if (!(await read(doc))) return fed(holding);
     for await (const doc of db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.ts).lte("ts", upTo)))
-      if (!(await read(doc))) return { rows, past, more: holding, values };
-    return { rows, past, more: false, values };
+      if (!(await read(doc))) return fed(holding);
+    return fed(false);
+  }
+
+  /** {@link Tail}: whether `left` holds another field's read. */
+  static affords(this: void, left: Allowance): boolean {
+    return (
+      left.documents > Log.FIELD.documents &&
+      left.ranges > Log.FIELD.ranges &&
+      (left.taken !== true || left.bytes > 0)
+    );
   }
 
   /** {@link Diverged} */

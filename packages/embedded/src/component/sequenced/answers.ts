@@ -7,6 +7,7 @@ import type {
   Feed,
   Reread,
 } from "../../../../../docs/spec/fields/log.yaml";
+import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
@@ -103,3 +104,6 @@ export const feedValidator = v.object({
   diverged: v.optional(v.literal(true)),
   shown: v.optional(v.number()),
 });
+
+/** {@link Tail}: a followed field's tail, as a page's answer carries it. */
+export const tailedValidator = v.object({ field: v.string(), ...feedValidator.fields });

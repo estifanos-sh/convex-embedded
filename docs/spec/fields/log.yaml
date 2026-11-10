@@ -649,7 +649,8 @@ Feed:
     each distinct minted id its rows name, a range and the two documents its hosted id may read
     (runtime/limits/transactions.yaml, Query), so a device catching up a long log reads it in pages
     that each cost what a page may, never one read that grows with the log. A later bound comes
-    from the page a row's change reruns, from a page read again for it (Reread), or from Seeded.
+    from the page a row's change reruns, from a page read again for it (Reread), or from Seeded;
+    a page's own answer may carry the tail at its run's snapshot (fields/feeds.yaml, Tail).
   from: [Cursor, Rendered, Shown, fields/disclosure.Capability, runtime/limits/transactions.Query]
 
 Reread:

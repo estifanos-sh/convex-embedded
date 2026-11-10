@@ -65,6 +65,7 @@ import { UnlandedCheck } from "./unlanded";
 import { RemovedCheck } from "./removed";
 import { UnreadCheck } from "./unread";
 import { DisclosedCheck } from "./disclosed";
+import { TailedCheck } from "./tailed";
 import { DiscloseCheck } from "./disclose";
 import { DraftsCheck } from "./drafts";
 import { EndedCheck } from "./ended";
@@ -202,6 +203,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   device, so a read of it waits or is refused rather than answering empty (`unread.ts`).
  * - `disclosed`: a page's run reads two rows and returns one: the other's title is never disclosed
  *   at a seq nor carried, and offline a query of it is refused (`disclosed.ts`).
+ * - `tailed`: a `rows` read naming its followed fields carries a returned field's tail only when
+ *   the row is unheld or the field `behind`, never an unreturned one's (`tailed.ts`).
  * - `disclose`: a mutation that patches a row its handler never read answers nothing of the row,
  *   and the device that wrote it settles it from its pages (`disclose.ts`).
  * - `drafts`: the notes demo's editing with no network, each write and read named, and what the
@@ -478,6 +481,7 @@ const SPECS: Record<string, Spec> = {
   unread: { devices: 1, notes: 0, into: one },
   removed: { devices: 2, notes: 0, into: one },
   disclosed: { devices: 1, notes: 0, into: one },
+  tailed: { devices: 0, notes: 0, into: one },
   disclose: { devices: 1, notes: 0, into: one },
   unlanded: { devices: 1, notes: 0, into: one },
   logs: { devices: 1, notes: 0, into: one },
@@ -770,6 +774,8 @@ if (workload === "search") {
   await new UnreadCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "disclosed") {
   await new DisclosedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "tailed") {
+  await new TailedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "disclose") {
   await new DiscloseCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unlanded") {

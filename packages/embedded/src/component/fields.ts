@@ -12,6 +12,7 @@ import {
   answerValidator,
   cursorValidator,
   feedValidator,
+  tailedValidator,
   type Committed,
   effectsValidator,
   epochValidator,
@@ -26,7 +27,7 @@ import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import { Lineage, namedValidator, positionsValidator } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
-import { Log } from "./sequenced/log";
+import { type Allowance, Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
@@ -58,6 +59,7 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admitted, Calls } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -865,6 +867,49 @@ export const feed = query({
         };
       }),
     );
+  },
+});
+
+/** {@link TailLaw}: the tails of the fields a page's run returned, bound by its snapshot. */
+export const tails = query({
+  args: {
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        cursor: v.union(cursorValidator, v.null()),
+        own: v.optional(v.string()),
+      }),
+    ),
+    bytes: v.number(),
+  },
+  returns: v.array(tailedValidator),
+  handler: async (ctx, { fields, bytes }) => {
+    const upTo = ctx.meta.getSnapshotTs();
+    const lineage = new Lineage(ctx.db);
+    let left: Allowance = { ...Log.PAGE, bytes: Math.min(Log.PAGE.bytes, bytes) };
+    let stopped = false;
+    const out: Infer<typeof tailedValidator>[] = [];
+    for (const { field, cursor, own } of fields) {
+      stopped ||= !Log.affords(left);
+      if (stopped) {
+        out.push({ field, rows: [], cursor, more: true, named: [] });
+        continue;
+      }
+      const showing = new Showing(ctx.db, field);
+      const fed = await Log.feed(ctx.db, field, cursor, upTo, showing, left);
+      left = fed.left;
+      stopped = fed.more;
+      out.push({
+        field,
+        rows: fed.rows,
+        cursor: fed.past,
+        more: fed.more,
+        named: await lineage.pairs(fed.values),
+        ...(fed.diverged === undefined ? {} : { diverged: fed.diverged }),
+        ...(own === undefined ? {} : { shown: await showing.get(Writer.replica(own).hex) }),
+      });
+    }
+    return out;
   },
 });
 

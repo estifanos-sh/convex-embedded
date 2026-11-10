@@ -131,6 +131,7 @@ const CHECKS = [
   "removed",
   "disclosed",
   "disclose",
+  "tailed",
   "unlanded",
   "logs",
   "signin",

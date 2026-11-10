@@ -15,6 +15,35 @@ Piece:
     reads stays held when the page lets the row go.
   from: [fields/log.Followed, Durable, sync/pages.Watch, files/hosted.Leaves]
 
+Tail:
+  rule: >-
+    A `rows` read may name each followed field of a row its page holds, `follows`, with the
+    field's cursor, `own` while the device is owed rows of it (fields/log.yaml, Reread), and
+    `behind` once its last tail said `more`, an `open` answered or the field was just followed. Its
+    answer carries a named field's tail, the feed's answer of it bound by the run's snapshot, only
+    when the run returned the row with that field and either the device does not hold the row's
+    fingerprint or the entry names `behind` or `own`: row and tail are one read at one snapshot,
+    disclosed by the run itself, so no capability guards it. The answer reads its tails in one
+    component call after the run, and only an answer carrying one makes it, for the run's keys are
+    read before it and the rows it returns are known only after; a watch naming no such entry reads
+    no log range. A read naming `follows` runs its page holding back what its tails may read and
+    return, one feed page's bytes, documents and index ranges and one field's own reads, so its
+    run ends that much earlier and the tails always fit (queries/pagination.yaml, Grown). The
+    tails share that allowance in the order named, each field's own reads counted, the first row
+    any field reads always read; once a field answers `more`, or what is left holds no other
+    field's read, each later field answers its cursor and `more` unread and is named `behind`
+    again. Entries naming one field read it once.
+  from:
+    [
+      fields/log.Feed,
+      fields/log.Reread,
+      sync/pages.Watch,
+      sync/pages.Fingerprint,
+      queries/pagination.Grown,
+      principles.Authorization,
+      principles.Cost,
+    ]
+
 CapabilityRefused:
   rule: >-
     A field a feed reads under no capability, or another caller's or field's, is refused

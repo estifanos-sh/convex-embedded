@@ -664,6 +664,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{ cap: string; field: string; seeded: boolean; upTo: bigint }>,
         Name
       >;
+      tails: FunctionReference<
+        "query",
+        "internal",
+        {
+          bytes: number;
+          fields: Array<{
+            cursor: { seq: number; ts: bigint } | null;
+            field: string;
+            own?: string;
+          }>;
+        },
+        Array<{
+          cursor: { seq: number; ts: bigint } | null;
+          diverged?: true;
+          field: string;
+          more: boolean;
+          named: Array<{ id: string; lineage: string; table: string }>;
+          rows: Array<{ refused?: true; row: ArrayBuffer }>;
+          shown?: number;
+        }>,
+        Name
+      >;
       view: FunctionReference<
         "query",
         "internal",

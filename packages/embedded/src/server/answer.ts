@@ -9,6 +9,7 @@ import type {
 import { Value } from "../client/value";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
+import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { fingerprint, hashDocument, hashValue, withheldPrint } from "../lib/hash";
@@ -20,6 +21,7 @@ import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import { Position } from "./position";
 import type { Minted, QueryRow } from "./query";
+import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Fingerprint,
   Known,
@@ -106,10 +108,11 @@ export const askValidator = v.object({
   past: v.optional(v.literal(true)),
   /** The bytes the run's rows may add to the read's answer (`Budget`). */
   bytes: v.optional(v.number()),
+  follows: v.optional(v.array(v.string())),
 });
 export type Ask = Infer<typeof askValidator>;
 
-/** {@link Reduced} */
+/** {@link Reduced}, {@link Tail} */
 export const answeredValidator = v.object({
   prints: v.bytes(),
   members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
@@ -128,6 +131,7 @@ export const answeredValidator = v.object({
   files: v.array(pageFileValidator),
   part: v.optional(resultPartValidator),
   resultHash: v.string(),
+  followed: v.optional(v.array(v.string())),
 });
 export type Answered = Infer<typeof answeredValidator>;
 
@@ -191,8 +195,20 @@ export class Answer {
         sent.push({ row, files });
     }
     const part = resultPart(value, rows, minted);
+    const follows = new Set(ask.follows);
     return {
       prints: prints.buffer,
+      ...(ask.follows === undefined
+        ? {}
+        : {
+            followed: rows.flatMap((row) =>
+              row.withheld === true
+                ? []
+                : row.mergeFields
+                    .map((field) => Lineage.ref(row.table, row.rowId, field))
+                    .filter((ref) => follows.has(ref)),
+            ),
+          }),
       ...(ask.whole && sent.length !== rows.length
         ? { members: rows.map(({ table, rowId }) => ({ table, rowId })) }
         : {}),

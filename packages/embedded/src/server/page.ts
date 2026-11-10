@@ -9,7 +9,9 @@ import { currentRuntime } from "../contract/wire";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
+import { cursorValidator, tailedValidator } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
+import { Log } from "../component/sequenced/log";
 import { record } from "../lib/record";
 import type { Installation } from "./installation";
 import { Answer, pageRowsValidator, resultPartValidator, type Answered, type Ask } from "./answer";
@@ -27,6 +29,7 @@ import { Budget } from "./budget";
 import { Identities } from "./identities";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
+import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Fingerprint,
   Known,
@@ -100,7 +103,7 @@ export const pageResultValidator = v.union(
 
 /**
  * A held page's standing read over its span ({@link Watch}, {@link Owed}, {@link Reread}): the
- * rows the device does not hold, and its part unless it is `result`.
+ * rows the device does not hold, and its part unless it is `result`; `follows` ({@link Tail}).
  */
 export const rowsRequestValidator = v.object({
   kind: v.literal("rows"),
@@ -111,6 +114,16 @@ export const rowsRequestValidator = v.object({
   known: v.bytes(),
   result: v.optional(v.string()),
   since: v.optional(v.int64()),
+  follows: v.optional(
+    v.array(
+      v.object({
+        field: v.string(),
+        cursor: v.union(cursorValidator, v.null()),
+        own: v.optional(v.string()),
+        behind: v.optional(v.literal(true)),
+      }),
+    ),
+  ),
 });
 
 const spanRefusedValidator = v.object({
@@ -122,8 +135,8 @@ const spanRefusedValidator = v.object({
 
 const splitValidator = v.object({ split: v.literal(true) });
 
-/** {@link Fingerprint}: each row's, in the page's order. */
-const printed = { fingerprints: v.bytes() };
+/** {@link Fingerprint}: each row's, in the page's order; {@link Tail}: the tails it carries. */
+const printed = { fingerprints: v.bytes(), tails: v.optional(v.array(tailedValidator)) };
 
 /**
  * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
@@ -143,6 +156,8 @@ export const rowsAnsweredValidator = v.union(
 );
 
 type RowsRequest = Infer<typeof rowsRequestValidator>;
+type Follows = NonNullable<RowsRequest["follows"]>;
+type FieldTail = Infer<typeof tailedValidator>;
 type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
 type OpenRequest = Infer<typeof openValidator>;
 type RerunRequest = Infer<typeof rerunValidator>;
@@ -231,6 +246,13 @@ export class Page {
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
   static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true };
   static readonly #UNASKED = new ArrayBuffer(0);
+  /** {@link Tail} */
+  static readonly #TAILS: Partial<Usage> = Meter.plus(Meter.CALL, {
+    documentsRead: Log.PAGE.documents + Log.FIELD.documents,
+    databaseQueries: Log.PAGE.ranges + Log.FIELD.ranges,
+    bytesRead: Log.PAGE.bytes + LIMITS.documentBytes,
+  });
+  static readonly #TAILED = Log.PAGE.bytes + LIMITS.documentBytes;
 
   constructor(private readonly installation: Installation) {}
 
@@ -421,7 +443,10 @@ export class Page {
         bounds,
         next.span,
         next.rows,
-        { ...asking, bytes: Budget.LINE - returned },
+        {
+          ...asking,
+          bytes: Budget.LINE - returned - (ask.follows === undefined ? 0 : Page.#TAILED),
+        },
         next.pin,
       );
       returned += run.bytes ?? 0;
@@ -551,19 +576,54 @@ export class Page {
 
   private async answered(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<RowsAnswered> {
     const spanned = await this.spanned(ctx, bounds, request);
-    if (!("prints" in spanned)) return spanned;
+    if (!("answered" in spanned)) return spanned;
+    const { answered, bytes } = spanned;
+    const tails = await this.tails(ctx, request.follows ?? [], answered, bytes);
     const known = Answer.known(request.known);
     if (
-      spanned.part === undefined &&
-      spanned.changes.length === 0 &&
-      spanned.prints.byteLength === known.size * 8
+      answered.part === undefined &&
+      answered.changes.length === 0 &&
+      tails.length === 0 &&
+      answered.prints.byteLength === known.size * 8
     )
       return { holds: true };
     return {
-      fingerprints: spanned.prints,
-      ...(await this.answer(ctx, bounds, spanned)),
-      ...spanned.part,
+      fingerprints: answered.prints,
+      ...(tails.length === 0 ? {} : { tails }),
+      ...(await this.answer(ctx, bounds, answered)),
+      ...answered.part,
     };
+  }
+
+  /** {@link Tail} */
+  private async tails(
+    ctx: Reader,
+    follows: Follows,
+    { followed, changes }: Answered,
+    bytes: number,
+  ): Promise<FieldTail[]> {
+    if (followed === undefined || followed.length === 0) return [];
+    const returned = new Set(followed);
+    const sent = new Set(
+      changes.flatMap((row) =>
+        "fields" in row
+          ? (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field))
+          : [],
+      ),
+    );
+    const named = new Set<string>();
+    const fields = follows.flatMap(({ field, cursor, own, behind }) => {
+      if (named.has(field)) return [];
+      named.add(field);
+      return returned.has(field) && (sent.has(field) || behind === true || own !== undefined)
+        ? [{ field, cursor, ...(own === undefined ? {} : { own }) }]
+        : [];
+    });
+    if (fields.length === 0) return [];
+    return await ctx.runQuery(this.installation.component.fields.tails, {
+      fields,
+      bytes: Budget.LINE - bytes,
+    });
   }
 
   /** {@link Reduced}: the span's one piece as its run reduced it, or why it answers none. */
@@ -571,13 +631,18 @@ export class Page {
     ctx: Reader,
     bounds: Bounds,
     request: RowsRequest,
-  ): Promise<Answered | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>> {
+  ): Promise<
+    { answered: Answered; bytes: number } | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
+  > {
     currentRuntime(request.runtime);
     const covered = Page.covered(await bounds.open(request));
     const ask = {
       known: request.known,
       whole: false,
       ...(request.result === undefined ? {} : { result: request.result }),
+      ...(request.follows === undefined || request.follows.length === 0
+        ? {}
+        : { follows: request.follows.map(({ field }) => field) }),
     };
     const pieces = await this.tile(ctx, bounds, covered, request.rows, ask, request.pin);
     const [only] = pieces;
@@ -587,7 +652,7 @@ export class Page {
     if (request.owed === true) return { split: true };
     if (run.continueCursor !== request.endCursor && request.endCursor !== null)
       return { split: true };
-    return Page.answeredBy(run);
+    return { answered: Page.answeredBy(run), bytes: run.bytes ?? 0 };
   }
 
   /** The span a held page covers. */
@@ -665,7 +730,9 @@ export class Page {
         span.query,
         args,
         ask,
-        await new Meter(ctx).residual(Meter.CALL),
+        await new Meter(ctx).residual(
+          asking.follows === undefined ? Meter.CALL : Meter.plus(Meter.CALL, Page.#TAILS),
+        ),
         span.boundary,
         measure,
         await bounds.ring(),
