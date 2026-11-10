@@ -44,8 +44,12 @@ Fence:
     each row its run was handed by a read (a `get`, or a query that returned it) in its transaction,
     and none for a row it only patches in collaborative fields: a plain write since the row the
     record read conflicts with the push, a blind patch, whose handler saw no plain value, merges
-    beside one, and the settle, which never writes the fence, conflicts with neither.
-  from: [Deferred, Snapshot]
+    beside one, and the settle, which never writes the fence, conflicts with neither. The row the
+    handler is handed is the one its transaction reads before the handler sees it: a stale answer
+    stands only where its snapshot is its transaction's (runtime/meta.yaml, Stale), and a row read
+    on an older one is read again in the transaction, so a plain write committed past that snapshot
+    is never handed unseen.
+  from: [Deferred, Snapshot, runtime/meta.Stale]
 
 Shown:
   rule: >-
@@ -117,10 +121,12 @@ Snapshot:
     its transaction already read standing there unread again: only a query the transaction ran
     reads a row there, never a `get` the snapshot answered. A row the stale snapshot holds no
     document for is read in the transaction, for one inserted past that snapshot is there, and an
-    id absent from both is never inserted, so that read meets no writer. Still resting on today's
-    begin snapshot, and re-checked nowhere in the transaction: the value of a row a record names,
-    which its handler reads there (a plain value written past an older snapshot is unseen); the
-    deployment dot a view's adopt step takes; and a lineage a stale `pairs` finds unknown. Nothing reads its own
+    id absent from both is never inserted, so that read meets no writer. A stale answer stands
+    only where its snapshot is its transaction's: the row a record names is read there only when the
+    stale query answers the transaction's own snapshot (Fence); a view adopts only in its
+    transaction (Adopted); and `pairs`' finding no insertion stands only at the transaction's
+    snapshot, a lineage it finds on any, for an insertion never changes once written
+    (fields/lineage.yaml, Unhosted). Nothing reads its own
     transaction through a bound at its snapshot, and a nested write hands its rows, what it showed
     and its digest up, as a record's view hands its push the adoption it compiled (Adopted). What an
     answer carries (fields/merge.yaml, Carried) is measured from the state on the stale snapshot too: a state only rises, so an older
@@ -489,11 +495,12 @@ Adopted:
     compiles from what the field renders and every device converges on the value the handler wrote,
     the plain write's included. A push's record adopts in its view, which its own run makes of every
     field it names before any nested call, a joined run reading the views it handed (mutations/nested.yaml,
-    Join): a view handed the digest of what the row holds answers only that it differs, and handed
-    the row's value then compiles the row on the snapshot. The record hands the value at once where
-    its push's tail shows another digest, or, with no digest in the tail, where its row's frontier
-    names no row, for then its device saw no row of the field adopt what the row holds; a view that
-    finds otherwise was raced and asks again. Handed the value, it compiles the row at the count past
+    Join): a view handed the digest of what the row holds answers only that it differs, as a stale
+    view always does, for the deployment dot an adopt takes is its transaction's (Snapshot). The
+    record then reads its row in its transaction and asks again there, handed the digest and value
+    of what that row holds, so a stale view whose snapshot was older than the row's read finds no
+    difference there and adopts nothing. Handed the value in its transaction, a view that differs
+    compiles the row at the count past
     what is shown, answers the handler from the field with that row logged, and hands it up; the
     push's transaction logs it before the record's rows. As a hosted run's write, it reads its dot and the log past its
     snapshot, never the root: a fold since moves only how the rows are held, not what they render,

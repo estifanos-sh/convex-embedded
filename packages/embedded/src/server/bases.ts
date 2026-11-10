@@ -27,6 +27,7 @@ import type {
   Adopted,
   Delta,
   Faithful,
+  Fence,
   Rendered,
   Reads,
   Snapshot,
@@ -46,7 +47,6 @@ export interface RecordField {
   readonly after: ArrayBuffer;
   readonly row?: ArrayBuffer | undefined;
   readonly ranged: boolean;
-  readonly blank?: boolean;
   readonly tail?: Tailed | undefined;
 }
 
@@ -133,7 +133,6 @@ export class Bases {
         after: View.of(decoded.frontier).bytes,
         row,
         ranged: Log.ranged(decoded),
-        blank: decoded.frontier.entries.length === 0,
       };
     });
   }
@@ -216,19 +215,23 @@ export class Bases {
     return this.#fields.has(key(table, rowId));
   }
 
-  /** {@link Snapshot} */
+  /** {@link Snapshot}, {@link Fence} */
   async read(table: string, rowId: string): Promise<GenericDocument | null> {
-    const off = this.stale(table, rowId);
-    const stale: GenericDocument | null = off
-      ? await this.ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true })
-      : null;
-    if (off)
-      this.#unmetered = Meter.more(this.#unmetered, {
-        databaseQueries: 1,
-        documentsRead: stale === null ? 0 : 1,
-        bytesRead: stale === null ? 0 : DocumentSize.value(stale),
-      });
-    if (stale !== null) return stale;
+    if (this.stale(table, rowId)) {
+      const { row, at } = await this.ctx.runQuery(
+        Settle.ROW,
+        { table, id: rowId },
+        { useStaleSnapshot: true },
+      );
+      if (row !== null && at === this.ctx.meta.getSnapshotTs()) {
+        this.#unmetered = Meter.more(this.#unmetered, {
+          databaseQueries: 1,
+          documentsRead: 1,
+          bytesRead: DocumentSize.value(row),
+        });
+        return row;
+      }
+    }
     const id = this.ctx.db.normalizeId(table, rowId);
     return id === null ? null : await this.ctx.db.get(table, id);
   }
@@ -254,7 +257,7 @@ export class Bases {
     const ref = Lineage.ref(table, rowId, field);
     const held = this.#based.get(ref);
     if (held !== undefined) return await held;
-    const value = fieldValue(row, field) as Value | undefined;
+    const value = Bases.#value(row, field);
     const based = this.#base(table, rowId, field, ref, value);
     this.#based.set(ref, based);
     return await based;
@@ -321,34 +324,34 @@ export class Bases {
     if (kind === undefined || named === undefined) return false;
     const { through: lineaged, below } =
       row === null
-        ? await this.#view({ ...named, rowId, ref: Lineage.ref(table, rowId, field) }, undefined)
+        ? await this.#view(
+            { ...named, rowId, ref: Lineage.ref(table, rowId, field) },
+            undefined,
+            true,
+          )
         : await this.based(table, rowId, field, row);
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
     return below !== true && Same.value(kind, through, expected);
   }
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced} */
-  async #view(named: RecordField, value: Value | undefined): Promise<Based> {
-    const { table, rowId, field, ref, after, row, ranged, blank } = named;
+  async #view(named: RecordField, value: Value | undefined, absent = false): Promise<Based> {
+    const { table, rowId, field, ref, after, row, ranged } = named;
     const seen = this.#viewed.get(ref);
     if (seen !== undefined) return await this.#moved(table, field, value, seen);
     const kind = this.installation.kinds.get(table)?.get(field);
-    const digest = hashValue(Domain.PLAIN, value ?? null);
-    const carry = async () =>
-      value === undefined ? {} : { value: await this.lineage(table, field, value, ref) };
-    const known = this.#tails.get(ref)?.wire.digest;
-    let carried: { value?: Value } | undefined = (
-      known === undefined ? blank === true : known !== digest
-    )
-      ? await carry()
-      : undefined;
+    let held = value;
+    let carried: { value?: Value } | undefined;
     const ask = async (entered: boolean) => {
       const tail = this.#tails.get(ref)?.wire;
       const args = {
         field: ref,
         kind,
         after,
-        holds: { digest, ...(carried === undefined ? {} : { carried }) },
+        holds: {
+          digest: hashValue(Domain.PLAIN, held ?? null),
+          ...(carried === undefined ? {} : { carried }),
+        },
         ...(tail === undefined ? {} : { tail }),
         ...(row === undefined ? {} : { row }),
       };
@@ -359,15 +362,16 @@ export class Bases {
           })
         : await this.#read(args);
     };
-    const viewing = async (entered: boolean) => {
-      const first = await ask(entered);
-      if (first.differs !== true) return first;
-      this.#take(ref, this.#kept(first).tail);
-      carried = await carry();
-      return await ask(entered);
+    const adopting = async (asked: Awaited<ReturnType<typeof ask>>) => {
+      if (asked.differs !== true) return asked;
+      this.#take(ref, this.#kept(asked).tail);
+      held = absent ? undefined : await this.#current(table, rowId, field);
+      carried = held === undefined ? {} : { value: await this.lineage(table, field, held, ref) };
+      return await ask(true);
     };
-    let view = await viewing(false);
-    if (view.unstated || view.lagged) view = await viewing(true);
+    let view = await ask(false);
+    if (view.differs === true) view = await adopting(view);
+    else if (view.unstated || view.lagged) view = await adopting(await ask(true));
     else this.#kept(view);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
@@ -385,7 +389,18 @@ export class Bases {
       ...(through === undefined ? {} : { through }),
     };
     this.#viewed.set(ref, answered);
-    return await this.#moved(table, field, value, answered);
+    return await this.#moved(table, field, held, answered);
+  }
+
+  /** {@link Adopted} */
+  async #current(table: string, rowId: string, field: string): Promise<Value | undefined> {
+    const id = this.ctx.db.normalizeId(table, rowId);
+    const row = id === null ? null : await this.ctx.db.get(table, id);
+    return row === null ? undefined : Bases.#value(row, field);
+  }
+
+  static #value(this: void, row: GenericDocument, field: string): Value | undefined {
+    return fieldValue(row, field) as Value | undefined;
   }
 
   async #moved(

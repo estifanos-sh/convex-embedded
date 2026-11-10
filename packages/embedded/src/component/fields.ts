@@ -129,7 +129,7 @@ const viewed = async (
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
   const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
-  if (differs && holds.carried === undefined)
+  if (differs && (!entered || holds.carried === undefined))
     return {
       tail: opened.tail.delta,
       started: opened.root !== null,
@@ -879,7 +879,6 @@ export const pairs = query({
   args: {
     field: v.string(),
     kind: v.any(),
-    entered: v.boolean(),
     rows: v.array(v.object({ table: v.string(), id: v.string() })),
     digest: v.optional(v.string()),
     heads: v.array(v.object({ path: v.string(), table: v.string(), id: v.string() })),
@@ -887,9 +886,10 @@ export const pairs = query({
   returns: v.object({
     named: v.array(namedValidator),
     lineages: v.array(v.string()),
-    read: v.optional(readValidator),
+    read: readValidator,
+    at: v.int64(),
   }),
-  handler: async (ctx, { field, kind, entered, rows, digest, heads }) => {
+  handler: async (ctx, { field, kind, rows, digest, heads }) => {
     const stands = (await new Stamp(ctx.db).read()) === "current";
     const held = stands ? await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs()) : null;
     const value = held === null || held.root === null ? undefined : await Render.value(held);
@@ -907,7 +907,7 @@ export const pairs = query({
       ({ table, id }) =>
         paired.get(`${table}\u0000${id}`) ?? known.get(`${table}\u0000${id}`) ?? id,
     );
-    return entered ? { named, lineages } : { named, lineages, read: await Meter.read(ctx.meta) };
+    return { named, lineages, read: await Meter.read(ctx.meta), at: ctx.meta.getSnapshotTs() };
   },
 });
 

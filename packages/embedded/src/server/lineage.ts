@@ -22,8 +22,8 @@ import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx =
-  | Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">
-  | Pick<GenericMutationCtx<GenericDataModel>, "db" | "runQuery" | "runMutation">;
+  | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
+  | Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
 /**
  * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
@@ -190,13 +190,12 @@ export class Lineages {
     references: readonly { table: string; id: string }[],
     base: unknown,
   ): Promise<void> {
-    if (this.#groups.has(ref)) return;
+    const { ctx } = this;
+    if (this.#groups.has(ref) || !("runMutation" in ctx)) return;
     const pending = this.#unknown(references);
     if (pending.length === 0) return;
     const heads = this.#references(table, field, base);
     this.#groups.add(ref);
-    const { ctx } = this;
-    const { pairs: reference } = this.installation.component.fields;
     const args = {
       field: ref,
       kind: this.installation.kinds.get(table)?.get(field),
@@ -208,18 +207,18 @@ export class Lineages {
         id,
       })),
     };
-    const { named, lineages, read } =
-      "runMutation" in ctx
-        ? await ctx.runQuery(reference, { ...args, entered: false }, { useStaleSnapshot: true })
-        : await ctx.runQuery(reference, { ...args, entered: true });
-    if (read !== undefined) this.#unmetered = Meter.more(this.#unmetered, read);
+    const { named, lineages, read, at } = await ctx.runQuery(
+      this.installation.component.fields.pairs,
+      args,
+      { useStaleSnapshot: true },
+    );
+    this.#unmetered = Meter.more(this.#unmetered, read);
     this.hand(named, []);
-    pending.forEach(({ table: owner, id }, at) => {
-      const lineage = lineages[at];
-      this.#lineaged.set(
-        `${owner}\u0000${id}`,
-        lineage === undefined || lineage === id ? null : lineage,
-      );
+    const stands = at === ctx.meta.getSnapshotTs();
+    pending.forEach(({ table: owner, id }, index) => {
+      const lineage = lineages[index];
+      if (lineage === undefined || (lineage === id && !stands)) return;
+      this.#lineaged.set(`${owner}\u0000${id}`, lineage === id ? null : lineage);
     });
   }
 

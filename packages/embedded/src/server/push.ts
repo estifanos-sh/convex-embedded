@@ -408,7 +408,7 @@ export class Push {
       const id = ctx.db.normalizeId(table, rowId);
       if (
         id !== null &&
-        ((await ctx.runQuery(Settle.ROW, { table, id }, { useStaleSnapshot: true })) !== null ||
+        ((await ctx.runQuery(Settle.ROW, { table, id }, { useStaleSnapshot: true })).row !== null ||
           (await ctx.db.get(table, id)) !== null)
       )
         continue;

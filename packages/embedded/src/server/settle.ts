@@ -39,8 +39,10 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
+type Snapped = { row: GenericDocument | null; at: bigint };
 
 const settleArgs = {
   ref: v.string(),
@@ -93,24 +95,21 @@ type Named = {
 
 /** {@link Settled}, {@link Exit} */
 export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
-  static readonly ROW = makeFunctionReference<
-    "query",
-    { table: string; id: string },
-    GenericDocument | null
-  >(`${MODULE}:row`);
+  static readonly ROW = makeFunctionReference<"query", { table: string; id: string }, Snapped>(
+    `${MODULE}:row`,
+  );
   readonly #installation: Installation;
 
-  readonly row: RegisteredQuery<
-    "internal",
-    { table: string; id: string },
-    Promise<GenericDocument | null>
-  > = internalQueryGeneric({
-    args: { table: v.string(), id: v.string() },
-    handler: async (ctx: GenericQueryCtx<GenericDataModel>, { table, id }) => {
-      const held = ctx.db.normalizeId(table, id);
-      return held === null ? null : await ctx.db.get(table, held);
-    },
-  });
+  /** {@link Stale} */
+  readonly row: RegisteredQuery<"internal", { table: string; id: string }, Promise<Snapped>> =
+    internalQueryGeneric({
+      args: { table: v.string(), id: v.string() },
+      handler: async (ctx: GenericQueryCtx<GenericDataModel>, { table, id }) => {
+        const held = ctx.db.normalizeId(table, id);
+        const row = held === null ? null : await ctx.db.get(table, held);
+        return { row, at: ctx.meta.getSnapshotTs() };
+      },
+    });
 
   /** {@link Exit} */
   readonly driving: RegisteredQuery<"internal", { ref: string; at: bigint }, Promise<Driving>>;
@@ -156,7 +155,8 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         const stale =
           id === null || entered === true
             ? null
-            : await ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true });
+            : (await ctx.runQuery(Settle.ROW, { table, id: rowId }, { useStaleSnapshot: true }))
+                .row;
         let row = id === null || stale !== null ? stale : await ctx.db.get(table, id);
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {

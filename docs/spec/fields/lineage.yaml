@@ -75,10 +75,14 @@ Unhosted:
     stale query that also takes the pairs of the minted lineages `B` holds. Either way, where the
     row's value is `B` rendered (its digest the field's), an id it places is the lineage `B` holds
     at that `v.id` position, never a string another position holds; only another id costs its
-    insertion's index range, which the snapshot answers, for a row the transaction inserted is a
-    hosted row, its own lineage, or a pair the run knows (Shared). So an append to a list of
-    hosted ids reads no insertion, and its call carries the list once each way it writes.
-  from: [Rendered, Shared, principles.Cost]
+    insertion's index range, which the stale query reads; finding none stands only where its
+    snapshot is the transaction's, and is read again in the transaction otherwise, for an older
+    snapshot may predate the insertion (runtime/meta.yaml, Stale), while a pair or a position `B`
+    holds, found on any snapshot, stands: a row's insertion is written once, by the transaction
+    that inserts the row, and never changed or deleted. A row the transaction inserted is a hosted row, its own lineage,
+    or a pair the run knows (Shared). So an append to a list of hosted ids reads no insertion, and
+    its call carries the list once each way it writes.
+  from: [Rendered, Shared, principles.Cost, runtime/meta.Stale]
 
 Lookup:
   rule: >-

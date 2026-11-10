@@ -22,8 +22,9 @@ Stale:
   rule: >-
     A mutation's `runQuery(..., { useStaleSnapshot: true })` reads a snapshot no later than the
     mutation's, which Convex may choose older, sees none of the mutation's staged writes, records no
-    read in its read set and runs on its own uncharged meter; on the device that snapshot is the
-    store's current state. A query refuses the option.
+    read in its read set and runs on its own uncharged meter; its `ctx.meta.getSnapshotTs()` names
+    the snapshot it read, so a stale answer stands only where that is its transaction's own. On the
+    device that snapshot is the store's current state. A query refuses the option.
   from: [principles.Convex]
 
 Load:

@@ -371,16 +371,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           digest?: string;
-          entered: boolean;
           field: string;
           heads: Array<{ id: string; path: string; table: string }>;
           kind: any;
           rows: Array<{ id: string; table: string }>;
         },
         {
+          at: bigint;
           lineages: Array<string>;
           named: Array<{ id: string; lineage: string; table: string }>;
-          read?: {
+          read: {
             bytesRead: number;
             databaseQueries: number;
             documentsRead: number;
