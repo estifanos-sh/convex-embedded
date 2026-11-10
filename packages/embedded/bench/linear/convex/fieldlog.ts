@@ -113,6 +113,12 @@ export const slow = mutation({
   },
 });
 
+export const step = mutation({
+  args: { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() },
+  handler: async (ctx, named) =>
+    await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), named),
+});
+
 export const burn = mutation({
   args: { how: v.string(), run: v.string() },
   handler: async (ctx, { how, run }) => {

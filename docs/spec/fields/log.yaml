@@ -862,7 +862,7 @@ Released:
     A pass that leaves a page or more deleted but not dead records on the root the state its last
     step ran at, which every scalar it left was deleted at or below, and its pinners, the device
     writers whose latest logged row does not cover that state; a pass that leaves less records
-    neither. A fold drops a pinner whose row covers it and adds a writer whose row does not,
+    neither, nor does one whose pinners are none and whose floor reached the state. A fold drops a pinner whose row covers it and adds a writer whose row does not,
     frontiers only rising, so the pinners are always exactly the writers holding the meet below it,
     and the fold that drops the last one is the event that releases the pin: the settle it ends in
     starts a pass. A pass of several steps applies the floor its first step met, so where every

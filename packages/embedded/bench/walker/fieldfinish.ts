@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+
 import type { Value } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 
@@ -9,7 +11,7 @@ import type { Kind } from "../../src/sequence/schema";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
 import type { Carried, Frontier as FrontierLaw } from "../../../../docs/spec/fields/merge.yaml";
-import type { Collected, Dead, Unshown } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Dead, Released, Unshown } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
 const KICKS = 8;
@@ -18,6 +20,7 @@ const row = makeFunctionReference<"query">("fieldlog:row");
 const kindRow = makeFunctionReference<"query">("fieldlog:kind");
 const control = makeFunctionReference<"query">("fieldlog:control");
 const hold = makeFunctionReference<"mutation">("fieldlog:hold");
+const step = makeFunctionReference<"mutation">("fieldlog:step");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const remove = makeFunctionReference<"mutation">("notes:remove");
 const outsideDelete = makeFunctionReference<"mutation">("fieldlog:outsideDelete");
@@ -25,6 +28,8 @@ const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const collected = makeFunctionReference<"query">("fieldlog:collected");
 const create = makeFunctionReference<"mutation">("notes:create");
 const LIFETIME_TEXT = 64_000;
+const RELEASE_TEXT = 400_000;
+const PASS_STEPS = 40;
 const BURIED = 20_000;
 
 type Fields = { table: string; rowId: string; field: string; row: ArrayBuffer; digest: string }[];
@@ -36,13 +41,22 @@ interface FieldAnswer {
   readonly spent?: readonly { readonly writer: ArrayBuffer; readonly counter: number }[];
 }
 
+interface Root {
+  readonly purging: boolean;
+  readonly remainder: number;
+  readonly deleted: number;
+  readonly pinned: boolean;
+  readonly pinners: number;
+  readonly floor: string;
+}
+
 const random = (length: number): string => {
   let text = "";
   while (text.length < length) text += Math.random().toString(36).slice(2);
   return text.slice(0, length);
 };
 
-/** {@link Carried}, {@link FrontierLaw}, {@link Unwritten}, {@link Collected}, {@link Unshown}, {@link Dead} */
+/** {@link Carried}, {@link FrontierLaw}, {@link Unwritten}, {@link Collected}, {@link Unshown}, {@link Dead}, {@link Released} */
 export class FieldFinish {
   constructor(private readonly gate: FieldLog) {}
 
@@ -58,6 +72,8 @@ export class FieldFinish {
       ["unshown: a row a feed delivered never flips", () => finish.unshown()],
       ["lifetime: replaces past 2 MiB of history", () => finish.lifetime()],
       ["pinned: a silent writer holds the floor", () => finish.pinned()],
+      ["released: writers catch up inside a pass", () => finish.released()],
+      ["silent: a pinner that never writes again", () => finish.silent()],
       ["costs: each at n and 10n", () => finish.costs()],
       ["hosted: an insert starts no field", () => finish.hosted()],
     ];
@@ -642,6 +658,181 @@ export class FieldFinish {
       refusedAt === undefined
         ? "  never refused in 3.8 MB"
         : `  refused at ${(refusedAt * LIFETIME_TEXT) / 1_000_000} MB of deleted scalars the floor cannot pass`,
+    );
+  }
+
+  static #root(ref: string): Root {
+    const bin = process.env.FIELDLOG_CONVEX;
+    const project = process.env.FIELDLOG_PROJECT;
+    if (bin === undefined || project === undefined)
+      throw new Error("FIELDLOG_CONVEX and FIELDLOG_PROJECT name the CLI and its project");
+    const lines = execFileSync(
+      bin,
+      ["data", "fieldRoots", "--component", "embedded", "--limit", "50", "--format", "jsonLines"],
+      { cwd: project, env: process.env, encoding: "utf8", maxBuffer: 1 << 28 },
+    );
+    for (const line of lines.split("\n")) {
+      if (line.trim() === "") continue;
+      const held = JSON.parse(
+        line
+          .replace(/Bytes\("([^"]*)"\)/g, '"$1"')
+          .replace(/(?<=[:[,] )(-?\d+)n(?=\s*[,}\]])/g, "$1"),
+      ) as {
+        field: string;
+        purging?: unknown;
+        remainder?: number;
+        pinned?: unknown;
+        pinners?: string[];
+        floor?: unknown;
+        containers: { entries: { n: number; live?: number; vis: number }[] }[];
+      };
+      if (held.field !== ref) continue;
+      let deleted = 0;
+      for (const { entries } of held.containers)
+        for (const { n, live, vis } of entries) deleted += (live ?? n) - vis;
+      return {
+        purging: held.purging !== undefined,
+        remainder: held.remainder ?? 0,
+        deleted,
+        pinned: held.pinned !== undefined,
+        pinners: held.pinners?.length ?? 0,
+        floor: JSON.stringify(held.floor),
+      };
+    }
+    throw new Error(`no root for ${ref}`);
+  }
+
+  async #step(author: Author): Promise<boolean> {
+    const answer = (await this.gate.hosted.mutation(step, {
+      table: "notes",
+      rowId: author.id,
+      field: "plain",
+      ref: author.ref,
+    })) as { more: boolean };
+    return answer.more;
+  }
+
+  async #steps(author: Author, trace: Root[], stop?: (root: Root) => boolean): Promise<void> {
+    for (let steps = 0; steps < PASS_STEPS; steps += 1) {
+      const more = await this.#step(author);
+      const root = FieldFinish.#root(author.ref);
+      trace.push(root);
+      FieldLog.print(`  step ${trace.length}: more ${more}, ${JSON.stringify(root)}`);
+      if (!more || stop?.(root) === true) return;
+    }
+    this.gate.fail(`a settle still had more after ${PASS_STEPS} steps`);
+  }
+
+  async #sent(author: Author, text: string): Promise<void> {
+    await this.gate.hosted.mutation(hold, { field: author.ref });
+    await author.send([author.whole(text)]);
+    await this.gate.idle();
+  }
+
+  static #ends(trace: readonly Root[], from: Root): Root[] {
+    const ends: Root[] = [];
+    let before = from;
+    for (const root of trace) {
+      const buried =
+        root.purging ||
+        before.purging ||
+        root.remainder !== before.remainder ||
+        root.pinned !== before.pinned ||
+        root.floor !== before.floor;
+      if (buried && !root.purging) ends.push(root);
+      before = root;
+    }
+    return ends;
+  }
+
+  async #pinned(a: Author, b: Author, trace: Root[], rewrites: number): Promise<void> {
+    await b.catchUp();
+    await this.#sent(b, "b writes once, and is never seen again");
+    await this.#steps(b, []);
+    for (let at = 0; at < rewrites; at += 1) {
+      await a.catchUp();
+      await this.#sent(a, random(RELEASE_TEXT));
+      await this.#steps(a, trace);
+    }
+  }
+
+  async released(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const b = this.#second(a);
+    const trace: Root[] = [];
+    await this.#pinned(a, b, trace, 3);
+    await a.catchUp();
+    await this.#sent(a, random(RELEASE_TEXT));
+    await this.#steps(a, trace, (root) => root.purging);
+    gate.check(trace.at(-1)?.purging === true, "the fourth rewrite's pass took one step");
+    const inside = trace.length - 1;
+    await b.catchUp();
+    await this.#sent(b, `${b.text}!`);
+    await this.#steps(a, trace);
+    const before = trace[inside];
+    if (before === undefined) throw new Error("no step recorded");
+    const [lagged, ...more] = FieldFinish.#ends(trace.slice(inside + 1), before);
+    FieldLog.print(
+      `  b caught up inside the pass: ${trace.length - 1 - inside} steps to its end, which left ${lagged?.remainder} deleted not dead, pinners ${lagged?.pinners}, ${more.length} further pass ends`,
+    );
+    gate.check(more.length === 0, `${more.length} passes ended after the one b caught up inside`);
+    gate.check(
+      lagged !== undefined && lagged.pinned && lagged.remainder > 64 * 16_384,
+      "the pass over more than 64 pages records its pin",
+    );
+    const pinned = trace.length;
+    await a.catchUp();
+    await this.#sent(a, `${a.text}!`);
+    const standing = FieldFinish.#root(a.ref);
+    await this.#steps(a, trace);
+    const ends = FieldFinish.#ends(trace.slice(pinned), standing);
+    const last = trace.at(-1);
+    FieldLog.print(
+      `  the last pinner wrote: ${trace.length - pinned} steps, ${ends.length} pass ends; the root ends at deleted ${last?.deleted}, remainder ${last?.remainder}, pinned ${last?.pinned}`,
+    );
+    gate.check(ends.length === 1, `${ends.length} passes ran after the last pinner wrote, not one`);
+    gate.check(
+      last !== undefined && last.deleted === 0 && last.remainder === 0 && !last.pinned,
+      `the release left ${last?.deleted} deleted scalars not dead`,
+    );
+    const settled = FieldFinish.#root(a.ref);
+    gate.check(!(await this.#step(a)), "a settle after the release had more");
+    gate.check(
+      JSON.stringify(FieldFinish.#root(a.ref)) === JSON.stringify(settled),
+      "a settle after the release changed the root",
+    );
+  }
+
+  async silent(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    const b = this.#second(a);
+    const trace: Root[] = [];
+    const start: Root = {
+      purging: false,
+      remainder: 0,
+      deleted: 0,
+      pinned: false,
+      pinners: 0,
+      floor: "undefined",
+    };
+    await this.#pinned(a, b, trace, 4);
+    const ends = FieldFinish.#ends(trace, start);
+    const last = trace.at(-1);
+    FieldLog.print(
+      `  b never writes again: ${trace.length} steps over 4 rewrites, ${ends.length} pass ends; the root ends at deleted ${last?.deleted}, remainder ${last?.remainder}, pinners ${last?.pinners}`,
+    );
+    gate.check(
+      last?.pinned === true && last.pinners === 1 && last.remainder > 0,
+      "b's pin did not stay",
+    );
+    const settled = FieldFinish.#root(a.ref);
+    for (let again = 0; again < 3; again += 1)
+      gate.check(!(await this.#step(a)), "a settle with a silent pinner had more");
+    gate.check(
+      JSON.stringify(FieldFinish.#root(a.ref)) === JSON.stringify(settled),
+      "a settle with a silent pinner changed the root",
     );
   }
 
