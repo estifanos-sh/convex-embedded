@@ -481,7 +481,10 @@ export class Verdicts {
     });
   }
 
-  /** The most-written push of each call's window, read per written, must not grow. */
+  /**
+   * The most-written push of each call's window: what it read and wrote per record must not grow
+   * from the one-record push to the larger ones (a push's fixed part only falls per record).
+   */
   grown(report: Json): Gate[] {
     const stats = record(report.stats) ? report.stats : {};
     const committed = records(stats.phases).map((phase) =>
@@ -489,39 +492,46 @@ export class Verdicts {
         .within({ name: "", first: Number(phase.from), last: Number(phase.to) })
         .filter((event) => event.identifier === "embedded:push" && !event.error && !event.occInfo),
     );
-    const calls = committed.map((pushes) =>
-      pushes
+    const edits = records(stats.phases).map((phase) => Number(phase.edits));
+    const calls = committed.map((pushes, at) => {
+      const most = pushes
         .map((event) => (record(event.usageStats) ? event.usageStats : {}))
         .map((usage) => ({
           read: Number(usage.databaseReadDocuments ?? 0),
           written: Number(usage.databaseWriteDocuments ?? 0),
         }))
-        .reduce((most, push) => (push.written > most.written ? push : most), {
+        .reduce((held, push) => (push.written > held.written ? push : held), {
           read: 0,
           written: 0,
-        }),
-    );
-    const [small, large] = calls;
+        });
+      const count = Math.max(1, edits[at] ?? 1);
+      const per = (n: number) => Math.round((100 * n) / count) / 100;
+      return { read: per(most.read), written: per(most.written), pushed: most.written > 0 };
+    });
+    const [small, ...larger] = calls;
+    const large = larger.at(-1);
     if (small === undefined || large === undefined) return [];
-    const edits = records(stats.phases).map((phase) => Number(phase.edits));
-    const [protocol, protocolM] = committed.map((pushes) =>
+    const [protocol, ...more] = committed.map((pushes) =>
       pushes.reduce(Verdicts.#protocol, { calls: 0, cut: 0 }),
     );
-    const [records1 = 0, recordsM = 0] = edits;
-    const per = ({ read, written }: { read: number; written: number }) =>
-      written === 0 ? 0 : Math.round((100 * read) / written) / 100;
+    const protocolM = more.at(-1);
+    const records1 = edits[0] ?? 0;
+    const recordsM = edits.at(-1) ?? 0;
+    const sizes = edits.join("/");
     return [
-      {
+      ...(["read", "written"] as const).map((metric) => ({
         item: "batched",
-        gate: "push call",
-        unit: "documents read per document written",
-        n: small.written,
-        m: large.written,
-        at: per(small),
-        atM: per(large),
-        bound: "at M <= at N",
-        pass: large.written > 0 && per(large) <= per(small),
-      },
+        gate: `push call of ${sizes} records (known red: each later record of a push reads more, its own lane)`,
+        unit: `documents ${metric} per record`,
+        n: records1,
+        m: recordsM,
+        at: small[metric],
+        atM: large[metric],
+        bound: "at each larger push <= at N",
+        pass:
+          calls.every((push) => push.pushed) &&
+          larger.every((push) => push[metric] <= small[metric]),
+      })),
       {
         item: "batched",
         gate: `component calls of protocol/* or replays/* a record makes (pushes cut at 256 log lines: ${(protocol?.cut ?? 0) + (protocolM?.cut ?? 0)})`,

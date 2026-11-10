@@ -288,9 +288,10 @@ search's documents read at `--scales` edits of a row and at `--scales` rows, the
 four writes of the title sent at once (two filter moves, two edits) forcing G1's interleaving, and
 the backend's log read for every search mark it committed, none with another in its gap
 (`search marks`), `bench/searchhosted.ts`), `batched` (one device's offline edits of a `kinds` row, each reading the row in a
-nested call, go in a push call of one record and of ten; the push's documents read per document
-written, from the function log over each call's window, must not grow from the smaller call to the
-larger, and a record makes no `protocol/*` or `replays/*` call in either (a nested call reads
+nested call, go in a push call of one record, of four and of sixteen; the push's documents read
+and written per record, from the function log over each call's window, must not grow from the
+one-record call to the larger (known red: each later record of a push reads more documents than a
+lone one, a view asked again in the transaction, its own lane), and a record makes no `protocol/*` or `replays/*` call in either (a nested call reads
 the rows its caller seated and carries its caller's counters and replay), with no push's log cut
 at Convex's 256 lines, each printed as a `gate` line, docs/spec/mutations/nested.yaml, Seated,
 `bench/batched.ts`), `paged` (a held paginated list of `--scales`

@@ -308,18 +308,57 @@ export class Capture implements HostedWriter {
       });
   }
 
-  /** {@link Rendered} */
-  async store(table: string, rowId: string, field: string, value: unknown): Promise<void> {
-    const id = this.real.normalizeId(table, rowId);
-    const current = id === null ? null : await this.row(table, id);
-    if (id === null || current === null) return;
-    this.#stored.add(`${memberKey(table, id)}\u0000${field}`);
-    const stored: GenericDocument = { ...current };
-    assignField(stored, field, value === undefined ? DELETE_FIELD : value);
-    bounded(stored, id.length);
-    const top = root(field);
-    await this.writer().patch(table, id, { [top]: stored[top] });
-    this.#wrote(table, id, stored);
+  /**
+   * {@link Rendered}: stores each of `writes` as its push rendered it, one patch a row of the fields
+   * whose value differs from what the row holds ({@link Seated}).
+   */
+  async render(
+    writes: readonly { table: string; rowId: string; field: string; value: unknown }[],
+  ): Promise<void> {
+    const rows: Rows = new Map();
+    for (const { table, rowId, field, value } of writes) {
+      const id = this.real.normalizeId(table, rowId);
+      if (id === null) continue;
+      this.#stored.add(`${memberKey(table, id)}\u0000${field}`);
+      fieldsOf(rows, table, id).set(field, value);
+    }
+    await this.#put(rows, false);
+  }
+
+  /**
+   * One patch of each row of `rows`, of the top fields whose value differs from what the row
+   * holds, none where nothing differs; first keeping, when `holding`, what each field held.
+   */
+  async #put(rows: Rows, holding: boolean): Promise<number> {
+    let put = 0;
+    for (const { table, id: rowId, fields } of rows.values()) {
+      const id = this.real.normalizeId(table, rowId);
+      const current = id === null ? null : await this.row(table, id);
+      if (id === null || current === null) continue;
+      const key = memberKey(table, id);
+      const held = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
+      if (holding) this.#before.set(key, held);
+      const stored: GenericDocument = { ...current };
+      const tops = new Set<string>();
+      for (const [field, value] of fields) {
+        const before = fieldValue(current, field) as ConvexValue | undefined;
+        if (holding && !held.has(field)) held.set(field, before);
+        if (hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null))
+          continue;
+        assignField(stored, field, value === undefined ? DELETE_FIELD : value);
+        tops.add(root(field));
+      }
+      if (tops.size === 0) continue;
+      bounded(stored, id.length);
+      await this.writer().patch(
+        table,
+        id,
+        Object.fromEntries([...tops].map((top) => [top, stored[top]])),
+      );
+      this.#wrote(table, id, stored);
+      put++;
+    }
+    return put;
   }
 
   /**
@@ -336,47 +375,14 @@ export class Capture implements HostedWriter {
     }[] = [],
     inserted = false,
   ): Promise<number> {
-    const rows = new Map<string, { table: string; id: string; fields: Map<string, unknown> }>();
-    const at = (table: string, id: string) => {
-      const held = rows.get(memberKey(table, id));
-      if (held !== undefined) return held.fields;
-      const fields = new Map<string, unknown>();
-      rows.set(memberKey(table, id), { table, id, fields });
-      return fields;
-    };
-    for (const { table, rowId, field, value } of views) at(table, rowId).set(field, value);
+    const rows: Rows = new Map();
+    for (const { table, rowId, field, value } of views)
+      fieldsOf(rows, table, rowId).set(field, value);
     for (const { table, id, fields } of this.ledger.unseated(inserted))
-      for (const { field, value } of fields) at(table, id).set(field, value ?? undefined);
-    let seated = 0;
-    for (const { table, id: rowId, fields } of rows.values()) {
-      const id = this.real.normalizeId(table, rowId);
-      const current = id === null ? null : await this.row(table, id);
-      this.ledger.seated(table, rowId);
-      if (id === null || current === null) continue;
-      const key = memberKey(table, id);
-      const held = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
-      this.#before.set(key, held);
-      const stored: GenericDocument = { ...current };
-      const tops = new Set<string>();
-      for (const [field, value] of fields) {
-        const before = fieldValue(current, field) as ConvexValue | undefined;
-        if (!held.has(field)) held.set(field, before);
-        if (hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null))
-          continue;
-        assignField(stored, field, value === undefined ? DELETE_FIELD : value);
-        tops.add(root(field));
-      }
-      if (tops.size === 0) continue;
-      bounded(stored, id.length);
-      await this.writer().patch(
-        table,
-        id,
-        Object.fromEntries([...tops].map((top) => [top, stored[top]])),
-      );
-      this.#wrote(table, id, stored);
-      seated++;
-    }
-    return seated;
+      for (const { field, value } of fields)
+        fieldsOf(rows, table, id).set(field, value ?? undefined);
+    for (const { table, id } of rows.values()) this.ledger.seated(table, id);
+    return await this.#put(rows, true);
   }
 
   /**
@@ -413,21 +419,15 @@ export class Capture implements HostedWriter {
         made ? [memberKey(table, id)] : [],
       ),
     );
-    let stored = 0;
+    const rows: Rows = new Map();
     for (const [key, fields] of this.#before) {
       if (inserted.has(key)) continue;
       const [table = "", rowId = ""] = key.split("\u0000");
-      const row = await this.known(table, rowId);
-      if (row === null) continue;
-      for (const [field, value] of fields) {
-        if (this.#stored.has(`${key}\u0000${field}`)) continue;
-        const now = fieldValue(row, field) ?? null;
-        if (hashValue(Domain.PLAIN, now) === hashValue(Domain.PLAIN, value ?? null)) continue;
-        await this.store(table, rowId, field, value);
-        stored++;
-      }
+      for (const [field, value] of fields)
+        if (!this.#stored.has(`${key}\u0000${field}`))
+          fieldsOf(rows, table, rowId).set(field, value);
     }
-    return stored;
+    return await this.#put(rows, false);
   }
 
   /** {@link Snapshot} */
@@ -853,4 +853,16 @@ function assignField(value: Record<string, unknown>, field: string, written: unk
       enumerable: true,
       configurable: true,
     });
+}
+
+/** Values to write, by row and field, in the order first named. */
+type Rows = Map<string, { table: string; id: string; fields: Map<string, unknown> }>;
+
+/** The fields of row `id` in `rows`, added empty when absent. */
+function fieldsOf(rows: Rows, table: string, id: string): Map<string, unknown> {
+  const held = rows.get(memberKey(table, id));
+  if (held !== undefined) return held.fields;
+  const fields = new Map<string, unknown>();
+  rows.set(memberKey(table, id), { table, id, fields });
+  return fields;
 }

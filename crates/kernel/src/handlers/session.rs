@@ -1117,6 +1117,7 @@ impl<'a, 'e> Session<'a, 'e> {
         write: &RunWrite,
         value: &[u8],
         reads: bool,
+        deferred: bool,
     ) -> Result<(), Fault> {
         let mut cost = vec![(Metric::DocumentsWritten, 1)];
         if reads {
@@ -1150,7 +1151,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 meter
                     .inserted(&def.name, id, written.written)
                     .map_err(typed)?;
-                meter.merged(&def.name, id, written.written, &written.merged)
+                meter.merged(&def.name, id, written.written, &written.merged, false)
             }
             RunWrite::Delete { .. } => meter.deleted(def.merge_fields.len()),
             RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => meter.rewritten(
@@ -1159,6 +1160,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 written.read,
                 written.written,
                 &written.merged,
+                deferred,
             ),
         }
         .map_err(typed)
@@ -1198,7 +1200,7 @@ impl<'a, 'e> Session<'a, 'e> {
             id: id.clone(),
             root: self.root(),
         };
-        self.stage(&def, &write, &fields.encode(), false)?;
+        self.stage(&def, &write, &fields.encode(), false, false)?;
         Ok(Value::String(id))
     }
 
@@ -1324,6 +1326,13 @@ impl<'a, 'e> Session<'a, 'e> {
                         .collect()
                 });
         self.state.meter.point(&def.name, &id).map_err(typed)?;
+        let deferred = (!fields.fields.is_empty() || !unset.is_empty())
+            && fields
+                .fields
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(unset.iter().map(String::as_str))
+                .all(|name| def.merge_fields.iter().any(|merged| merged.field == name));
         let write = RunWrite::Patch {
             table: def.name.clone(),
             id,
@@ -1331,7 +1340,7 @@ impl<'a, 'e> Session<'a, 'e> {
             time,
             root: self.root(),
         };
-        self.stage(&def, &write, &fields.encode(), true)?;
+        self.stage(&def, &write, &fields.encode(), true, deferred)?;
         Ok(Value::Null)
     }
 
@@ -1367,7 +1376,7 @@ impl<'a, 'e> Session<'a, 'e> {
             time,
             root: self.root(),
         };
-        self.stage(&def, &write, &fields.encode(), true)?;
+        self.stage(&def, &write, &fields.encode(), true, false)?;
         Ok(Value::Null)
     }
 
@@ -1399,7 +1408,7 @@ impl<'a, 'e> Session<'a, 'e> {
             id,
             root: self.root(),
         };
-        self.stage(&def, &write, &[], true)?;
+        self.stage(&def, &write, &[], true, false)?;
         Ok(Value::Null)
     }
 

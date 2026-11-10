@@ -168,8 +168,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  *   title holds exactly its one search version and owes no settlement (`search.ts`).
  * - `search-hosted`: one title typed `scale` keystrokes by hosted writes, then its search versions
  *   and marks at rest, which stay one each however long its history (`searchhosted.ts`).
- * - `batched`: one device's offline edits of a `kinds` row go in a push call of one record and of
- *   twelve, whose documents read per document written must not grow (`batched.ts`).
+ * - `batched`: one device's offline edits of a `kinds` row go in a push call of one record, of four
+ *   and of sixteen, whose documents read and written per record must not grow (`batched.ts`).
  * - `ties`: three devices take a plain searched table's rows in three orders, and each answers the
  *   probe's tie and close-score searches from its store alone in the deployment's order
  *   (`ties.ts`).

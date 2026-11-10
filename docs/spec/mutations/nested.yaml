@@ -13,9 +13,10 @@ Seated:
     On the deployment a nested call reads and writes the run's own rows, which Convex shares between
     a mutation and its subtransactions and drops with one that throws: before each nested call of an
     application function, mutation or query alike, the run seats in its rows every collaborative
-    value it wrote since its last call, one patch a row, and a nested mutation seats its own as it
-    returns, its inserts among them, so a call reads what its caller wrote and no value crosses a
-    call. At its first such call a device's record's run views, on its snapshot (fields/log.yaml,
+    value it wrote since its last call, one patch a row of the fields that differ from what the row
+    holds, and a nested mutation seats its own as it returns, its inserts among them, so a call
+    reads what its caller wrote and no value crosses a call. A seat is the handler's own patches
+    of the row since the last call, deferred, never one besides them. At its first such call a device's record's run views, on its snapshot (fields/log.yaml,
     Snapshot), every field the record names of a row that stands and seats each value a view moves,
     so a nested call applies no view and a record's field is viewed once however many nested calls
     read it; from then on the run's reads apply no view either, and it forgets the value it holds
@@ -23,8 +24,9 @@ Seated:
     field before its first seat, the value the field held, the first kept standing, which a nested
     call answers up once; the record's verdicts, the head it compiles and the value it renders
     start from those, never from what a seat wrote. A run that seated anything renders
-    (fields/log.yaml, Deferred), storing each field it wrote as its push rendered it; a seated field
-    no verdict stored is stored back to the value it held, one more revision of its row in the
+    (fields/log.yaml, Deferred), storing, one patch a row and none where nothing differs, each field
+    it wrote whose rendered value differs from what its row holds; a seated field no verdict stored
+    is stored back to the value it held, in that same body, one more revision of its row in the
     record's transaction, which invalidates every subscription that reads it and conflicts with any
     concurrent reader, only where a device behind on a field it named did not write it. A nested
     call carries in its arguments how far its caller has counted, and for a device's record its

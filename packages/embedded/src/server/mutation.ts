@@ -188,6 +188,7 @@ export class Mutation {
       const logs = new Map((appended?.logged ?? []).map((entry) => [entry.field, entry]));
       const woken = new Set(appended?.woken);
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
+      const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
         const log = logs.get(ref);
         const row = await run.capture.base(table, rowId);
@@ -195,12 +196,13 @@ export class Mutation {
           log === undefined || row === null
             ? value
             : await this.#rendered(run.capture, row, table, field, log.cuts);
-        await run.capture.store(table, rowId, field, stored);
+        renders.push({ table, rowId, field, value: stored });
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== log.digest)
           stamped.push({ log: log.log, digest, raises: false });
         if (woken.has(ref)) await Settle.wake(ctx, ref);
       }
+      await run.capture.render(renders);
       await run.capture.unseat();
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
@@ -509,6 +511,7 @@ export class Mutation {
   ): Promise<{ log: string; digest: string; raises: boolean }[]> {
     const held = new Map(rendered.map((entry) => [entry.field, entry]));
     const writes: { log: string; digest: string; raises: boolean }[] = [];
+    const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
@@ -516,13 +519,14 @@ export class Mutation {
       if (row === null) continue;
       const entry = held.get(ref);
       const value = await this.#rendered(capture, row, table, field, entry?.cuts ?? []);
-      await capture.store(table, rowId, field, value);
+      renders.push({ table, rowId, field, value });
       const digest = hashValue(Domain.PLAIN, value ?? null);
       digests.set(ref, digest);
       const moved = digest !== hashValue(Domain.PLAIN, fieldValue(row, field) ?? null);
       if (entry !== undefined && entry.digest !== digest)
         writes.push({ log: entry.log, digest, raises: !moved && entry.passed });
     }
+    await capture.render(renders);
     return writes;
   }
 

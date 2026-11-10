@@ -279,8 +279,20 @@ pub(crate) struct Mark {
     checkpoints: usize,
 }
 
-/// Rows by table and id, each with the bytes of its document.
-type Sized = FxHashMap<String, FxHashMap<String, usize>>;
+/// Rows by table and id, each with the bytes of its document and whether a patch of only its
+/// collaborative fields wrote it, which the seat executes.
+type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
+
+/// Rows by table and id.
+type Rows = FxHashMap<String, FxHashSet<String>>;
+
+/// What one run of the record's, the record's own or a nested call's, holds: the rows it read or
+/// wrote, which it reads no more, and those it wrote, which its caller reads again once it answers.
+#[derive(Default)]
+struct Frame {
+    held: Rows,
+    wrote: Rows,
+}
 
 /// The collaborative fields of rows, by table and row.
 type Seen = FxHashMap<String, FxHashMap<String, FxHashSet<Arc<str>>>>;
@@ -305,13 +317,14 @@ fn missing() -> StorageError {
 /// The deployment's replay of a record (`server/mutation.ts` `replay`) beyond what its handler's
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
-/// each stored row a write reads again; each
+/// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
 /// with collaborative fields read or deleted, and each field of a deleted one detached; and each
 /// nested call, its function's load once, a call of the component's, and the patch that seats each
 /// row the run wrote a collaborative field of since the last, as an application function's call
 /// starts and a nested mutation returns, and at the first call each row whose field the record
-/// names, its view's value (docs/spec/mutations/nested.yaml, Seated). None of it is rolled back
+/// names, its view's value (docs/spec/mutations/nested.yaml, Seated), but where a patch of the row's
+/// collaborative fields alone already charged the write a seat defers. None of it is rolled back
 /// with a nested call's writes, but for what a call carries
 /// (docs/spec/runtime/limits/transactions.yaml, Carried).
 #[derive(Default)]
@@ -329,7 +342,11 @@ struct Replay {
     placed: usize,
     born: usize,
     /// The rows the run wrote a collaborative field of since its last seat.
-    seats: Sized,
+    seats: Seats,
+    /// The record's run, then each nested application call it is in, innermost last.
+    frames: Vec<Frame>,
+    /// The nested call that returned last, until its answer reaches its caller.
+    answering: Option<Frame>,
     /// The rows seated at the first call for a field the record names, which the run wrote after.
     named: FxHashMap<String, FxHashSet<String>>,
     carried: Option<(usize, String)>,
@@ -452,6 +469,9 @@ impl Meter {
             return Ok(());
         }
         slot(&mut replay.minted, table)?.insert(id.to_owned());
+        let frame = Self::frame(replay)?;
+        slot(&mut frame.held, table)?.insert(id.to_owned());
+        slot(&mut frame.wrote, table)?.insert(id.to_owned());
         let (prefix, counter) = Minted::decode(id).map_or((0, 0), |minted| {
             let [prefix, counter] = [&minted.bits[..8], &minted.bits[8..]]
                 .map(|half| u64::from_be_bytes(half.try_into().unwrap_or_default()));
@@ -484,9 +504,10 @@ impl Meter {
         ])
     }
 
-    /// A patch or replace of a row `read` bytes long, which the replay reads again, leaving it
-    /// `size` bytes and setting the collaborative fields of `merged` to values of their JSON's
-    /// lengths.
+    /// A patch or replace of a row `read` bytes long, which the replay reads again unless its run
+    /// holds the row, leaving it `size` bytes and setting the collaborative fields of `merged` to
+    /// values of their JSON's lengths; `deferred` when it set collaborative fields alone, which
+    /// the row's seat writes.
     pub(crate) fn rewritten(
         &mut self,
         table: &str,
@@ -494,12 +515,28 @@ impl Meter {
         read: usize,
         size: usize,
         merged: &[RunMerged],
+        deferred: bool,
     ) -> Result<(), StorageError> {
-        if self.replay.is_none() || table.starts_with('_') {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        if table.starts_with('_') {
             return Ok(());
         }
-        self.predict(&[(Metric::DocumentsRead, 1), (Metric::BytesRead, read)])?;
-        self.merged(table, id, size, merged)
+        let frame = Self::frame(replay)?;
+        slot(&mut frame.wrote, table)?.insert(id.to_owned());
+        if slot(&mut frame.held, table)?.insert(id.to_owned()) {
+            self.predict(&[(Metric::DocumentsRead, 1), (Metric::BytesRead, read)])?;
+        }
+        self.merged(table, id, size, merged, deferred)
+    }
+
+    /// The innermost run's frame, the record's own before any call.
+    fn frame(replay: &mut Replay) -> Result<&mut Frame, StorageError> {
+        if replay.frames.is_empty() {
+            replay.frames.push(Frame::default());
+        }
+        replay.frames.last_mut().ok_or_else(missing)
     }
 
     /// The collaborative fields of `merged` set, each to a value of its JSON's length, in a row
@@ -514,6 +551,7 @@ impl Meter {
         id: &str,
         size: usize,
         merged: &[RunMerged],
+        deferred: bool,
     ) -> Result<(), StorageError> {
         for RunMerged {
             field,
@@ -524,8 +562,8 @@ impl Meter {
             let Some(replay) = &mut self.replay else {
                 return Ok(());
             };
-            let seats = slot(slot(&mut replay.seats, table)?, id)?;
-            *seats = (*seats).max(size);
+            let seat = slot(slot(&mut replay.seats, table)?, id)?;
+            *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
             if seen.contains(&**field) {
                 continue;
@@ -585,15 +623,18 @@ impl Meter {
     }
 
     /// docs/spec/mutations/nested.yaml, Seated: one patch of each row the run wrote a collaborative
-    /// field of since its last seat.
+    /// field of since its last seat, but where a patch of its collaborative fields alone already
+    /// charged the write the seat executes.
     fn seat(&mut self) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
         let seats = std::mem::take(&mut replay.seats);
         for rows in seats.into_values() {
-            for size in rows.into_values() {
-                self.patch(size)?;
+            for (size, deferred) in rows.into_values() {
+                if !deferred {
+                    self.patch(size)?;
+                }
             }
         }
         Ok(())
@@ -644,6 +685,7 @@ impl Meter {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
+        slot(&mut Self::frame(replay)?.held, table)?.insert(id.to_owned());
         if fields == 0 || !slot(&mut replay.viewed, table)?.insert(id.to_owned()) {
             return Ok(());
         }
@@ -698,6 +740,10 @@ impl Meter {
             replay.viewed.clear();
             replay.called = true;
             self.seat()?;
+            if let Some(replay) = &mut self.replay {
+                Self::frame(replay)?;
+                replay.frames.push(Frame::default());
+            }
         }
         let call = usize::from(component) * Limits::COMPONENT_INDEX_RANGES;
         self.predict(&[(Metric::DatabaseQueries, load + call)])?;
@@ -720,6 +766,18 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return Ok(());
         }
+        if let Some(replay) = &mut self.replay {
+            if let Some(answered) = replay.answering.take() {
+                let caller = Self::frame(replay)?;
+                for (table, ids) in answered.wrote {
+                    let held = slot(&mut caller.held, &table)?;
+                    for id in &ids {
+                        held.remove(id);
+                    }
+                    slot(&mut caller.wrote, &table)?.extend(ids);
+                }
+            }
+        }
         self.seat()
     }
 
@@ -729,6 +787,11 @@ impl Meter {
         if let Some(replay) = &mut self.replay {
             if !name.starts_with(COMPONENT) {
                 replay.viewed.clear();
+                replay.answering = if replay.frames.len() > 1 {
+                    replay.frames.pop()
+                } else {
+                    None
+                };
             }
         }
     }
