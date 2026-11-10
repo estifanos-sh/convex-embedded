@@ -204,6 +204,7 @@ export class CeilingCheck {
         const text = String(error);
         const [, read] = /fits (\d+) /.exec(text) ?? [];
         if (read !== undefined) return Number(read) === calls ? "fits" : `read ${read}`;
+        console.log(`ceiling: nested refused ${calls}: ${text.slice(0, 400)}`);
         return /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
       }
     };

@@ -100,12 +100,12 @@ export const LIMITS_DECLARATION = {
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
    * with collaborative fields the run reads or deletes; `componentIndexRanges`, each call of the
-   * component's own functions beyond the reads the device's own run of it counts (the local
-   * backend counts 8 for a `rev.create`, `rev.retain` or `rev.get` past its first), and
+   * component's own functions beyond the reads the device's own run of it counts, and
    * `componentRowBytes` the row a mutation of the component's reads and writes;
    * `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or `rev.list`
-   * makes of a row the run did not insert (10 on the local backend), a checkpoint of a row the run
-   * inserted reading instead its place as it is taken.
+   * makes of a row the run did not insert, a checkpoint of a row the run inserted reading instead
+   * its place as it is taken (a cloud deployment counts 10 for a record's first `rev.create` of
+   * such a row, its load among them, and 2.1 for each later one, both together, over 88).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
    * application installs it (bundled from its source tree, every call reads 33 more);
@@ -135,13 +135,13 @@ export const LIMITS_DECLARATION = {
   fieldDocumentsWritten: 4,
   fieldBytesWritten: 2048,
   lineageBytesRead: 512,
-  componentIndexRanges: 7,
+  componentIndexRanges: 1,
   componentRowBytes: 256,
   loadIndexRanges: 7,
   foldIndexRanges: 12,
   bornIndexRanges: 5,
   bornContainerIndexRanges: 9,
-  addressIndexRanges: 10,
+  addressIndexRanges: 2,
   viewIndexRanges: 13,
   viewContainerIndexRanges: 3,
   mintPage: 32,

@@ -307,7 +307,6 @@ pub(crate) struct Mark {
 /// collaborative fields wrote it, which the seat executes.
 type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 
-/// Rows by table and id.
 type Rows = FxHashMap<String, FxHashSet<String>>;
 
 /// What one run of the record's, the record's own or a nested call's, holds: the rows it read or
@@ -346,15 +345,13 @@ fn missing() -> StorageError {
 /// with collaborative fields read or deleted, and each field of a deleted one detached; and each
 /// nested call, its function's load once, a call of the component's, and the patch that seats each
 /// row the run wrote a collaborative field of since the last, as an application function's call
-/// starts and a nested mutation returns, and at the first call each row whose field the record
-/// names, its view's value (docs/spec/mutations/nested.yaml, Seated), but where a patch of the row's
-/// collaborative fields alone already charged the write a seat defers. None of it is rolled back
-/// with a nested call's writes.
+/// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
+/// patch of the row's collaborative fields alone already charged the write a seat defers. None of
+/// it is rolled back with a nested call's writes, but the rows a caller holds, which a nested call
+/// that threw drops.
 #[derive(Default)]
 struct Replay {
     loaded: FxHashSet<String>,
-    /// Whether the run called an application function, whose first call seated the record's views.
-    called: bool,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
     /// The rows the run read since it last called or left an application function, and the rows it
@@ -370,8 +367,6 @@ struct Replay {
     frames: Vec<Frame>,
     /// The nested call that returned last, until its answer reaches its caller.
     answering: Option<Frame>,
-    /// The rows seated at the first call for a field the record names, which the run wrote after.
-    named: FxHashMap<String, FxHashSet<String>>,
 }
 
 pub(crate) struct Meter {
@@ -588,12 +583,6 @@ impl Meter {
                 continue;
             }
             seen.insert(Arc::clone(field));
-            if replay.called && slot(&mut replay.named, table)?.insert(id.to_owned()) {
-                self.patch(size)?;
-            }
-            let Some(replay) = &mut self.replay else {
-                return Ok(());
-            };
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
@@ -756,7 +745,6 @@ impl Meter {
         };
         if !component {
             replay.viewed.clear();
-            replay.called = true;
             self.seat()?;
             if let Some(replay) = &mut self.replay {
                 Self::frame(replay)?;
@@ -857,6 +845,10 @@ impl Meter {
         }
         if let Some(replay) = &mut self.replay {
             replay.viewed.clear();
+            replay.answering = None;
+            if let Some(caller) = replay.frames.last_mut() {
+                caller.held.clear();
+            }
         }
     }
 

@@ -43,7 +43,8 @@ Undercounted:
     Nothing is undercounted, so the device refuses every write the deployment would for what the
     run did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base
     costs more than its bound, replay reads of rows it lacked, a seated row stored again where its
-    push rendered other than its run wrote) the replay refuses and archives, never lost.
+    push rendered other than its run wrote, a view the first call seats where it moves the value)
+    the replay refuses and archives, never lost.
   from: [Predicted, principles.NoLoss]
   checked: [ceiling]
 

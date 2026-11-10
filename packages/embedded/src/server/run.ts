@@ -305,10 +305,8 @@ export class Run {
    * device runs it ({@link Seated}), once the run's call before it returned ({@link Serial}).
    */
   #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
-    const name = Frames.function(getFunctionName(reference));
-    const index = this.#counted.get(name) ?? 0;
-    this.#counted.set(name, index + 1);
-    const key = Frames.key(name, index);
+    const application = applicationName(reference);
+    const key = application === undefined ? undefined : this.#count(Frames.function(application));
     if (this.#settling)
       return Promise.reject(
         (this.#late ??= hostedError(
@@ -316,7 +314,7 @@ export class Run {
           `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
         )),
       );
-    const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
+    const entropy = application === undefined ? undefined : this.#stream?.word();
     try {
       assertReplicated(this.installation.manifest, reference, "mutation");
     } catch (error) {
@@ -324,6 +322,13 @@ export class Run {
     }
     this.#joined = true;
     return this.capture.turn.queue(async () => await this.#call(reference, args, entropy, key));
+  }
+
+  /** {@link Framed} */
+  #count(name: string): string {
+    const index = this.#counted.get(name) ?? 0;
+    this.#counted.set(name, index + 1);
+    return Frames.key(name, index);
   }
 
   /** {@link Serial} */
@@ -340,7 +345,7 @@ export class Run {
     reference: MutationRef,
     args: Record<string, unknown>,
     entropy: number | undefined,
-    key: string,
+    key: string | undefined,
   ): Promise<unknown> {
     await this.#seat();
     await this.#guard();
@@ -359,7 +364,7 @@ export class Run {
     };
     const size = DocumentSize.value([carried]);
     if (size > LIMITS.functionArgumentBytes)
-      throw inadmissible("limitExceeded", Limit.arguments(name, size));
+      throw (this.#late ??= inadmissible("limitExceeded", Limit.arguments(name, size)));
     let joined: Joined;
     try {
       joined = await this.ctx.runMutation(Transport.reference<"mutation">(name), carried);
@@ -391,7 +396,7 @@ export class Run {
    * and of its files and the checkpoints no call has taken, a restore's revision among them
    * (fields/log.yaml, Carrying), those the call and its own calls made ({@link Framed}).
    */
-  #snapshot(key: string): JoinReplay | undefined {
+  #snapshot(key: string | undefined): JoinReplay | undefined {
     const pushed = this.replayed?.replay.pushed;
     const clock =
       this.#replay ??
@@ -404,6 +409,10 @@ export class Run {
           });
     return clock === undefined
       ? undefined
-      : { ...clock, files: this.files.within(key), checkpoints: this.#checkpoints.within(key) };
+      : {
+          ...clock,
+          files: key === undefined ? [] : this.files.within(key),
+          checkpoints: key === undefined ? [] : this.#checkpoints.within(key),
+        };
   }
 }

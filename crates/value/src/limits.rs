@@ -48,13 +48,13 @@ impl Limits {
     pub const FIELD_DOCUMENTS_WRITTEN: usize = 4;
     pub const FIELD_BYTES_WRITTEN: usize = 2_048;
     pub const LINEAGE_BYTES_READ: usize = 512;
-    pub const COMPONENT_INDEX_RANGES: usize = 7;
+    pub const COMPONENT_INDEX_RANGES: usize = 1;
     pub const COMPONENT_ROW_BYTES: usize = 256;
     pub const LOAD_INDEX_RANGES: usize = 7;
     pub const FOLD_INDEX_RANGES: usize = 12;
     pub const BORN_INDEX_RANGES: usize = 5;
     pub const BORN_CONTAINER_INDEX_RANGES: usize = 9;
-    pub const ADDRESS_INDEX_RANGES: usize = 10;
+    pub const ADDRESS_INDEX_RANGES: usize = 2;
     pub const VIEW_INDEX_RANGES: usize = 13;
     pub const VIEW_CONTAINER_INDEX_RANGES: usize = 3;
     pub const MINT_PAGE: usize = 32;

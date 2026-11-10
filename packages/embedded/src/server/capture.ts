@@ -64,7 +64,7 @@ export class Capture implements HostedWriter {
     return (row === null ? undefined : fieldValue(row, field)) ?? null;
   });
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
-  readonly #before = new Map<string, Map<string, ConvexValue | undefined>>();
+  readonly #before = new Map<string, Map<string, unknown>>();
   /** The fields `store` wrote, by row and field. */
   readonly #stored = new Set<string>();
   /** {@link Collected} */
@@ -336,12 +336,12 @@ export class Capture implements HostedWriter {
       const current = id === null ? null : await this.row(table, id);
       if (id === null || current === null) continue;
       const key = memberKey(table, id);
-      const held = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
+      const held = this.#before.get(key) ?? new Map<string, unknown>();
       if (holding) this.#before.set(key, held);
       const stored: GenericDocument = { ...current };
       const tops = new Set<string>();
       for (const [field, value] of fields) {
-        const before = fieldValue(current, field) as ConvexValue | undefined;
+        const before = fieldValue(current, field);
         if (holding && !held.has(field)) held.set(field, before);
         if (hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null))
           continue;
@@ -389,7 +389,7 @@ export class Capture implements HostedWriter {
    * {@link Seated}: what each field a nested call seated first held, as it answers it; and the
    * caller's taking it up, its own first seat of a field standing.
    */
-  get held(): Array<{ table: string; rowId: string; field: string; value?: ConvexValue }> {
+  get held(): Array<{ table: string; rowId: string; field: string; value?: unknown }> {
     return [...this.#before].flatMap(([key, fields]) => {
       const [table = "", rowId = ""] = key.split("\u0000");
       return [...fields].map(([field, value]) =>
@@ -398,12 +398,10 @@ export class Capture implements HostedWriter {
     });
   }
 
-  hold(
-    held: readonly { table: string; rowId: string; field: string; value?: ConvexValue }[],
-  ): void {
+  hold(held: readonly { table: string; rowId: string; field: string; value?: unknown }[]): void {
     for (const { table, rowId, field, value } of held) {
       const key = memberKey(table, rowId);
-      const fields = this.#before.get(key) ?? new Map<string, ConvexValue | undefined>();
+      const fields = this.#before.get(key) ?? new Map<string, unknown>();
       this.#before.set(key, fields);
       if (!fields.has(field)) fields.set(field, value);
     }

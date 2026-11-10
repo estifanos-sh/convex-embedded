@@ -25,6 +25,16 @@ const LIST: &str = "_component/embedded/rev:list";
 /// (docs/spec/mutations/nested.yaml, Depth).
 const DEPTH: usize = 8;
 
+/// convex-backend `isolate/src/environment/udf/async_syscall.rs`: a call past `DEPTH`.
+#[cold]
+#[inline(never)]
+fn deep() -> Fault {
+    typed(StorageError::Exceeded(
+        "Cross component call depth limit exceeded. Do you have an infinite loop in your app?"
+            .to_owned(),
+    ))
+}
+
 fn describe(kind: Kind) -> &'static str {
     match kind {
         Kind::Query => "query",
@@ -223,10 +233,7 @@ impl Session<'_, '_> {
     fn count(&mut self, argument: &Value) -> Result<Option<Call>, Fault> {
         let call = self.counted(argument);
         if self.state.meter.limited() && self.state.frames.len() >= DEPTH {
-            return Err(typed(StorageError::Exceeded(
-                "Cross component call depth limit exceeded. Do you have an infinite loop in your app?"
-                    .to_owned(),
-            )));
+            return Err(deep());
         }
         Ok(call)
     }
@@ -303,7 +310,7 @@ impl Session<'_, '_> {
         let Some(refusal) = self.state.meter.carries(name, bytes) else {
             return Ok(());
         };
-        self.state.late = Some(refusal.clone());
+        self.state.late.get_or_insert_with(|| refusal.clone());
         Err(typed(StorageError::Exceeded(refusal)))
     }
 

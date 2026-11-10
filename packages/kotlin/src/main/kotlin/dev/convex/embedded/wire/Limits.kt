@@ -48,13 +48,13 @@ internal object Limits {
   const val fieldDocumentsWritten: Long = 4L
   const val fieldBytesWritten: Long = 2048L
   const val lineageBytesRead: Long = 512L
-  const val componentIndexRanges: Long = 7L
+  const val componentIndexRanges: Long = 1L
   const val componentRowBytes: Long = 256L
   const val loadIndexRanges: Long = 7L
   const val foldIndexRanges: Long = 12L
   const val bornIndexRanges: Long = 5L
   const val bornContainerIndexRanges: Long = 9L
-  const val addressIndexRanges: Long = 10L
+  const val addressIndexRanges: Long = 2L
   const val viewIndexRanges: Long = 13L
   const val viewContainerIndexRanges: Long = 3L
   const val mintPage: Long = 32L
