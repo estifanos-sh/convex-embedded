@@ -10,6 +10,7 @@ import { ListCost } from "./lists";
 import { OverlapCost } from "./overlaps";
 import { SlotsCost } from "./slots";
 import { Race } from "./v2";
+import { ViewCost } from "./viewed";
 import { WriteCost } from "./writes";
 
 interface Gate {
@@ -141,6 +142,20 @@ export class Scale {
         large: run(500),
         bound: 20,
       });
+    for (const shape of ViewCost.shapes) {
+      const [small, large] = [
+        await ViewCost.run(shape, 20, 2, 3, 7),
+        await ViewCost.run(shape, 200, 2, 3, 7),
+      ];
+      gates.push({
+        item: "V1",
+        name: `view ${shape.name}`,
+        unit: "documents a record's fields.view reads",
+        n: 20,
+        small: Math.round(small.documents),
+        large: Math.round(large.documents),
+      });
+    }
     const pass = ({ small, large, bound = 2 }: Gate): boolean =>
       large <= bound * Math.max(small, 1);
     const lines = gates.map(
