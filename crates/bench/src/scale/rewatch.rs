@@ -47,8 +47,9 @@
 //! the read naming what the page then holds is on the wire, unanswered: the replaced read's answer
 //! lands the change, and one naming a row older than the page holds lands nothing.
 //!
-//! `deferral`: the page changes twice while the read subscribed again is unanswered: one read is
-//! let go of and one subscribed until it answers, and its answer changing nothing swaps it once.
+//! `deferral`: the page loses a row while the read subscribed again is unanswered: one read is let
+//! go of and one subscribed until it answers, and its answer, listing the rows the page holds and
+//! carrying none, swaps it once.
 //!
 //! docs/spec/sync/pages.yaml, Watch
 //! docs/spec/sync/pages.yaml, Unchanged
@@ -1561,26 +1562,48 @@ fn handover(dir: &Path) -> Result<(bool, bool), String> {
 }
 
 fn deferral(dir: &Path) -> Result<[usize; 4], String> {
-    let mut deployment = watching(dir, "deferral", 1, None)?;
+    let mut deployment = super::driver::entries(dir, "deferral", 1, None)?;
+    deployment.wide = 2;
+    deployment.drain()?;
+    deployment.moved()?;
     let first = deployment.watch("pg0").ok_or("the page is not watched")?;
-    let (_, x) = answered(&[], "x")?;
+    let rows = |count: usize, changed: Option<usize>| -> Result<serde_json::Value, String> {
+        serde_json::from_str(&Deployment::wide(0, count, "h", changed))
+            .map_err(|error| error.to_string())
+    };
+    let read = |known: &[[u8; 8]]| {
+        serde_json::json!({
+            "known": { "$bytes": super::driver::base64(&known.concat()) },
+            "result": "h0",
+        })
+    };
+    let opened = super::driver::printed(&rows(2, None)?)?;
+    let both = super::driver::printed(&rows(2, Some(0))?)?;
+    let shrunk = rows(1, Some(0))?;
     deployment.silent = true;
     let parting = deployment.version.0;
     deployment.transition(
         parting,
-        &[(first, Deployment::page(Some("pg0"), 0, "h", "a"))],
+        &[(
+            first,
+            super::driver::fetched(&rows(2, Some(0))?, &read(&opened))?,
+        )],
     );
     let replaced = deployment.sent();
-    let (changed, b) = answered(&[x], "b")?;
-    deployment.transition(parting, &[(first, changed)]);
+    deployment.transition(
+        parting,
+        &[(first, super::driver::fetched(&shrunk, &read(&opened))?)],
+    );
     let before = (deployment.removed, deployment.added);
     deployment.reply(&replaced)?;
     deployment.drain()?;
     let (removed, added) = (deployment.removed - before.0, deployment.added - before.1);
     let second = deployment.watch("pg0").ok_or("the page is not watched")?;
-    let (unchanged, _) = answered(&[b], "b")?;
     let before = (deployment.removed, deployment.added);
-    deployment.transition(deployment.version.0, &[(second, unchanged)]);
+    deployment.transition(
+        deployment.version.0,
+        &[(second, super::driver::fetched(&shrunk, &read(&both))?)],
+    );
     deployment.drain()?;
     Ok([
         removed,
