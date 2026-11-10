@@ -32,7 +32,8 @@ impl Writer {
         Self(bytes)
     }
 
-    /// The deployment's writer, under which Head entries are named.
+    /// The deployment's writer, under which Head entries are named and its own rows mint
+    /// (docs/spec/fields/ids.yaml, Deployed).
     #[must_use]
     pub const fn deployment() -> Self {
         let mut bytes = [0u8; WRITER];

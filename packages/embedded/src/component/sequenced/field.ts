@@ -1,7 +1,7 @@
 import { ConvexError, type Value } from "convex/values";
 
 import { Writer } from "../../sequence/id";
-import { Row } from "../../sequence/fold/row";
+import { Ops, Row } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
@@ -857,6 +857,10 @@ export class Field {
             op.form.first.writer.hex,
             op.form.first.clock + Array.from(op.form.text).length - 1,
           );
+        else if (row.writer.hex === deployment) {
+          const run = Ops.run(op);
+          if (run?.[1].writer.hex === deployment) clocks.raise(deployment, run[1].clock);
+        }
     }
     const after = before.union(keep);
     const tail = await this.tail.take(before.past(keep), true, before, async (missing) =>

@@ -6,7 +6,7 @@
  */
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import type { Counter, Owner } from "../../../../docs/spec/fields/ids.yaml";
+import type { Counter, Deployed, Owner } from "../../../../docs/spec/fields/ids.yaml";
 
 export const WRITER = 17;
 export const ID = 25;
@@ -35,7 +35,7 @@ export class Writer {
     return new Writer(bytes);
   }
 
-  /** The deployment's writer, under which Head entries are named. */
+  /** The deployment's writer, under which Head entries are named and its own rows mint ({@link Deployed}). */
   static deployment(): Writer {
     const bytes = new Uint8Array(WRITER);
     bytes[0] = 0x02;

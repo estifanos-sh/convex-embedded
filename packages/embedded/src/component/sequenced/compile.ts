@@ -20,6 +20,7 @@ import { Routes } from "./route";
 import { Scalars } from "./fragment";
 import { View } from "./view";
 import type { Listed, Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
+import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
 
 type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
 
@@ -37,7 +38,10 @@ export class Compile {
     private readonly dot: readonly [Writer, number],
     private readonly view: View,
   ) {
-    this.#minter = Writer.head(dot[0], dot[1]);
+    const deployment = Writer.deployment();
+    const hosted = dot[0].equals(deployment);
+    this.#minter = hosted ? deployment : Writer.head(dot[0], dot[1]);
+    if (hosted) this.#clock = Compile.#next(field, tail, deployment);
     this.#known = view.copy;
     this.#known.raise(dot[0].hex, dot[1]);
   }
@@ -72,6 +76,19 @@ export class Compile {
     const folded = Cuts.apply(head, await field.view(after, row));
     const unminted = Compile.#unminted(folded, Writer.head(...dot));
     return await Compile.row(field, head, unminted, dot, stamp);
+  }
+
+  /** {@link Deployed} */
+  static #next(this: void, field: Field, tail: readonly Logged[], deployment: Writer): number {
+    const { hex } = deployment;
+    let highest = field.root === null ? 0 : View.decode(field.root.clocks).get(hex);
+    for (const { row } of tail)
+      if (row.writer.hex === hex)
+        for (const op of row.ops) {
+          const run = Ops.run(op);
+          if (run?.[1].writer.hex === hex) highest = Math.max(highest, run[1].clock);
+        }
+    return highest + 1;
   }
 
   static #unminted<Held extends Value | undefined>(this: void, value: Held, minter: Writer): Held;

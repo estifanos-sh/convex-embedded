@@ -25,6 +25,8 @@
  *   `walker/publish.ts` does (H1, H7, H8);
  * - `runs` counts the runs one push's placing holds and its pages store at `n` and `10n` typed or
  *   wholly replaced records, as `walker/runs.ts` does;
+ * - `hosted` counts the runs, writers and bytes a text's pages hold after `n` and `10n` hosted
+ *   single-character writes, as `walker/hosted.ts` does;
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
  *   watched queries, as `walker/shells.ts` does;
  * - `known` counts the fingerprint bytes a re-run's pieces take and the rows its answer carries
@@ -56,6 +58,7 @@ import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
+import { HostedCost } from "./walker/hosted";
 import { CloneCost } from "./walker/clones";
 import { AuthSwitchCost } from "./walker/authswitch";
 import { CarryCost } from "./walker/carry";
@@ -116,6 +119,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "runs") {
   const { lines, flat } = RunsCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "hosted") {
+  const { lines, flat } = await HostedCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "known") {

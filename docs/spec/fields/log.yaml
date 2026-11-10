@@ -353,7 +353,8 @@ Exact:
 Root:
   rule: >-
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
-    each replica writer, read by every push on its snapshot, so a fold conflicts with no push.
+    each replica writer and the highest the deployment minted (fields/ids.yaml, Deployed), read by
+    every push on its snapshot, so a fold conflicts with no push.
     What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
     reads it on its snapshot and, moving its row, writes no component document (Shown), and a fold writes `fieldRendered` only
     when it shows a row not yet shown, so a fold of rows already shown, the
@@ -374,8 +375,9 @@ Highest:
     render place every row past the root, its tail's among them, and those rows name the ids kept: a
     push reads an id once however many of its records resolve it, so what a record reads does not grow
     with the records before it, and reads ids only where a page splits, with a moving key's moves once
-    (Split). The map holds replica writers
-    alone: a Head writer's clock names no record, and its origins are always looked up.
+    (Split). Only a replica writer's ids are
+    skipped by the map: a Head writer's clock names no record, and its origins and the deployment's
+    are always looked up.
   from: [Root, Tail, principles.Cost]
 
 Started:
