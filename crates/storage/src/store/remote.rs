@@ -1252,7 +1252,7 @@ impl Txn<'_> {
         &self,
         subscription: &str,
         members: Option<(&Membership, &[Holding], &[RemoteMember])>,
-        stands: bool,
+        (stands, read_at): (bool, Option<i64>),
         disclosure: &ResultDisclosure<'_>,
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<Membered, StorageError> {
@@ -1342,7 +1342,7 @@ impl Txn<'_> {
             {
                 continue;
             }
-            self.fields_unlisted(&exited.table, &exited.server_document_id)?;
+            self.fields_unlisting(exited.clone(), read_at)?;
             if self.membership_projection_delete(exited, projection)? {
                 projection_deleted += 1;
             }
@@ -1831,7 +1831,7 @@ impl Txn<'_> {
                 pull.holdings.as_slice(),
                 pull.withheld.as_slice(),
             )),
-            pull.stands,
+            (pull.stands, pull.read_at),
             &disclosure,
             &mut projection,
         )?;

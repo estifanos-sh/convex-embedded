@@ -2200,16 +2200,16 @@ fn crossed_gate(dir: &Path) -> Result<bool, String> {
         )
     );
     let (waiting, let_go, pushed) = crossed(dir, true)?;
-    let exited = waiting == 0 && let_go == 1 && pushed == 1;
+    let exited = waiting == 0 && let_go == 0 && pushed == 1;
     println!(
         "{}",
         super::gate(
             "H1",
-            "crossed: the row leaves its page before the query's other page lands it, a write waiting",
+            "crossed: the row leaves its page in the transition the query's other page lands it",
             "fields let go",
             (1, 1),
             (let_go, let_go),
-            &format!("= 1, {waiting} waiting, {pushed} pushed"),
+            &format!("= 0, {waiting} waiting, {pushed} pushed"),
             exited
         )
     );

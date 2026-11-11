@@ -1447,13 +1447,20 @@ impl RemoteDriver {
     }
 
     /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closing).
-    fn fields_turn(&mut self) -> RemoteResult<()> {
+    fn fields_turn(&mut self) -> RemoteResult<bool> {
         self.pulls.feeds.forward(&self.session)?;
         let rows = &self.rows;
+        let through = self
+            .session
+            .results_ts
+            .and_then(|latest| self.rows.answered_through(latest))
+            .filter(|_| self.pulls.writes.pending.is_empty() && self.rows.quiet(&self.session))
+            .map(i64::from);
         let followed = self
             .pulls
             .feeds
-            .follow(&mut self.session, &|page| rows.awake(page))?;
+            .follow(&mut self.session, through, &|page| rows.awake(page))?;
+        let moved = !followed.moved.is_empty();
         for at in &followed.reopened {
             self.rows.tails.stalled(at);
         }
@@ -1477,7 +1484,7 @@ impl RemoteDriver {
             self.pulls.feeds.shown(&self.session, &at, shown, more)?;
         }
         self.reread()?;
-        Ok(())
+        Ok(moved)
     }
 
     /// The turn every input ends with: settle what arrived, take up the feeds' answers, dispatch,
@@ -1492,8 +1499,8 @@ impl RemoteDriver {
             self.settle_and_dispatch(tick)?;
         }
         self.unreachable();
-        if !mismatched {
-            self.fields_turn()?;
+        if !mismatched && self.fields_turn()? && !self.authenticating {
+            self.settle_and_dispatch(tick)?;
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)
@@ -1517,8 +1524,8 @@ impl RemoteDriver {
     /// The lanes' part of a turn, which an in-place authentication pauses.
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.settle_and_dispatch(tick)?;
-        if !self.scopes.is_empty() {
-            self.fields_turn()?;
+        if !self.scopes.is_empty() && self.fields_turn()? {
+            self.settle_and_dispatch(tick)?;
         }
         // The reconcile a pull asked for waits behind the scope writes made before it, as the host
         // made them.

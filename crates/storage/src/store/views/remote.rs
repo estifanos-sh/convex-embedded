@@ -69,7 +69,7 @@ impl Subscription<'_> {
                 let membered = txn.membership_snapshot_write(
                     subscription,
                     Some((&Membership::Whole(Vec::new()), &[], &[])),
-                    false,
+                    (false, None),
                     &ResultDisclosure::default(),
                     &mut projection,
                 )?;

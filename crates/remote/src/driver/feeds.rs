@@ -55,6 +55,9 @@ impl Feeds {
             fields.unfollowed_all()?;
             let mut followed = Vec::new();
             for follow in fields.followed()? {
+                if follow.unlanded {
+                    fields.unlisting(&follow.table, &follow.row)?;
+                }
                 let owed = fields.owed(&place(&follow))?.is_some();
                 followed.push((follow, owed));
             }
@@ -75,13 +78,20 @@ impl Feeds {
         Ok(())
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/fields/log.yaml, Reread, Seeded
+    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/fields/log.yaml, Reread, Seeded, Unlisted
     pub(crate) fn follow(
         &mut self,
         session: &mut Session,
+        through: Option<i64>,
         awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<Followed> {
-        let changed = session.store.read(|store| Ok(store.fields().changed()?))?;
+        let changed = session.store.read(|store| {
+            let fields = store.fields();
+            if let Some(through) = through {
+                fields.unlisted(through)?;
+            }
+            Ok(fields.changed()?)
+        })?;
         let (mut pages, mut moved) = self.left(session)?;
         if changed.is_empty() {
             return Ok(Followed {

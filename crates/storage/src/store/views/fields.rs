@@ -70,6 +70,22 @@ impl Fields<'_> {
         })
     }
 
+    /// docs/spec/fields/log.yaml, Unlisted
+    pub fn unlisting(&self, table: &str, row: &str) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            let member = crate::types::RemoteMember {
+                table: table.to_owned(),
+                server_document_id: txn.fields_hosted(table, row)?,
+            };
+            txn.fields_unlisting(member, None)
+        })
+    }
+
+    /// docs/spec/fields/log.yaml, Unlisted
+    pub fn unlisted(&self, through: i64) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.fields_unlisted(through))
+    }
+
     /// docs/spec/fields/feeds.yaml, Tail
     pub fn follows(&self, members: &[(&str, &str)]) -> Result<Vec<Followed>, StorageError> {
         self.store.read(|txn| txn.fields_follows(members))

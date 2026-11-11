@@ -1165,22 +1165,31 @@ Unlisted:
   rule: >-
     Writes of a field wait unlanded only while a held page lists its row, for only a page's `rows`
     read names the field and only a run that returns the row answers its tail (fields/feeds.yaml,
-    Tail). The page write that leaves the row on no held page and in no part of its query's
-    result, the deployment's run no longer returning it or the page let go, lets the field go in
-    its transaction: its writes run at head as plain Convex and are kept as revisions
-    (fields/merge.Head), the write being the event that ends the wait. A row stays held while a
-    part of its query's result keeps it, until that result's next write; a page's subscription
-    deleted keeps its part, so its let-go waits for that write, and the lingering page keeps the
-    row's tail answered meanwhile (sync/pages.yaml, Closing). A page write that drops the row
-    before another page of its query lands it lets it go, the later page holding the row again.
-    A row the device's own pending write holds stays held (sync/pages.yaml, Held); only the wait
-    ends.
+    Tail). A page write that leaves the row on no held page and in no part of its query's result,
+    the deployment's run no longer returning it or the page let go, decides nothing itself: once
+    every page write staged has landed and every held page has answered at or after that write's
+    read, the latest such write's when another names the row again (sync/pages.yaml, Applied,
+    Quiet), a row still on no held page and in no part of a result
+    lets the field go in one transaction, its writes running at head as plain Convex and kept as
+    revisions (fields/merge.Head), that settling being the event that ends the wait. The let-go
+    waits for every held page of the device to answer, not only its query's, the gate the release
+    of settled rows shares (sync/pages.yaml, Applied), so a slow page delays it. A row the run
+    moved to another page of its query is held again by then, so it keeps its wait whatever order
+    its pages' writes land in. A row stays held while a part of its query's result keeps it, until
+    that result's next write; a page's subscription deleted keeps its part, so its let-go waits for
+    that write, and the lingering page keeps the row's tail answered meanwhile (sync/pages.yaml,
+    Closing). A device that opens again weighs each row whose field waits unlanded the same way
+    once its pages have answered. A row the device's own pending write holds stays held
+    (sync/pages.yaml, Held); only the wait ends.
   from:
     [
       Unlanded,
       fields/feeds.Tail,
       sync/pages.Held,
       sync/pages.Closing,
+      sync/pages.Applied,
+      sync/pages.Quiet,
       principles.Events,
       principles.NoLoss,
+      principles.Deterministic,
     ]

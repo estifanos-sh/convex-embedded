@@ -346,7 +346,7 @@ impl EmbeddedStore {
     /// A move or a reset of the partition ends this stay in it: what the stay holds leased is
     /// left as a crash leaves it, for the next stay's claim.
     pub(super) fn partition_forget(&self) {
-        self.fields.lock().clear();
+        self.fields.lock().forget();
         self.lease.write(self.entropy.lock().uuid());
     }
 

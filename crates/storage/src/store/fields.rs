@@ -2,6 +2,8 @@
 //! what its fold renders, the rows it holds in arrival order, and a mutation's write of it authors
 //! a row in the transaction that commits the document.
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, Row, PENDING};
 use sequence::{Kind, Writer};
@@ -17,7 +19,7 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite,
-    IdMappingContent, RetainedRevision, RowKey, SettledRows, WriteBatch,
+    IdMappingContent, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -35,6 +37,9 @@ pub(crate) struct Residents {
     wanted: FxHashSet<FieldPlace>,
     changed: FxHashSet<FieldPlace>,
     left: FxHashSet<FieldPlace>,
+    /// docs/spec/fields/log.yaml, Unlisted: each named row at its latest naming, and in that order.
+    unlisted: FxHashMap<RemoteMember, i64>,
+    unlisting: BTreeSet<(i64, RemoteMember)>,
     /// docs/spec/storage/fields/cost.md, Resident
     reading: FxHashSet<Vec<u8>>,
     named: FxHashSet<Vec<u8>>,
@@ -63,6 +68,43 @@ impl Residents {
 
     pub(crate) fn reads(&self) -> usize {
         self.reading.len()
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.clear();
+        self.unlisted.clear();
+        self.unlisting.clear();
+    }
+
+    fn unlist(&mut self, member: RemoteMember, at: i64) {
+        match self.unlisted.get(&member) {
+            Some(held) if *held >= at => return,
+            Some(held) => {
+                self.unlisting.remove(&(*held, member.clone()));
+            }
+            None => {}
+        }
+        self.unlisting.insert((at, member.clone()));
+        self.unlisted.insert(member, at);
+    }
+
+    fn unlisted_through(&self, through: i64) -> Vec<(i64, RemoteMember)> {
+        let end = (
+            through.saturating_add(1),
+            RemoteMember {
+                table: String::new(),
+                server_document_id: String::new(),
+            },
+        );
+        self.unlisting.range(..end).cloned().collect()
+    }
+
+    fn settled(&mut self, due: Vec<(i64, RemoteMember)>) {
+        for entry in due {
+            if self.unlisting.remove(&entry) {
+                self.unlisted.remove(&entry.1);
+            }
+        }
     }
 
     fn put(&mut self, key: Vec<u8>, fold: Fold) {
@@ -1633,31 +1675,73 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Unlisted
-    pub(crate) fn fields_unlisted(&self, table: &str, hosted: &str) -> Result<(), StorageError> {
+    pub(super) fn fields_unlisting(
+        &self,
+        member: RemoteMember,
+        at: Option<i64>,
+    ) -> Result<(), StorageError> {
+        if !self
+            .fields_waiting(&member.table, &member.server_document_id)?
+            .is_empty()
+        {
+            self.store()
+                .fields
+                .lock()
+                .unlist(member, at.unwrap_or(i64::MIN));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Unlisted
+    pub(crate) fn fields_unlisted(&self, through: i64) -> Result<(), StorageError> {
+        let due = self.store().fields.lock().unlisted_through(through);
+        if due.is_empty() {
+            return Ok(());
+        }
+        self.atomic(|| {
+            for (_, member) in &due {
+                if self.membership_row_has_edge(member)?
+                    || self.result_member_disclosed(member, &[])?
+                {
+                    continue;
+                }
+                for place in self.fields_waiting(&member.table, &member.server_document_id)? {
+                    self.fields_let_go(&place)?;
+                }
+            }
+            Ok(())
+        })?;
+        self.store().fields.lock().settled(due);
+        Ok(())
+    }
+
+    /// The merge fields of a row whose writes wait unlanded.
+    fn fields_waiting(&self, table: &str, hosted: &str) -> Result<Vec<FieldPlace>, StorageError> {
         let runtime = match self.store().runtime(table) {
             Ok(runtime) => runtime,
-            Err(StorageError::InvalidIdent(_)) => return Ok(()),
+            Err(StorageError::InvalidIdent(_)) => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
         if runtime.def.merge_fields.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let Some(mapping) = self.id_hosted(table, hosted)? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let identity = self.fields_identity();
         let row = self.fields_row_now(table, &mapping.local_id)?;
+        let mut waiting = Vec::new();
         for def in &runtime.def.merge_fields {
             let place = (table.to_owned(), row.clone(), def.field.clone());
-            let waits = self
+            if self
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
-                .is_some_and(|meta| meta.unlanded.is_some());
-            if waits {
-                self.fields_let_go(&place)?;
+                .is_some_and(|meta| meta.unlanded.is_some())
+            {
+                waiting.push(place);
             }
         }
-        Ok(())
+        Ok(waiting)
     }
 
     /// docs/spec/fields/feeds.yaml, Tail
