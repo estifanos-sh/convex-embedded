@@ -49,6 +49,14 @@ export class Counted {
   ranges = 0;
   documents = 0;
   bytes = 0;
+  readonly tables = new Map<string, number>();
+
+  add(table: string, doc: Doc): void {
+    const bytes = DocumentSize.value(doc);
+    this.documents += 1;
+    this.bytes += bytes;
+    this.tables.set(table, (this.tables.get(table) ?? 0) + bytes);
+  }
 }
 
 class Scan implements AsyncIterable<Doc> {
@@ -105,8 +113,7 @@ class Scan implements AsyncIterable<Doc> {
       return 0;
     });
     for (const doc of held) {
-      this.store.counted.documents += 1;
-      this.store.counted.bytes += DocumentSize.value(doc);
+      this.store.counted.add(this.table, doc);
       yield { ...doc };
     }
   }
@@ -150,8 +157,7 @@ export class Store {
       const name = id === undefined ? table.split(":")[0] : table;
       const held = this.table(name ?? "").get(id ?? table);
       if (held === undefined) return null;
-      this.counted.documents += 1;
-      this.counted.bytes += DocumentSize.value(held);
+      this.counted.add(name ?? "", held);
       return { ...held };
     },
     normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),

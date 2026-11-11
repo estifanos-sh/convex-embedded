@@ -1,6 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
-import { Writer } from "../../sequence/id";
+import { type Id, Writer } from "../../sequence/id";
 import { Ops, Row } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
@@ -15,8 +15,9 @@ import { Registers, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
 import { Log, type Logged, type Past } from "./log";
 import { PAGE_SCALARS, Placing, type Unit } from "./placing";
+import { Ranks } from "./ranks";
 import { Routes, type Route } from "./route";
-import { type Container, Tree } from "./tree";
+import { type Container, type Read as TreeRead, Tree } from "./tree";
 import { Tail } from "./tail";
 import { View } from "./view";
 import type {
@@ -31,6 +32,7 @@ import type {
   Forced,
   Highest,
   Listed,
+  Located,
   Moved,
   Released,
   Removed,
@@ -78,6 +80,7 @@ class UnplacedRow extends ConvexError<{ code: string; message: string }> {
 }
 
 export class Field {
+  readonly #pages: TreeRead = { nodes: new Map(), bodies: new Map() };
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
   readonly #read = new Map<string, Logged[]>();
@@ -365,7 +368,7 @@ export class Field {
 
   #tree(slot: string): Tree {
     const container = this.root?.containers.find((held) => held.slot === slot);
-    return new Tree(this.db, this.ref, container);
+    return new Tree(this.db, this.ref, container, this.#pages);
   }
 
   #routes(rows: readonly Logged[], regions: readonly Row[], moving = false): Map<string, Routed> {
@@ -785,7 +788,17 @@ export class Field {
       pending === undefined || !named.knows(pending.writer.hex, pending.counter)
         ? taken
         : [...taken, Log.own(pending, Number.MAX_SAFE_INTEGER)];
-    const excluded = state
+    const { moved, since } = await this.#moved(before, after);
+    const regions = this.#paged ? [] : moved.map(({ row }) => row);
+    const stated = pending === undefined ? undefined : View.of(pending.frontier);
+    const behind =
+      pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
+    return await this.cuts(rows, regions, before, after, behind ? stated : after, since, own);
+  }
+
+  /** {@link Moved} */
+  async #moved(before: View, after: View): Promise<{ moved: Logged[]; since: bigint | undefined }> {
+    const excluded = this.state
       .past(after)
       .flatMap(([writer, low, high]) =>
         before.knows(writer, low + 1)
@@ -800,11 +813,7 @@ export class Field {
         : excluded.every(([writer]) => lagging.has(writer))
           ? moved.reduce((least, { ts }) => (ts < least ? ts : least), Log.OWN)
           : 0n;
-    const regions = this.#paged ? [] : moved.map(({ row }) => row);
-    const stated = pending === undefined ? undefined : View.of(pending.frontier);
-    const behind =
-      pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
-    return await this.cuts(rows, regions, before, after, behind ? stated : after, since, own);
+    return { moved, since };
   }
 
   async #dots(
@@ -999,6 +1008,29 @@ export class Field {
     return await this.tail.take(view.past(this.state), this.entered, this.shown, async (missing) =>
       Log.dots(this.db, this.ref, missing),
     );
+  }
+
+  /** {@link Located}, {@link Unplaced} */
+  async seek(slot: string, units: readonly Unit[], view: View): Promise<Ranks> {
+    const { since } = await this.#moved(this.shown, view);
+    return await Ranks.open(this, this.#tree(slot), units, view, since, this.#absorbed(slot, view));
+  }
+
+  /** {@link Unplaced} */
+  async place(
+    tree: Tree,
+    units: readonly Unit[],
+    since: bigint | undefined,
+    absorbed: Absorbed | undefined,
+  ): Promise<Placing> {
+    const placing = await Placing.open(this.#ids(this.tail.keys), tree, units, since, absorbed);
+    Field.#placed(placing);
+    return placing;
+  }
+
+  /** {@link Highest} */
+  async key(id: Id): Promise<string | undefined> {
+    return await this.#ids(this.tail.keys).key(id);
   }
 
   /** {@link Unplaced}, {@link Highest}: the slot's whole fragment past the tail `units`, read at `view`. */

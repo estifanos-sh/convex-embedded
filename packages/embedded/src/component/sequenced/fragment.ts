@@ -214,10 +214,42 @@ export class Fragment {
     const owned = this.#owned.get(hex);
     if (owned === undefined) this.#owned.set(hex, [run]);
     else {
-      let place = owned.length;
-      while (place > 0 && (owned[place - 1]?.first.clock ?? 0) > run.first.clock) place--;
-      owned.splice(place, 0, run);
+      let [low, high] = [0, owned.length];
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if ((owned[middle]?.first.clock ?? 0) > run.first.clock) high = middle;
+        else low = middle + 1;
+      }
+      owned.splice(low, 0, run);
     }
+  }
+
+  /** `next`'s runs, the page after this fragment's last, appended to it. */
+  join(next: Fragment): void {
+    for (const run of next.runs) this.#add(this.runs.length, run);
+  }
+
+  /** `page`'s runs, a page read after its neighbours, set in straight after `after`. */
+  splice(after: Id | undefined, page: Fragment): void {
+    let at = after === undefined ? 0 : this.#after(after, "a page's neighbour its fragment lacks");
+    for (const run of page.runs) this.#add(at++, run);
+  }
+
+  precedes(a: Id, b: Id): boolean {
+    const [x, y] = [this.#find(a), this.#find(b)];
+    if (x === undefined || y === undefined) throw broken("an id its fragment does not hold");
+    const [i, j] = [this.runs.indexOf(x[0]), this.runs.indexOf(y[0])];
+    return i === j ? Fragment.#flip(x[0], x[1]) < Fragment.#flip(y[0], y[1]) : i < j;
+  }
+
+  /** The scalars `knows` shows from `first` through `last`. */
+  shown(first: Id, last: Id, knows: Known): number {
+    let scalars = 0;
+    for (const run of this.#within(first, last)) {
+      const [lo, hi] = Fragment.#shown(run, knows);
+      scalars += hi - lo;
+    }
+    return scalars;
   }
 
   #drop(run: Run): void {
@@ -606,22 +638,34 @@ export class Fragment {
   }
 
   /** {@link Origins} */
-  origin(left: Id | undefined, knows: Known): readonly [Id | undefined, Id | undefined, Side] {
+  next(left: Id | undefined, knows: Known): Id | undefined {
     const from = left === undefined ? 0 : this.#after(left, "an origin its fragment does not hold");
-    let right: Id | undefined;
-    for (let at = from; at < this.runs.length && right === undefined; at++) {
+    for (let at = from; at < this.runs.length; at++) {
       const run = this.runs[at];
       if (run === undefined) continue;
       const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
-      if (lo < hi) right = run.first.add(run.down ? hi - 1 : lo);
+      if (lo < hi) return run.first.add(run.down ? hi - 1 : lo);
     }
-    if (left === undefined) return [undefined, right, right === undefined ? "right" : "left"];
-    const child = this.runs
-      .slice(from)
-      .some(
-        (run) => knows(run.writer, run.counter) && run.side === "right" && left.equals(run.anchor),
-      );
-    return [left, right, child ? "left" : "right"];
+    return undefined;
+  }
+
+  /** {@link SeatLaw} */
+  under(id: Id): readonly [Id | undefined, Side] | undefined {
+    const found = this.#find(id);
+    if (found === undefined) return undefined;
+    const [run, offset] = found;
+    return offset === 0
+      ? [run.anchor, run.side]
+      : [run.first.add(offset - 1), run.down ? "left" : "right"];
+  }
+
+  count(knows: Known): number {
+    let scalars = 0;
+    for (const run of this.runs) {
+      const [lo, hi] = Fragment.#shown(run, knows);
+      scalars += hi - lo;
+    }
+    return scalars;
   }
 
   /** {@link Runs} */

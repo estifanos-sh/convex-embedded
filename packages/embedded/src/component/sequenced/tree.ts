@@ -35,6 +35,12 @@ interface Visit {
   readonly pages: Map<number, Hit>;
 }
 
+/** The node and page documents a field's trees have read; neither is ever patched. */
+export interface Read {
+  readonly nodes: Map<string, Promise<Doc<"fieldNodes">>>;
+  readonly bodies: Map<string, Promise<string>>;
+}
+
 export interface Hit {
   readonly k: string;
   readonly lo: string;
@@ -71,6 +77,7 @@ export class Tree {
     private readonly db: QueryCtx["db"],
     private readonly field: string,
     private readonly container: Container | undefined,
+    private readonly read: Read,
   ) {
     this.#top = {
       id: undefined,
@@ -226,9 +233,27 @@ export class Tree {
   }
 
   async #node(id: string): Promise<Doc<"fieldNodes">> {
-    const held = this.db.normalizeId("fieldNodes", id);
-    const doc = held === null ? null : await this.db.get("fieldNodes", held);
-    return doc ?? NODE_FIRST();
+    const cached = this.read.nodes.get(id);
+    if (cached !== undefined) return await cached;
+    const read = (async () => {
+      const held = this.db.normalizeId("fieldNodes", id);
+      const doc = held === null ? null : await this.db.get("fieldNodes", held);
+      return doc ?? NODE_FIRST();
+    })();
+    this.read.nodes.set(id, read);
+    return await read;
+  }
+
+  async #body(id: string): Promise<string> {
+    const cached = this.read.bodies.get(id);
+    if (cached !== undefined) return await cached;
+    const read = (async () => {
+      const held = this.db.normalizeId("fieldPages", id);
+      const doc = held === null ? null : await this.db.get("fieldPages", held);
+      return doc?.body ?? NODE_FIRST();
+    })();
+    this.read.bodies.set(id, read);
+    return await read;
   }
 
   async key(rank: number): Promise<string> {
@@ -248,6 +273,30 @@ export class Tree {
     }
   }
 
+  /** The page holding `key`, or with `before` the page whose keys end at it. */
+  async page(key: string, before: boolean): Promise<Hit | undefined> {
+    let entries: readonly Entry[] = this.#top.entries;
+    let lo = Keys.MIN;
+    let hi: string | undefined;
+    let offset = 0;
+    for (let level = this.depth; ; level--) {
+      let at = -1;
+      for (const [index, { k }] of entries.entries()) {
+        const start = index === 0 ? lo : k;
+        if (before ? start >= key : start > key) break;
+        at = index;
+      }
+      const entry = entries[at];
+      if (entry === undefined) return undefined;
+      for (const { vis } of entries.slice(0, at)) offset += vis;
+      lo = at === 0 ? lo : entry.k;
+      hi = entries[at + 1]?.k ?? hi;
+      if (level === 1)
+        return { k: entry.k, lo, hi, id: entry.id, n: entry.n, vis: entry.vis, offset };
+      entries = (await this.#node(entry.id)).entries;
+    }
+  }
+
   async load(hits: readonly Hit[]): Promise<void> {
     await Promise.all(
       hits.map(async (hit) => {
@@ -256,9 +305,7 @@ export class Tree {
           hit.body = EMPTY;
           return;
         }
-        const id = this.db.normalizeId("fieldPages", hit.id);
-        const doc = id === null ? null : await this.db.get("fieldPages", id);
-        hit.body = doc?.body ?? NODE_FIRST();
+        hit.body = await this.#body(hit.id);
       }),
     );
   }

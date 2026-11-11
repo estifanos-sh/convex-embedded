@@ -464,9 +464,51 @@ Refused:
 Whole:
   rule: >-
     A write at head takes the row's whole value and compiles the ops that reach `written` from what
-    the row renders, a record's `head`: it reads the whole text it diffs, in the transaction, or on
-    its snapshot for a run no device made (Hosted).
+    the row renders, a record's `head`: it diffs the whole value, and of a text it reads the pages
+    that place each change and the pages its side walk climbs (Located), in the transaction, or on
+    its snapshot for a run no device made (Hosted); an adoption still renders the whole text.
   from: [Written, fields/kinds.Diff]
+
+Located:
+  rule: >-
+    A compile reads of a text the pages its tail's rows touch (Forced) and the pages a frontier's
+    lag moved (Moved), and finds every other position by the scalars each tree entry shows, `vis`,
+    which is what the view shows of an entry neither read: a rank past the pages read, each shifted
+    by what the view shows of them less what their entries count, descends one path to the page
+    holding it. An insert's right origin is the first item past its left one, read on into each next
+    page, a left origin the pages read do not hold read first on the page its row files it at
+    (Filed); its side is read up the tree, from the right origin through its left-side steps until the
+    first right-side one, which stands under the left origin exactly when the right origin is in the
+    left one's right subtree, and from the left origin through its right-side steps, whose first
+    left-side step standing under the right origin ends the walk the other way (fields/conflicts.yaml,
+    Origins). An item stands after the anchor it is a right-side step from and before the one it is
+    a left-side step from (fields/conflicts.yaml, Seat), so the walk from the right origin reads on
+    into each next page in key order and the walk from the left origin into each previous one,
+    from the pages holding the two origins, and never asks which page files an id. A range's ops
+    read the pages between their ends, and each op is placed before the next is resolved; a page
+    read is parsed once and joined to the pages beside it. Every id a compiled op names is one its
+    frontier's rows or the row itself minted (Unplaced), so each walk ends on a page the tree holds;
+    an all-dead page a read left as a stub (Dead) is read whole and set in its place among the pages
+    beside it when a walk misses on them or the first item past a left origin can stand on it, for a
+    dead item still anchors live ones and counts as a right origin (fields/conflicts.yaml, Origins).
+    A single-character edit reads one path of the tree and the pages it lands on, never the whole
+    text; the side walk costs the depth of the anchor chain it climbs, linear in it and not
+    logarithmic, and reads the pages that chain spans, each once, about one per 128 to 256 steps of
+    a chain of concurrent inserts at one place, and never more pages than the whole text holds, so
+    a compile costs what it reads (principles.yaml, Cost).
+  from:
+    [
+      Whole,
+      Paged,
+      Forced,
+      Moved,
+      Filed,
+      Intervals,
+      Unplaced,
+      fields/conflicts.Origins,
+      fields/conflicts.Seat,
+      principles.Cost,
+    ]
 
 Written:
   rule: >-
@@ -901,7 +943,8 @@ Dead:
     covers the floor, so none shows it. A page keeps a dead run's id, length and anchor, so origins
     naming it hold and contiguous ones collapse, and drops its text, deleters and marks. A tree
     entry counts what is not dead, `live`. A read of a field, whole or by range, reads no page or node
-    whose scalars are all dead unless an insert's interval or a named end is in it, so what a read
+    whose scalars are all dead unless an insert's interval or a named end is in it, or a compile's
+    origins reach into it (Located), so what a read
     costs follows what is live and never the field's lifetime. Dead pages are written by any
     fold that rewrites them and by a bury step, a settle's whole work, one slice of 64 pages past a
     cursor on the root, which hands a successor (Control), started when the scalars deleted but not dead are twice what the last pass

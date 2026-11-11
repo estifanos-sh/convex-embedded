@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 import { Diff } from "../../sequence/diff";
 import { Id, Writer } from "../../sequence/id";
 import { Key } from "../../sequence/key";
-import { type Form, type Frontier, type Op, Ops, Row, type Side } from "../../sequence/fold/row";
+import { type Form, type Frontier, type Op, Ops, Row } from "../../sequence/fold/row";
 import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Schema } from "../../sequence/schema";
@@ -12,12 +12,12 @@ import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
 import { Cuts } from "./cut";
 import type { Field } from "./field";
-import type { Fragment } from "./fragment";
 import { Lists } from "./lists";
 import type { Logged } from "./log";
-import { Placing, type Unit } from "./placing";
+import type { Unit } from "./placing";
 import { Routes } from "./route";
 import { Scalars } from "./fragment";
+import type { Ranks } from "./ranks";
 import { View } from "./view";
 import type { Listed, Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
@@ -217,13 +217,12 @@ export class Compile {
         Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
       ),
     );
-    const { fragment } = await this.field.whole(slot, units, this.#known);
-    if (fragment === undefined) return;
+    const seek = await this.field.seek(slot, units, this.#known);
     for (const change of changes) {
-      const form = this.#resolve(fragment, change);
+      const form = await this.#resolve(seek, change);
       if (form === undefined) continue;
       const op: Op = { path, form };
-      Placing.put(fragment, { op, row: this.#row, index: this.ops.length });
+      await seek.put({ op, row: this.#row, index: this.ops.length });
       this.ops.push(op);
     }
   }
@@ -232,28 +231,25 @@ export class Compile {
     return new Row(this.dot[0], this.dot[1], 0, this.#known.frontier, []);
   }
 
-  #resolve(fragment: Fragment, change: Change): Form | undefined {
-    const known = this.#known.knows;
-    const scalar = (rank: number): Id | undefined => fragment.at(rank, known);
+  async #resolve(seek: Ranks, change: Change): Promise<Form | undefined> {
     switch (change.kind) {
       case "insert": {
-        const left = change.rank === 0 ? undefined : scalar(change.rank - 1);
-        const [origin, right, side]: readonly [Id | undefined, Id | undefined, Side] =
-          fragment.origin(left, known);
+        const left = change.rank === 0 ? undefined : await seek.at(change.rank - 1);
+        const [origin, right, side] = await seek.origin(left);
         const first = new Id(this.#minter, this.#clock);
         this.#clock += Scalars.count(change.text);
         return { kind: "insert", left: origin, right, side, first, text: change.text };
       }
       case "delete": {
-        const first = scalar(change.rank);
-        const last = scalar(change.rank + change.len - 1);
+        const first = await seek.at(change.rank);
+        const last = await seek.at(change.rank + change.len - 1);
         return first === undefined || last === undefined
           ? undefined
           : { kind: "delete", first, last };
       }
       case "mark": {
-        const first = scalar(change.from);
-        const last = scalar(change.to - 1);
+        const first = await seek.at(change.from);
+        const last = await seek.at(change.to - 1);
         return first === undefined || last === undefined
           ? undefined
           : { kind: "mark", first, last, key: change.key, value: change.value };

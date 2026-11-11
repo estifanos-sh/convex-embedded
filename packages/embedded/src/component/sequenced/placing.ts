@@ -48,9 +48,9 @@ type Item =
   | { readonly unit: Unit; readonly mask?: Known; readonly seated?: undefined }
   | { readonly seated: Seated; readonly unit?: undefined };
 
-type Interval = readonly [string, string];
+export type Interval = readonly [string, string];
 
-interface Group {
+export interface Group {
   readonly hits: Hit[];
   readonly fragment: Fragment;
   readonly lo: string;
@@ -346,6 +346,10 @@ export class Placing {
 
   get fragment(): Fragment | undefined {
     return this.groups[0]?.fragment;
+  }
+
+  get placed(): readonly Group[] {
+    return this.groups;
   }
 
   /** {@link AbsorbedLaw} */

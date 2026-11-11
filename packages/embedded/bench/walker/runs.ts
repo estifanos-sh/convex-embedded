@@ -32,10 +32,9 @@ export class RunsCost {
       const text = counter % 2 === 0 ? "b" : "a";
       const replaced = whole ? fragment.at(0, view.knows) : undefined;
       const left = whole || counter === 1 ? undefined : fragment.at(counter - 2, view.knows);
-      const [from, right, side] = fragment.origin(left, view.knows);
-      const ops: Op[] = [
-        { path: [], form: { kind: "insert", left: from, right, side, first, text } },
-      ];
+      const right = fragment.next(left, view.knows);
+      const side = left === undefined && right !== undefined ? "left" : "right";
+      const ops: Op[] = [{ path: [], form: { kind: "insert", left, right, side, first, text } }];
       if (replaced !== undefined)
         ops.push({ path: [], form: { kind: "delete", first: replaced, last: replaced } });
       const row = new Row(writer, counter, counter, new Frontier([[writer, counter - 1]]), ops);

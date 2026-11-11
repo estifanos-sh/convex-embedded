@@ -2,7 +2,9 @@
  * {@link Hosted}, {@link Runs}: the runs, writers and bytes a text's pages hold after `n` and `10n`
  * hosted writes, each typing one character at its end and settled, and the runs of the page the
  * last one landed on (the page a hosted fold reads and rewrites), the component's own handlers
- * (`fields.hosted`, `fields.compile`, `fields.fold`) run over the in-memory store.
+ * (`fields.hosted`, `fields.compile`, `fields.fold`) run over the in-memory store; and
+ * {@link Located}: the documents and bytes `fields.compile` reads for one hosted character typed
+ * at the end and at a drawn position of a text of `n` and `10n` characters, pasted in drawn places.
  */
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -10,8 +12,9 @@ import { hashValue } from "../../src/lib/hash";
 import type { Kind } from "../../src/sequence/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { compile, fold, hosted } from "../../src/component/fields";
+import { Spent } from "./located";
 import { Store } from "./store";
-import type { Hosted, Runs } from "../../../../docs/spec/fields/log.yaml";
+import type { Hosted, Located, Runs } from "../../../../docs/spec/fields/log.yaml";
 
 interface Stored {
   readonly writer: number;
@@ -68,7 +71,105 @@ interface Counts {
 const KIND: Kind = { kind: "text" };
 const OWNER = { table: "rows", rowId: "rows:1", name: "f" };
 
+interface Compiled {
+  readonly pages: number;
+  readonly end: Spent;
+  readonly drawn: Spent;
+}
+
+const PASTE = 8;
+
 export class HostedCost {
+  static async #write(store: Store, field: string, text: string, written: string): Promise<Spent> {
+    const digest = hashValue(Domain.PLAIN, written);
+    const head = text === "" ? {} : { head: text, headDigest: hashValue(Domain.PLAIN, text) };
+    const spent = new Spent();
+    await store.run(async (ctx) => {
+      const runQuery = async (_ref: unknown, args: unknown): Promise<unknown> =>
+        await spent.count(store, async () =>
+          Reflect.apply(Reflect.get(compile, "_handler"), compile, [ctx, args]),
+        );
+      return await Reflect.apply(Reflect.get(hosted, "_handler"), hosted, [
+        { ...ctx, runQuery },
+        { writes: [{ field, owner: OWNER, kind: KIND, ...head, written, digest }], bump: [] },
+      ]);
+    });
+    for (let more = true; more;) {
+      const folded: { readonly more: boolean } = await store.run(async (ctx) =>
+        Reflect.apply(Reflect.get(fold, "_handler"), fold, [
+          ctx,
+          { field, kind: KIND, seen: digest },
+        ]),
+      );
+      more = folded.more;
+    }
+    return spent;
+  }
+
+  /** {@link Located} */
+  static async compiled(n: number): Promise<Compiled> {
+    const store = new Store();
+    await store.run(async ({ db }) => {
+      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+    });
+    const field = "compiled text";
+    let seed = 0x9e3779b9;
+    const draw = (below: number): number => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) % (below + 1);
+    };
+    let text = "";
+    for (let at = 0; at < n / PASTE; at++) {
+      const place = draw(text.length);
+      const pasted = String.fromCharCode(97 + (at % 26)).repeat(PASTE);
+      const written = text.slice(0, place) + pasted + text.slice(place);
+      await HostedCost.#write(store, field, text, written);
+      text = written;
+    }
+    const end = await HostedCost.#write(store, field, text, `${text}z`);
+    text = `${text}z`;
+    const place = draw(text.length);
+    const drawn = await HostedCost.#write(
+      store,
+      field,
+      text,
+      `${text.slice(0, place)}y${text.slice(place)}`,
+    );
+    const pages = [...store.table("fieldPages").values()].filter((doc) => doc.field === field);
+    const shown = HostedCost.#text(store, field);
+    if (shown !== text.slice(0, place) + "y" + text.slice(place))
+      throw new EmbeddedInvariantError(`hosted: the pages hold ${shown.length} scalars not typed`);
+    return { pages: pages.length, end, drawn };
+  }
+
+  static #text(store: Store, field: string): string {
+    const root = [...store.table("fieldRoots").values()].find((doc) => doc.field === field);
+    const containers: unknown = root?.containers;
+    if (!Array.isArray(containers)) throw new EmbeddedInvariantError("hosted: no root");
+    const read = (entries: unknown, level: number): string =>
+      (Array.isArray(entries) ? entries : [])
+        .map((entry: unknown) => {
+          const id: unknown = Reflect.get(Object(entry), "id");
+          const doc = store
+            .table(level === 1 ? "fieldPages" : "fieldNodes")
+            .get(typeof id === "string" ? id : "");
+          if (level > 1) return read(doc?.entries, level - 1);
+          const page = typeof doc?.body === "string" ? decodePage(doc.body) : undefined;
+          return (page?.runs ?? []).map(({ text }) => text).join("");
+        })
+        .join("");
+    return containers
+      .map((container: unknown) =>
+        read(
+          Reflect.get(Object(container), "entries"),
+          Number(Reflect.get(Object(container), "depth")),
+        ),
+      )
+      .join("");
+  }
+
   static async run(n: number): Promise<Counts> {
     const store = new Store();
     await store.run(async ({ db }) => {
@@ -164,6 +265,26 @@ export class HostedCost {
     );
     lines.push(
       `note ${JSON.stringify({ item: "R2", pages: [small.pages, large.pages], bytesPerCharacter: [small.bytes / n, large.bytes / (10 * n)], runsPerPage: [small.runs / small.pages, large.runs / large.pages] })}`,
+    );
+    const chars = 4_096;
+    const [few, many] = [await HostedCost.compiled(chars), await HostedCost.compiled(10 * chars)];
+    for (const [name, at, atM] of [
+      ["end documents", few.end.documents, many.end.documents],
+      ["drawn documents", few.drawn.documents, many.drawn.documents],
+      ["drawn bytes", few.drawn.bytes, many.drawn.bytes],
+      ["end parses", few.end.parses, many.end.parses],
+      ["end units", few.end.units, many.end.units],
+      ["drawn parses", few.drawn.parses, many.drawn.parses],
+      ["drawn units", few.drawn.units, many.drawn.units],
+    ] as const) {
+      const pass = atM <= 2 * Math.max(at, 1);
+      flat &&= pass;
+      lines.push(
+        `gate ${JSON.stringify({ item: "R2", gate: `hosted compile ${name} (TS)`, unit: "what fields.compile reads for one typed character", n: chars, m: 10 * chars, at, atM, bound: "<= 2x", pass })}`,
+      );
+    }
+    lines.push(
+      `note ${JSON.stringify({ item: "R2", compiledPages: [few.pages, many.pages], endBytes: [few.end.bytes, many.end.bytes], bytesByTable: [few.end, many.end, few.drawn, many.drawn].map(({ tables }) => Object.fromEntries(tables)) })}`,
     );
     return { lines, flat };
   }
