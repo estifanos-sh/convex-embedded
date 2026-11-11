@@ -123,10 +123,19 @@ export class Spent {
   bytes = 0;
   parses = 0;
   units = 0;
+  scanned = 0;
   readonly tables = new Map<string, number>();
   static #at: Spent | undefined;
 
   static {
+    for (const name of ["at", "next", "splice", "join"]) {
+      const method: unknown = Reflect.get(Fragment.prototype, name);
+      if (typeof method !== "function") continue;
+      Reflect.set(Fragment.prototype, name, function (this: Fragment, ...args: unknown[]) {
+        if (Spent.#at !== undefined) Spent.#at.scanned += this.runs.length;
+        return Reflect.apply(method, this, args);
+      });
+    }
     const load = Fragment.load;
     Reflect.set(Fragment, "load", (bodies: readonly string[]) => {
       if (Spent.#at !== undefined) Spent.#at.parses += bodies.length;
@@ -647,6 +656,48 @@ export class LocatedCheck {
     return meter;
   }
 
+  /** {@link Dead}: one write of `k` inserts after a mark over a text of `blocks` stubbed stretches. */
+  static async uncovered(blocks: number, k: number): Promise<{ ranks: Spent; whole: Spent }> {
+    const size = blocks * 60_000;
+    const check = await LocatedCheck.open(LETTERS.repeat(Math.ceil(size / 26)).slice(0, size));
+    const [a, b, c] = ["a", "b", "c"].map((name) => LocatedCheck.author(`uncovered ${name}`));
+    if (a === undefined || b === undefined || c === undefined) throw new EmbeddedInvariantError("");
+    const checked = CHECKED();
+    for (let round = 0; round < 4; round++) {
+      const scattered = Array.from({ length: 200 }, (_, at) => (at * 9_973 + round * 31) % size);
+      const changes = scattered
+        .sort((x, y) => y - x)
+        .map((rank): Change => ({ kind: "insert", rank, text: "x" }));
+      await check.write(a, check.view(a, check.now), changes, checked);
+      await check.fold();
+    }
+    const shown = (await check.text(check.view(a, check.now))).length;
+    const cuts = Array.from({ length: blocks }, (_, at): Change => ({
+      kind: "delete",
+      rank: Math.floor((shown * (blocks - 1 - at)) / blocks) + 5_000,
+      len: Math.floor(shown / blocks) - 10_000,
+    }));
+    await check.write(a, check.view(a, check.now), cuts, checked);
+    await check.fold();
+    for (let round = 0; round < 2; round++) {
+      for (const author of [a, b, c])
+        await check.write(author, check.view(author, check.now), [], checked);
+      await check.fold();
+    }
+    const length = (await check.text(check.view(a, check.now))).length;
+    const mark: Change = { kind: "mark", from: 0, to: length, key: "b", value: true };
+    await check.write(b, check.view(b, check.now), [mark], checked);
+    const inserts = Array.from({ length: k }, (_, at): Change => ({
+      kind: "insert",
+      rank: Math.floor((length * (k - at)) / (k + 1)),
+      text: "q",
+    }));
+    const meter = { ranks: new Spent(), whole: new Spent() };
+    await check.write(c, check.view(c, check.now), inserts, checked, meter);
+    if (checked.mismatches > 0) throw new EmbeddedInvariantError(`located: ${checked.first ?? ""}`);
+    return meter;
+  }
+
   static async marks(count: number): Promise<{ ranks: Spent; whole: Spent }> {
     const draw = new Draw(count);
     const check = await LocatedCheck.open("");
@@ -715,6 +766,21 @@ export class LocatedCheck {
       `note ${JSON.stringify({ item: "R2", buried: buried.map(({ ranks, whole }) => ({ documents: [ranks.documents, whole.documents], bytes: [ranks.bytes, whole.bytes], parses: [ranks.parses, whole.parses] })) })}`,
     ];
     let flat = matched;
+    for (const [name, n, m, run] of [
+      ["text", 1, 10, (blocks: number) => LocatedCheck.uncovered(blocks, 50)],
+      ["inserts", 50, 500, (k: number) => LocatedCheck.uncovered(2, k)],
+    ] as const) {
+      const [few, many] = [await run(n), await run(m)];
+      const per = (spent: Spent, k: number) => Math.round(spent.scanned / k);
+      const [kn, km] = name === "inserts" ? [n, m] : [50, 50];
+      const [at, atM] = [per(few.ranks, kn), per(many.ranks, km)];
+      const whole = [per(few.whole, kn), per(many.whole, km)];
+      const pass = at <= (whole[0] ?? 0) && atM <= (whole[1] ?? 0);
+      flat &&= pass;
+      lines.push(
+        `gate ${JSON.stringify({ item: "R2", gate: `located uncovered ${name} runs scanned (TS)`, unit: "fragment runs scanned per insert of one write over stubbed pages", n, m, at, atM, whole, bound: "<= whole", pass })}`,
+      );
+    }
     for (const [shape, n, run] of [
       ["chains", 200, LocatedCheck.chains],
       ["marks", 20, LocatedCheck.marks],

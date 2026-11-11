@@ -224,22 +224,49 @@ export class Fragment {
     }
   }
 
-  /** `next`'s runs, the page after this fragment's last, appended to it. */
-  join(next: Fragment): void {
-    for (const run of next.runs) this.#add(this.runs.length, run);
+  /** `next`'s runs, the pages after this fragment's last, appended to it as pages from `page` on. */
+  join(next: Fragment, page: number): void {
+    this.#graft(this.runs.length, next, page);
   }
 
-  /** `page`'s runs, a page read after its neighbours, set in straight after `after`. */
-  splice(after: Id | undefined, page: Fragment): void {
-    let at = after === undefined ? 0 : this.#after(after, "a page's neighbour its fragment lacks");
-    for (const run of page.runs) this.#add(at++, run);
+  /** `page`'s runs, a page read after its neighbours, set in straight after `after` as page `at`. */
+  splice(after: Id | undefined, page: Fragment, at: number): void {
+    const place =
+      after === undefined ? 0 : this.#after(after, "a page's neighbour its fragment lacks");
+    this.#graft(place, page, at);
   }
 
-  precedes(a: Id, b: Id): boolean {
-    const [x, y] = [this.#find(a), this.#find(b)];
-    if (x === undefined || y === undefined) throw broken("an id its fragment does not hold");
-    const [i, j] = [this.runs.indexOf(x[0]), this.runs.indexOf(y[0])];
-    return i === j ? Fragment.#flip(x[0], x[1]) < Fragment.#flip(y[0], y[1]) : i < j;
+  #graft(at: number, from: Fragment, page: number): void {
+    for (const run of from.runs) run.page += page;
+    this.runs.splice(at, 0, ...from.runs);
+    for (const [hex, added] of from.#owned) {
+      const owned = this.#owned.get(hex) ?? [];
+      const merged: Run[] = [];
+      let [left, right] = [0, 0];
+      while (left < owned.length || right < added.length) {
+        const [a, b] = [owned[left], added[right]];
+        if (b === undefined || (a !== undefined && a.first.clock <= b.first.clock)) {
+          if (a !== undefined) merged.push(a);
+          left++;
+        } else {
+          merged.push(b);
+          right++;
+        }
+      }
+      this.#owned.set(hex, merged);
+    }
+  }
+
+  /** The page of the run holding `id`, a run placed since reading as the page before it. */
+  page(id: Id): number {
+    const found = this.#find(id);
+    if (found === undefined) throw broken("an id its fragment does not hold");
+    if (found[0].page >= 0) return found[0].page;
+    for (let at = this.runs.indexOf(found[0]); at >= 0; at--) {
+      const page = this.runs[at]?.page ?? -1;
+      if (page >= 0) return page;
+    }
+    return 0;
   }
 
   /** The scalars `knows` shows from `first` through `last`. */

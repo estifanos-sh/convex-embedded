@@ -94,7 +94,7 @@ export class Ranks {
       let span: Span;
       if (before !== undefined && before.hi === hit.lo) {
         span = before;
-        span.fragment.join(fragment);
+        span.fragment.join(fragment, span.leaves.length);
         span.hi = hit.hi;
         span.leaves.push(leaf);
       } else {
@@ -112,7 +112,7 @@ export class Ranks {
       span.shown += hit.vis;
       span.count += fragment.count(this.#knows);
       if (after !== undefined && after.lo === hit.hi) {
-        span.fragment.join(after.fragment);
+        span.fragment.join(after.fragment, span.leaves.length);
         span.hi = after.hi;
         span.shown += after.shown;
         span.count += after.count;
@@ -170,17 +170,20 @@ export class Ranks {
     let up: Id | undefined = left;
     let down = right;
     let upPage = this.#start(left);
+    let [upChild, downChild]: (Id | undefined)[] = [];
     for (;;) {
       if (up !== undefined) {
-        const [above, side, page] = await this.#under(up, upPage, false);
+        const [above, side, page] = await this.#under(up, upChild, upPage, false);
         if (side === "left" && above?.equals(right) === true) return false;
+        upChild = up;
         up = side === "right" ? above : undefined;
         upPage = page;
       }
-      const [over, side, page] = await this.#under(down, downPage, true);
+      const [over, side, page] = await this.#under(down, downChild, downPage, true);
       downPage = page;
       if (side === "right") return over?.equals(left) === true;
       if (over === undefined) return false;
+      downChild = down;
       down = over;
     }
   }
@@ -192,17 +195,30 @@ export class Ranks {
   }
 
   /** {@link Located}, {@link Dead} */
-  async #under(id: Id, from: Page, ahead: boolean): Promise<readonly [Id | undefined, Side, Page]> {
+  async #under(
+    id: Id,
+    child: Id | undefined,
+    from: Page,
+    ahead: boolean,
+  ): Promise<readonly [Id | undefined, Side, Page]> {
+    const step = ahead ? 1 : -1;
     for (let page = from; ; page = await this.#beside(page, ahead)) {
       const span = this.spans.find((held) => held === page);
+      const leaves = span?.leaves ?? [];
+      let at: number | undefined;
       for (;;) {
         const held = page.fragment.under(id);
         if (held !== undefined) return [...held, page];
-        const leaves = span?.leaves ?? [];
-        const at = ahead
-          ? leaves.findIndex(({ buried }) => buried)
-          : leaves.findLastIndex(({ buried }) => buried);
-        if (span === undefined || at < 0) break;
+        if (span === undefined) break;
+        at ??=
+          child !== undefined && span.fragment.holds(child)
+            ? span.fragment.page(child)
+            : ahead
+              ? -1
+              : leaves.length;
+        do at += step;
+        while (at >= 0 && at < leaves.length && leaves[at]?.buried !== true);
+        if (at < 0 || at >= leaves.length) break;
         await this.#unbury(span, at);
       }
     }
@@ -210,29 +226,15 @@ export class Ranks {
 
   /** {@link Dead}: the first item past `left`, with the buried pages before it read. */
   async #uncover(span: Span, left: Id | undefined): Promise<Id | undefined> {
+    const { fragment, leaves } = span;
     for (;;) {
-      const right = span.fragment.next(left, this.#knows);
-      const at = span.leaves.findIndex(
-        ({ buried }, index) =>
-          buried && this.#between(span, Ranks.#after(span, index), left, right),
-      );
-      if (at < 0) return right;
+      const right = fragment.next(left, this.#knows);
+      let at = left === undefined ? 0 : fragment.page(left) + 1;
+      const end = right === undefined ? leaves.length : fragment.page(right);
+      while (at < end && leaves[at]?.buried !== true) at++;
+      if (at >= end) return right;
       await this.#unbury(span, at);
     }
-  }
-
-  #between(
-    span: Span,
-    after: Id | undefined,
-    left: Id | undefined,
-    right: Id | undefined,
-  ): boolean {
-    if (after === undefined) return left === undefined;
-    const { fragment } = span;
-    return (
-      (left === undefined || left.equals(after) || fragment.precedes(left, after)) &&
-      (right === undefined || fragment.precedes(after, right))
-    );
   }
 
   static #after(this: void, { leaves }: Span, at: number): Id | undefined {
@@ -251,7 +253,7 @@ export class Ranks {
     await this.tree.load([hit]);
     const page = Fragment.load([hit.body ?? ""]);
     const end = page.runs.at(-1);
-    span.fragment.splice(Ranks.#after(span, at), page);
+    span.fragment.splice(Ranks.#after(span, at), page, at);
     span.count += page.count(this.#knows);
     leaf.buried = false;
     leaf.last = end === undefined ? undefined : Ranks.#last(end);
