@@ -317,18 +317,26 @@ type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 type Rows = FxHashMap<String, FxHashSet<String>>;
 
 /// What one run of the record's, the record's own or a nested call's, holds: the rows it read or
-/// wrote, which it reads no more, those it wrote, which its caller reads again once it answers, and
+/// wrote, which it reads no more, those it wrote, which its caller reads again once it answers,
 /// the ids whose lineage its run's lookups hold: each a lookup found another than its own, and each
-/// row a checkpoint named by the id a replica minted.
+/// row a checkpoint named by the id a replica minted; and the ids a lookup found no other lineage
+/// for since the run's last mutation call, which the deployment holds until that call clears them.
 #[derive(Default)]
 struct Frame {
     held: Rows,
     wrote: Rows,
     named: FxHashSet<String>,
+    unnamed: FxHashSet<String>,
 }
 
 /// The `mints` pages a binding's ids reach, by table and prefix.
-type Pages = FxHashMap<(String, u64), FxHashSet<u64>>;
+type Pages = FxHashMap<String, FxHashMap<u64, FxHashSet<u64>>>;
+
+/// What reaching pages adds to the binding's lookup: its index ranges, documents and bytes.
+type Added = [usize; 3];
+
+/// What reaches the binding's pages for an id or a value's ids, adding what each new one reads.
+type Reach<'a> = dyn FnMut(&mut Pages, &mut Added) -> Result<(), StorageError> + 'a;
 
 /// The collaborative fields of rows, by table and row.
 type Seen = FxHashMap<String, FxHashMap<String, FxHashSet<Arc<str>>>>;
@@ -473,61 +481,42 @@ impl Meter {
         ] {
             self.predicted[metric.at()] = held as u64;
         }
-        self.bound(&mut |pages| Self::mints(args, pages))
+        self.bound(&mut |pages, added| Self::mints(args, pages, added))
     }
 
     /// The lookup a push's binding makes, by the component's `fields/named`, of each id a replica
     /// minted that the record's arguments hold or whose row's collaborative fields it writes, as
     /// `reach` adds them: its load once, and each `mints` page the ids reach, one range apiece and,
     /// read as one range, the pages between.
-    fn bound(&mut self, reach: &mut dyn FnMut(&mut Pages)) -> Result<(), StorageError> {
+    fn bound(&mut self, reach: &mut Reach<'_>) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        let before = Self::binding(&replay.bound);
-        reach(&mut replay.bound);
-        let after = Self::binding(&replay.bound);
-        if after == before {
+        let mut added = [0; 3];
+        reach(&mut replay.bound, &mut added)?;
+        if added == [0; 3] {
             return Ok(());
         }
-        let load = if replay.loaded.insert(NAMED.to_owned()) {
-            Limits::LOAD_INDEX_RANGES
-        } else {
-            0
-        };
+        let load = Self::load(&mut replay.loaded, NAMED);
         self.predict(&[
-            (Metric::DatabaseQueries, load + after[0] - before[0]),
-            (Metric::DocumentsRead, after[1] - before[1]),
-            (Metric::BytesRead, after[2] - before[2]),
+            (Metric::DatabaseQueries, load + added[0]),
+            (Metric::DocumentsRead, added[1]),
+            (Metric::BytesRead, added[2]),
         ])
     }
 
-    /// The index ranges, documents and bytes the binding's lookup of `pages` reads.
-    fn binding(pages: &Pages) -> [usize; 3] {
-        pages
-            .iter()
-            .fold([0; 3], |[ranges, documents, bytes], ((table, _), held)| {
-                let read = 2 * held.len() + 2;
-                [
-                    ranges + held.len(),
-                    documents + read,
-                    bytes + read * (Limits::MINT_BYTES + 2 * table.len()),
-                ]
-            })
-    }
-
-    fn mints(value: &Value, pages: &mut Pages) {
+    fn mints(value: &Value, pages: &mut Pages, added: &mut Added) -> Result<(), StorageError> {
         match value {
-            Value::String(text) => Self::minted(text, pages),
+            Value::String(text) => Self::minted(text, pages, added)?,
             Value::Array(items) => {
                 for item in items {
-                    Self::mints(item, pages);
+                    Self::mints(item, pages, added)?;
                 }
             }
             Value::Object(fields) => {
                 for (key, item) in fields.iter() {
-                    Self::minted(key, pages);
-                    Self::mints(item, pages);
+                    Self::minted(key, pages, added)?;
+                    Self::mints(item, pages, added)?;
                 }
             }
             Value::Null
@@ -537,21 +526,42 @@ impl Meter {
             | Value::Bytes(_)
             | Value::CommitTs => {}
         }
+        Ok(())
     }
 
-    fn minted(text: &str, pages: &mut Pages) {
+    /// The page of minted id `text` the binding's lookup reaches, and what reaching it adds: a
+    /// range, and two documents of its table's range besides the two that bound a prefix's first.
+    fn minted(text: &str, pages: &mut Pages, added: &mut Added) -> Result<(), StorageError> {
         let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
-            return;
+            return Ok(());
         };
         let Some(minted) = Minted::decode(text) else {
-            return;
+            return Ok(());
         };
         let [prefix, counter] = [&minted.bits[..8], &minted.bits[8..]]
             .map(|half| u64::from_be_bytes(half.try_into().unwrap_or_default()));
-        pages
-            .entry((table.to_owned(), prefix))
+        let prefixes = slot(pages, table)?;
+        let first = !prefixes.contains_key(&prefix);
+        if prefixes
+            .entry(prefix)
             .or_default()
-            .insert(counter / Limits::MINT_PAGE as u64);
+            .insert(counter / Limits::MINT_PAGE as u64)
+        {
+            let read = if first { 4 } else { 2 };
+            added[0] += 1;
+            added[1] += read;
+            added[2] += read * (Limits::MINT_BYTES + 2 * table.len());
+        }
+        Ok(())
+    }
+
+    /// The index ranges loading `name`'s modules reads: its load the first time, none after.
+    fn load(loaded: &mut FxHashSet<String>, name: &str) -> usize {
+        if loaded.contains(name) {
+            return 0;
+        }
+        loaded.insert(name.to_owned());
+        Limits::LOAD_INDEX_RANGES
     }
 
     /// Adds `cost` to what the replay is predicted to spend, then refuses at the first metric it
@@ -664,7 +674,7 @@ impl Meter {
         deferred: bool,
     ) -> Result<(), StorageError> {
         if !merged.is_empty() {
-            self.bound(&mut |pages| Self::minted(id, pages))?;
+            self.bound(&mut |pages, added| Self::minted(id, pages, added))?;
         }
         for RunMerged {
             field,
@@ -798,39 +808,44 @@ impl Meter {
         let frame = Self::frame(replay)?;
         let named =
             checkpointed && matches!(value::RowId::decode(id), Some(value::RowId::Minted { .. }));
-        let mut asked = FxHashSet::default();
-        if !named && !frame.named.contains(id) {
-            asked.insert(id);
+        let known =
+            |frame: &Frame, id: &str| frame.named.contains(id) || frame.unnamed.contains(id);
+        let mut asked: FxHashMap<&str, bool> = FxHashMap::default();
+        if !named && !known(frame, id) {
+            asked.insert(id, moved);
         }
         for reference in references {
-            if !frame.named.contains(&reference.id) {
-                asked.insert(reference.id.as_str());
+            if !known(frame, &reference.id) {
+                asked.insert(&reference.id, reference.moved);
+            }
+        }
+        if named && !frame.named.contains(id) {
+            frame.named.insert(id.to_owned());
+        }
+        for (&asked, &moved) in &asked {
+            let held = if moved {
+                &mut frame.named
+            } else if checkpointed {
+                continue;
+            } else {
+                &mut frame.unnamed
+            };
+            if !held.contains(asked) {
+                held.insert(asked.to_owned());
             }
         }
         let rows = asked.len();
-        if moved || named {
-            frame.named.insert(id.to_owned());
-        }
-        frame.named.extend(
-            references
-                .iter()
-                .filter(|reference| reference.moved)
-                .map(|reference| reference.id.clone()),
-        );
         if rows == 0 {
             return Ok(());
         }
-        let ranges = asked
-            .into_iter()
-            .filter(|asked| {
-                !replay.looked.contains(*asked) && replay.looked.insert((*asked).to_owned())
-            })
-            .count();
-        let load = if replay.loaded.insert(LINEAGES.to_owned()) {
-            Limits::LOAD_INDEX_RANGES
-        } else {
-            0
-        };
+        let mut ranges = 0;
+        for asked in asked.into_keys() {
+            if !replay.looked.contains(asked) {
+                replay.looked.insert(asked.to_owned());
+                ranges += 1;
+            }
+        }
+        let load = Self::load(&mut replay.loaded, LINEAGES);
         self.predict(&[
             (
                 Metric::DatabaseQueries,
@@ -842,9 +857,9 @@ impl Meter {
     }
 
     /// A nested call of `name`: the modules it loads, once a function, since a call's reads of them
-    /// merge with the last's; for a mutation of the component's, the revision it names; and for an
+    /// merge with the last's; for a mutation of the component's, the revision it names; for an
     /// application function's, the seat of what the run wrote since its last
-    /// (docs/spec/mutations/nested.yaml, Seated).
+    /// (docs/spec/mutations/nested.yaml, Seated), and a frame of its own once nothing refused it.
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -858,17 +873,9 @@ impl Meter {
         if mutation && !component && arguments > Limits::FUNCTION_ARGUMENT_BYTES {
             return Err(too_large(name, arguments));
         }
-        let load = if replay.loaded.insert(name.to_owned()) {
-            Limits::LOAD_INDEX_RANGES
-        } else {
-            0
-        };
+        let load = Self::load(&mut replay.loaded, name);
         if !component {
             self.seat()?;
-            if let Some(replay) = &mut self.replay {
-                Self::frame(replay)?;
-                replay.frames.push(Frame::default());
-            }
         }
         self.predict(&[(Metric::DatabaseQueries, load)])?;
         if mutation && component {
@@ -879,7 +886,35 @@ impl Meter {
                 (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
             ])?;
         }
+        if !component {
+            if let Some(replay) = &mut self.replay {
+                Self::frame(replay)?;
+                replay.frames.push(Frame::default());
+            }
+        }
         Ok(())
+    }
+
+    /// A nested mutation attempted, whatever then refuses it: the caller's lookups that found no
+    /// other lineage go, as the deployment clears them once every attempt returns or throws.
+    pub(crate) fn attempted(&mut self) {
+        if let Some(frame) = self
+            .replay
+            .as_mut()
+            .and_then(|replay| replay.frames.last_mut())
+        {
+            frame.unnamed.clear();
+        }
+    }
+
+    /// A nested call of `name` refused after its start: an application function's frame, which
+    /// it had pushed, goes with it.
+    pub(crate) fn unstarted(&mut self, name: &str) {
+        if let Some(replay) = &mut self.replay {
+            if !name.starts_with(COMPONENT) && replay.frames.len() > 1 {
+                replay.frames.pop();
+            }
+        }
     }
 
     /// A nested mutation's return, which seats what it and its own calls wrote.
@@ -921,6 +956,43 @@ impl Meter {
     pub(crate) fn carries(&self, name: &str, bytes: usize) -> Option<String> {
         (self.replay.is_some() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
             .then(|| arguments_text(name, bytes))
+    }
+
+    /// The meter's frames and lookups driven alone, for the `meter` probe: each check's name, what
+    /// it measured and what it should.
+    #[cfg(feature = "bench")]
+    pub(crate) fn probe() -> Result<Vec<(&'static str, u64, u64)>, StorageError> {
+        let mut meter = Self::new(true);
+        meter.replays(&Value::Null)?;
+        let depth = |meter: &Self| {
+            meter
+                .replay
+                .as_ref()
+                .map_or(0, |replay| replay.frames.len())
+        };
+        let read = |meter: &mut Self| -> Result<u64, StorageError> {
+            let before = meter.predicted[Metric::DocumentsRead.at()];
+            meter.addressed("x", false, false, &[])?;
+            Ok(meter.predicted[Metric::DocumentsRead.at()] - before)
+        };
+        meter.called("a", true, 2)?;
+        meter.unstarted("a");
+        let unstarted = depth(&meter) as u64;
+        let (first, again) = (read(&mut meter)?, read(&mut meter)?);
+        meter.attempted();
+        meter.called("m", true, 2)?;
+        meter.returned("m");
+        meter.answered("m")?;
+        let returned = read(&mut meter)?;
+        meter.attempted();
+        let refused = read(&mut meter)?;
+        Ok(vec![
+            ("frames once a refused start unstarts", unstarted, 1),
+            ("documents of a first lookup", first, 1),
+            ("documents of the same lookup again", again, 0),
+            ("documents of a lookup after a nested mutation", returned, 1),
+            ("documents of a lookup after a refused mutation", refused, 1),
+        ])
     }
 
     /// Whether the run is held to its record's replay besides.

@@ -45,6 +45,8 @@
 //!   and what a receipt costs (`carry.rs`, the `device` feature).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
+//! - `meter`: the device meter's frames and lineage lookups driven alone, a refused nested start
+//!   and the lookups the deployment holds until a nested mutation (the `device` feature).
 //! - `core <pack> [dir]`: what each operation of the notes demo costs the core, on the kernel and
 //!   through the host crate's C ABI, a deployment played in process (`floor.rs`, the `device`
 //!   feature); a table, not a gate.
@@ -298,6 +300,29 @@ fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
 
 /// A gate run's verdict as a store run answers it: a gate not held fails naming `what`.
 #[cfg(not(target_arch = "wasm32"))]
+/// The `meter` probe: each check of `kernel::meter_probe`, what it measured beside what it should.
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+fn meter() -> ExitCode {
+    match kernel::meter_probe() {
+        Ok(checks) => {
+            let mut pass = true;
+            for (name, measured, want) in checks {
+                println!("meter: {name}: {measured}, {want} wanted");
+                pass &= measured == want;
+            }
+            if pass {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn verdict(
     held: Result<bool, storage::StorageError>,
     what: &str,
@@ -421,9 +446,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("rows") => rows::run(),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("meter") => meter(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir]"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | meter"
             );
             ExitCode::FAILURE
         }

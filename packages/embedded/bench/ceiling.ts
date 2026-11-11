@@ -44,20 +44,21 @@ const KINDS = ["rich", "count", "set", "map", "nested", "page"];
 const MIXED = 4;
 /**
  * `keeps` shapes beside its ceilings, each run at one call and at `SHAPED_CALLS`, under
- * {@link Undercounted}: whether its record writes a view, and whether the device adds no more than
- * the replay adds besides.
+ * {@link Undercounted}: whether its record writes a view, and for a shape whose excess is
+ * measured, what the device adds past the replay's addition, within `within` of it. `parented`'s
+ * 49 is the inserts' overcount, measured on a cloud deployment twice (48 and 49, 2026-11-11).
  */
-const SHAPED = {
-  first: { views: true, exact: false },
-  listed: { views: true, exact: false },
-  removed: { views: true, exact: false },
-  caught: { views: false, exact: false },
-  peeked: { views: false, exact: false },
-  owned: { views: false, exact: false },
-  shared: { views: false, exact: false },
-  parented: { views: false, exact: false },
-  moved: { views: false, exact: true },
-} as const;
+const SHAPED: Record<string, { views: boolean; excess?: { at: number; within: number } }> = {
+  first: { views: true },
+  listed: { views: true },
+  removed: { views: true },
+  caught: { views: false },
+  peeked: { views: false },
+  owned: { views: false },
+  shared: { views: false, excess: { at: 0, within: 0 } },
+  parented: { views: false, excess: { at: 49, within: 1 } },
+  moved: { views: false, excess: { at: 0, within: 0 } },
+};
 const SHAPED_CALLS = 16;
 /** `mixes` of the `deep` field: an item holding `width` items, or `width` holding `width` each. */
 const DEEP: [string, number][] = [
@@ -467,10 +468,22 @@ export class CeilingCheck {
       for (const mode of ["restore", "retain"] as const) spends.push(await kept(mode, calls));
       spends.push(await sent(keeps, { calls, mode: "inserted", revIds: [] }));
     }
+    const settled = (what: string, calls: number, outcome: unknown): void => {
+      if (outcome === "applied" || Settled.rejected(outcome)) return;
+      if (outcome === UNTYPED) untyped.push(`${what}: ${calls} calls`);
+      else if (outcome === "limit")
+        failures.push(`${what}: the device refused ${calls} calls past a limit`);
+      else
+        failures.push(
+          `${what}: the device ran ${calls} calls, which the deployment ${String(outcome)}`,
+        );
+    };
     for (const [mode, shape] of Object.entries(SHAPED)) {
       const one = await sent(keeps, { calls: 1, mode, revIds: [] });
       const many = await sent(keeps, { calls: SHAPED_CALLS, mode, revIds: [] });
       spends.push(one, many);
+      settled(`keeps ${mode}`, 1, one.outcome);
+      settled(`keeps ${mode}`, SHAPED_CALLS, many.outcome);
       const short = Undercount.step(one, many, shape);
       if (short !== undefined) failures.push(short);
     }
@@ -479,25 +492,27 @@ export class CeilingCheck {
       stage = `keeps ${mode} ceiling`;
       let [fits, past] = [MIXED, mode === "restore" ? created : 2 * admitted];
       let spend: Record<string, unknown> | undefined;
+      let over = "untried";
       while (past - fits > 1) {
         const middle = Math.floor((fits + past) / 2);
         const tried = await kept(mode, middle);
         if (tried.outcome === UNTYPED) untyped.push(`keeps ${mode}: ${middle} calls`);
-        if (tried.outcome === "limit" || tried.outcome === UNTYPED) past = middle;
-        else {
+        if (tried.outcome === "limit" || tried.outcome === UNTYPED) {
+          past = middle;
+          over = String(tried.outcome);
+        } else {
           fits = middle;
-          spend = tried;
-          if (tried.outcome !== "applied")
-            failures.push(
-              `keeps ${mode}: the device ran ${middle} calls, which the deployment ${tried.outcome}`,
-            );
+          if (Settled.rejected(tried.outcome)) spends.push(tried);
+          else spend = tried;
+          settled(`keeps ${mode}`, middle, tried.outcome);
         }
       }
       if (spend !== undefined) spends.push(spend);
-      verdicts[`keeps ${mode}`] = { device: fits, under: String(spend?.outcome), over: "limit" };
+      verdicts[`keeps ${mode}`] = { device: fits, under: String(spend?.outcome), over };
       if (mode === "create") created = fits + 1;
     }
     for (const spend of spends) {
+      if (Settled.rejected(spend.outcome)) failures.push(`rejected: ${JSON.stringify(spend)}`);
       const short = Undercount.of(spend);
       if (short !== undefined) failures.push(short);
     }
@@ -554,6 +569,7 @@ const VIEW_PAST_BOUND = 1;
 
 /** A record {@link System} refuses past Convex's system timeout, which no other refusal is. */
 const UNTYPED = "untyped";
+const REJECTED = "rejected";
 
 /** convex-backend `isolate/src/termination.rs`, `SystemTimeoutError`, as a preview words it. */
 const SYSTEM_TIMEOUT = /timed out performing too many system operations/;
@@ -565,7 +581,12 @@ class Settled {
     if (outcome !== "rejected") return outcome;
     const cause = typeof settled?.cause === "string" ? settled.cause : "";
     if (settled?.code === "EMBEDDED_REJECTED" && SYSTEM_TIMEOUT.test(cause)) return UNTYPED;
-    return `rejected ${String(settled?.code)}: ${cause.slice(0, 200)}`;
+    return `${REJECTED} ${String(settled?.code)}: ${cause.slice(0, 200)}`;
+  }
+
+  /** Whether `outcome` is a refusal the deployment settled, other than {@link System}'s. */
+  static rejected(this: void, outcome: unknown): boolean {
+    return typeof outcome === "string" && outcome.startsWith(REJECTED);
   }
 }
 
@@ -609,7 +630,7 @@ class Undercount {
     this: void,
     one: Record<string, unknown>,
     many: Record<string, unknown>,
-    shape: { views: boolean; exact: boolean },
+    shape: { views: boolean; excess?: { at: number; within: number } },
   ): string | undefined {
     if (one.outcome !== "applied" || many.outcome !== "applied") return undefined;
     const spent = [one.predicted, one.replay, many.predicted, many.replay].map(Undercount.#spent);
@@ -622,9 +643,17 @@ class Undercount {
     )
       return undefined;
     const [added, replayed] = [devices - device, replays - replay];
-    const bound = shape.views ? VIEW_PAST_BOUND : 0;
-    if (replayed - added <= bound && (!shape.exact || added - replayed <= bound)) return undefined;
-    return `${added < replayed ? "undercount" : "overcount"}: ${String(many.mode)} the device added ${added} over ${String(many.calls)} calls, the replay ${replayed}`;
+    const { excess } = shape;
+    const past = added - replayed - (excess?.at ?? 0);
+    if (
+      excess === undefined
+        ? -past <= (shape.views ? VIEW_PAST_BOUND : 0)
+        : Math.abs(past) <= excess.within
+    )
+      return undefined;
+    const short =
+      past > 0 ? "overcount" : added < replayed ? "undercount" : "under its measured excess";
+    return `${short}: ${String(many.mode)} the device added ${added} over ${String(many.calls)} calls, the replay ${replayed}${excess === undefined ? "" : ` and ${excess.at} past it`}`;
   }
 
   static of(this: void, spend: Record<string, unknown>): string | undefined {

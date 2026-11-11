@@ -102,6 +102,16 @@ pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     edits::between(previous, next).map(|(edits, _)| edits.len())
 }
 
+/// The meter's frames and lookups driven alone: each check's name, what it measured and what it
+/// should, for the `meter` probe.
+///
+/// # Errors
+/// What the meter refused.
+#[cfg(feature = "bench")]
+pub fn meter_probe() -> Result<Vec<(&'static str, u64, u64)>, String> {
+    handlers::meter_probe().map_err(|error| error.to_string())
+}
+
 #[cfg(feature = "bench")]
 #[derive(Debug, Clone, Copy)]
 pub enum Part {

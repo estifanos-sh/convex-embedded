@@ -133,11 +133,13 @@ impl Session<'_, '_> {
         }
         let arguments = self.metered(&name, kind == Kind::Mutation, &args)?;
         let staged = self.staged();
-        self.revision_args(&name, &mut args)?;
-        let limits = match self.budget(argument) {
+        let limits = match self
+            .revision_args(&name, &mut args)
+            .and_then(|()| self.budget(argument))
+        {
             Ok(limits) => limits,
             Err(error) => {
-                self.forget(staged);
+                self.unstart(&name, staged);
                 return Err(error);
             }
         };
@@ -148,7 +150,7 @@ impl Session<'_, '_> {
                     if let Some(limits) = limits {
                         self.state.meter.restore(limits);
                     }
-                    self.forget(staged);
+                    self.unstart(&name, staged);
                     return Err(typed(error));
                 }
             };
@@ -231,9 +233,13 @@ impl Session<'_, '_> {
     }
 
     /// docs/spec/mutations/nested.yaml, Framed: a call of an application mutation, counted before
-    /// anything refuses it, as the n-th call its caller made of that function; then a call past
-    /// Convex's depth is refused (docs/spec/mutations/nested.yaml, Depth).
+    /// anything refuses it, as the n-th call its caller made of that function, and any mutation's
+    /// attempt metered; then a call past Convex's depth is refused
+    /// (docs/spec/mutations/nested.yaml, Depth).
     fn count(&mut self, argument: &Value) -> Result<Option<Call>, Fault> {
+        if text(argument, "kind") == Some("mutation") {
+            self.state.meter.attempted();
+        }
         let call = self.counted(argument);
         if self.state.meter.limited() && self.state.frames.len() >= DEPTH {
             return Err(deep());
@@ -270,6 +276,12 @@ impl Session<'_, '_> {
                 files: replay.files.len(),
             },
         )
+    }
+
+    /// A call refused after its start: the frame its start pushed, and what it staged.
+    fn unstart(&mut self, name: &str, kept: Staged) {
+        self.state.meter.unstarted(name);
+        self.forget(kept);
     }
 
     /// Drops the checkpoints and files a call named after `kept`, when the call failed before it
