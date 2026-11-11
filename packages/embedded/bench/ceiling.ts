@@ -16,6 +16,7 @@ import type {
   Predicted,
   Started,
   Undercounted,
+  System,
 } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const fill = makeFunctionReference<"mutation">("ceilings:fill");
@@ -26,6 +27,7 @@ const sorts = makeFunctionReference<"mutation">("ceilings:sorts");
 const mixes = makeFunctionReference<"mutation">("ceilings:mixes");
 const keeps = makeFunctionReference<"mutation">("ceilings:keeps");
 const own = makeFunctionReference<"mutation">("ceilings:own");
+const owners = makeFunctionReference<"query">("ceilings:owners");
 const listed = makeFunctionReference<"query">("kinds:listed");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
@@ -125,6 +127,7 @@ export class CeilingCheck {
       guardMs,
     );
     const failures: string[] = [];
+    const untyped: string[] = [];
     const started = performance.now();
     const device = new Replica(join(stores, `ceiling-${crypto.randomUUID().slice(0, 8)}.db`), url);
     await device.open(true);
@@ -144,7 +147,7 @@ export class CeilingCheck {
       if (ran !== "fits") return `device: ${ran}`;
       await device.idle();
       const settled = device.settled.findLast((held) => held.function === "ceilings:fill");
-      return String(settled?.outcome ?? "unsettled");
+      return Settled.outcome(settled);
     };
 
     const verdicts: Record<string, Verdicts> = {};
@@ -177,6 +180,10 @@ export class CeilingCheck {
       const held: Verdicts = { device: low, under, over };
       verdicts[shape.name] = held;
       if (under === "applied") continue;
+      if (under === UNTYPED) {
+        untyped.push(`${shape.name}: ${low - shape.page}`);
+        continue;
+      }
       failures.push(
         `${shape.name}: the device ran ${low - shape.page}, which the deployment ${under}`,
       );
@@ -195,6 +202,12 @@ export class CeilingCheck {
       await device.mutation(seed, { run: held, from, count: SEEDED, body: "a" });
     for (let from = 0; from < NESTED; from += SEEDED)
       await device.mutation(own, { run: held, from, count: SEEDED });
+    let unown = () => {};
+    await new Promise<void>((resolve) => {
+      unown = device.watch(owners, { run: held }, (rows) => {
+        if (Array.isArray(rows) && rows.length === NESTED) resolve();
+      });
+    });
     let unwatch = () => {};
     await new Promise<void>((resolve) => {
       unwatch = device.watch(list, { run: held }, (rows) => {
@@ -226,7 +239,7 @@ export class CeilingCheck {
       await device.idle();
       const settled = device.settled.findLast((write) => write.function === "ceilings:saves");
       const first: { spent?: Spent } | null = await hosted.query(got, { run: held, n: 0 });
-      const outcome = String(settled?.outcome ?? "unsettled");
+      const outcome = Settled.outcome(settled);
       return { calls, checkpoints, outcome, predicted, replay: first?.spent };
     };
     let [admitted, refused] = [0, NESTED];
@@ -250,11 +263,14 @@ export class CeilingCheck {
     const at = await saved(admitted);
     const nested: Verdicts = { device: admitted, under: at.outcome, over };
     verdicts.nested = nested;
-    if (at.outcome !== "applied")
+    if (at.outcome === UNTYPED) untyped.push(`nested: ${admitted} calls`);
+    else if (at.outcome !== "applied")
       failures.push(`nested: the device ran ${admitted} calls, which the deployment ${at.outcome}`);
     if (over !== "limit")
       failures.push(`nested: past the device's ceiling the device answered ${over}`);
-    if (below.replay === undefined || at.replay === undefined)
+    if (at.outcome === UNTYPED || below.outcome === UNTYPED) {
+      if (below.outcome === UNTYPED) untyped.push(`nested: ${admitted - 1} calls`);
+    } else if (below.replay === undefined || at.replay === undefined)
       failures.push(
         `nested: the replay's spend at ${admitted - 1} and ${admitted} calls is unread`,
       );
@@ -346,7 +362,7 @@ export class CeilingCheck {
       const first: { spent?: Spent } | null = await hosted.query(got, { run: held, n: 0 });
       return {
         ...args,
-        outcome: String(settled?.outcome ?? "unsettled"),
+        outcome: Settled.outcome(settled),
         predicted,
         replay: first?.spent,
       };
@@ -456,7 +472,8 @@ export class CeilingCheck {
         else {
           fits = middle;
           spend = tried;
-          if (tried.outcome !== "applied")
+          if (tried.outcome === UNTYPED) untyped.push(`keeps ${mode}: ${middle} calls`);
+          else if (tried.outcome !== "applied")
             failures.push(
               `keeps ${mode}: the device ran ${middle} calls, which the deployment ${tried.outcome}`,
             );
@@ -471,6 +488,7 @@ export class CeilingCheck {
       if (short !== undefined) failures.push(short);
     }
     unwatch();
+    unown();
     await device.destroy();
     const ended = performance.now();
     clearTimeout(guard);
@@ -500,12 +518,13 @@ export class CeilingCheck {
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
       },
-      stats: { verdicts, spends, plain: ceilings },
+      stats: { verdicts, spends, plain: ceilings, untyped },
     };
     for (const [name, held] of Object.entries(verdicts))
       console.log(`ceiling: ${name} ${JSON.stringify(held)}`);
     for (const spend of spends) console.log(`ceiling: nested spend ${JSON.stringify(spend)}`);
     console.log(`ceiling: plain ceilings ${JSON.stringify(ceilings)}`);
+    for (const held of untyped) console.log(`ceiling: ${UNTYPED} ${held}`);
     for (const failure of failures) console.error(`ceiling: ${failure}`);
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.ceiling.json`;
@@ -513,6 +532,20 @@ export class CeilingCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+}
+
+/** {@link Undercounted}: what one view whose `B` log runs past its base adds, counted once on a cloud deployment (2026-11-10). */
+const VIEW_PAST_BOUND = 1;
+
+/** A record refused `EMBEDDED_REJECTED` once alone, as {@link System} refuses one past Convex's system timeout. */
+const UNTYPED = "untyped";
+
+class Settled {
+  static outcome(this: void, settled: Record<string, unknown> | undefined): string {
+    const held = settled?.outcome;
+    const outcome = typeof held === "string" ? held : "unsettled";
+    return outcome === "rejected" && settled?.code === "EMBEDDED_REJECTED" ? UNTYPED : outcome;
   }
 }
 
@@ -564,13 +597,14 @@ class Undercount {
       replay === undefined ||
       devices === undefined ||
       replays === undefined ||
-      devices - device >= replays - replay
+      replays - replay - (devices - device) <= VIEW_PAST_BOUND
     )
       return undefined;
     return `undercount: ${String(many.mode)} the device added ${devices - device} over ${String(many.calls)} calls, the replay ${replays - replay}`;
   }
 
   static of(this: void, spend: Record<string, unknown>): string | undefined {
+    if (spend.outcome !== "applied") return undefined;
     const device = Undercount.#spent(spend.predicted);
     const replay = Undercount.#spent(spend.replay);
     if (device === undefined || replay === undefined) return undefined;

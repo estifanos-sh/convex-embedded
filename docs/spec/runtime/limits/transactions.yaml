@@ -28,6 +28,26 @@ Query:
   from: [Convex, principles.Deterministic]
   checked: [reads]
 
+System:
+  rule: >-
+    Convex's system-operations timeout, the syscall time a run's whole call tree may spend, is a
+    limit no transaction metric counts and the device cannot predict, since it is elapsed time; it
+    reaches a client as an untyped Server Error that names no code, and plain Convex answers the
+    same mutation with it. A record past it is isolated and refused `EMBEDDED_REJECTED`, its device
+    keeping a `rejected` revision (sync/push.yaml, Untyped).
+  from: [Convex, sync/push.Untyped, principles.Events, principles.NoLoss]
+  checked: [ceiling]
+  source:
+    - name: Convex isolate termination
+      what: the system timeout, built as the `SystemTimeoutError` bad request
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/termination.rs
+    - name: Convex error redaction
+      what: the payload a client receives, a message with no error data
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/redaction.rs
+    - name: Convex sync worker
+      what: the mutation response carrying that payload
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/sync/src/worker.rs
+
 Predicted:
   rule: >-
     A device's run of a mutation it will push, nested calls included, holds its reads, writes,

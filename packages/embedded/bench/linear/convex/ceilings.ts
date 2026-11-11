@@ -259,6 +259,16 @@ export const own = replicated.mutation({
   },
 });
 
+/** The run's parents, which a device watches so `keeps` reads every one in its `owned` shape. */
+export const owners = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("parents")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect(),
+});
+
 /**
  * `calls` checkpoints, each after a nested call wrote its row: of rows the record inserts
  * (`inserted`), of the run's rows (`create`, answering each revision's id), or each the run's row
