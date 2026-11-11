@@ -44,13 +44,12 @@ extension Wire {
     static let fieldDocumentsWritten: Int = 4
     static let fieldBytesWritten: Int = 2048
     static let lineageBytesRead: Int = 512
-    static let componentIndexRanges: Int = 1
     static let componentRowBytes: Int = 256
     static let loadIndexRanges: Int = 7
     static let foldIndexRanges: Int = 12
     static let bornIndexRanges: Int = 5
     static let bornContainerIndexRanges: Int = 9
-    static let addressIndexRanges: Int = 2
+    static let addressIndexRanges: Int = 1
     static let viewIndexRanges: Int = 17
     static let viewContainerIndexRanges: Int = 3
     static let mintPage: Int = 32

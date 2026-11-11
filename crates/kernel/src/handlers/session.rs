@@ -759,10 +759,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .meter
             .rows(&def.name, 1, read.size)
             .map_err(typed)?;
-        self.state
-            .meter
-            .collaborative(&def.name, id, def.merge_fields.len())
-            .map_err(typed)?;
+        self.state.meter.held(&def.name, id).map_err(typed)?;
         Ok(Some(read.row))
     }
 

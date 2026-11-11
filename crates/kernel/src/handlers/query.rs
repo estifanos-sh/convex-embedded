@@ -652,7 +652,7 @@ impl Session<'_, '_> {
                 let id = document.id().map_err(|refusal| page_fault(&refusal))?;
                 self.state
                     .meter
-                    .collaborative(&stream.def.name, &id, fields)
+                    .held(&stream.def.name, &id)
                     .map_err(typed)?;
             }
         }

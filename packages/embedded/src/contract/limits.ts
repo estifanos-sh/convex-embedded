@@ -97,13 +97,15 @@ export const LIMITS_DECLARATION = {
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
-   * with collaborative fields the run reads or deletes; `componentIndexRanges`, each call of the
-   * component's own functions beyond the reads the device's own run of it counts, and
-   * `componentRowBytes` the row a mutation of the component's reads and writes;
+   * with collaborative fields the run deletes (a row it reads, by `get` or a query, reads none: a
+   * cloud deployment counts 1 a nested call that reads and writes its row, its point read, as the
+   * device does); `componentRowBytes` the row a mutation of the component's reads and writes, a
+   * call of the component's spending no more than the reads the device's own run of it counts (1
+   * for a `rev.create` or `rev.list` past its function's load on a cloud deployment, 2026-11-10);
    * `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or `rev.list`
-   * makes of a row the run did not insert, a checkpoint of a row the run inserted reading instead
-   * its place as it is taken (a cloud deployment counts 10 for a record's first `rev.create` of
-   * such a row, its load among them, and 2.1 for each later one, both together, over 88).
+   * makes of a row the run did not insert, besides its load once, a checkpoint of a row the run
+   * inserted reading instead its place as it is taken (a cloud deployment counts 8 for a record's
+   * first, its load among them, and 1 for each later one, 2026-11-10).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
    * calls, 2 on the local backend for the component as its package exports it, the one way an
    * application installs it (bundled from its source tree, every call reads 33 more);
@@ -134,13 +136,12 @@ export const LIMITS_DECLARATION = {
   fieldDocumentsWritten: 4,
   fieldBytesWritten: 2048,
   lineageBytesRead: 512,
-  componentIndexRanges: 1,
   componentRowBytes: 256,
   loadIndexRanges: 7,
   foldIndexRanges: 12,
   bornIndexRanges: 5,
   bornContainerIndexRanges: 9,
-  addressIndexRanges: 2,
+  addressIndexRanges: 1,
   viewIndexRanges: 17,
   viewContainerIndexRanges: 3,
   mintPage: 32,

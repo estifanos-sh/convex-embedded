@@ -55,6 +55,9 @@ pub(crate) const METRICS: [Metric; COUNT] = [
 /// Where a component's functions are named: a call of one the deployment runs in the component.
 const COMPONENT: &str = "_component/";
 
+/// The component's function the deployment looks a row's lineage up with.
+const LINEAGES: &str = "_component/embedded/fields:lineages";
+
 const OVER_LIMIT_HELP: &str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
 
 impl Metric {
@@ -344,8 +347,8 @@ fn missing() -> StorageError {
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
 /// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
-/// with collaborative fields read or deleted, and each field of a deleted one detached; and each
-/// nested call, its function's load once, a call of the component's, and the patch that seats each
+/// with collaborative fields deleted, and each of its fields detached; each lineage lookup of a
+/// revision's row; and each nested call, its function's load once and the patch that seats each
 /// row the run wrote a collaborative field of since the last, as an application function's call
 /// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
 /// patch of the row's collaborative fields alone already charged the write a seat defers. None of
@@ -356,9 +359,6 @@ struct Replay {
     loaded: FxHashSet<String>,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
-    /// The rows the run read since it last called or left an application function, and the rows it
-    /// inserted.
-    viewed: FxHashMap<String, FxHashSet<String>>,
     minted: FxHashMap<String, FxHashSet<String>>,
     /// How many fields `fields` holds.
     placed: usize,
@@ -671,36 +671,30 @@ impl Meter {
         ])
     }
 
-    /// A row `id` of `table`, with `fields` collaborative fields, the run read: its lineage.
-    pub(crate) fn collaborative(
-        &mut self,
-        table: &str,
-        id: &str,
-        fields: usize,
-    ) -> Result<(), StorageError> {
+    /// A row `id` of `table` the run read, which its run's frame holds from then on.
+    pub(crate) fn held(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
         slot(&mut Self::frame(replay)?.held, table)?.insert(id.to_owned());
-        if fields == 0 || !slot(&mut replay.viewed, table)?.insert(id.to_owned()) {
-            return Ok(());
-        }
-        self.predict(&[
-            (Metric::DocumentsRead, 1),
-            (Metric::BytesRead, Limits::LINEAGE_BYTES_READ),
-            (Metric::DatabaseQueries, 2),
-        ])
+        Ok(())
     }
 
-    /// The lineage lookup that names row `id` as every replica does, unless the run inserted it.
+    /// The lineage lookup that names row `id` as every replica does, unless the run inserted it:
+    /// a call of the component's `fields/lineages`, its load once.
     pub(crate) fn addressed(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        let Some(replay) = &self.replay else {
+        let Some(replay) = &mut self.replay else {
             return Ok(());
         };
         if replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
             return Ok(());
         }
-        self.predict(&[(Metric::DatabaseQueries, Limits::ADDRESS_INDEX_RANGES)])
+        let load = if replay.loaded.insert(LINEAGES.to_owned()) {
+            Limits::LOAD_INDEX_RANGES
+        } else {
+            0
+        };
+        self.predict(&[(Metric::DatabaseQueries, load + Limits::ADDRESS_INDEX_RANGES)])
     }
 
     /// A revision call of row `id`: the lookup that addresses its revision, unless the run
@@ -710,9 +704,9 @@ impl Meter {
     }
 
     /// A nested call of `name`: the modules it loads, once a function, since a call's reads of them
-    /// merge with the last's; for one of the component's, the call and, for a mutation, the
-    /// revision it names; and for an application function's, the seat of what the run wrote
-    /// since its last (docs/spec/mutations/nested.yaml, Seated).
+    /// merge with the last's; for a mutation of the component's, the revision it names; and for an
+    /// application function's, the seat of what the run wrote since its last
+    /// (docs/spec/mutations/nested.yaml, Seated).
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -732,15 +726,13 @@ impl Meter {
             0
         };
         if !component {
-            replay.viewed.clear();
             self.seat()?;
             if let Some(replay) = &mut self.replay {
                 Self::frame(replay)?;
                 replay.frames.push(Frame::default());
             }
         }
-        let call = usize::from(component) * Limits::COMPONENT_INDEX_RANGES;
-        self.predict(&[(Metric::DatabaseQueries, load + call)])?;
+        self.predict(&[(Metric::DatabaseQueries, load)])?;
         if mutation && component {
             self.predict(&[
                 (Metric::DocumentsRead, 1),
@@ -772,12 +764,11 @@ impl Meter {
         self.seat()
     }
 
-    /// A nested call of `name` returned or threw: the caller views again what an application
-    /// function's run of its own viewed.
+    /// A nested call of `name` returned or threw: an application function's frame answers its
+    /// caller.
     pub(crate) fn returned(&mut self, name: &str) {
         if let Some(replay) = &mut self.replay {
             if !name.starts_with(COMPONENT) {
-                replay.viewed.clear();
                 replay.answering = if replay.frames.len() > 1 {
                     replay.frames.pop()
                 } else {
@@ -836,7 +827,6 @@ impl Meter {
             self.used[metric.at()] = used;
         }
         if let Some(replay) = &mut self.replay {
-            replay.viewed.clear();
             replay.answering = None;
             if mark.unseated {
                 replay.seats.clear();

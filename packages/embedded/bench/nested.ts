@@ -50,11 +50,11 @@ const CALLS = Number(process.env.EMBEDDED_NESTED_CALLS ?? 4);
 const SAVES = Number(process.env.EMBEDDED_NESTED_SAVES ?? 3);
 /**
  * Past the device's ceiling of `saves` calls: each call charges at least its seat's read, its
- * text's view and hold, and its revision's component call, whatever the record's fixed part.
+ * text's view and hold, and its revision's lineage lookup, whatever the record's fixed part.
  */
 const REFUSED = Math.ceil(
   LIMITS.indexRanges /
-    (1 + LIMITS.viewIndexRanges + LIMITS.bornIndexRanges + LIMITS.componentIndexRanges),
+    (1 + LIMITS.viewIndexRanges + LIMITS.bornIndexRanges + LIMITS.addressIndexRanges),
 );
 /** Convex keeps a function execution's first 256 log lines. */
 const LINES = 256;
