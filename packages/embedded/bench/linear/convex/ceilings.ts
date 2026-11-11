@@ -249,6 +249,16 @@ export const peek = replicated.query({
   handler: async (ctx, { id }) => await ctx.db.get(id),
 });
 
+/** `count` parents of the run from `n` = `from`, which `keeps` rows name in its `owned` shape. */
+export const own = replicated.mutation({
+  args: { run: v.string(), from: v.number(), count: v.number() },
+  handler: async (ctx, { run, from, count }) => {
+    for (let n = from; n < from + count; n++)
+      await ctx.db.insert("parents", { run, n, status: "owner" });
+    return null;
+  },
+});
+
 /**
  * `calls` checkpoints, each after a nested call wrote its row: of rows the record inserts
  * (`inserted`), of the run's rows (`create`, answering each revision's id), or each the run's row
@@ -256,8 +266,8 @@ export const peek = replicated.query({
  * the run's row as it stood, retained by the component's `rev.retain` alone (`retain`). The
  * shapes besides: each row checkpointed before its write, the first nested call the
  * component's (`first`), its revisions listed (`listed`), a checkpoint made and removed
- * (`removed`), read again after a nested call read it and threw (`caught`), or after a nested
- * query read it (`peeked`).
+ * (`removed`), read again after a nested call read it and threw (`caught`), after a nested
+ * query read it (`peeked`), or of the run's rows each naming a parent of its own (`owned`).
  */
 export const keeps = replicated.mutation({
   args: {
@@ -273,6 +283,7 @@ export const keeps = replicated.mutation({
       v.literal("removed"),
       v.literal("caught"),
       v.literal("peeked"),
+      v.literal("owned"),
     ),
     revIds: v.array(v.string()),
   },
@@ -289,7 +300,20 @@ export const keeps = replicated.mutation({
         .query("nests")
         .withIndex("by_run", (q) => q.eq("run", run))
         .take(calls);
+      const owners =
+        mode === "owned"
+          ? await ctx.db
+              .query("parents")
+              .withIndex("by_run", (q) => q.eq("run", run))
+              .take(calls)
+          : [];
       for (const [at, row] of rows.entries()) {
+        const owner = owners[at];
+        if (owner !== undefined) {
+          await ctx.db.patch(row._id, { owner: owner._id });
+          made.push((await history.create(ctx, row._id)).revId);
+          continue;
+        }
         if (mode === "first") {
           made.push((await history.create(ctx, row._id)).revId);
           await ctx.runMutation(written, { id: row._id, body: `${row.body}?` });

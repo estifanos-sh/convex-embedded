@@ -8,6 +8,7 @@ use storage::walk::Walk;
 use storage::Filing;
 use value::{Domain, Hasher, Hex, Object, Value};
 
+use super::meter::Reference;
 use super::session::{fault, invalid, system, text, typed, unsupported, Fault, Session};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
@@ -76,11 +77,12 @@ impl Session<'_, '_> {
                 ));
             }
         }
+        let mut references = Vec::new();
+        let rev_id = self.revision_address(&expected, &mut references)?;
         self.state
             .meter
-            .revised(&expected.table, &expected.id)
+            .addressed(&expected.table, &expected.id, &references)
             .map_err(typed)?;
-        let rev_id = self.revision_address(&expected)?;
         let Value::Object(fields) = args else {
             return Ok(());
         };
@@ -186,21 +188,35 @@ impl Session<'_, '_> {
     }
 
     /// The revision's content address: its row and each id in its values named by lineage id, so
-    /// one state of one row has one id on the device and the deployment alike.
-    fn revision_address(&self, row: &Row) -> Result<String, Fault> {
+    /// one state of one row has one id on the device and the deployment alike; each id its values
+    /// hold goes to `references`.
+    fn revision_address(
+        &self,
+        row: &Row,
+        references: &mut Vec<Reference>,
+    ) -> Result<String, Fault> {
         let mut value = row.value.clone();
         if let Some(value) = &mut value {
             if let Some(walk) = self.table_walk(&row.table) {
                 walk.rewrite(value, &mut |tables, id| {
+                    let mut reference = Reference {
+                        tables: tables.to_vec(),
+                        id: id.to_owned(),
+                        moved: false,
+                    };
                     let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
+                        references.push(reference);
                         return Ok(None);
                     };
                     for table in tables {
                         let lineage = self.env.store.id().lineage(table, row)?;
                         if lineage != id {
+                            reference.moved = true;
+                            references.push(reference);
                             return Ok(Some(lineage));
                         }
                     }
+                    references.push(reference);
                     Ok(None)
                 })
                 .map_err(typed)?;

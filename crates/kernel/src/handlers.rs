@@ -844,8 +844,9 @@ impl Handlers {
                             checkpoints: Vec::new(),
                             files: Vec::new(),
                         });
-                        if state.replay.is_some() {
-                            state.meter.replays();
+                        let replays = state.replay.is_some().then(|| state.meter.replays(&args));
+                        if let Some(Err(error)) = replays {
+                            return Ran::failed(typed(error));
                         }
                     }
                 }

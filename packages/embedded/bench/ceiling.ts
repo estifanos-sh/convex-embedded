@@ -25,6 +25,7 @@ const trio = makeFunctionReference<"mutation">("ceilings:trio");
 const sorts = makeFunctionReference<"mutation">("ceilings:sorts");
 const mixes = makeFunctionReference<"mutation">("ceilings:mixes");
 const keeps = makeFunctionReference<"mutation">("ceilings:keeps");
+const own = makeFunctionReference<"mutation">("ceilings:own");
 const listed = makeFunctionReference<"query">("kinds:listed");
 const seed = makeFunctionReference<"mutation">("nests:seed");
 const got = makeFunctionReference<"query">("nests:get");
@@ -40,7 +41,7 @@ const PLAIN_SEEDED = 500;
 const KINDS = ["rich", "count", "set", "map", "nested", "page"];
 const MIXED = 4;
 /** `keeps` shapes beside its ceilings, each run at one call and at `SHAPED_CALLS`, under {@link Undercounted}. */
-const SHAPED = ["first", "listed", "removed", "caught", "peeked"] as const;
+const SHAPED = ["first", "listed", "removed", "caught", "peeked", "owned"] as const;
 const SHAPED_CALLS = 16;
 /** `mixes` of the `deep` field: an item holding `width` items, or `width` holding `width` each. */
 const DEEP: [string, number][] = [
@@ -192,6 +193,8 @@ export class CeilingCheck {
     const held = `held-${crypto.randomUUID().slice(0, 8)}`;
     for (let from = 0; from < NESTED; from += SEEDED)
       await device.mutation(seed, { run: held, from, count: SEEDED, body: "a" });
+    for (let from = 0; from < NESTED; from += SEEDED)
+      await device.mutation(own, { run: held, from, count: SEEDED });
     let unwatch = () => {};
     await new Promise<void>((resolve) => {
       unwatch = device.watch(list, { run: held }, (rows) => {
@@ -424,7 +427,7 @@ export class CeilingCheck {
     }
 
     stage = "keeps";
-    const kept = async (mode: "create" | "restore" | "retain", calls: number) => {
+    const kept = async (mode: "create" | "restore" | "retain" | "owned", calls: number) => {
       if (mode !== "restore") return await sent(keeps, { calls, mode, revIds: [] });
       const created = await sent(keeps, { calls, mode: "create", revIds: [] });
       spends.push(created);
@@ -434,11 +437,15 @@ export class CeilingCheck {
       for (const mode of ["restore", "retain"] as const) spends.push(await kept(mode, calls));
       spends.push(await sent(keeps, { calls, mode: "inserted", revIds: [] }));
     }
-    for (const mode of SHAPED)
-      for (const calls of [1, SHAPED_CALLS])
-        spends.push(await sent(keeps, { calls, mode, revIds: [] }));
+    for (const mode of SHAPED) {
+      const one = await sent(keeps, { calls: 1, mode, revIds: [] });
+      const many = await sent(keeps, { calls: SHAPED_CALLS, mode, revIds: [] });
+      spends.push(one, many);
+      const short = Undercount.step(one, many);
+      if (short !== undefined) failures.push(short);
+    }
     let created = 2 * admitted;
-    for (const mode of ["create", "restore", "retain"] as const) {
+    for (const mode of ["create", "restore", "retain", "owned"] as const) {
       stage = `keeps ${mode} ceiling`;
       let [fits, past] = [MIXED, mode === "restore" ? created : 2 * admitted];
       let spend: Record<string, unknown> | undefined;
@@ -543,6 +550,24 @@ class Undercount {
     return typeof queries === "number" && typeof predicted === "number"
       ? queries + predicted
       : undefined;
+  }
+
+  static step(
+    this: void,
+    one: Record<string, unknown>,
+    many: Record<string, unknown>,
+  ): string | undefined {
+    const spent = [one.predicted, one.replay, many.predicted, many.replay].map(Undercount.#spent);
+    const [device, replay, devices, replays] = spent;
+    if (
+      device === undefined ||
+      replay === undefined ||
+      devices === undefined ||
+      replays === undefined ||
+      devices - device >= replays - replay
+    )
+      return undefined;
+    return `undercount: ${String(many.mode)} the device added ${devices - device} over ${String(many.calls)} calls, the replay ${replays - replay}`;
   }
 
   static of(this: void, spend: Record<string, unknown>): string | undefined {

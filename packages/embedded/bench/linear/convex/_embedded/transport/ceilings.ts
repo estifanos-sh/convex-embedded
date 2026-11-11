@@ -12,6 +12,7 @@ const $transports = Transport.of($app, "ceilings", [
   "keeps",
   "mixed",
   "mixes",
+  "own",
   "peek",
   "saves",
   "sorts",
@@ -20,5 +21,18 @@ const $transports = Transport.of($app, "ceilings", [
   "write",
 ]);
 
-export const { ends, fails, fill, keeps, mixed, mixes, peek, saves, sorts, texts, trio, write } =
-  $transports;
+export const {
+  ends,
+  fails,
+  fill,
+  keeps,
+  mixed,
+  mixes,
+  own,
+  peek,
+  saves,
+  sorts,
+  texts,
+  trio,
+  write,
+} = $transports;

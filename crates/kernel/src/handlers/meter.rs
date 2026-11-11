@@ -57,6 +57,8 @@ const COMPONENT: &str = "_component/";
 
 /// The component's function the deployment looks a row's lineage up with.
 const LINEAGES: &str = "_component/embedded/fields:lineages";
+/// The component's function the deployment finds the hosted id of a minted one with.
+const NAMED: &str = "_component/embedded/fields:named";
 
 const OVER_LIMIT_HELP: &str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
 
@@ -347,8 +349,9 @@ fn missing() -> StorageError {
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
 /// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
-/// with collaborative fields deleted, and each of its fields detached; each lineage lookup of a
-/// revision's row; and each nested call, its function's load once and the patch that seats each
+/// with collaborative fields deleted, and each of its fields detached; each lineage lookup a
+/// revision's create, retain or list makes of its row and the ids its value holds; and each nested
+/// call, its function's load once and the patch that seats each
 /// row the run wrote a collaborative field of since the last, as an application function's call
 /// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
 /// patch of the row's collaborative fields alone already charged the write a seat defers. None of
@@ -360,6 +363,8 @@ struct Replay {
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
     minted: FxHashMap<String, FxHashSet<String>>,
+    /// The ids a lookup named by a lineage other than their own, which the deployment keeps.
+    named: FxHashSet<String>,
     /// How many fields `fields` holds.
     placed: usize,
     /// The rows the run wrote a collaborative field of since its last seat.
@@ -368,6 +373,14 @@ struct Replay {
     frames: Vec<Frame>,
     /// The nested call that returned last, until its answer reaches its caller.
     answering: Option<Frame>,
+}
+
+/// An id a revision's value holds: the tables its position names, and whether its lineage is
+/// another id than its own.
+pub(crate) struct Reference {
+    pub(crate) tables: Vec<String>,
+    pub(crate) id: String,
+    pub(crate) moved: bool,
 }
 
 pub(crate) struct Meter {
@@ -430,8 +443,8 @@ impl Meter {
     /// for the record and what the replay spends once: the loads of the run's own call and of its
     /// enqueue, and a call's load, held to the end, since every call, the deployment's after the
     /// handler among them, starts only with it free
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded).
-    pub(crate) fn replays(&mut self) {
+    /// (docs/spec/runtime/limits/transactions.yaml, Guarded); then the binding of `args`.
+    pub(crate) fn replays(&mut self, args: &Value) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
         for (metric, held) in [
             (
@@ -454,6 +467,75 @@ impl Meter {
         ] {
             self.predicted[metric.at()] = held as u64;
         }
+        self.bound(args)
+    }
+
+    /// The lookup a replay's binding of `args` makes, by the component's `fields/named`, of each
+    /// id they hold that a replica minted: its load once, and each `mints` page the ids reach, one
+    /// range apiece and, read as one range, the pages between.
+    fn bound(&mut self, args: &Value) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
+            return Ok(());
+        };
+        let mut pages: FxHashMap<(String, u64), FxHashSet<u64>> = FxHashMap::default();
+        Self::mints(args, &mut pages);
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let load = if replay.loaded.insert(NAMED.to_owned()) {
+            Limits::LOAD_INDEX_RANGES
+        } else {
+            0
+        };
+        let (mut ranges, mut documents, mut bytes) = (load, 0, 0);
+        for ((table, _), held) in &pages {
+            ranges += held.len();
+            documents += 2 * held.len() + 2;
+            bytes += (2 * held.len() + 2) * (Limits::MINT_BYTES + 2 * table.len());
+        }
+        self.predict(&[
+            (Metric::DatabaseQueries, ranges),
+            (Metric::DocumentsRead, documents),
+            (Metric::BytesRead, bytes),
+        ])
+    }
+
+    fn mints(value: &Value, pages: &mut FxHashMap<(String, u64), FxHashSet<u64>>) {
+        match value {
+            Value::String(text) => Self::minted(text, pages),
+            Value::Array(items) => {
+                for item in items {
+                    Self::mints(item, pages);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, item) in fields.iter() {
+                    Self::minted(key, pages);
+                    Self::mints(item, pages);
+                }
+            }
+            Value::Null
+            | Value::Int64(_)
+            | Value::Float64(_)
+            | Value::Boolean(_)
+            | Value::Bytes(_)
+            | Value::CommitTs => {}
+        }
+    }
+
+    fn minted(text: &str, pages: &mut FxHashMap<(String, u64), FxHashSet<u64>>) {
+        let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
+            return;
+        };
+        let Some(minted) = Minted::decode(text) else {
+            return;
+        };
+        let [prefix, counter] = [&minted.bits[..8], &minted.bits[8..]]
+            .map(|half| u64::from_be_bytes(half.try_into().unwrap_or_default()));
+        pages
+            .entry((table.to_owned(), prefix))
+            .or_default()
+            .insert(counter / Limits::MINT_PAGE as u64);
     }
 
     /// Adds `cost` to what the replay is predicted to spend, then refuses at the first metric it
@@ -680,27 +762,54 @@ impl Meter {
         Ok(())
     }
 
-    /// The lineage lookup that names row `id` as every replica does, unless the run inserted it:
-    /// a call of the component's `fields/lineages`, its load once.
-    pub(crate) fn addressed(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
+    /// The lineage lookup that names row `id` as every replica does: a call of the component's
+    /// `fields/lineages`, its load once, reading each of `references` too.
+    pub(crate) fn addressed(
+        &mut self,
+        table: &str,
+        id: &str,
+        references: &[Reference],
+    ) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        if replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
+        let minted = |tables: &[String], id: &str| {
+            tables
+                .iter()
+                .any(|table| replay.minted.get(table).is_some_and(|ids| ids.contains(id)))
+        };
+        let mut asked = FxHashSet::default();
+        if !replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
+            asked.insert(id);
+        }
+        for reference in references {
+            if !minted(&reference.tables, &reference.id) && !replay.named.contains(&reference.id) {
+                asked.insert(reference.id.as_str());
+            }
+        }
+        if asked.is_empty() {
             return Ok(());
         }
+        let rows = asked.len();
+        replay.named.extend(
+            references
+                .iter()
+                .filter(|reference| reference.moved)
+                .map(|reference| reference.id.clone()),
+        );
         let load = if replay.loaded.insert(LINEAGES.to_owned()) {
             Limits::LOAD_INDEX_RANGES
         } else {
             0
         };
-        self.predict(&[(Metric::DatabaseQueries, load + Limits::ADDRESS_INDEX_RANGES)])
-    }
-
-    /// A revision call of row `id`: the lookup that addresses its revision, unless the run
-    /// inserted it.
-    pub(crate) fn revised(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
-        self.addressed(table, id)
+        self.predict(&[
+            (
+                Metric::DatabaseQueries,
+                load + rows * Limits::ADDRESS_INDEX_RANGES,
+            ),
+            (Metric::DocumentsRead, rows),
+            (Metric::BytesRead, rows * Limits::LINEAGE_BYTES_READ),
+        ])
     }
 
     /// A nested call of `name`: the modules it loads, once a function, since a call's reads of them

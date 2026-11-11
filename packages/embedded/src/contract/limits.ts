@@ -97,13 +97,14 @@ export const LIMITS_DECLARATION = {
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
-   * with collaborative fields the run deletes (a row it reads, by `get` or a query, reads none: a
+   * a lineage lookup sends and each row with collaborative fields the run deletes (a row it reads, by `get` or a query, reads none: a
    * cloud deployment counts 1 a nested call that reads and writes its row, its point read, as the
    * device does); `componentRowBytes` the row a mutation of the component's reads and writes, a
    * call of the component's spending no more than the reads the device's own run of it counts (1
    * for a `rev.create` or `rev.list` past its function's load on a cloud deployment, 2026-11-10);
    * `addressIndexRanges`, the `fields/lineages` lookup a `rev.create`, `rev.retain` or `rev.list`
-   * makes of a row the run did not insert, besides its load once, a checkpoint of a row the run
+   * makes of each row it sends, the row and each id its value holds that the run did not insert
+   * nor an earlier lookup name by another lineage, besides its load once, a checkpoint of a row the run
    * inserted reading instead its place as it is taken (a cloud deployment counts 8 for a record's
    * first, its load among them, and 1 for each later one, 2026-11-10).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
@@ -116,7 +117,8 @@ export const LIMITS_DECLARATION = {
    * `viewContainerIndexRanges`, each collaborative field a record writes, its `B` view and logged
    * rows, and each list or tree its kind declares: a text's view on its stale snapshot, a
    * transaction of its own whose load it counts, read 17 on a cloud deployment (2026-11-10).
-   * `mintPage`: the ids one `mints` page files (`component/sequenced/lineage.ts`);
+   * `mintPage`: the ids one `mints` page files (`component/sequenced/lineage.ts`), which the
+   * replay's `fields/named` binding of a record's arguments reads for each minted id they hold;
    * `stepArgumentBytes`: the arguments of a step the component schedules itself (a sequencer wake,
    * a field's reap, a pass's run), a `fieldRef` or a key at most; `detach*`, each collaborative
    * field of a row a record deletes (`component/sequenced/detached.ts`): its marker and head read,

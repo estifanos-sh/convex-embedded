@@ -17,6 +17,7 @@ export const { replicated, revisions } = new Module({
       keeps: "mutation",
       mixed: "mutation",
       mixes: "mutation",
+      own: "mutation",
       peek: "query",
       saves: "mutation",
       sorts: "mutation",

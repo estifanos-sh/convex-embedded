@@ -176,6 +176,7 @@ export default defineEmbeddedSchema({
     second: v.optional(e.text()),
     third: v.optional(e.text()),
     spent: v.optional(v.any()),
+    owner: v.optional(v.id("parents")),
   }).index("by_run", ["run", "n"]),
   // The `hosted schedule` gate's rows (`crates/bench/src/scale/device.rs`): each names the job its
   // replicated mutation scheduled of a hosted one.
