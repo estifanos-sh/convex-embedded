@@ -144,6 +144,13 @@ const name = (event: Record<string, unknown>): string => {
 };
 
 const grant = makeFunctionReference<"mutation">("fieldlog:grant");
+const tailed = makeFunctionReference<"query">("fieldlog:tail");
+
+export interface Tailed {
+  readonly rows: readonly { readonly row: ArrayBuffer; readonly refused?: true }[];
+  readonly cursor: unknown;
+  readonly more: boolean;
+}
 
 const number = (value: unknown): number => (typeof value === "number" ? value : 0);
 
@@ -191,29 +198,20 @@ export class Author {
     this.upTo = upTo;
   }
 
+  async tail(cursor: unknown): Promise<Tailed | undefined> {
+    const answer = (await this.gate.hosted.query(tailed, {
+      field: this.ref,
+      cursor,
+      ...(this.upTo === undefined ? {} : { upTo: this.upTo }),
+    })) as Tailed | null;
+    return answer ?? undefined;
+  }
+
   async catchUp(): Promise<void> {
     await this.grant();
     if (this.cap === undefined) return;
     for (;;) {
-      const answer = await this.gate.hosted.query(pull, {
-        request: {
-          kind: "feed",
-          runtime: RUNTIME,
-          fields: [
-            {
-              field: this.ref,
-              cursor: this.#cursor,
-              ...(this.cap === undefined ? {} : { cap: this.cap }),
-              ...(this.upTo === undefined ? {} : { upTo: this.upTo }),
-            },
-          ],
-        },
-      });
-      const tail = (
-        answer as {
-          tails: { rows: { row: ArrayBuffer; refused?: true }[]; cursor: unknown; more: boolean }[];
-        }
-      ).tails[0];
+      const tail = await this.tail(this.#cursor);
       if (tail === undefined) return;
       const decoded = tail.rows.map((held) => ({
         row: Row.decode(new Uint8Array(held.row)),

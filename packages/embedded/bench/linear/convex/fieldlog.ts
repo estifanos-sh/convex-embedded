@@ -12,6 +12,7 @@ import { ConvexError, v } from "convex/values";
 
 import { components } from "../../../../../demos/notes/convex/_generated/api";
 import { Seal } from "../../../src/lib/digest";
+import { LIMITS } from "../../../src/lib/limits";
 import type schema from "./schema";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
@@ -105,18 +106,21 @@ export const slow = mutation({
     limit: v.optional(v.number()),
     keep: v.optional(v.boolean()),
   },
-  handler: async (ctx, { spins, keep, ...named }) => {
+  handler: async (ctx, { spins, keep, ref, limit }) => {
     let spun = 0;
     for (let n = 0; n < spins; n += 1) spun = (spun + n) % 7;
-    await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), named);
-    return keep === true ? await held(ctx, named.ref) : spun;
+    await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), {
+      ref,
+      ...(limit === undefined ? {} : { limit }),
+    });
+    return keep === true ? await held(ctx, ref) : spun;
   },
 });
 
 export const step = mutation({
   args: { table: v.string(), rowId: v.string(), field: v.string(), ref: v.string() },
-  handler: async (ctx, named) =>
-    await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), named),
+  handler: async (ctx, { ref }) =>
+    await ctx.runMutation(makeFunctionReference<"mutation">(FOLD), { ref }),
 });
 
 export const burn = mutation({
@@ -275,6 +279,22 @@ export const view = query({
   handler: async (ctx, args) =>
     (await ctx.runQuery(components.embedded.fields.view, { entered: true, fields: [args] }))
       .fields[0],
+});
+
+/** A field's log past `cursor`, one tail as a `rows` read's follow reads it, bound by `upTo`. */
+export const tail = query({
+  args: { field: v.string(), cursor: v.any(), upTo: v.optional(v.int64()) },
+  handler: async (ctx, { field, cursor, upTo }) => {
+    const [read] = await ctx.runQuery(components.embedded.fields.tails, {
+      fields: [{ field, cursor, ...(upTo === undefined ? {} : { upTo }) }],
+      room: {
+        bytes: LIMITS.pageBytesRead,
+        documents: LIMITS.pageDocumentsRead,
+        ranges: LIMITS.pageIndexRanges,
+      },
+    });
+    return read ?? null;
+  },
 });
 
 export const grant = mutation({

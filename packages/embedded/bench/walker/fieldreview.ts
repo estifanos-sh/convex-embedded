@@ -183,7 +183,7 @@ export class FieldReview {
       ["review naming: a rendering record naming an unsettled row", () => review.naming()],
       ["review reopen: a removed holder's open", () => review.reopen()],
       ["review oracle: an open with no capability", () => review.oracle()],
-      ["review shown: a stale capability's answer", () => review.shown()],
+      ["review shown: a removed holder's read naming another replica", () => review.shown()],
       ["review unrendered: rows at or below the bound", () => review.unrendered()],
       ["review history: a capability reads the log", () => review.history()],
       ["review columns: a read row's plain columns", () => review.columns()],
@@ -856,14 +856,7 @@ export class FieldReview {
     let cursor: unknown = null;
     let reads = 0;
     for (let more = true; more && reads < 8; reads += 1) {
-      const answer = (await gate.hosted.query(pull, {
-        request: {
-          kind: "feed",
-          runtime: a.batch([]).request.runtime,
-          fields: [{ field: a.ref, cursor, cap: a.cap, upTo: a.upTo }],
-        },
-      })) as { tails: { rows: unknown[]; more: boolean; cursor: unknown }[] };
-      const [tail] = answer.tails;
+      const tail = await a.tail(cursor);
       print(`  read ${reads}: ${tail?.rows.length} rows, more ${tail?.more}`);
       cursor = tail?.cursor ?? null;
       more = tail?.more === true;
@@ -1234,7 +1227,7 @@ export class FieldReview {
       );
       return "";
     }
-    const tail = await this.#alice.feed(note.ref, cap, upTo);
+    const tail = await this.#alice.feed(note.id, upTo);
     const text = typeof tail === "string" ? tail : inserted(tail);
     print(
       `  ${what}: bound ${upTo === note.grant.upTo ? "as held" : "later"}, the feed reads "${text.slice(0, 70)}"`,
@@ -1246,7 +1239,7 @@ export class FieldReview {
     const { gate } = this;
     const secret = "before, then carol's secret";
     const note = await this.#lost("before", secret);
-    const held = await this.#alice.feed(note.ref, note.grant.cap, note.grant.upTo);
+    const held = await this.#alice.feed(note.id, note.grant.upTo);
     print(`  her old capability alone reads "${typeof held === "string" ? held : inserted(held)}"`);
     const bare = await this.#read(
       "an open with no digest",
@@ -1294,10 +1287,7 @@ export class FieldReview {
       cap?: string;
       upTo?: bigint;
     };
-    const tail =
-      fresh === undefined
-        ? "refused"
-        : await this.#alice.feed(Lineage.ref(TABLE, unstarted, FIELD), fresh, upTo);
+    const tail = fresh === undefined ? "refused" : await this.#alice.feed(unstarted, upTo);
     const unstartedText = typeof tail === "string" ? tail : inserted(tail);
     print(`  a removed holder's no-digest open of an unstarted field reads "${unstartedText}"`);
     gate.check(
@@ -1331,25 +1321,12 @@ export class FieldReview {
   async shown(): Promise<void> {
     const { gate } = this;
     const note = await this.#lost("before", "before, then carol's secret");
-    const answer = (await this.#alice.hosted.query(pull, {
-      request: {
-        kind: "feed",
-        runtime: {
-          schemaHash: "",
-          moduleGraphHash: "",
-          contractId: note.author.batch([]).request.runtime.contractId,
-        },
-        fields: [{ field: note.ref, cursor: null, cap: note.grant.cap, upTo: note.grant.upTo }],
-      },
-    })) as { tails: { shown?: ArrayBuffer }[] };
-    const [tail] = answer.tails;
-    const shown = tail?.shown?.byteLength ?? 0;
-    const writer = note.writes.writer.hex;
-    const hex = tail?.shown === undefined ? "" : Buffer.from(tail.shown).toString("hex");
+    const tail = await this.#alice.feed(note.id, note.grant.upTo, note.writes.replicaId);
+    const shown = typeof tail === "string" ? undefined : tail.shown;
     print(
-      `  the stale capability's answer holds shown of ${shown} bytes; names carol's writer: ${hex.includes(writer)}`,
+      `  her read naming carol's replica answers ${typeof tail === "string" ? tail : `shown ${String(shown)}`}`,
     );
-    gate.check(!hex.includes(writer), "a stale capability's answer names a writer of a later row");
+    gate.check(shown === undefined, "a removed holder's read answers another replica's shown");
   }
 
   async unrendered(): Promise<void> {
@@ -1382,14 +1359,14 @@ export class FieldReview {
     ]);
     print(`  a row committed, its settle held: ${written?.outcome}`);
     const page = await this.#alice.grant("guarded:read", id);
-    const before = await this.#alice.feed(ref, page.cap, page.upTo);
+    const before = await this.#alice.feed(id, page.upTo);
     print(
       `  a page at S after it: ${canonicalJson((page.held ?? null) as Value)}; the feed at S: "${typeof before === "string" ? before : inserted(before)}"`,
     );
     await this.#alice.hosted.mutation(give, { id, to: "carol" });
     await gate.hosted.mutation(release, { job, table: TABLE, rowId: id, field: FIELD, ref });
     await gate.idle();
-    const after = await this.#alice.feed(ref, page.cap, page.upTo);
+    const after = await this.#alice.feed(id, page.upTo);
     print(
       `  access lost, the settle released; the same capability reads "${typeof after === "string" ? after : inserted(after)}"`,
     );
@@ -1398,7 +1375,7 @@ export class FieldReview {
   async history(): Promise<void> {
     const { gate } = this;
     const note = await this.#note("alice's old draft");
-    const { author, id, ref } = note;
+    const { author, id } = note;
     await author.catchUp();
     await author.send([this.#written(author, "published")]);
     await gate.idle();
@@ -1406,7 +1383,7 @@ export class FieldReview {
     await gate.idle();
     const page = await this.#bob.grant("guarded:read", id);
     print(`  bob's page holds ${canonicalJson((page.held ?? null) as Value)}`);
-    const tail = await this.#bob.feed(ref, page.cap, page.upTo);
+    const tail = await this.#bob.feed(id, page.upTo);
     print(`  bob's feed from null reads "${typeof tail === "string" ? tail : inserted(tail)}"`);
   }
 

@@ -26,7 +26,12 @@ export class Device {
     return Promise.race([
       waiting,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`${what()} within ${this.settleMs} ms`)), this.settleMs),
+        setTimeout(() => {
+          const state = JSON.stringify(this.replica.state());
+          void this.stall().then((said) =>
+            reject(new Error(`${what()} within ${this.settleMs} ms: ${state}; ${said}`)),
+          );
+        }, this.settleMs),
       ),
     ]);
   }

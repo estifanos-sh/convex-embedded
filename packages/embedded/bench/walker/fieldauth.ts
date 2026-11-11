@@ -36,8 +36,12 @@ interface Grant {
   readonly refusal: string | undefined;
 }
 
+type Span = Record<string, unknown> & { readonly lo?: ArrayBuffer };
+
 interface Tail {
   readonly rows: readonly { readonly row: ArrayBuffer }[];
+  readonly shown?: number;
+  readonly upTo?: bigint;
 }
 
 const print = (line: string): void => {
@@ -118,30 +122,50 @@ export class Caller {
     );
   }
 
-  async feed(
-    ref: string,
-    cap: string | undefined,
-    upTo: bigint | undefined,
-  ): Promise<Tail | string> {
+  async span(id: string): Promise<Span | string> {
     try {
-      const answer = (await this.hosted.query(pull, {
-        request: {
-          kind: "feed",
-          runtime: RUNTIME,
-          fields: [
-            {
-              field: ref,
-              cursor: null,
-              ...(cap === undefined ? {} : { cap }),
-              ...(upTo === undefined ? {} : { upTo }),
-            },
-          ],
-        },
-      })) as { tails: Tail[] };
-      return answer.tails[0] ?? "no tail";
+      const opened = (await this.hosted.query(pull, {
+        request: { kind: "open", runtime: RUNTIME, functionName: "guarded:read", args: { id } },
+      })) as { spans: ({ dirty: boolean } & Span)[] };
+      const [held] = opened.spans;
+      if (held === undefined) return "no page";
+      const { dirty: _dirty, ...span } = held;
+      return span;
     } catch (error) {
       return refusal(error);
     }
+  }
+
+  async follow(span: Span, id: string, upTo?: bigint, own?: string): Promise<Tail | string> {
+    try {
+      const answer = (await this.hosted.query(pull, {
+        request: {
+          kind: "rows",
+          runtime: RUNTIME,
+          ...span,
+          known: new ArrayBuffer(0),
+          follows: [
+            {
+              field: Lineage.ref(TABLE, id, FIELD),
+              cursor: null,
+              behind: true,
+              ...(upTo === undefined ? {} : { upTo }),
+              ...(own === undefined ? {} : { own }),
+            },
+          ],
+        },
+      })) as { tails?: Tail[]; refused?: string; code?: string; data?: string };
+      if (answer.refused !== undefined)
+        return `refused ${answer.code ?? answer.refused}${answer.data === undefined ? "" : ` ${answer.data}`}`;
+      return answer.tails?.[0] ?? "no tail";
+    } catch (error) {
+      return refusal(error);
+    }
+  }
+
+  async feed(id: string, upTo?: bigint, own?: string): Promise<Tail | string> {
+    const span = await this.span(id);
+    return typeof span === "string" ? span : await this.follow(span, id, upTo, own);
   }
 
   async seed(
@@ -201,7 +225,7 @@ export class FieldAuth {
     await auth.#alice.open();
     await auth.#bob.open();
     for (const [label, section] of [
-      ["the feed", () => auth.feed()],
+      ["a page's follow", () => auth.feed()],
       ["seeding through open", () => auth.seed()],
       ["after losing access", () => auth.lost()],
       ["a page that refuses its caller", () => auth.denied()],
@@ -243,6 +267,14 @@ export class FieldAuth {
     );
   }
 
+  #typed(what: string, answer: Tail | string): void {
+    this.gate.check(
+      typeof answer === "string" && /^refused [A-Z_]+(?: |$)|"code":/.test(answer),
+      `${what}: answered ${typeof answer === "string" ? answer : `${answer.rows.length} rows, ${inserted(answer)}`}`,
+    );
+    if (typeof answer === "string") print(`    ${what}: ${answer.slice(0, 90)}`);
+  }
+
   #refused(what: string, answer: Tail | string): void {
     this.gate.check(
       typeof answer === "string",
@@ -252,20 +284,55 @@ export class FieldAuth {
   }
 
   async feed(): Promise<void> {
-    const { ref, grant } = await this.#note("alice's secret");
-    const own = await this.#alice.feed(ref, grant.cap, grant.upTo);
+    const { id, author, grant } = await this.#note("alice's secret");
+    const own = await this.#alice.feed(id, grant.upTo);
     this.gate.check(
       typeof own !== "string" && inserted(own) === "alice's secret",
-      `the holder's feed answered ${typeof own === "string" ? own : inserted(own)}`,
+      `the holder's read answered ${typeof own === "string" ? own : inserted(own)}`,
     );
-    this.#refused("no capability", await this.#bob.feed(ref, undefined, grant.upTo));
-    this.#refused("a forged capability", await this.#bob.feed(ref, "0".repeat(32), grant.upTo));
-    this.#refused(
-      "another identity's capability",
-      await this.#bob.feed(ref, grant.cap, grant.upTo),
+    this.#refused("another identity's read", await this.#bob.feed(id, grant.upTo));
+    const span = await this.#alice.span(id);
+    if (typeof span === "string") {
+      this.gate.fail(`alice's own open refused: ${span}`);
+      return;
+    }
+    this.#typed(
+      "a forged capability",
+      await this.#bob.follow({ ...span, lo: new Uint8Array(36).buffer }, id, grant.upTo),
     );
-    if (grant.upTo !== undefined)
-      this.#refused("a raised bound", await this.#alice.feed(ref, grant.cap, grant.upTo + 1n));
+    this.#typed("another identity's capability", await this.#bob.follow(span, id, grant.upTo));
+    const other = String(await this.#alice.hosted.mutation(create, {}));
+    await this.gate.idle();
+    await this.#alice.hosted.mutation(outside, { id: other, plain: "alice's other note" });
+    await this.gate.idle();
+    const unreturned = await this.#alice.follow(span, other);
+    this.gate.check(
+      typeof unreturned === "string" || unreturned.rows.length === 0,
+      `a follow of a row the run does not return: answered ${typeof unreturned === "string" ? unreturned : `${unreturned.rows.length} rows, ${inserted(unreturned)}`}`,
+    );
+    print(
+      `    a follow of a row the run does not return: ${typeof unreturned === "string" ? unreturned : `${unreturned.rows.length} rows`}`,
+    );
+    const raised = await this.#alice.follow(span, id, 2n ** 62n);
+    if (typeof raised === "string" || raised.upTo === undefined) {
+      this.gate.fail(
+        `a raised bound: answered ${typeof raised === "string" ? raised : "no bound"}`,
+      );
+      return;
+    }
+    this.gate.check(raised.upTo < 2n ** 62n, `a raised bound answered upTo ${raised.upTo}`);
+    const [later] = await author.send([this.#written(author, " later")]);
+    this.gate.check(later?.outcome === "merge", `alice's later write answered ${later?.outcome}`);
+    await this.gate.idle();
+    const bounded = await this.#alice.follow(span, id, raised.upTo);
+    const read = typeof bounded === "string" ? bounded : inserted(bounded);
+    this.gate.check(
+      typeof bounded !== "string" &&
+        !read.includes("later") &&
+        (bounded.upTo === undefined || bounded.upTo <= raised.upTo),
+      `a raised bound's snapshot, read after a later write: answered ${read} upTo ${typeof bounded === "string" ? "-" : bounded.upTo}`,
+    );
+    print(`    a raised bound: upTo ${raised.upTo}; after a later write at that bound: ${read}`);
   }
 
   async seed(): Promise<void> {
@@ -303,7 +370,7 @@ export class FieldAuth {
       this.gate.fail(`alice's own open refused: ${held}`);
       return;
     }
-    const tail = await this.#alice.feed(ref, held.cap, held.upTo);
+    const tail = await this.#alice.feed(id, held.upTo);
     this.gate.check(
       typeof tail !== "string" && inserted(tail) === "imported",
       `the seed's rows answered ${typeof tail === "string" ? tail : inserted(tail)}`,
@@ -316,7 +383,7 @@ export class FieldAuth {
   }
 
   async lost(): Promise<void> {
-    const { id, ref, grant } = await this.#note("before");
+    const { id, grant } = await this.#note("before");
     const carol = await new Caller(this.gate.url, "carol", this.gate.epoch).open();
     await this.#alice.hosted.mutation(give, { id, to: "carol" });
     await this.gate.idle();
@@ -341,7 +408,7 @@ export class FieldAuth {
     await this.gate.idle();
     const again = await this.#alice.grant("guarded:read", id);
     this.gate.check(again.cap === undefined, "a page refusing alice still handed her a capability");
-    const stale = await this.#alice.feed(ref, grant.cap, grant.upTo);
+    const stale = await this.#alice.feed(id, grant.upTo);
     const read = typeof stale === "string" ? stale : inserted(stale);
     this.gate.check(
       !read.includes("secret"),
@@ -361,7 +428,7 @@ export class FieldAuth {
   }
 
   async pushed(): Promise<void> {
-    const { id, ref, grant } = await this.#note("alice's text");
+    const { id, grant } = await this.#note("alice's text");
     const bob = this.#bob.author(id, { cap: undefined, upTo: undefined });
     const [denied] = await bob.send([this.#written(bob, "bob's text")]);
     this.gate.check(
@@ -401,7 +468,7 @@ export class FieldAuth {
     print(`    a record carrying a row of alice's started field answered ${second?.outcome}`);
     await this.gate.idle();
     const opened = await this.#alice.grant("guarded:read", id);
-    const tail = await this.#alice.feed(ref, opened.cap, opened.upTo);
+    const tail = await this.#alice.feed(id, opened.upTo);
     this.gate.check(
       typeof tail !== "string" &&
         tail.rows.every(
