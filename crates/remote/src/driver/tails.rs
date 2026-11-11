@@ -20,7 +20,6 @@ pub(crate) struct Tails {
     parked: BTreeSet<String>,
     dropped: Vec<Place>,
     relisted: Vec<Place>,
-    owed: BTreeSet<String>,
     read: BTreeSet<String>,
     behind: BTreeSet<String>,
     shown: Vec<(Place, u64, bool)>,
@@ -59,11 +58,6 @@ impl Tails {
         let mut named = BTreeSet::new();
         for field in followed {
             named.insert(field.reference.clone());
-            if field.unanswered || field.owed {
-                self.owed.insert(field.reference.clone());
-            } else {
-                self.owed.remove(&field.reference);
-            }
             let behind =
                 !self.read.contains(&field.reference) || self.behind.contains(&field.reference);
             self.pages
@@ -167,9 +161,6 @@ impl Tails {
     }
 
     pub(crate) fn naming(&mut self, place: &Place) -> Vec<Arc<str>> {
-        if let Some(reference) = self.references.get(place) {
-            self.owed.insert(reference.clone());
-        }
         self.references
             .get(place)
             .and_then(|reference| self.pages.get(reference))
@@ -220,7 +211,6 @@ impl Tails {
         self.read.remove(reference);
         self.behind.remove(reference);
         self.parked.remove(reference);
-        self.owed.remove(reference);
         if let Some(place) = self.places.remove(reference) {
             self.references.remove(&place);
             self.dropped.push(place);
@@ -246,33 +236,6 @@ impl Tails {
             if let Some(place) = self.places.get(reference) {
                 self.relisted.push(place.clone());
             }
-        }
-    }
-
-    pub(crate) fn owes(&self, page_id: &str) -> bool {
-        self.named
-            .get(page_id)
-            .is_some_and(|named| named.iter().any(|reference| self.owed.contains(reference)))
-    }
-
-    pub(crate) fn places_of(&self, page_id: &str) -> Vec<(String, Place)> {
-        self.named
-            .get(page_id)
-            .into_iter()
-            .flatten()
-            .filter_map(|reference| Some((reference.clone(), self.places.get(reference)?.clone())))
-            .collect()
-    }
-
-    pub(crate) fn owe(&mut self, place: &Place) {
-        if let Some(reference) = self.references.get(place) {
-            self.owed.insert(reference.clone());
-        }
-    }
-
-    pub(crate) fn settle(&mut self, place: &Place) {
-        if let Some(reference) = self.references.get(place) {
-            self.owed.remove(reference);
         }
     }
 

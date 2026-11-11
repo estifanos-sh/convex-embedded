@@ -47,6 +47,10 @@ enum Pushes {
 }
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the fake deployment: what it seals, flips and returns"
+)]
 struct Setup {
     answers: Answers,
     sealing: bool,
@@ -57,6 +61,7 @@ struct Setup {
     reach: Option<usize>,
     flips: bool,
     split: Option<u64>,
+    plain: bool,
 }
 
 impl Default for Setup {
@@ -71,6 +76,7 @@ impl Default for Setup {
             reach: None,
             flips: false,
             split: None,
+            plain: false,
         }
     }
 }
@@ -137,11 +143,19 @@ struct Played {
     room: usize,
     opens: usize,
     quiet: bool,
+    /// The rows a quiet deployment answered and holds back from its log.
+    stashed: Vec<String>,
     /// The deployment's run no longer returns the rows.
     gone: bool,
     /// The query answers two pages, the rows on the one this names and none on the other.
     split: Option<u64>,
     identity: Option<u64>,
+    /// The query returns its rows as an array, as a query that collects them does.
+    plain: bool,
+    /// The field rows the pushed records carried.
+    fielded: usize,
+    /// The bytes of every frame the driver sent.
+    sent: usize,
 }
 
 #[derive(Default)]
@@ -239,14 +253,20 @@ impl Played {
             .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
             .collect::<Vec<_>>()
             .join(",");
+        let path = if self.plain { "" } else { "/page" };
         let rows = carried
             .clone()
-            .map(|at| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"r{at}"}}"#))
+            .map(|at| format!(r#"{{"path":"{path}/{at}","table":"notes","rowId":"r{at}"}}"#))
             .collect::<Vec<_>>()
             .join(",");
         let result = vec!["null"; carried.len()].join(",");
+        let result = if self.plain {
+            format!("[{result}]")
+        } else {
+            format!(r#"{{"page":[{result}],"isDone":true,"continueCursor":"c"}}"#)
+        };
         format!(
-            r#"{{"members":[{members}],"changes":[{}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{hash}"}}"#,
+            r#"{{"members":[{members}],"changes":[{}],"files":[],"result":{result},"resultRows":[{rows}],"resultHash":"{hash}"}}"#,
             self.changes(function, carried)
         )
     }
@@ -271,7 +291,10 @@ impl Played {
             let mut frames = Vec::new();
             for effect in self.driver.effects() {
                 match effect {
-                    Effect::Send { frame, .. } => frames.push(frame),
+                    Effect::Send { frame, .. } => {
+                        self.sent += frame.len();
+                        frames.push(frame);
+                    }
                     Effect::Ended(ended) => {
                         self.ended = Some(ended.map_err(|exit| exit.message));
                     }
@@ -858,12 +881,16 @@ impl Played {
         let mut answers = Vec::new();
         for record in request["records"].as_array().into_iter().flatten() {
             for field in record["fields"].as_array().into_iter().flatten() {
+                self.fielded += 1;
                 let bytes = super::driver::unbase64(field["row"]["$bytes"].as_str().unwrap_or(""));
                 let mut row = Row::decode(&bytes).map_err(|error| error.to_string())?;
                 row.stamp = 2;
                 self.authored = row.counter;
-                if !self.quiet {
-                    self.log.push(super::driver::base64(&row.encode()));
+                let row = super::driver::base64(&row.encode());
+                if self.quiet {
+                    self.stashed.push(row);
+                } else {
+                    self.log.push(row);
                 }
             }
             answers.push(
@@ -1032,6 +1059,16 @@ impl Played {
         setup: Setup,
         functions: &[&str],
     ) -> Result<(Self, Arc<EmbeddedStore>), String> {
+        Self::served(store, entropy, setup, functions, Served::default())
+    }
+
+    fn served(
+        store: Arc<EmbeddedStore>,
+        entropy: &mut value::Entropy,
+        setup: Setup,
+        functions: &[&str],
+        served: Served,
+    ) -> Result<(Self, Arc<EmbeddedStore>), String> {
         let reader = Arc::clone(&store);
         let mut driver = super::driver::open(
             store,
@@ -1072,7 +1109,7 @@ impl Played {
             sealed: Vec::new(),
             rows: Vec::new(),
             ended: None,
-            served: Served::default(),
+            served,
             feeds: BTreeMap::new(),
             seeds: 0,
             reads: 0,
@@ -1106,9 +1143,13 @@ impl Played {
             room: 8192,
             opens: OPENS,
             quiet: false,
+            stashed: Vec::new(),
             gone: false,
             split: setup.split,
             identity: None,
+            plain: setup.plain,
+            fielded: 0,
+            sent: 0,
         };
         played.drain()?;
         Ok((played, reader))
@@ -1690,7 +1731,7 @@ fn lagged_ops(dir: &Path, n: usize) -> Result<u64, String> {
     let before = reader.maintenance().counters().operations;
     reader
         .fields()
-        .unanswered(&place)
+        .pending(&place)
         .map_err(|error| error.to_string())?;
     Ok(reader.maintenance().counters().operations - before)
 }
@@ -2255,6 +2296,275 @@ fn identified_gate(dir: &Path) -> Result<bool, String> {
         )
     );
     Ok(pass & held)
+}
+
+#[derive(Clone, Copy)]
+enum Plain {
+    Held,
+    Dropped,
+    Deferred,
+    Reopened,
+    Left,
+    LeftThenDropped,
+    Identity,
+}
+
+/// A driver standing over the store the played one left, with the deployment's state carried.
+impl Played {
+    fn restarted(
+        mut played: Self,
+        reader: &Arc<EmbeddedStore>,
+        entropy: &mut value::Entropy,
+        setup: Setup,
+        quiet: bool,
+    ) -> Result<Self, String> {
+        let log = std::mem::take(&mut played.log);
+        let stashed = std::mem::take(&mut played.stashed);
+        let served = std::mem::take(&mut played.served);
+        let (pushed, fielded) = (played.pushed, played.fielded);
+        let Self { driver, .. } = played;
+        drop(driver.retire());
+        let (mut next, _) = Self::served(Arc::clone(reader), entropy, setup, &[], served)?;
+        next.log = log;
+        next.stashed = stashed;
+        next.pushed += pushed;
+        next.fielded += fielded;
+        next.quiet = quiet;
+        Ok(next)
+    }
+}
+
+/// What the write of `plain` left: fields waiting, let go, records pushed, field rows pushed,
+/// and for a dropped query the store subscriptions held once dropped and once its field landed,
+/// and the bytes the driver sent between.
+struct Planed {
+    waiting: usize,
+    let_go: u64,
+    pushed: usize,
+    fielded: usize,
+    held: (usize, usize),
+    sent: usize,
+}
+
+/// docs/spec/sync/pages.yaml, Held, Closing; docs/spec/fields/log.yaml, Unlanded, Owed: a write of
+/// a field of a row only a plain query returns, the query held through its push or dropped before
+/// its field's log lands or before the deployment shows its row, the store reopened or its
+/// identity accepted between.
+fn plain(dir: &Path, case: Plain) -> Result<Planed, String> {
+    let dropped = !matches!(case, Plain::Held);
+    let setup = Setup {
+        answers: if matches!(case, Plain::Held | Plain::Deferred | Plain::Left) {
+            Answers::Now
+        } else {
+            Answers::Withheld
+        },
+        pushes: Pushes::Merged,
+        pages: 1,
+        plain: true,
+        ..Setup::default()
+    };
+    let name = match case {
+        Plain::Held => "plain-held",
+        Plain::Dropped => "plain-dropped",
+        Plain::Deferred => "plain-deferred",
+        Plain::Reopened => "plain-reopened",
+        Plain::Left => "plain-left",
+        Plain::LeftThenDropped => "plain-left-dropped",
+        Plain::Identity => "plain-identity",
+    };
+    let shown = matches!(case, Plain::Deferred | Plain::Left);
+    let (store, mut entropy) = fresh(dir, name, setup)?;
+    let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
+    played.quiet = shown;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    let subscriptions = |store: &EmbeddedStore| {
+        store
+            .remote()
+            .subscription()
+            .list()
+            .map(|list| list.len())
+            .map_err(|error| error.to_string())
+    };
+    let mut held = (0, 0);
+    let mut sent = 0;
+    if dropped {
+        let from = played.sent;
+        match case {
+            Plain::Left | Plain::LeftThenDropped => played.scoped(11, leave("notes:get"))?,
+            _ => played.scoped(11, scope(&[], &["notes:get"]))?,
+        }
+        if matches!(case, Plain::LeftThenDropped) {
+            played.scoped(13, scope(&[], &["notes:get"]))?;
+        }
+        sent += played.sent - from;
+        played = match case {
+            Plain::Reopened | Plain::Left => {
+                Played::restarted(played, &reader, &mut entropy, setup, shown)?
+            }
+            Plain::Identity => {
+                played.call(20, Command::Identity);
+                played.drain()?;
+                played.accepted("")?;
+                played
+            }
+            _ => played,
+        };
+        let held_now = |played: &Played| {
+            if matches!(case, Plain::Left) {
+                Ok(played.settlements)
+            } else {
+                subscriptions(&reader)
+            }
+        };
+        held.0 = held_now(&played)?;
+        let after = played.sent;
+        played.answers = Answers::Now;
+        let waiting = std::mem::take(&mut played.withheld);
+        let queries = if shown {
+            played.log.append(&mut played.stashed);
+            played.feeds.keys().copied().collect()
+        } else {
+            waiting
+        };
+        let updates = queries
+            .into_iter()
+            .map(|query| played.tail(query, shown))
+            .collect::<Vec<_>>();
+        played.transition(&updates);
+        played.drain()?;
+        held.1 = held_now(&played)?;
+        sent += played.sent - after;
+    }
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok(Planed {
+        waiting,
+        let_go: reader.fields().let_go(),
+        pushed: played.pushed,
+        fielded: played.fielded,
+        held,
+        sent,
+    })
+}
+
+/// docs/spec/sync/auth/switch.yaml, `Ends`; docs/spec/sync/pages.yaml, Held: an identity that moves
+/// the store to another partition while a dropped query's page lingers on an unanswered write:
+/// the watch following the partition left, the opens asked, the records pushed, whether the
+/// driver ended.
+fn plain_moved(dir: &Path) -> Result<(usize, usize, usize, usize, bool), String> {
+    let setup = Setup {
+        answers: Answers::Withheld,
+        pushes: Pushes::Merged,
+        pages: 1,
+        plain: true,
+        ..Setup::default()
+    };
+    let (store, mut entropy) = fresh(dir, "plain-moved", setup)?;
+    let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.scoped(11, scope(&[], &["notes:get"]))?;
+    let lingering = played.followed();
+    let opened = played.opened;
+    played.call(20, Command::Identity);
+    played.drain()?;
+    played.accepted("user|moved")?;
+    Ok((
+        lingering,
+        played.followed(),
+        played.opened - opened,
+        played.pushed,
+        played.ended.is_some(),
+    ))
+}
+
+fn moved_gate(dir: &Path) -> Result<bool, String> {
+    let (lingering, following, opened, pushed, ended) = plain_moved(dir)?;
+    let held = lingering == 1 && following == 0 && pushed == 0 && !ended;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "plain: moved to another partition with a dropped page lingering, the write waits there",
+            "watches following the partition left",
+            (1, 1),
+            (following, following),
+            &format!(
+                "= 0, {lingering} lingering before, {opened} opened, {pushed} pushed, ended {ended}"
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
+fn plain_gate(dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (case, name) in [
+        (
+            Plain::Held,
+            "plain: a write of a field of a row a held plain query returns merges",
+        ),
+        (
+            Plain::Dropped,
+            "plain: the query dropped before the field's log lands lingers and merges",
+        ),
+        (
+            Plain::Deferred,
+            "plain: the query dropped before the deployment shows the row lingers until it does",
+        ),
+        (
+            Plain::Reopened,
+            "plain: a dropped query's page still lingers in a reopened store",
+        ),
+        (
+            Plain::Identity,
+            "plain: a dropped query's page still lingers once an identity is accepted in the partition",
+        ),
+        (
+            Plain::Left,
+            "plain: a left query's page owed a row lingers in a reopened store",
+        ),
+        (
+            Plain::LeftThenDropped,
+            "plain: a query dropped after it left, its field unanswered, is let go once answered",
+        ),
+    ] {
+        let dropped = !matches!(case, Plain::Held);
+        let Planed {
+            waiting,
+            let_go,
+            pushed,
+            fielded,
+            held,
+            sent,
+        } = plain(dir, case)?;
+        let merged = waiting == 0 && let_go == 0 && pushed == 1 && fielded == 1;
+        let released = !dropped || held == (1, 0);
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "field rows pushed",
+                (1, 1),
+                (fielded, fielded),
+                &format!(
+                    "= 1, {waiting} waiting, {let_go} let go, {pushed} pushed, subscriptions {} then {}, {sent} bytes sent",
+                    held.0, held.1
+                ),
+                merged && released
+            )
+        );
+        pass &= merged && released;
+    }
+    Ok(pass)
 }
 
 /// docs/spec/fields/log.yaml, Unlisted: the row moves to the query's other page while a write of
@@ -3415,7 +3725,11 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= opens_gate(dir)?;
     held &= unanswered_gate(dir)? & past_gate(dir)?;
     held &= resubscribed_gate(dir)? & crowded_gate(dir)? & lingered_gate(dir)?;
-    held &= unlisted_gate(dir)? & crossed_gate(dir)? & identified_gate(dir)?;
+    held &= unlisted_gate(dir)?
+        & crossed_gate(dir)?
+        & identified_gate(dir)?
+        & plain_gate(dir)?
+        & moved_gate(dir)?;
     held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(
@@ -3572,7 +3886,7 @@ fn lagged_gate(dir: &Path) -> Result<bool, String> {
         ("flipped: the fold reads the page", flip_read, 1),
         ("flipped: its row refused: idle", flip_owed, 0),
         ("flipped: a revision kept", flips, 1),
-        ("attached: no page lists it: owed nothing", left, 0),
+        ("attached: its page left: owed while it lingers", left, 1),
         ("attached: a page lists it again: owed", back, 1),
         ("attached: its row brought: idle", attached, 0),
     ] {

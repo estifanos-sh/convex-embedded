@@ -100,8 +100,8 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }
 
-    pub fn unanswered(&self, place: &FieldPlace) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.fields_unanswered(place))
+    pub fn pending(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.fields_pending(place))
     }
 
     pub fn hosted(&self, table: &str, row: &str) -> Result<String, StorageError> {

@@ -1823,13 +1823,13 @@ impl Txn<'_> {
                     continue;
                 };
                 let owed = self.fields_owed(&place)?.is_some();
-                let unanswered = self.fields_unanswered(&place)?;
+                let pending = owed || self.fields_recorded(&place)?;
                 out.push(Followed {
                     reference: super::reference(table, hosted, &def.field),
                     place,
                     cursor: meta.cursor,
                     owed,
-                    unanswered,
+                    pending,
                     bound: meta.unlanded.as_ref().map(|unlanded| unlanded.grant.up_to),
                 });
             }
@@ -1862,7 +1862,11 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.membership_row_subscriptions(&identity, table, &hosted))
     }
 
-    pub(crate) fn fields_unanswered(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+    pub(crate) fn fields_pending(&self, place: &FieldPlace) -> Result<bool, StorageError> {
+        Ok(self.fields_owed(place)?.is_some() || self.fields_recorded(place)?)
+    }
+
+    fn fields_recorded(&self, place: &FieldPlace) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let writer = self.fields_replica()?.writer;

@@ -324,33 +324,42 @@ Held:
     it and a later full scope does not; the partial scopes written while subscribing again drop
     nothing. A drop is the device's alone (Stateless): its pages' records are marked closing in the
     scope write's own turn and let go of there, connected or not, and a store reopened before they
-    left lets them go as it restores, never holding one unwatched. A read's answer for an entry
+    left lets them go as it restores, unless a field they name is still unanswered or owed, when
+    they linger as restored, watched, never held unwatched. A read's answer for an entry
     dropped while it was on the wire lands nothing. A scope that lets a query leave (Closing) drops
-    nothing.
-  from: [Stateless]
+    nothing. A dropped page holding a row with a device record of one of its fields unanswered, or
+    a row the deployment may not show the device yet (fields/log.yaml, Owed), is a page left for
+    Closing: it lingers by the one rule a page left lingers by, keeping its rows, its watch and its
+    part of the result, its record marked closing, and is let go rather than put to sleep once
+    nothing is unanswered or owed; held again before that, it is the query's page as before and
+    its record no longer closing, and a new identity leaves it lingering. So whether a write merges
+    never turns on how soon the app drops the query that showed the row (principles.Deterministic).
+  from: [Stateless, principles.Deterministic]
   checked: [paged, gone]
 
 Closing:
   rule: >-
     Closing the client, or its page leaving (closed, suspended, dead: runtime/tabs.yaml, Leave),
-    drops no query: each watch it held leaves, and a query no other client of the store holds goes
+    drops no query (a drop whose page holds an unanswered or owed field record lingers as such a
+    leave does, Held): each watch it held leaves, and a query no other client of the store holds goes
     dormant as a reopened store's pages stand (CatchUp). Its pages stay held and unwatched, and its
     rows and retained result are kept, until a client subscribes it again, which catches it up by
     its watch with no open, or until the partition resets; subscribed again before its watch was
     let go, as a read on the wire can leave it, the read is subscribed anew, so its query loads only
     until that answer lands. A field its pages disclose stops being followed with them, its read
     leaving the deployment, unless a page a client holds also lists its row, a device record of it
-    is unanswered, or its feed waits on an answer: a read on the wire, the log's next page
+    is unanswered, the deployment may not show the device a row of it yet (fields/log.yaml, Owed),
+    or its feed waits on an answer: a read on the wire, the log's next page
     (fields/log.yaml, Unrendered), an answer held behind a push, an `open` on the wire
     (fields/log.yaml, Followed). Followed on through those, it stops once they
     end; its feed rides its pages' watches (fields/feeds.yaml, Tail), so a page of such a field
     keeps its watch, and a dormant page holding a row whose field a write follows anew is watched
-    again, each until a push answer leaves no record of the field unanswered; a lingering page
-    keeps the fields it names that are still unanswered, exactly: a field moving (a settled
+    again, each until a push answer leaves no record of the field unanswered or owed; a lingering page
+    keeps the fields it names that are still unanswered or owed, exactly: a field moving (a settled
     record's, a local write's, a landed or let-go one, each reported by the store while any page
     names it, a refused capability included) is read once and joins or leaves the set of every
     lingering page naming it and the fields a page owes (so a page left with a written field
-    lingers), and a page whose watch names other
+    lingers, or owed), and a page whose watch names other
     fields (a row left it or joined it, a field was let go) or that began to linger is read whole
     once. A page sleeps once its set is empty; a page that began to linger before it was watched waits
     for its watch, or sleeps if it has none to keep. So a turn reads each moved field once and each renamed page's

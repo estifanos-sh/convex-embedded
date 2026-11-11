@@ -191,12 +191,26 @@ impl HeldPage<'_> {
     /// Marks the record of each page of `subscriptions` the store still holds as one its device
     /// closes (docs/spec/sync/pages.yaml, Held).
     pub fn close(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
+        self.closing(subscriptions, true)
+    }
+
+    /// Unmarks the pages of `subscriptions` the app holds again before they were let go
+    /// (docs/spec/sync/pages.yaml, Held).
+    pub fn reopen(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
+        self.closing(subscriptions, false)
+    }
+
+    fn closing(
+        &self,
+        subscriptions: &[String],
+        closing: bool,
+    ) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
                     for subscription in subscriptions {
-                        keys.held_page_close(&identity, subscription)?;
+                        keys.held_page_close(&identity, subscription, closing)?;
                     }
                     Ok(())
                 })?;

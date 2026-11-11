@@ -472,15 +472,10 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
         subscription: &str,
+        closing: bool,
     ) -> Result<(), StorageError> {
         if let Some(page) = self.held_page_read(identity, subscription)? {
-            self.held_record_write(
-                identity,
-                &RemoteHeldPage {
-                    closing: true,
-                    ..page
-                },
-            )?;
+            self.held_record_write(identity, &RemoteHeldPage { closing, ..page })?;
         }
         Ok(())
     }

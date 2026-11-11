@@ -1889,15 +1889,22 @@ impl RemoteDriver {
             held.insert(key);
         }
         self.scope_written = true;
-        let dropped =
+        let (dropped, reheld) =
             self.rows
                 .rescope((&released, &left), &held, &self.session, &mut self.pulls)?;
-        if dropped.is_empty() {
+        if dropped.is_empty() && reheld.is_empty() {
             return Ok(());
         }
-        self.session
-            .store
-            .apply(move |store| store.remote().held().close(&dropped))?;
+        self.session.store.apply(move |store| {
+            let held = store.remote().held();
+            if !reheld.is_empty() {
+                held.reopen(&reheld)?;
+            }
+            if !dropped.is_empty() {
+                held.close(&dropped)?;
+            }
+            Ok(())
+        })?;
         Ok(())
     }
 }

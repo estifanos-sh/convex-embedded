@@ -615,8 +615,8 @@ pub(crate) struct RowsLane {
     /// docs/spec/fields/feeds.yaml, Tail: held pages whose follows moved while their watch was on
     /// the wire unanswered, watched again once that watch's answer is taken up or it is let go of.
     refollow: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Closing: each lingering page's fields still unanswered, by
-    /// reference.
+    /// docs/spec/sync/pages.yaml, Closing: each lingering page's fields still unanswered or owed,
+    /// by reference.
     lingering: BTreeMap<Arc<str>, BTreeSet<String>>,
     /// docs/spec/sync/pages.yaml, Closing: the lingering pages to read whole: new, or naming other
     /// fields.
@@ -656,6 +656,9 @@ pub(crate) struct RowsLane {
     subscribed: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
     dormant: BTreeSet<Arc<str>>,
+    /// docs/spec/sync/pages.yaml, Held: the lingering pages of dropped queries, let go rather than
+    /// put to sleep once answered.
+    dropping: BTreeSet<Arc<str>>,
     /// docs/spec/sync/pages.yaml, `CatchUp`: restored dormant pages whose prints only the store
     /// holds.
     unprinted: BTreeSet<Arc<str>>,
@@ -974,6 +977,7 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
+        self.dropping.remove(page_id);
         self.lingering.remove(page_id);
         self.unsettled.remove(page_id);
         self.unprinted.remove(page_id);
@@ -1016,25 +1020,25 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Closing
-    fn lull(&mut self, key: &str) {
+    fn lull(&mut self, session: &Session, key: &str) -> RemoteResult<()> {
         if !self.subscribed.remove(key) {
-            return;
+            return Ok(());
         }
         let pages = self
             .entry_pages(key)
             .map(|(_, page_id)| Arc::clone(page_id))
             .collect::<Vec<_>>();
         for page_id in pages {
-            self.sleep(&page_id);
+            if self.answering(session, &page_id)? {
+                self.linger(&page_id);
+            } else {
+                self.sleep(&page_id);
+            }
         }
+        Ok(())
     }
 
     fn sleep(&mut self, page_id: &Arc<str>) {
-        if self.tails.owes(page_id) {
-            self.lingering.entry(Arc::clone(page_id)).or_default();
-            self.unsettled.insert(Arc::clone(page_id));
-            return;
-        }
         if let Some(page) = self.forget(page_id) {
             let orphans = std::mem::take(&mut self.orphans);
             self.landed.insert(Arc::clone(page_id));
@@ -1042,6 +1046,11 @@ impl RowsLane {
             self.orphans = orphans;
             self.tails.relist(page_id);
         }
+    }
+
+    fn linger(&mut self, page_id: &Arc<str>) {
+        self.lingering.entry(Arc::clone(page_id)).or_default();
+        self.unsettled.insert(Arc::clone(page_id));
     }
 
     pub(crate) fn awake(&self, key: &str) -> bool {
@@ -1128,11 +1137,12 @@ impl RowsLane {
         held: &BTreeSet<Arc<str>>,
         session: &Session,
         pulls: &mut PullLane,
-    ) -> RemoteResult<Vec<String>> {
+    ) -> RemoteResult<(Vec<String>, Vec<String>)> {
         let scope = &mut pulls.scope;
         self.scoped = true;
         self.unread.append(&mut scope.unread());
         let mut dropped = Vec::new();
+        let mut reheld = Vec::new();
         for key in released.iter().chain(left) {
             let standing = self.standings.remove(key);
             self.count(standing, None);
@@ -1144,29 +1154,25 @@ impl RowsLane {
             self.repinning.remove(key);
         }
         for key in left {
-            self.lull(key);
+            self.lull(session, key)?;
         }
         for key in released {
             self.pins.remove(key);
             // The key stays named: pages of it that restore finds later are let go of there.
-            if self.subscribed.contains(key) {
-                let pages = self
-                    .entry_pages(key)
-                    .map(|(_, page_id)| Arc::clone(page_id))
-                    .collect::<Vec<_>>();
-                for page_id in pages {
-                    let key = Self::key(&page_id);
-                    if self.forget(&page_id).is_some() {
-                        self.superseded.push(key.clone());
-                    }
-                    dropped.push(key);
-                }
+            let lingering = self
+                .entry_pages(key)
+                .any(|(_, page_id)| self.lingering.contains_key(page_id));
+            if self.subscribed.contains(key) || lingering {
+                self.drop_entry(session, key, &mut dropped)?;
             }
         }
         for key in held {
             let Some(subscription) = scope.get(key) else {
                 continue;
             };
+            if !self.standings.contains_key(key) {
+                self.rehold(key, &mut reheld);
+            }
             if self.subscribed.insert(Arc::clone(key)) {
                 self.rouse(session, key)?;
             }
@@ -1226,7 +1232,23 @@ impl RowsLane {
                 self.front.push(key);
             }
         }
-        Ok(dropped)
+        Ok((dropped, reheld))
+    }
+
+    /// docs/spec/sync/pages.yaml, Held: a query the app holds again no longer has its pages
+    /// lingering, and the records of those it dropped are no longer closing.
+    fn rehold(&mut self, key: &str, reheld: &mut Vec<String>) {
+        let pages = self
+            .entry_pages(key)
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in pages {
+            self.lingering.remove(&page_id);
+            self.unsettled.remove(&page_id);
+            if self.dropping.remove(&page_id) {
+                reheld.push(Self::key(&page_id));
+            }
+        }
     }
 
     /// docs/spec/sync/pages.yaml, `CatchUp`
@@ -1416,25 +1438,47 @@ impl RowsLane {
         if self.restored {
             return Ok(());
         }
-        let (held, keys) = session.store.read(|store| {
+        let (held, keys, pending) = session.store.read(|store| {
             let remote = store.remote();
-            Ok((remote.held().list()?, remote.subscription().list()?))
+            let fields = store.fields();
+            let mut pending = BTreeSet::new();
+            for follow in fields.followed()? {
+                let place = (follow.table, follow.row, follow.field);
+                if fields.pending(&place)? {
+                    pending.extend(fields.disclosers(&place.0, &place.1)?);
+                }
+            }
+            Ok((
+                remote.held().list()?,
+                remote.subscription().list()?,
+                pending,
+            ))
         })?;
         for page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
             // docs/spec/sync/pages.yaml, Held
-            if page.closing
-                || !self.standings.contains_key(page.scope.as_str())
-                    && self.subscribed.contains(page.scope.as_str())
-            {
+            let page_id = Arc::<str>::from(page_id);
+            let subscribed = self.subscribed.contains(page.scope.as_str());
+            let lingers = pending.contains(&page.subscription) && (page.closing || !subscribed);
+            let gone = if page.closing {
+                !lingers
+            } else {
+                !self.standings.contains_key(page.scope.as_str()) && subscribed
+            };
+            if gone {
                 self.superseded.push(page.subscription);
                 continue;
             }
-            let page_id = Arc::<str>::from(page_id);
             self.landed.insert(Arc::clone(&page_id));
-            let prints = if self.subscribed.contains(page.scope.as_str()) {
+            if lingers {
+                if page.closing {
+                    self.dropping.insert(Arc::clone(&page_id));
+                }
+                self.linger(&page_id);
+            }
+            let prints = if lingers || subscribed {
                 Self::stored_prints(session, &page_id)?
             } else {
                 self.unprinted.insert(Arc::clone(&page_id));
@@ -1928,6 +1972,9 @@ impl RowsLane {
         self.pendings.clear();
         self.landed.clear();
         self.dormant.clear();
+        self.dropping.clear();
+        self.lingering.clear();
+        self.unsettled.clear();
         self.unprinted.clear();
         self.orphans.clear();
         self.rereading.clear();
@@ -2798,8 +2845,10 @@ impl RowsLane {
             }
             if answer.page_id() != page_id && self.lingering.contains_key(page_id) {
                 let piece = Arc::<str>::from(answer.page_id());
-                self.lingering.entry(Arc::clone(&piece)).or_default();
-                self.unsettled.insert(piece);
+                if self.dropping.contains(page_id) {
+                    self.dropping.insert(Arc::clone(&piece));
+                }
+                self.linger(&piece);
             }
             owned.push((answer, page));
         }
@@ -3051,6 +3100,59 @@ impl RowsLane {
             .join("; ")
     }
 
+    /// docs/spec/sync/pages.yaml, Held: each page of a dropped entry is let go, or lingers while a
+    /// record of a field it names is unanswered.
+    fn drop_entry(
+        &mut self,
+        session: &Session,
+        key: &str,
+        dropped: &mut Vec<String>,
+    ) -> RemoteResult<()> {
+        let pages = self
+            .entry_pages(key)
+            .map(|(_, page_id)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in pages {
+            let key = Self::key(&page_id);
+            if self.answering(session, &page_id)? {
+                self.linger(&page_id);
+                self.dropping.insert(page_id);
+            } else if self.forget(&page_id).is_some() {
+                self.superseded.push(key.clone());
+            }
+            dropped.push(key);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Closing: whether the page keeps its subscription, a device record
+    /// of a field of its rows unanswered or the deployment owing the device one.
+    fn answering(&self, session: &Session, page_id: &str) -> RemoteResult<bool> {
+        match self.pages.get(page_id) {
+            Some(page) => Ok(!Self::pending_fields(session, &page.prints)?.is_empty()),
+            None => Ok(false),
+        }
+    }
+
+    fn pending_fields(
+        session: &Session,
+        prints: &[storage::RemotePrint],
+    ) -> RemoteResult<BTreeSet<String>> {
+        let rows = prints
+            .iter()
+            .map(|print| (&*print.table, &*print.id))
+            .collect::<Vec<_>>();
+        session.store.read(|store| {
+            Ok(store
+                .fields()
+                .follows(&rows)?
+                .into_iter()
+                .filter(|field| field.pending)
+                .map(|field| field.reference)
+                .collect())
+        })
+    }
+
     /// docs/spec/fields/feeds.yaml, Tail; docs/spec/sync/pages.yaml, Closing
     pub(crate) fn followed(&mut self, session: &mut Session, keys: &[String]) -> RemoteResult<()> {
         let mut any = false;
@@ -3058,28 +3160,15 @@ impl RowsLane {
             let Some(page_id) = Self::page_id(key).map(|id| self.page_key(id)) else {
                 continue;
             };
-            let Some(page) = self.pages.get(&page_id) else {
+            if !self.pages.contains_key(&page_id) {
                 continue;
-            };
+            }
             if self.dormant.contains(&page_id) {
-                let rows = page
-                    .prints
-                    .iter()
-                    .map(|print| (&*print.table, &*print.id))
-                    .collect::<Vec<_>>();
-                let unanswered = session.store.read(|store| {
-                    Ok(store
-                        .fields()
-                        .follows(&rows)?
-                        .iter()
-                        .any(|field| field.unanswered))
-                })?;
-                if !unanswered {
+                if !self.answering(session, &page_id)? {
                     continue;
                 }
                 self.dormant.remove(&page_id);
-                self.lingering.entry(Arc::clone(&page_id)).or_default();
-                self.unsettled.insert(Arc::clone(&page_id));
+                self.linger(&page_id);
             } else if !self.watches.contains_key(&page_id) {
                 continue;
             }
@@ -3095,46 +3184,23 @@ impl RowsLane {
 
     pub(crate) fn untail(&mut self) {
         self.tails.clear();
-        self.lingering.clear();
-        self.unsettled.clear();
+        self.unsettled.extend(self.lingering.keys().cloned());
         self.retail.clear();
     }
 
-    fn read_whole(
-        &mut self,
-        session: &Session,
-        ready: &mut BTreeSet<Arc<str>>,
-    ) -> RemoteResult<()> {
+    /// docs/spec/sync/pages.yaml, Closing: reads each unsettled page whole, the pages left with
+    /// nothing unanswered or owed ready to be let go.
+    fn unkept(&mut self, session: &Session, ready: &mut BTreeSet<Arc<str>>) -> RemoteResult<()> {
         for page_id in std::mem::take(&mut self.unsettled) {
-            if self
-                .pages
-                .get(&page_id)
-                .is_some_and(|page| self.subscribed.contains(page.scope.as_ref()))
-            {
+            let Some(page) = self.pages.get(&page_id) else {
                 self.lingering.remove(&page_id);
                 continue;
+            };
+            if matches!(page.seam, Some(Value::Object(_))) && !self.tails.knows(&page_id) {
+                self.unsettled.insert(page_id);
+                continue;
             }
-            if !self.tails.knows(&page_id) {
-                let seamed = self
-                    .pages
-                    .get(&page_id)
-                    .is_some_and(|page| matches!(page.seam, Some(Value::Object(_))));
-                if seamed {
-                    self.unsettled.insert(page_id);
-                    continue;
-                }
-            }
-            let places = self.tails.places_of(&page_id);
-            let pending = session.store.read(|store| {
-                let fields = store.fields();
-                let mut pending = BTreeSet::new();
-                for (reference, place) in &places {
-                    if fields.unanswered(place)? {
-                        pending.insert(reference.clone());
-                    }
-                }
-                Ok(pending)
-            })?;
+            let pending = Self::pending_fields(session, &page.prints)?;
             if pending.is_empty() {
                 ready.insert(page_id);
             } else {
@@ -3161,20 +3227,15 @@ impl RowsLane {
             .collect::<Vec<_>>();
         let mut ready = BTreeSet::new();
         if !asked.is_empty() {
-            let unanswered = session.store.read(|store| {
+            let pending = session.store.read(|store| {
                 let fields = store.fields();
-                let mut unanswered = Vec::with_capacity(asked.len());
+                let mut pending = Vec::with_capacity(asked.len());
                 for place in &asked {
-                    unanswered.push(fields.unanswered(place)?);
+                    pending.push(fields.pending(place)?);
                 }
-                Ok(unanswered)
+                Ok(pending)
             })?;
-            for (place, unanswered) in asked.into_iter().zip(unanswered) {
-                if unanswered {
-                    self.tails.owe(place);
-                } else {
-                    self.tails.settle(place);
-                }
+            for (place, owes) in asked.into_iter().zip(pending) {
                 let Some((reference, pages)) = self.tails.naming_place(place) else {
                     continue;
                 };
@@ -3185,7 +3246,7 @@ impl RowsLane {
                     let Some(pending) = self.lingering.get_mut(page) else {
                         continue;
                     };
-                    if unanswered {
+                    if owes {
                         pending.insert(reference.to_owned());
                     } else if pending.remove(reference) && pending.is_empty() {
                         ready.insert(Arc::clone(page));
@@ -3193,24 +3254,20 @@ impl RowsLane {
                 }
             }
         }
-        self.read_whole(session, &mut ready)?;
+        self.unkept(session, &mut ready)?;
         let mut slept = false;
         for page_id in ready {
-            let Some(page) = self.pages.get(&page_id) else {
-                self.lingering.remove(&page_id);
-                continue;
-            };
-            if self.subscribed.contains(page.scope.as_ref()) {
-                self.lingering.remove(&page_id);
-                continue;
-            }
             if self.lingering.remove(&page_id).is_none() {
                 continue;
             }
-            for (_, place) in self.tails.places_of(&page_id) {
-                self.tails.settle(&place);
+            if self.dropping.contains(&page_id) {
+                if self.forget(&page_id).is_some() {
+                    self.superseded.push(Self::key(&page_id));
+                    self.owed = true;
+                }
+            } else {
+                self.sleep(&page_id);
             }
-            self.sleep(&page_id);
             slept = true;
         }
         if slept {
@@ -4208,7 +4265,9 @@ impl RowsLane {
             } in carried
             {
                 if let Some(other) = self.pages.get(id.as_str()).filter(|_| id != page_id) {
-                    records.push(Self::record(&id, other));
+                    let mut record = Self::record(&id, other);
+                    record.closing = self.dropping.contains(id.as_str());
+                    records.push(record);
                 }
                 // A pending page's part holds no page, so its query's result does not join until
                 // the deployment answers it.
@@ -4220,6 +4279,7 @@ impl RowsLane {
             return Err(RemoteError::protocol("a staged page holds no answer"));
         }
         let mut record = Self::record(page_id, held);
+        record.closing = self.dropping.contains(page_id);
         // A part another page's write lands, staged after this one, holds the part's digest
         // until it lands: a store closed between the two holds none for this page.
         if !own && held.fresh.as_ref().is_some_and(|fresh| !fresh.stands) {

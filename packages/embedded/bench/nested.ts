@@ -93,7 +93,7 @@ const SIBLINGS = [
   [false, true],
 ];
 /** A nested or component call of the deployment's run as its `Calls` line counts it. */
-type Called = { target: string; args: number; result: number; bytes: number };
+type Called = { target: string; args: number; result: number; bytes: number; viewed: number };
 
 /**
  * The `nested` product check: {@link Seated}, {@link Nested} and {@link Load}, against the private backend `run.ts --venue backend` deployed the
@@ -293,7 +293,16 @@ export class NestedCheck {
           if (at < 0) continue;
           const [mark, , target = "", ...numbers] = parts.slice(at);
           const n = numbers.map(Number);
-          const called = { target, args: n[0] ?? 0, result: n[1] ?? 0, bytes: n[6] ?? 0 };
+          const view = numbers.find((part) => part.startsWith("view="));
+          const asked = view?.slice("view=".length).split(":")[0] ?? "";
+          const viewed = asked === "" ? 0 : asked.split(",").length;
+          const called = {
+            target,
+            args: n[0] ?? 0,
+            result: n[1] ?? 0,
+            bytes: n[6] ?? 0,
+            viewed,
+          };
           if (mark === Calls.RUN) nested.push(called);
           else components.push(called);
         }
@@ -459,7 +468,9 @@ export class NestedCheck {
         );
         const args = made.reduce((sum, { args }) => sum + args, 0);
         const result = made.reduce((sum, { result }) => sum + result, 0);
-        const views = components.filter(({ target }) => target.endsWith("fields/view")).length;
+        const views = components
+          .filter(({ target }) => target.endsWith("fields/view"))
+          .reduce((sum, { viewed }) => sum + viewed, 0);
         const cut = lines >= LINES;
         sequences[name]?.push({
           args: made.map(({ args }) => args),

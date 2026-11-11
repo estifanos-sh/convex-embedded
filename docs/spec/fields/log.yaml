@@ -731,11 +731,12 @@ Owed:
     deferred, under the replica that wrote it: the push answer that places the deferred row
     writes it, over the one before, and only an answer that the row is shown, `owed`'s or the
     feed's delivery of it, for a feed delivers only rows it shows (Unshown), or the refusal of it
-    (Flipped), ends it; a row the device lets go, its page dropped or its field unfollowed, keeps
-    its key, for the deployment may still not show it, so a key whose page was dropped before its
-    tail lasts until the next barrier's watch answers it shown: about one watch round trip for
-    each eight hundred such keys, the rows one answer reads within the index ranges Convex allows
-    short of its warning line. A deferred row that
+    (Flipped), ends it; a row the device lets go, its row no longer returned or its field
+    unfollowed, keeps its key, for the deployment may still not show it, until the next barrier's
+    watch answers it shown: about one watch round trip for each eight hundred such keys, the rows
+    one answer reads within the index ranges Convex allows short of its warning line. A page the
+    app drops lingers through its tail first (sync/pages.yaml, Held), so a dropped page's row is
+    not one let go. A deferred row that
     answers no replica of the store is corrupt. `embedded:pull` `owed` names such rows, each by its field, its
     replica and its counter, and answers those still owed: per row it reads the log by its dot,
     the replica hashed to its writer as `own` is (fields/ids.yaml, Owner), so a caller reads only
@@ -1215,7 +1216,9 @@ Unlisted:
     Writes of a field wait unlanded only while a held page lists its row, for only a page's `rows`
     read names the field and only a run that returns the row answers its tail (fields/feeds.yaml,
     Tail). A page write that leaves the row on no held page and in no part of its query's result,
-    the deployment's run no longer returning it or the page let go, decides nothing itself: once
+    the deployment's run no longer returning it or a lingering page let go once its records were
+    answered and shown (a page the app drops while a record of the field is unanswered or owed lingers first:
+    sync/pages.yaml, Held), decides nothing itself: once
     every page write staged has landed and every held page has answered at or after that write's
     read, the latest such write's when another names the row again (sync/pages.yaml, Applied,
     Quiet), a row still on no held page and in no part of a result
