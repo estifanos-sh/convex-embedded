@@ -73,7 +73,13 @@ class Derived {
 
   get walks(): ReadonlyMap<string, Walk> {
     this.#walks ??= new Map(
-      this.store.tables.map((table) => [table.name, Walk.compile(table.document)]),
+      this.store.tables.map((table) => [
+        table.name,
+        Walk.compile(table.document, {
+          kind: "map",
+          fields: [...(this.kinds.get(table.name) ?? [])],
+        }),
+      ]),
     );
     return this.#walks;
   }

@@ -1,0 +1,316 @@
+{
+  "cases": [
+    {
+      "name": "tree",
+      "validator": {
+        "type": "object",
+        "value": {
+          "page": {
+            "fieldType": {
+              "type": "object",
+              "value": {
+                "owned": {
+                  "fieldType": {
+                    "type": "array",
+                    "value": {
+                      "type": "object",
+                      "value": {
+                        "owner": {
+                          "fieldType": {
+                            "type": "id",
+                            "tableName": "notes"
+                          },
+                          "optional": false
+                        },
+                        "_id": {
+                          "fieldType": {
+                            "type": "string"
+                          },
+                          "optional": true
+                        },
+                        "children": {
+                          "fieldType": {
+                            "type": "array",
+                            "value": {
+                              "type": "any"
+                            }
+                          },
+                          "optional": false
+                        }
+                      }
+                    }
+                  },
+                  "optional": true
+                }
+              }
+            },
+            "optional": true
+          },
+          "owner": {
+            "fieldType": {
+              "type": "id",
+              "tableName": "notes"
+            },
+            "optional": false
+          }
+        }
+      },
+      "mergeFields": [
+        {
+          "field": "page",
+          "kind": "doc",
+          "shape": {
+            "kind": "map",
+            "keys": {
+              "owned": {
+                "kind": "tree",
+                "item": {
+                  "kind": "map",
+                  "keys": {
+                    "owner": {
+                      "kind": "value"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "value": {
+        "owner": "n0",
+        "page": {
+          "owned": [
+            {
+              "owner": "n1",
+              "_id": "a",
+              "children": [
+                {
+                  "owner": "n2",
+                  "_id": "b",
+                  "children": [
+                    {
+                      "owner": "n3",
+                      "_id": "c",
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "pointers": [
+        "/owner",
+        "/page/owned/0/children/0/children/0/owner",
+        "/page/owned/0/children/0/owner",
+        "/page/owned/0/owner"
+      ]
+    },
+    {
+      "name": "root children",
+      "validator": {
+        "type": "object",
+        "value": {
+          "owner": {
+            "fieldType": {
+              "type": "id",
+              "tableName": "notes"
+            },
+            "optional": false
+          },
+          "children": {
+            "fieldType": {
+              "type": "array",
+              "value": {
+                "type": "any"
+              }
+            },
+            "optional": false
+          }
+        }
+      },
+      "mergeFields": [
+        {
+          "field": "children",
+          "kind": "set"
+        }
+      ],
+      "value": {
+        "owner": "n0",
+        "children": [
+          {
+            "owner": "n1",
+            "children": []
+          }
+        ]
+      },
+      "pointers": ["/owner"]
+    },
+    {
+      "name": "list item children",
+      "validator": {
+        "type": "object",
+        "value": {
+          "items": {
+            "fieldType": {
+              "type": "object",
+              "value": {
+                "list": {
+                  "fieldType": {
+                    "type": "array",
+                    "value": {
+                      "type": "object",
+                      "value": {
+                        "owner": {
+                          "fieldType": {
+                            "type": "id",
+                            "tableName": "notes"
+                          },
+                          "optional": false
+                        },
+                        "_id": {
+                          "fieldType": {
+                            "type": "string"
+                          },
+                          "optional": true
+                        },
+                        "children": {
+                          "fieldType": {
+                            "type": "array",
+                            "value": {
+                              "type": "any"
+                            }
+                          },
+                          "optional": false
+                        }
+                      }
+                    }
+                  },
+                  "optional": false
+                }
+              }
+            },
+            "optional": false
+          }
+        }
+      },
+      "mergeFields": [
+        {
+          "field": "items",
+          "kind": "doc",
+          "shape": {
+            "kind": "map",
+            "keys": {
+              "list": {
+                "kind": "list",
+                "item": {
+                  "kind": "map",
+                  "keys": {
+                    "owner": {
+                      "kind": "value"
+                    },
+                    "children": {
+                      "kind": "value"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "value": {
+        "items": {
+          "list": [
+            {
+              "owner": "n0",
+              "_id": "a",
+              "children": [
+                {
+                  "owner": "n1",
+                  "children": []
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "pointers": ["/items/list/0/owner"]
+    },
+    {
+      "name": "union",
+      "validator": {
+        "type": "object",
+        "value": {
+          "entry": {
+            "fieldType": {
+              "type": "union",
+              "value": [
+                {
+                  "type": "object",
+                  "value": {
+                    "kind": {
+                      "fieldType": {
+                        "type": "literal",
+                        "value": "a"
+                      },
+                      "optional": false
+                    },
+                    "note": {
+                      "fieldType": {
+                        "type": "id",
+                        "tableName": "notes"
+                      },
+                      "optional": false
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "value": {
+                    "kind": {
+                      "fieldType": {
+                        "type": "literal",
+                        "value": "b"
+                      },
+                      "optional": false
+                    },
+                    "ref": {
+                      "fieldType": {
+                        "type": "id",
+                        "tableName": "refs"
+                      },
+                      "optional": false
+                    },
+                    "notes": {
+                      "fieldType": {
+                        "type": "array",
+                        "value": {
+                          "type": "id",
+                          "tableName": "notes"
+                        }
+                      },
+                      "optional": false
+                    }
+                  }
+                }
+              ]
+            },
+            "optional": false
+          }
+        }
+      },
+      "mergeFields": [],
+      "value": {
+        "entry": {
+          "kind": "b",
+          "ref": "r0",
+          "notes": ["n0", "n1"]
+        }
+      },
+      "pointers": ["/entry/notes/0", "/entry/notes/1", "/entry/ref"]
+    }
+  ]
+}

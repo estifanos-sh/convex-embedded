@@ -13,7 +13,8 @@ import { ConvexError, v } from "convex/values";
 import { components } from "../../../../../demos/notes/convex/_generated/api";
 import { Seal } from "../../../src/lib/digest";
 import { LIMITS } from "../../../src/lib/limits";
-import type schema from "./schema";
+import { Kinds } from "../../../src/server/kinds";
+import schema from "./schema";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
 const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
@@ -208,6 +209,24 @@ export const outsideDelete = mutation({
   handler: async (ctx, { id }) => {
     await ctx.db.delete(id);
     return null;
+  },
+});
+
+/** The minted lineages a field's log places, as the component renders the log for its ids. */
+export const minted = query({
+  args: { table: v.string(), field: v.string(), ref: v.string() },
+  handler: async (ctx, { table, field, ref }) => {
+    const definition = schema.analysis.storeSchema.tables
+      .find(({ name }) => name === table)
+      ?.mergeFields?.find((held) => held.field === field);
+    if (definition === undefined) throw new ConvexError({ unmerged: `${table}.${field}` });
+    const { named } = await ctx.runQuery(components.embedded.fields.pairs, {
+      field: ref,
+      kind: Kinds.of(definition),
+      rows: [],
+      heads: [],
+    });
+    return named.map(({ lineage }) => lineage).sort();
   },
 });
 

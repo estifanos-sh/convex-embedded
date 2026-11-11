@@ -87,7 +87,7 @@ fn declared(
     }
     Ok((
         Some(Validator::compile(&json, &[])),
-        storage::walk::Walk::compile(&json),
+        storage::walk::Walk::compile(&json, None),
     ))
 }
 

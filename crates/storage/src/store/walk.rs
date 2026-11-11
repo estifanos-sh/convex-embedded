@@ -1,8 +1,10 @@
 //! Where a table's document validator types `v.id`, compiled once per table: the subtrees a row's
 //! references sit in, so localizing a row walks only them. A union's members fold into one shape,
-//! and a tree node's undeclared `children` hold nodes of its own shape. The TypeScript walk
-//! (`schema/id.ts` `Walk`) is the same compile, held to it by the id-walk parity harness.
+//! and the `children` of a node of a tree the schema declares hold nodes of its own shape
+//! (`docs/spec/fields/lineage.yaml, Row`). The TypeScript walk (`schema/id.ts` `Walk`) is the same
+//! compile.
 
+use sequence::Kind;
 use value::Value;
 
 use crate::error::StorageError;
@@ -17,39 +19,54 @@ pub struct Walk {
     fields: Vec<(String, Walk)>,
     items: Option<Box<Walk>>,
     values: Option<Box<Walk>>,
-    /// An object validator that declares no `children`: a tree renders each node with the
-    /// `children` its validator never declares, each a node of the same shape.
     children: bool,
 }
 
 impl Walk {
-    /// The references `validator` declares, or `None` when it types no id anywhere.
-    pub fn compile(validator: &Value) -> Option<Self> {
+    /// The references `validator` declares beside a table's merge fields as one map, if any.
+    pub fn compile(validator: &Value, declared: Option<&Kind>) -> Option<Self> {
         let mut shape = Self::default();
         match validator.get("type").and_then(Value::as_str)? {
             "id" => shape
                 .tables
                 .push(validator.get("tableName")?.as_str()?.to_owned()),
             "object" => {
-                let fields = validator.get("value")?.as_object()?;
-                for (name, field) in fields {
-                    if let Some(child) = field.get("fieldType").and_then(Self::compile) {
+                let keys = match declared {
+                    Some(Kind::Map(keys)) => keys.as_slice(),
+                    _ => &[],
+                };
+                for (name, field) in validator.get("value")?.as_object()? {
+                    let kind = keys
+                        .iter()
+                        .find_map(|(key, kind)| (key == name).then_some(kind));
+                    if let Some(child) = field
+                        .get("fieldType")
+                        .and_then(|field| Self::compile(field, kind))
+                    {
                         shape.fields.push((name.to_owned(), child));
                     }
                 }
-                shape.children = !fields.contains_key("children");
             }
-            "array" => shape.items = Self::compile(validator.get("value")?).map(Box::new),
+            "array" => {
+                let item = match declared {
+                    Some(Kind::List(item) | Kind::Tree(item)) => Some(&**item),
+                    _ => None,
+                };
+                shape.items = Self::compile(validator.get("value")?, item).map(|mut items| {
+                    items.children = matches!(declared, Some(Kind::Tree(_)));
+                    Box::new(items)
+                });
+            }
             "record" => {
                 shape.values = validator
                     .get("values")
                     .and_then(|values| values.get("fieldType"))
-                    .and_then(Self::compile)
+                    .and_then(|values| Self::compile(values, None))
                     .map(Box::new);
             }
             "union" => {
                 for member in validator.get("value")?.as_array()? {
-                    if let Some(member) = Self::compile(member) {
+                    if let Some(member) = Self::compile(member, declared) {
                         shape.merge(member);
                     }
                 }
@@ -120,12 +137,12 @@ impl Walk {
                         values.references(field, &pointer(name), out);
                     }
                 }
-                let declared = self.fields.iter().any(|(name, _)| name == "children");
-                if let (true, false, Some(value::Value::Array(nodes))) =
-                    (self.children, declared, object.get("children"))
+                if let (true, Some(value::Value::Array(nodes))) =
+                    (self.children, object.get("children"))
                 {
+                    let children = pointer("children");
                     for (index, node) in nodes.iter().enumerate() {
-                        self.references(node, &format!("{}/{index}", pointer("children")), out);
+                        self.references(node, &format!("{children}/{index}"), out);
                     }
                 }
             }
@@ -166,9 +183,8 @@ impl Walk {
                         changed |= values.rewrite(field, bind)?;
                     }
                 }
-                let declared = self.fields.iter().any(|(name, _)| name == "children");
-                if let (true, false, Some(value::Value::Array(nodes))) =
-                    (self.children, declared, object.get_mut("children"))
+                if let (true, Some(value::Value::Array(nodes))) =
+                    (self.children, object.get_mut("children"))
                 {
                     for node in nodes {
                         changed |= self.rewrite(node, bind)?;

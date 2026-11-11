@@ -1,5 +1,7 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record } from "../lib/record";
+import type { Kind } from "../sequence/schema";
+import type { Row } from "../../../../docs/spec/fields/lineage.yaml";
 
 const TERMINAL = new Set([
   "any",
@@ -23,10 +25,9 @@ export interface IdReference {
 
 /**
  * Where a validator, in Convex's exported JSON form, types `v.id`, compiled once per validator:
- * the subtrees a value's ids sit in. A union's members fold into one shape, and a tree node's
- * undeclared `children` hold nodes of its own shape. The device's Rust walk
- * (`crates/storage/src/store/walk.rs`) is the same compile, held to it by the id-walk parity
- * harness.
+ * the subtrees a value's ids sit in. A union's members fold into one shape, and the `children` of
+ * a node of a tree the schema declares hold nodes of its own shape ({@link Row}). The device's
+ * Rust walk (`crates/storage/src/store/walk.rs`) is the same compile.
  */
 export class Walk {
   static readonly #empty = new Walk();
@@ -35,17 +36,16 @@ export class Walk {
   readonly #fields = new Map<string, Walk>();
   #items: Walk | undefined;
   #values: Walk | undefined;
-  /** An object validator that declares no `children`. */
   #children = false;
 
   private constructor() {}
 
-  /** The walk `validator` declares; one that types no id finds none. */
-  static compile(validator: unknown): Walk {
-    return Walk.#shape(validator, "") ?? Walk.#empty;
+  /** The walk `validator` declares beside a table's merge fields as one map. */
+  static compile(validator: unknown, declared?: Kind): Walk {
+    return Walk.#shape(validator, "", declared) ?? Walk.#empty;
   }
 
-  static #shape(validator: unknown, path: string): Walk | undefined {
+  static #shape(validator: unknown, path: string, declared: Kind | undefined): Walk | undefined {
     const shape = record(validator);
     if (shape === undefined) return undefined;
     const kind = shape.type;
@@ -62,25 +62,30 @@ export class Walk {
       }
       case "object": {
         const fields = record(shape.value) ?? {};
+        const keys = declared?.kind === "map" ? new Map(declared.fields) : undefined;
         for (const [name, field] of Object.entries(fields)) {
-          const child = Walk.#shape(record(field)?.fieldType, `${path}/${pointerPart(name)}`);
+          const at = `${path}/${pointerPart(name)}`;
+          const child = Walk.#shape(record(field)?.fieldType, at, keys?.get(name));
           if (child !== undefined) walk.#fields.set(name, child);
         }
-        walk.#children = !Object.hasOwn(fields, "children");
         break;
       }
-      case "array":
-        walk.#items = Walk.#shape(shape.value, `${path}/*`);
+      case "array": {
+        const item =
+          declared?.kind === "list" || declared?.kind === "tree" ? declared.item : undefined;
+        walk.#items = Walk.#shape(shape.value, `${path}/*`, item);
+        if (declared?.kind === "tree" && walk.#items !== undefined) walk.#items.#children = true;
         break;
+      }
       case "record":
         if (declaresId(shape.keys, path)) {
           throw fault("a v.record whose keys are v.id, which no seam can translate", path);
         }
-        walk.#values = Walk.#shape(record(shape.values)?.fieldType, `${path}/*`);
+        walk.#values = Walk.#shape(record(shape.values)?.fieldType, `${path}/*`, undefined);
         break;
       case "union":
         for (const member of Array.isArray(shape.value) ? shape.value : []) {
-          const compiled = Walk.#shape(member, path);
+          const compiled = Walk.#shape(member, path, declared);
           if (compiled !== undefined) walk.#merge(compiled);
         }
         break;
@@ -189,7 +194,7 @@ export class Walk {
         trail.pop();
       }
     }
-    if (!this.#children || this.#fields.has("children")) return;
+    if (!this.#children) return;
     const children = object.children;
     if (Array.isArray(children)) {
       trail.push("children");

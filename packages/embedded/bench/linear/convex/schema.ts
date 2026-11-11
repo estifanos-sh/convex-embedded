@@ -241,6 +241,7 @@ export default defineEmbeddedSchema({
         blocks: v.optional(
           e.tree(v.object({ type: v.string(), content: e.text({ marks: true }) })),
         ),
+        owned: v.optional(e.tree(v.object({ owner: v.id("notes") }))),
       }),
     ),
     pair: v.optional(e.doc(v.object({ a: v.optional(e.text()), b: v.optional(e.text()) }))),

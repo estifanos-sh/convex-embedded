@@ -406,6 +406,12 @@ impl EmbeddedStore {
         self.runtime(table).map(|runtime| Arc::clone(&runtime.def))
     }
 
+    /// Where `table`'s document types an id, as its schema declares it.
+    pub fn walk(&self, table: &str) -> Result<Option<Arc<super::walk::Walk>>, StorageError> {
+        self.runtime(table)
+            .map(|runtime| runtime.walk.as_ref().map(Arc::clone))
+    }
+
     /// Every table's definition, in ascending order of name.
     #[must_use]
     pub fn tables(&self) -> Vec<Arc<crate::types::TableDef>> {

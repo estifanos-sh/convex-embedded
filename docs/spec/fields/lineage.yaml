@@ -18,7 +18,12 @@ Row:
   rule: >-
     An id in a collaborative value (a `v.id` in a cell, list, set, nested object or node's
     `children`) is written into the record's bytes as its row's lineage id, and bytes never change.
+    The `children` of a node of a tree the schema declares hold nodes of its own shape, which its
+    validator types `v.array(v.any())` for no validator names itself, so each walk of a value's ids,
+    the device's and the deployment's alike, reads them by the declared kind; no other `children`
+    is a tree's.
   from: [FieldRef]
+  checked: [owners, idwalk]
 
 Carried:
   rule: >-
@@ -89,6 +94,7 @@ Unhosted:
     an append to a list of hosted ids reads no insertion, and its call carries the list once each
     way it writes.
   from: [Rendered, Shared, principles.Cost, runtime/meta.Stale]
+  checked: [owners]
 
 Lookup:
   rule: >-

@@ -15,6 +15,8 @@
 //! - `walk [mixed]`: what a page behind deleted rows, a write behind them and a queue's head cost
 //!   at each size, and what plain workloads write, or a queue beside 100 MB nobody deletes
 //!   (`walk.rs`); a table, not a gate;
+//! - `idwalk <fixture>`: the device's id walk against the cases its TypeScript twin reads
+//!   (`idwalk.rs`);
 //! - `lsm`: the LSM's memtable range deletions, deletions' weight, the deletions a queue and an
 //!   index churn leave, and the entries a scan parses (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a
@@ -94,6 +96,8 @@ pub(crate) mod fold;
 mod fresh;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
+#[cfg(not(target_arch = "wasm32"))]
+mod idwalk;
 #[cfg(not(target_arch = "wasm32"))]
 mod lacked;
 #[cfg(not(target_arch = "wasm32"))]
@@ -380,6 +384,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("lsm") => lsm::run(),
         #[cfg(not(target_arch = "wasm32"))]
         Some("walk") => walk::run(args),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("idwalk") => idwalk::run(args),
         #[cfg(not(target_arch = "wasm32"))]
         Some("outbox") => outbox::run(),
         #[cfg(not(target_arch = "wasm32"))]

@@ -9,7 +9,9 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
+import { Lineage } from "../src/component/sequenced/lineage";
+import { number, record, text } from "../src/lib/record";
+import type { Rendered, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
 import type { Deferred } from "../../../docs/spec/fields/log.yaml";
 import type { Held } from "../../../docs/spec/storage/ids.md";
 
@@ -19,25 +21,53 @@ const get = makeFunctionReference<"query">("kinds:get");
 const ids = makeFunctionReference<"query">("notes:ids");
 const whole = makeFunctionReference<"query">("notes:whole");
 const busy = makeFunctionReference<"query">("fieldlog:busy");
+const minted = makeFunctionReference<"query">("fieldlog:minted");
 
-type Owning = {
-  _creationTime: number;
-  nested: {
-    staffed?: { owner: string; editors: string[] }[];
-  };
-};
+const head = (items: unknown): unknown => (Array.isArray(items) ? items[0] : undefined);
+
+/** What the check reads of the run's row: its id, its age, and the ids its item and tree name. */
+class Owned {
+  static decode(this: void, row: unknown) {
+    const held = record(row);
+    const id = text(held?._id);
+    const created = number(held?._creationTime);
+    if (id === undefined || created === undefined) return undefined;
+    const item = record(head(record(held?.nested)?.staffed));
+    const root = record(head(record(held?.page)?.owned));
+    return {
+      id,
+      created,
+      owner: text(item?.owner),
+      editor: text(head(item?.editors)),
+      root: text(root?.owner),
+      child: text(record(head(root?.children))?.owner),
+    };
+  }
+}
+
+class Lineages {
+  static decode(this: void, answer: unknown): string[] | undefined {
+    if (!Array.isArray(answer)) return undefined;
+    return answer.every((lineage): lineage is string => typeof lineage === "string")
+      ? answer
+      : undefined;
+  }
+}
 
 /**
  * The `owners` product check: {@link Rendered} for ids a device minted offline, named by an item
  * whose keys a deployment's objects hold sorted, so a component answer's ids cross in another order
  * than the component placed them. One device on the addon, holding the run's row by a watch
  * ({@link Held}), its network cut, runs `kinds:own`, two notes and a `kinds` row; once they landed
- * it runs `kinds:staff`, whose only effect is the row's nested document ({@link Deferred}, so a
- * settle folds the log naming the notes by the ids the device minted): a list item naming the
- * first as `owner` and the second in its `editors` set, which the component places owner first and
- * the deployment's objects hold editors first. Once the device is idle and every settle the pushes
- * scheduled ran, the deployment's row must name each note by its own hosted id at each position. It
- * writes `PREFIX.backend.SCALE.owners.json` and exits 1 when red.
+ * it runs `kinds:staff`, whose only effects are the row's nested and page documents
+ * ({@link Deferred}, so a settle folds each log naming the notes by the ids the device minted): a
+ * list item naming the first as `owner` and the second in its `editors` set, which the component
+ * places owner first and the deployment's objects hold editors first, and a tree naming the first
+ * at its root and the second at the root's child. Once the device is idle and every settle the
+ * pushes scheduled ran, the deployment's row must name each note by its own hosted id at each
+ * position, and each field's log must place both notes by the ids the device minted
+ * ({@link Unhosted}), the tree's child as its root. It writes `PREFIX.backend.SCALE.owners.json`
+ * and exits 1 when red.
  */
 export class OwnersCheck {
   constructor(private readonly setting: Setting) {}
@@ -89,7 +119,7 @@ export class OwnersCheck {
     await bounded("the items to land", device.idle());
 
     stage = "settled";
-    const since = ((await hosted.query(get, { run })) as Owning | null)?._creationTime ?? 0;
+    const since = Owned.decode(await hosted.query(get, { run }))?.created ?? 0;
     const live = new ConvexClient(url);
     await bounded(
       "the row's settles to run",
@@ -121,16 +151,38 @@ export class OwnersCheck {
         ),
       ),
     );
-    const nested = ((await hosted.query(get, { run })) as Owning | null)?.nested;
+    const held = Owned.decode(await hosted.query(get, { run }));
+    const logged = async (field: string) =>
+      held === undefined
+        ? undefined
+        : Lineages.decode(
+            await hosted.query(minted, {
+              table: "kinds",
+              field,
+              ref: Lineage.ref("kinds", held.id, field),
+            }),
+          );
     const found = {
-      owner: nested?.staffed?.[0]?.owner,
-      editor: nested?.staffed?.[0]?.editors[0],
+      owner: held?.owner,
+      editor: held?.editor,
+      root: held?.root,
+      child: held?.child,
+      list: await logged("nested"),
+      tree: await logged("page"),
     };
     const [one, two] = [named.get("first"), named.get("second")];
-    const wanted = { owner: one, editor: two };
+    const lineages = [first, second].sort();
+    const wanted = {
+      owner: one,
+      editor: two,
+      root: one,
+      child: two,
+      list: lineages,
+      tree: lineages,
+    };
     if (named.size !== 2 || JSON.stringify(found) !== JSON.stringify(wanted))
       failures.push(
-        `named: the row names ${JSON.stringify(found)}, not the hosted ids ${JSON.stringify(wanted)}`,
+        `named: the row and its logs name ${JSON.stringify(found)}, not ${JSON.stringify(wanted)}`,
       );
     stop();
     await device.destroy();

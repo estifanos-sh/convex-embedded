@@ -3,6 +3,8 @@
 //! mutation the deployment replays carries those calls as checkpoints, so the deployment's run
 //! holds each revision under the id the device gave it (docs/spec/mutations/nested.yaml, Staged).
 
+use std::sync::Arc;
+
 use storage::push::Checkpoint;
 use storage::walk::Walk;
 use storage::Filing;
@@ -162,9 +164,8 @@ impl Session<'_, '_> {
     }
 
     /// Where `table`'s document validator types an id.
-    fn table_walk(&self, table: &str) -> Option<Walk> {
-        let def = self.env.store.table(table).ok()?;
-        Walk::compile(&def.validator().ok()??)
+    fn table_walk(&self, table: &str) -> Option<Arc<Walk>> {
+        self.env.store.walk(table).ok()?
     }
 
     /// The row as the transaction sees it now: its value, or its absence.

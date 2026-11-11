@@ -214,12 +214,13 @@ export const own = replicated.mutation({
   },
 });
 
-/** A list item naming both notes, under keys a deployment's objects sort another way. */
+/** A list item naming both notes, under keys objects sort another way, and a tree naming them. */
 export const staff = replicated.mutation({
   args: { id: v.id("kinds"), first: v.id("notes"), second: v.id("notes") },
   handler: async (ctx, { id, first, second }) => {
     await ctx.db.patch(id, {
       nested: { staffed: [{ owner: first, editors: [second] }] },
+      page: { owned: [{ owner: first, children: [{ owner: second, children: [] }] }] },
     });
   },
 });

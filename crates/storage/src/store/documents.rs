@@ -20,7 +20,7 @@ pub(super) struct TableRuntime {
     pub(super) merged: Vec<Arc<str>>,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
-    pub(super) walk: Option<Walk>,
+    pub(super) walk: Option<Arc<Walk>>,
     /// The document validator a written row is checked against.
     pub(super) validator: Option<value::Validator>,
     /// docs/spec/fields/disclosure.yaml, Accessors: [`Self::validator`], collaborative fields optional.
@@ -53,7 +53,6 @@ impl TableRuntime {
         };
         let document = def.validator()?;
         let layout = Layout::new(&def, document.as_ref());
-        let walk = document.as_ref().and_then(Walk::compile);
         let mut merged: Vec<Arc<str>> = def
             .merge_fields
             .iter()
@@ -71,6 +70,17 @@ impl TableRuntime {
             );
             kinds.push(Kinds::of(field.kind, built(field.shape.as_ref())?.as_ref()));
         }
+        let declared = Kind::Map(
+            def.merge_fields
+                .iter()
+                .map(|field| field.field.clone())
+                .zip(kinds.iter().cloned())
+                .collect(),
+        );
+        let walk = document
+            .as_ref()
+            .and_then(|document| Walk::compile(document, Some(&declared)))
+            .map(Arc::new);
         Ok(Self {
             merged,
             def,
