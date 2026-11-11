@@ -1,5 +1,6 @@
 import type {
   FunctionArgs,
+  FunctionReturnType,
   GenericDataModel,
   GenericDocument,
   GenericMutationCtx,
@@ -36,8 +37,12 @@ import type {
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Calls } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
+
+type Viewing = Installation["component"]["fields"]["view"];
+type Seen = FunctionReturnType<Viewing>["fields"][number];
 
 export interface RecordField {
   readonly table: string;
@@ -78,6 +83,9 @@ export class Bases {
   readonly #tails: Map<string, Handed>;
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
+  readonly #rendered = new Map<string, Cut[]>();
+  readonly #rows = new Map<string, GenericDocument>();
+  #asked: Promise<void> = Promise.resolve();
   #entered = false;
   #seated = false;
   #unmetered = Meter.UNREAD;
@@ -217,11 +225,22 @@ export class Bases {
           documentsRead: 1,
           bytesRead: DocumentSize.value(row),
         });
+        this.hold(table, [row]);
         return row;
       }
     }
     const id = this.ctx.db.normalizeId(table, rowId);
-    return id === null ? null : await this.ctx.db.get(table, id);
+    const row = id === null ? null : await this.ctx.db.get(table, id);
+    if (row !== null) this.hold(table, [row]);
+    return row;
+  }
+
+  /** {@link Calls}: rows a read handed the run, which its next view asks for without reading. */
+  hold(table: string, rows: readonly GenericDocument[]): void {
+    for (const row of rows) {
+      const at = key(table, typeof row._id === "string" ? row._id : "");
+      if (this.#fields.has(at) && !this.#rows.has(at)) this.#rows.set(at, row);
+    }
   }
 
   /** {@link Snapshot} */
@@ -243,10 +262,40 @@ export class Bases {
     const ref = Lineage.ref(table, rowId, field);
     const held = this.#based.get(ref);
     if (held !== undefined) return await held;
+    if (this.#named(table, rowId, field) !== undefined) {
+      this.hold(table, [row]);
+      this.#asked = this.#asked.then(async () => await this.#ask());
+      await this.#asked;
+      const asked = this.#based.get(ref);
+      if (asked !== undefined) return await asked;
+    }
     const value = Bases.#value(row, field);
     const based = this.#base(table, rowId, field, value);
     this.#based.set(ref, based);
     return await based;
+  }
+
+  #named(table: string, rowId: string, field: string): RecordField | undefined {
+    return this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
+  }
+
+  /** {@link Calls} */
+  async #ask(): Promise<void> {
+    const asked = this.fields.flatMap((named) => {
+      const row = this.#rows.get(key(named.table, named.rowId));
+      return this.#based.has(named.ref) || row === undefined
+        ? []
+        : [{ named, value: Bases.#value(row, named.field) }];
+    });
+    if (asked.length === 0) return;
+    const based = await this.#views(asked, false);
+    asked.forEach(({ named }, at) => {
+      this.#based.set(named.ref, Promise.resolve(based[at] ?? Bases.#missing()));
+    });
+  }
+
+  static #missing(this: void): never {
+    throw hostedError("EMBEDDED_INVARIANT", "a field view answered fewer fields than it was asked");
   }
 
   async #base(
@@ -255,16 +304,20 @@ export class Bases {
     field: string,
     value: Value | undefined,
   ): Promise<Based> {
-    const named = this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
+    const named = this.#named(table, rowId, field);
     return named === undefined
       ? { started: false, value, through: value }
       : await this.#view(named, value);
   }
 
   /** {@link Snapshot} */
-  async #read(args: Omit<FunctionArgs<Installation["component"]["fields"]["view"]>, "entered">) {
+  async #read(entered: boolean, fields: FunctionArgs<Viewing>["fields"]): Promise<Seen[]> {
+    if (fields.length === 0) return [];
     const { view } = this.installation.component.fields;
-    return await this.ctx.runQuery(view, { ...args, entered: false }, { useStaleSnapshot: true });
+    const asked = entered
+      ? await this.ctx.runQuery(view, { entered, fields })
+      : await this.ctx.runQuery(view, { entered, fields }, { useStaleSnapshot: true });
+    return asked.fields;
   }
 
   /** {@link Snapshot} */
@@ -273,29 +326,24 @@ export class Bases {
     return view;
   }
 
-  /** {@link Rendered} */
+  /** {@link Rendered}, {@link Calls} */
   async rendered(table: string, rowId: string, field: string): Promise<Cut[]> {
-    const named = this.#fields.get(key(table, rowId))?.find((held) => held.field === field);
+    const named = this.#named(table, rowId, field);
     if (named?.row === undefined) return [];
     const { ref, after, row } = named;
+    const held = this.#rendered.get(ref);
+    if (held !== undefined) return held;
     const tail = this.#tails.get(ref)?.wire;
-    const args = {
-      field: ref,
-      kind: this.installation.kinds.get(table)?.get(field),
-      after,
-      row,
-      render: true as const,
-      ...(tail === undefined ? {} : { tail }),
-    };
-    const stale = this.#kept(await this.#read({ ...args, at: this.ctx.meta.getSnapshotTs() }));
-    this.#take(ref, stale.tail);
-    if (stale.differs !== true) return stale.rendered ?? [];
-    const handed = this.#tails.get(ref)?.wire;
-    const view = await this.ctx.runQuery(this.installation.component.fields.view, {
-      ...args,
-      ...(handed === undefined ? {} : { tail: handed }),
-      entered: true,
-    });
+    const [view] = await this.#read(true, [
+      {
+        field: ref,
+        kind: this.installation.kinds.get(table)?.get(field),
+        after,
+        row,
+        ...(tail === undefined ? {} : { tail }),
+      },
+    ]);
+    if (view === undefined) return Bases.#missing();
     this.#take(ref, view.tail);
     return view.rendered ?? [];
   }
@@ -309,62 +357,96 @@ export class Bases {
   ): Promise<boolean> {
     const { table, field } = pushed;
     const kind = this.installation.kinds.get(table)?.get(field);
-    const named = this.#fields.get(key(table, pushed.rowId))?.find((held) => held.field === field);
+    const named = this.#named(table, pushed.rowId, field);
     if (kind === undefined || named === undefined) return false;
     const { through: lineaged, below } =
       row === null
-        ? await this.#view(
-            { ...named, rowId, ref: Lineage.ref(table, rowId, field) },
-            undefined,
-            true,
-          )
+        ? await this.#absent({ ...named, rowId, ref: Lineage.ref(table, rowId, field) })
         : await this.based(table, rowId, field, row);
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
     return below !== true && Same.value(kind, through, expected);
   }
 
-  /** {@link Stated}, {@link Adopted}, {@link Unplaced} */
-  async #view(named: RecordField, value: Value | undefined, absent = false): Promise<Based> {
-    const { table, rowId, field, ref, after, row, ranged } = named;
-    const seen = this.#viewed.get(ref);
-    if (seen !== undefined) return await this.#moved(table, field, value, seen);
+  async #view(named: RecordField, value: Value | undefined): Promise<Based> {
+    const seen = this.#viewed.get(named.ref);
+    if (seen !== undefined) return await this.#moved(named.table, named.field, value, seen);
+    const [based] = await this.#views([{ named, value }], false);
+    return based ?? Bases.#missing();
+  }
+
+  async #absent(named: RecordField): Promise<Based> {
+    const seen = this.#viewed.get(named.ref);
+    if (seen !== undefined) return await this.#moved(named.table, named.field, undefined, seen);
+    const [based] = await this.#views([{ named, value: undefined }], true);
+    return based ?? Bases.#missing();
+  }
+
+  /** {@link Stated}, {@link Adopted}, {@link Unplaced}, {@link Calls} */
+  async #views(
+    asked: readonly { named: RecordField; value: Value | undefined }[],
+    absent: boolean,
+  ): Promise<Based[]> {
+    const held = asked.map(({ named, value }) => {
+      const known =
+        value === undefined ? undefined : this.lineaged(named.table, named.field, value);
+      const carried: { value?: Value } | undefined =
+        value === undefined ? {} : known === undefined ? undefined : { value: known };
+      return { named, value, carried, adopting: false };
+    });
+    const ask = (entered: boolean, of: typeof held) =>
+      of.map(({ named, value, carried }) => {
+        const { table, field, ref, after, row } = named;
+        const tail = this.#tails.get(ref)?.wire;
+        const at = this.ctx.meta.getSnapshotTs();
+        return {
+          field: ref,
+          kind: this.installation.kinds.get(table)?.get(field),
+          after,
+          holds: {
+            digest: hashValue(Domain.PLAIN, value ?? null),
+            ...(carried === undefined ? {} : { carried }),
+            ...(entered ? {} : { at }),
+          },
+          ...(entered ? {} : { at }),
+          ...(tail === undefined ? {} : { tail }),
+          ...(row === undefined ? {} : { row }),
+        };
+      });
+    const answered = new Map<(typeof held)[number], Seen>();
+    let pending = held;
+    let entered = false;
+    while (pending.length > 0) {
+      const views = await this.#read(entered, ask(entered, pending));
+      const again: typeof held = [];
+      for (const [at, entry] of pending.entries()) {
+        const view = views[at] ?? Bases.#missing();
+        const { table, rowId, field, ref } = entry.named;
+        if (view.differs === true && !entry.adopting) {
+          this.#take(ref, this.#kept(view).tail);
+          entry.value = absent ? undefined : await this.#current(table, rowId, field);
+          entry.carried =
+            entry.value === undefined
+              ? {}
+              : { value: await this.lineage(table, field, entry.value, ref) };
+          entry.adopting = true;
+          again.push(entry);
+        } else if (!entered && (view.unstated || view.lagged)) again.push(entry);
+        else answered.set(entry, entered ? view : this.#kept(view));
+      }
+      pending = again;
+      entered = true;
+    }
+    const out: Based[] = [];
+    for (const entry of held)
+      out.push(
+        await this.#settled(entry.named, entry.value, answered.get(entry) ?? Bases.#missing()),
+      );
+    return out;
+  }
+
+  async #settled(named: RecordField, value: Value | undefined, view: Seen): Promise<Based> {
+    const { table, rowId, field, ref, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
-    let held = value;
-    const known = held === undefined ? undefined : this.lineaged(table, field, held);
-    let carried: { value?: Value } | undefined =
-      held === undefined ? {} : known === undefined ? undefined : { value: known };
-    const ask = async (entered: boolean) => {
-      const tail = this.#tails.get(ref)?.wire;
-      const args = {
-        field: ref,
-        kind,
-        after,
-        holds: {
-          digest: hashValue(Domain.PLAIN, held ?? null),
-          ...(carried === undefined ? {} : { carried }),
-          ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
-        },
-        ...(tail === undefined ? {} : { tail }),
-        ...(row === undefined ? {} : { row }),
-      };
-      return entered
-        ? await this.ctx.runQuery(this.installation.component.fields.view, {
-            ...args,
-            entered: true,
-          })
-        : await this.#read(args);
-    };
-    const adopting = async (asked: Awaited<ReturnType<typeof ask>>) => {
-      if (asked.differs !== true) return asked;
-      this.#take(ref, this.#kept(asked).tail);
-      held = absent ? undefined : await this.#current(table, rowId, field);
-      carried = held === undefined ? {} : { value: await this.lineage(table, field, held, ref) };
-      return await ask(true);
-    };
-    let view = await ask(false);
-    if (view.differs === true) view = await adopting(view);
-    else if (view.unstated || view.lagged) view = await adopting(await ask(true));
-    else this.#kept(view);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
     this.#take(ref, view.tail);
@@ -372,6 +454,7 @@ export class Bases {
       this.#adopted.push({ table, rowId, field, ref, kind, step: view.adopted });
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
+    if (view.rendered !== undefined) this.#rendered.set(ref, view.rendered);
     const { started, cuts, through, below } = view;
     const answered = {
       field: ref,
@@ -381,7 +464,7 @@ export class Bases {
       ...(through === undefined ? {} : { through }),
     };
     this.#viewed.set(ref, answered);
-    return await this.#moved(table, field, held, answered);
+    return await this.#moved(table, field, value, answered);
   }
 
   /** {@link Adopted} */

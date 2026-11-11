@@ -159,17 +159,22 @@ export class ViewCost {
       const ops = shape.ops(writer, counter, at, items);
       const authored = new Row(writer, counter, Number.MAX_SAFE_INTEGER, frontier, ops);
       store.counted = new Counted();
-      const viewed: { readonly tail: Tailed } = await store.run(async (ctx) =>
-        Reflect.apply(Reflect.get(view, "_handler"), view, [
-          ctx,
-          {
-            field,
-            kind: shape.kind,
-            after: View.of(frontier).bytes,
-            entered: false,
-            row: authored.encode().slice().buffer,
-          },
-        ]),
+      const viewed: { readonly fields: readonly { readonly tail: Tailed }[] } = await store.run(
+        async (ctx) =>
+          Reflect.apply(Reflect.get(view, "_handler"), view, [
+            ctx,
+            {
+              entered: false,
+              fields: [
+                {
+                  field,
+                  kind: shape.kind,
+                  after: View.of(frontier).bytes,
+                  row: authored.encode().slice().buffer,
+                },
+              ],
+            },
+          ]),
       );
       if (at >= n - last) {
         spent.ranges += store.counted.ranges;
@@ -177,7 +182,7 @@ export class ViewCost {
       }
       await store.run(async ({ db }, snapshot) => {
         const row = new Row(writer, counter, stamp(snapshot), frontier, ops);
-        const tail = Tail.decode(viewed.tail);
+        const tail = Tail.decode(viewed.fields[0]?.tail);
         const writing: Writing = Reflect.construct(Writing, [db, snapshot]);
         await writing.render(
           { field, kind: shape.kind, started: false, owner: OWNER },

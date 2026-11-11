@@ -90,14 +90,12 @@ const writeValidator = v.object({
   held: v.optional(v.object({ value: v.optional(v.any()) })),
 });
 
-const viewArgs = v.object({
+const askValidator = v.object({
   field: v.string(),
   kind: v.any(),
   after: v.bytes(),
   tail: v.optional(tailValidator),
-  entered: v.boolean(),
   row: v.optional(v.bytes()),
-  render: v.optional(v.literal(true)),
   at: v.optional(v.int64()),
   holds: v.optional(
     v.object({
@@ -108,7 +106,7 @@ const viewArgs = v.object({
   ),
 });
 
-const viewReturns = v.object({
+const seenValidator = v.object({
   tail: tailValidator,
   started: v.boolean(),
   cuts: v.array(cutValidator),
@@ -126,14 +124,13 @@ const viewReturns = v.object({
 
 const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
-  { field, kind, after, tail, entered, row, render, at, holds }: Infer<typeof viewArgs>,
-): Promise<Infer<typeof viewReturns>> => {
+  entered: boolean,
+  { field, kind, after, tail, row, at, holds }: Infer<typeof askValidator>,
+): Promise<Infer<typeof seenValidator>> => {
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
-  const differs =
-    (render === true && !entered && at !== snapshot) ||
-    (holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest);
-  if (differs && (holds?.carried === undefined || (!entered && holds.at !== snapshot)))
+  const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
+  if (differs && (holds.carried === undefined || (!entered && holds.at !== snapshot)))
     return {
       tail: opened.tail.delta,
       started: opened.root !== null,
@@ -143,7 +140,6 @@ const viewed = async (
       lagged: false,
       below: false,
       differs,
-      ...(entered ? {} : { read: await Meter.read(ctx.meta) }),
     };
   const adopted =
     differs && holds !== undefined
@@ -168,7 +164,7 @@ const viewed = async (
     full: held.scalars > STATE_SCALARS,
     ...(held.digest === undefined ? {} : { digest: held.digest }),
   };
-  const answer = async (
+  const answer = (
     cuts: Cut[],
     rest: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
   ) => ({
@@ -179,29 +175,52 @@ const viewed = async (
     below: rest.below === true,
     ...(rest.through === undefined ? {} : { through: rest.through }),
     ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
-    ...(entered ? {} : { read: await Meter.read(ctx.meta) }),
   });
-  if (render === true && pushed !== undefined) {
-    const shown = held.shown;
-    shown.raise(pushed.writer.hex, pushed.counter);
-    return await answer([], { rendered: await held.view(shown, pushed) });
-  }
   if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
-    return await answer([], { unstated: true });
+    return answer([], { unstated: true });
   if (held.below(stated, decoded !== undefined && Log.ranged(decoded)))
-    return await answer([], { below: true });
+    return answer([], { below: true });
   const cuts = await held.through(stated, undefined, pushed?.writer.hex);
-  if (cuts === undefined) return await answer([], { below: true });
-  if (pushed === undefined) return await answer(cuts);
+  if (cuts === undefined) return answer([], { below: true });
+  if (pushed === undefined) return answer(cuts);
   const past = stated.copy;
   past.raise(pushed.writer.hex, pushed.counter);
   const through = await held.through(past, pushed);
-  if (through === undefined) return await answer(cuts, { below: true });
-  return await answer(cuts, { through });
+  if (through === undefined) return answer(cuts, { below: true });
+  if (!entered && at !== snapshot) return answer(cuts, { through });
+  const shown = held.shown;
+  shown.raise(pushed.writer.hex, pushed.counter);
+  const rendered = shown.same(past) ? through : await held.view(shown, pushed);
+  return answer(cuts, { through, rendered });
 };
 
 /** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta} */
-export const view = query({ args: viewArgs, returns: viewReturns, handler: viewed });
+export const view = query({
+  args: { entered: v.boolean(), fields: v.array(askValidator) },
+  returns: v.object({ fields: v.array(seenValidator) }),
+  handler: async (ctx, { entered, fields }) => {
+    const seen: Infer<typeof seenValidator>[] = [];
+    let before = Meter.UNREAD;
+    for (const ask of fields) {
+      const answered = await viewed(ctx, entered, ask);
+      if (entered) {
+        seen.push(answered);
+        continue;
+      }
+      const after = await Meter.read(ctx.meta);
+      seen.push({
+        ...answered,
+        read: {
+          databaseQueries: after.databaseQueries - before.databaseQueries,
+          documentsRead: after.documentsRead - before.documentsRead,
+          bytesRead: after.bytesRead - before.bytesRead,
+        },
+      });
+      before = after;
+    }
+    return { fields: seen };
+  },
+});
 
 /** {@link Admitted}, {@link Fence}, {@link Delta} */
 export const push = mutation({

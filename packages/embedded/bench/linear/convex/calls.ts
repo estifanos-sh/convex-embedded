@@ -262,12 +262,47 @@ export class Calls {
   }
 
   static #stale(this: void, result: unknown): number[] {
-    const held = typeof result === "string" ? /"read":(\{[^{}]*\})/.exec(result)?.[1] : undefined;
-    if (held === undefined) return [];
-    const read: unknown = JSON.parse(held);
+    const held = typeof result === "string" ? [...result.matchAll(/"read":(\{[^{}]*\})/g)] : [];
+    if (held.length === 0) return [];
     const used = (name: string): number =>
-      typeof read === "object" && read !== null ? Number(Reflect.get(read, name) ?? 0) : 0;
+      held.reduce((sum, [, json = "{}"]) => {
+        const read: unknown = JSON.parse(json);
+        return (
+          sum +
+          (typeof read === "object" && read !== null ? Number(Reflect.get(read, name) ?? 0) : 0)
+        );
+      }, 0);
     return [used("databaseQueries"), used("documentsRead")];
+  }
+
+  /** A `fields/view` call as `view=<asks>:<answers>`, each field its flags' first letters. */
+  static #viewing(this: void, target: string, called: unknown, result: unknown): string[] {
+    if (!target.endsWith("fields/view")) return [];
+    const at = (held: unknown, name: string): unknown =>
+      typeof held === "object" && held !== null ? Reflect.get(held, name) : undefined;
+    const given = at(called, "args");
+    const answered: unknown = typeof result === "string" ? JSON.parse(result) : result;
+    const asked = at(given, "fields") ?? [given];
+    const answers = at(answered, "fields") ?? [answered];
+    const entered = at(given, "entered") === true;
+    const asks = (Array.isArray(asked) ? asked : [])
+      .map(
+        (field: unknown) =>
+          `${entered ? "e" : "s"}${at(field, "render") === true ? "r" : ""}${at(field, "holds") === undefined ? "" : "h"}`,
+      )
+      .join(",");
+    const flags = (Array.isArray(answers) ? answers : [])
+      .map(
+        (field: unknown) =>
+          [
+            ...["differs", "lagged", "unstated"].filter((name) => at(field, name) === true),
+            ...(at(field, "rendered") === undefined ? [] : ["rendered"]),
+          ]
+            .map((name) => name[0])
+            .join("") || "-",
+      )
+      .join(",");
+    return [`view=${asks}:${flags}`];
   }
 
   /** The documents and bytes its transaction has read so far. */
@@ -356,6 +391,7 @@ export class Calls {
             Calls.#tails(result),
             ...(await Calls.#spent(raw, syscalls)),
             ...Calls.#stale(result),
+            ...Calls.#viewing(target, called, result),
           );
           const [handed, held] = [Calls.#bounds(called), Calls.#bounds(result)];
           if (target.startsWith(Calls.COMPONENT) && handed.length + held.length > 0)

@@ -121,22 +121,33 @@ export class DotReuse {
     tail?: Tailed,
     named = digest(held),
   ): Promise<Viewed> {
-    const answer: Viewed = await Reflect.apply(Reflect.get(view, "_handler"), view, [
-      ctx,
-      {
-        field,
-        kind: KIND,
-        after: new View().bytes,
-        entered,
-        holds: {
-          digest: named,
-          carried: { value: held },
-          ...(entered ? {} : { at: 0n }),
+    const answer: { readonly fields: readonly Viewed[] } = await Reflect.apply(
+      Reflect.get(view, "_handler"),
+      view,
+      [
+        ctx,
+        {
+          entered,
+          fields: [
+            {
+              field,
+              kind: KIND,
+              after: new View().bytes,
+              holds: {
+                digest: named,
+                carried: { value: held },
+                ...(entered ? {} : { at: 0n }),
+              },
+              ...(tail === undefined ? {} : { tail }),
+            },
+          ],
         },
-        ...(tail === undefined ? {} : { tail }),
-      },
-    ]);
-    return answer;
+      ],
+    );
+    const [viewed] = answer.fields;
+    if (viewed === undefined)
+      throw new EmbeddedInvariantError("dots: fields.view answered no field");
+    return viewed;
   }
 
   async stale(field: string, held: string): Promise<Tailed> {

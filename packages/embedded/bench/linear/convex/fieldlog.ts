@@ -263,19 +263,18 @@ export const below = query({
   handler: async (ctx, { field }) =>
     (
       await ctx.runQuery(components.embedded.fields.view, {
-        field,
-        kind: { kind: "text" },
-        after: new ArrayBuffer(0),
         entered: true,
+        fields: [{ field, kind: { kind: "text" }, after: new ArrayBuffer(0) }],
       })
-    ).below,
+    ).fields[0]?.below === true,
 });
 
 /** A field's view at `after` past `tail`, as a push's call reads it. */
 export const view = query({
   args: { field: v.string(), kind: v.any(), after: v.bytes(), tail: v.optional(v.any()) },
   handler: async (ctx, args) =>
-    await ctx.runQuery(components.embedded.fields.view, { ...args, entered: true }),
+    (await ctx.runQuery(components.embedded.fields.view, { entered: true, fields: [args] }))
+      .fields[0],
 });
 
 export const grant = mutation({

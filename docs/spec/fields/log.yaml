@@ -166,8 +166,8 @@ Snapshot:
 Tail:
   rule: >-
     A push reads a field's unsettled rows once. The rows past the root a record's view reads, and
-    the rows the push logged, are the push's tail: `fields.view` returns what it read and what it
-    adopted, and `fields.push` what it logged, each row keyed by its cursor (Cursor): a row the push
+    the rows the push logged, are the push's tail: `fields.view` returns, for each field a record
+    names, what it read and what it adopted, and `fields.push` what it logged, each row keyed by its cursor (Cursor): a row the push
     logged by its transaction's commit, and a row it read, its head write's among them, by the one it was
     committed at, for a `seq` alone repeats across pushes and a key holds one row, and a row the
     push logged keeps its own key when a later record reads it back, so a row holds one key and
