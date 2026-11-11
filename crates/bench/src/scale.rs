@@ -401,6 +401,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             )
         }),
         #[cfg(not(target_arch = "wasm32"))]
+        Some("reopened") => stores(args, &|dir| {
+            verdict(
+                reopened::run(dir).map_err(storage::StorageError::Invariant),
+                "a followed field's rows and the pages naming them",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("adopted") => stores(args, &|dir| {
             verdict(
                 adopted::run(dir).map_err(storage::StorageError::Invariant),

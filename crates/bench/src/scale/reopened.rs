@@ -56,6 +56,7 @@ struct Setup {
     pushes: Pushes,
     reach: Option<usize>,
     flips: bool,
+    split: Option<u64>,
 }
 
 impl Default for Setup {
@@ -69,6 +70,7 @@ impl Default for Setup {
             pushes: Pushes::Empty,
             reach: None,
             flips: false,
+            split: None,
         }
     }
 }
@@ -133,6 +135,10 @@ struct Played {
     room: usize,
     opens: usize,
     quiet: bool,
+    /// The deployment's run no longer returns the rows.
+    gone: bool,
+    /// The query answers two pages, the rows on the one this names and none on the other.
+    split: Option<u64>,
 }
 
 #[derive(Default)]
@@ -154,6 +160,9 @@ struct Calls {
 
 impl Played {
     fn carried(&self, function: &str) -> std::ops::Range<usize> {
+        if self.gone {
+            return 0..0;
+        }
         function
             .strip_prefix("notes:at")
             .and_then(|at| at.parse::<usize>().ok())
@@ -169,9 +178,9 @@ impl Played {
         }
     }
 
-    fn changes(&self, function: &str) -> String {
+    fn changes(&self, function: &str, carried: std::ops::Range<usize>) -> String {
         let body = self.body();
-        self.carried(function)
+        carried
             .map(|at| {
                 let id = format!("r{at}");
                 if function == "notes:list" {
@@ -189,8 +198,39 @@ impl Played {
             .join(",")
     }
 
+    /// The standing `open` answer of `function`: its one page, or both when `split`.
+    fn opened(&self, function: &str, args: &serde_json::Value) -> String {
+        if self.split.is_some() {
+            format!(
+                r#"{{"pages":[{},{}],"spans":[{{"at":0,"query":"{function}","args":{args}}},{{"at":1,"query":"{function}","args":{args}}}]}}"#,
+                self.page_at(function, Some(0)),
+                self.page_at(function, Some(1)),
+            )
+        } else {
+            format!(
+                r#"{{"pages":[{}],"spans":[{{"at":0,"query":"{function}","args":{args}}}]}}"#,
+                self.page(function),
+            )
+        }
+    }
+
     fn page(&self, function: &str) -> String {
-        let carried = self.carried(function);
+        self.page_at(function, None)
+    }
+
+    /// The page at `at` of the query, which carries its rows only where `split` names it.
+    fn page_at(&self, function: &str, at: Option<u64>) -> String {
+        let (carried, hash) = match (self.split, at) {
+            (Some(holder), Some(at)) => (
+                if at == holder {
+                    self.carried(function)
+                } else {
+                    0..0
+                },
+                format!("{function}@{at}:{holder}"),
+            ),
+            _ => (self.carried(function), function.to_owned()),
+        };
         let members = carried
             .clone()
             .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
@@ -203,8 +243,8 @@ impl Played {
             .join(",");
         let result = vec!["null"; carried.len()].join(",");
         format!(
-            r#"{{"members":[{members}],"changes":[{}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{function}"}}"#,
-            self.changes(function)
+            r#"{{"members":[{members}],"changes":[{}],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{hash}"}}"#,
+            self.changes(function, carried)
         )
     }
 
@@ -276,15 +316,20 @@ impl Played {
         let Some((request, page)) = self.feeds.get(&query) else {
             return String::new();
         };
+        let unreturned = self
+            .split
+            .is_some_and(|holder| request["at"].as_u64() != Some(holder));
         let tails = request["follows"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|follow| {
-                moved
-                    || follow["behind"] == true
-                    || follow.get("own").is_some()
-                    || follow.get("upTo").is_some()
+                !self.gone
+                    && !unreturned
+                    && (moved
+                        || follow["behind"] == true
+                        || follow.get("own").is_some()
+                        || follow.get("upTo").is_some())
             })
             .map(|follow| self.tailed(follow))
             .collect::<Vec<_>>()
@@ -489,10 +534,13 @@ impl Played {
                     if request["kind"] == "rows" {
                         self.watches += 1;
                     }
-                    if request["kind"] == "rows" && self.answers == Answers::Refused {
+                    if request["kind"] == "rows"
+                        && (self.answers == Answers::Refused || self.gone || self.split.is_some())
+                    {
                         let function = request["query"].as_str().unwrap_or("");
-                        let page = serde_json::from_str(&self.page(function))
-                            .map_err(|error: serde_json::Error| error.to_string())?;
+                        let page =
+                            serde_json::from_str(&self.page_at(function, request["at"].as_u64()))
+                                .map_err(|error: serde_json::Error| error.to_string())?;
                         self.served.repage(request, page);
                     }
                     if let Some(answer) = self.served.answer(query, request) {
@@ -529,11 +577,7 @@ impl Played {
                         continue;
                     }
                     let function = request["functionName"].as_str().unwrap_or("");
-                    let value = format!(
-                        r#"{{"pages":[{}],"spans":[{{"at":0,"query":"{function}","args":{}}}]}}"#,
-                        self.page(function),
-                        request["args"]
-                    );
+                    let value = self.opened(function, &request["args"]);
                     self.served.stand(query, &value);
                     updates.push(format!(
                         r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
@@ -1047,6 +1091,8 @@ impl Played {
             room: 8192,
             opens: OPENS,
             quiet: false,
+            gone: false,
+            split: setup.split,
         };
         played.drain()?;
         Ok((played, reader))
@@ -2031,6 +2077,143 @@ fn resubscribed_gate(dir: &Path) -> Result<bool, String> {
         )
     );
     Ok(pass)
+}
+
+/// docs/spec/fields/log.yaml, Unlisted: the row leaves the run before its field's write lands.
+fn unlisted(dir: &Path) -> Result<(usize, u64, usize), String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "unlisted", setup, &["notes:get"])?;
+    played.gone = true;
+    written(&mut played, &reader, "m1", "hellox")?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok((waiting, reader.fields().let_go(), played.pushed))
+}
+
+fn unlisted_gate(dir: &Path) -> Result<bool, String> {
+    let (waiting, let_go, pushed) = unlisted(dir)?;
+    let pass = waiting == 0 && let_go == 1 && pushed == 1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "unlisted: the row leaves the run while a write of its field waits unlanded",
+            "records pushed",
+            (1, 1),
+            (pushed, pushed),
+            &format!("= 1, {waiting} waiting, {let_go} let go"),
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// docs/spec/fields/log.yaml, Unlisted: the row moves to the query's other page while a write of
+/// its field waits, the other page's rows landing first or the row's exit from its page.
+fn crossed(dir: &Path, exit_first: bool) -> Result<(usize, u64, usize), String> {
+    let setup = Setup {
+        answers: Answers::Withheld,
+        pushes: Pushes::Merged,
+        pages: 1,
+        split: Some(0),
+        ..Setup::default()
+    };
+    let name = format!("crossed-{exit_first}");
+    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.split = Some(1);
+    let pages = (0..2)
+        .map(|at| serde_json::from_str(&played.page_at("notes:get", Some(at))))
+        .collect::<Result<Vec<serde_json::Value>, _>>()
+        .map_err(|error| error.to_string())?;
+    let mut updates = Vec::new();
+    if exit_first {
+        let exits = played
+            .feeds
+            .iter()
+            .filter(|(_, (request, _))| request["at"].as_u64() == Some(0))
+            .map(|(query, (request, _))| (*query, request.clone()))
+            .collect::<Vec<_>>();
+        for (query, request) in exits {
+            let answer = super::driver::fetched(&pages[0], &request)?;
+            played.served.repage(&request, pages[0].clone());
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{answer},"logLines":[]}}"#
+            ));
+        }
+    }
+    for (query, moved) in played.served.moved()? {
+        let mut moved =
+            serde_json::from_str::<serde_json::Value>(&moved).map_err(|error| error.to_string())?;
+        moved["pages"] = serde_json::Value::Array(pages.clone());
+        for span in moved["spans"].as_array_mut().into_iter().flatten() {
+            if let Some(span) = span.as_object_mut() {
+                span.remove("moved");
+            }
+        }
+        played.served.keep(&moved.to_string());
+        updates.push(format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{moved},"logLines":[]}}"#
+        ));
+    }
+    played.transition(&updates);
+    played.drain()?;
+    played.answers = Answers::Now;
+    let updates = std::mem::take(&mut played.withheld)
+        .into_iter()
+        .map(|query| played.tail(query, false))
+        .collect::<Vec<_>>();
+    played.transition(&updates);
+    played.drain()?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok((waiting, reader.fields().let_go(), played.pushed))
+}
+
+fn crossed_gate(dir: &Path) -> Result<bool, String> {
+    let (waiting, let_go, pushed) = crossed(dir, false)?;
+    let entered = waiting == 0 && let_go == 0 && pushed == 1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "crossed: the row enters the query's other page, then leaves its own, a write waiting",
+            "fields let go",
+            (1, 1),
+            (let_go, let_go),
+            &format!("= 0, {waiting} waiting, {pushed} pushed"),
+            entered
+        )
+    );
+    let (waiting, let_go, pushed) = crossed(dir, true)?;
+    let exited = waiting == 0 && let_go == 1 && pushed == 1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "crossed: the row leaves its page before the query's other page lands it, a write waiting",
+            "fields let go",
+            (1, 1),
+            (let_go, let_go),
+            &format!("= 1, {waiting} waiting, {pushed} pushed"),
+            exited
+        )
+    );
+    Ok(entered && exited)
 }
 
 /// docs/spec/fields/feeds.yaml, Walked: a page whose run carries none of `n` fields' tails.
@@ -3091,6 +3274,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= opens_gate(dir)?;
     held &= unanswered_gate(dir)? & past_gate(dir)?;
     held &= resubscribed_gate(dir)? & crowded_gate(dir)? & lingered_gate(dir)?;
+    held &= unlisted_gate(dir)? & crossed_gate(dir)?;
     held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(

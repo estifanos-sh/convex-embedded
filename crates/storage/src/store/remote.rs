@@ -1342,6 +1342,7 @@ impl Txn<'_> {
             {
                 continue;
             }
+            self.fields_unlisted(&exited.table, &exited.server_document_id)?;
             if self.membership_projection_delete(exited, projection)? {
                 projection_deleted += 1;
             }

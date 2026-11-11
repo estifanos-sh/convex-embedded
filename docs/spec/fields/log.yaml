@@ -1160,3 +1160,27 @@ Unlanded:
     field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
   from:
     [Feed, Seeded, Written, Whole, fields/merge.Head, principles.NoLoss, principles.Deterministic]
+
+Unlisted:
+  rule: >-
+    Writes of a field wait unlanded only while a held page lists its row, for only a page's `rows`
+    read names the field and only a run that returns the row answers its tail (fields/feeds.yaml,
+    Tail). The page write that leaves the row on no held page and in no part of its query's
+    result, the deployment's run no longer returning it or the page let go, lets the field go in
+    its transaction: its writes run at head as plain Convex and are kept as revisions
+    (fields/merge.Head), the write being the event that ends the wait. A row stays held while a
+    part of its query's result keeps it, until that result's next write; a page's subscription
+    deleted keeps its part, so its let-go waits for that write, and the lingering page keeps the
+    row's tail answered meanwhile (sync/pages.yaml, Closing). A page write that drops the row
+    before another page of its query lands it lets it go, the later page holding the row again.
+    A row the device's own pending write holds stays held (sync/pages.yaml, Held); only the wait
+    ends.
+  from:
+    [
+      Unlanded,
+      fields/feeds.Tail,
+      sync/pages.Held,
+      sync/pages.Closing,
+      principles.Events,
+      principles.NoLoss,
+    ]

@@ -11,6 +11,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
+import type { Unlisted } from "../../../docs/spec/fields/log.yaml";
 import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
@@ -60,10 +61,11 @@ type Attached = { n: number }[];
  *    the deployment moves those notes out of the run, and the device comes back online: its
  *    writes wait behind the file's upload, so its list's page drops the notes while they are
  *    pending and not in flight.
- *    Each stays held by its write: the slow writes apply and keep every keystroke, the refused
- *    ones are archived once as `rejected` revisions, nothing else is archived, and once every
- *    held page has answered after the writes settled the moved notes leave the store while the
- *    notes still listed stay. Each applied keystroke's answer carries no row: the keystroke
+ *    Each stays held by its write, and the page write that drops it lets its writes go to run at
+ *    head ({@link Unlisted}): the slow writes apply and keep every keystroke, each note is
+ *    archived once as a `rejected` revision of what it showed, nothing else is archived, and once
+ *    every held page has answered after the writes settled the moved notes leave the store while
+ *    the notes still listed stay. Each applied keystroke's answer carries no row: the keystroke
  *    patched its note, which no answer carries ({@link Written}).
  * 3. `unmade`: offline, the device inserts a row its deployment's run does not make (`jot`), then
  *    renumbers every row of that run, the new one included, without naming it (`renumber`). Once
@@ -214,12 +216,10 @@ export class HeldCheck {
     await device.open(false);
     for (const [at, id] of moved.entries()) {
       const texts = (await device.query(archive, { id })) as string[];
-      const heavy = at < HEAVY;
-      if (heavy && texts.length > 0)
-        failures.push(`archives: applied note ${at} archived ${texts.length} revisions`);
-      if (!heavy && (texts.length !== 1 || !texts[0]!.endsWith("F")))
+      const typed = at < HEAVY ? "H" : "F";
+      if (texts.length !== 1 || !texts[0]!.endsWith(typed))
         failures.push(
-          `archives: refused note ${at - HEAVY} archived ${JSON.stringify(texts).slice(0, 200)}`,
+          `archives: ${at < HEAVY ? "applied" : "refused"} note ${at < HEAVY ? at : at - HEAVY} archived ${JSON.stringify(texts).slice(0, 200)}`,
         );
     }
 

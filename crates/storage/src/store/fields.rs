@@ -76,6 +76,7 @@ impl Residents {
         self.touched.remove(key);
         self.written.remove(key);
         self.answering.remove(key);
+        self.named.remove(key);
     }
 
     fn moved(&mut self, old: &[u8], new: Vec<u8>) {
@@ -1629,6 +1630,34 @@ impl Txn<'_> {
             }
         }
         Ok(names)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlisted
+    pub(crate) fn fields_unlisted(&self, table: &str, hosted: &str) -> Result<(), StorageError> {
+        let runtime = match self.store().runtime(table) {
+            Ok(runtime) => runtime,
+            Err(StorageError::InvalidIdent(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if runtime.def.merge_fields.is_empty() {
+            return Ok(());
+        }
+        let Some(mapping) = self.id_hosted(table, hosted)? else {
+            return Ok(());
+        };
+        let identity = self.fields_identity();
+        let row = self.fields_row_now(table, &mapping.local_id)?;
+        for def in &runtime.def.merge_fields {
+            let place = (table.to_owned(), row.clone(), def.field.clone());
+            let waits = self
+                .driver
+                .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
+                .is_some_and(|meta| meta.unlanded.is_some());
+            if waits {
+                self.fields_let_go(&place)?;
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/feeds.yaml, Tail
