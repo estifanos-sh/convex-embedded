@@ -29,6 +29,7 @@ export const fill = replicated.mutation({
 });
 
 const history = revisions("nests");
+const lineaged = revisions("children");
 
 const written = makeFunctionReference<"mutation", { id: GenericId<"nests">; body: string }>(
   "ceilings:write",
@@ -231,6 +232,16 @@ export const mixes = replicated.mutation({
   },
 });
 
+const revised = makeFunctionReference<"mutation", { id: GenericId<"nests"> }, string>(
+  "ceilings:revise",
+);
+
+/** The row's revision, made by a nested call: `keeps`' `shared` shape. */
+export const revise = replicated.internalMutation({
+  args: { id: v.id("nests") },
+  handler: async (ctx, { id }) => (await history.create(ctx, id)).revId,
+});
+
 const failed = makeFunctionReference<"mutation", { id: GenericId<"nests"> }>("ceilings:fails");
 const peeked = makeFunctionReference<"query", { id: GenericId<"nests"> }>("ceilings:peek");
 
@@ -277,7 +288,10 @@ export const owners = replicated.query({
  * shapes besides: each row checkpointed before its write, the first nested call the
  * component's (`first`), its revisions listed (`listed`), a checkpoint made and removed
  * (`removed`), read again after a nested call read it and threw (`caught`), after a nested
- * query read it (`peeked`), or of the run's rows each naming a parent of its own (`owned`).
+ * query read it (`peeked`), of the run's rows each naming a parent of its own (`owned`), each
+ * naming the run's first parent and checkpointed by a nested call (`shared`), of a child the
+ * record inserts naming a parent it inserted before (`parented`), or of the run's first row again
+ * after each patch of it (`moved`).
  */
 export const keeps = replicated.mutation({
   args: {
@@ -294,6 +308,9 @@ export const keeps = replicated.mutation({
       v.literal("caught"),
       v.literal("peeked"),
       v.literal("owned"),
+      v.literal("shared"),
+      v.literal("parented"),
+      v.literal("moved"),
     ),
     revIds: v.array(v.string()),
   },
@@ -305,19 +322,35 @@ export const keeps = replicated.mutation({
         await ctx.runMutation(written, { id, body: "k!" });
         await history.create(ctx, id);
       }
+    else if (mode === "parented")
+      for (let n = 0; n < calls; n++) {
+        const parent = await ctx.db.insert("parents", { run: `${run}-kept`, n, status: "kept" });
+        const child = await ctx.db.insert("children", { run: `${run}-kept`, parent, body: "k" });
+        made.push((await lineaged.create(ctx, child)).revId);
+      }
     else {
       const rows = await ctx.db
         .query("nests")
         .withIndex("by_run", (q) => q.eq("run", run))
         .take(calls);
       const owners =
-        mode === "owned"
+        mode === "owned" || mode === "shared"
           ? await ctx.db
               .query("parents")
               .withIndex("by_run", (q) => q.eq("run", run))
-              .take(calls)
+              .take(mode === "owned" ? calls : 1)
           : [];
       for (const [at, row] of rows.entries()) {
+        if (mode === "moved" && rows[0] !== undefined) {
+          await ctx.db.patch(rows[0]._id, { spent: at });
+          made.push((await history.create(ctx, rows[0]._id)).revId);
+          continue;
+        }
+        if (mode === "shared" && owners[0] !== undefined) {
+          await ctx.db.patch(row._id, { owner: owners[0]._id });
+          made.push(await ctx.runMutation(revised, { id: row._id }));
+          continue;
+        }
         const owner = owners[at];
         if (owner !== undefined) {
           await ctx.db.patch(row._id, { owner: owner._id });
