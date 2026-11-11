@@ -391,7 +391,7 @@ export class Writing {
     const held = Lineage.placed(head, heads);
     const placed = Lineage.placed(written, ids);
     if (held.length === 0 && placed.length === 0) return { head, written, named: [] };
-    const rendered = aligned && held.length > 0 ? await Render.value(field) : undefined;
+    const rendered = aligned && held.length > 0 ? await Render.ids(field) : undefined;
     const known = await new Lineage(db).unhosted(rendered, aligned ? held : [], [
       ...held,
       ...placed,

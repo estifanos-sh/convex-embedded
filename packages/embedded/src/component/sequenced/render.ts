@@ -11,16 +11,27 @@ import { Routes } from "./route";
 import { Same } from "./same";
 import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
 
 /** {@link Adopted}, {@link Unwritten}, {@link Omitted} */
 export class Render {
   private constructor(
     private readonly field: Field,
     private readonly tail: readonly Logged[],
+    private readonly texts: boolean,
   ) {}
 
   static async value(this: void, field: Field): Promise<Value | undefined> {
-    const render = new Render(field, await field.rows(field.shown));
+    return await Render.#render(field, true);
+  }
+
+  /** {@link Unhosted} */
+  static async ids(this: void, field: Field): Promise<Value | undefined> {
+    return await Render.#render(field, false);
+  }
+
+  static async #render(this: void, field: Field, texts: boolean): Promise<Value | undefined> {
+    const render = new Render(field, await field.rows(field.shown), texts);
     const value = await render.#walk(field.kind, []);
     return await field.presented(value, render.tail);
   }
@@ -42,6 +53,7 @@ export class Render {
     switch (kind.kind) {
       case "text":
       case "rich": {
+        if (!this.texts) return undefined;
         const { fragment } = await field.whole(slot, this.#units(slot), field.shown);
         const [text, stretches] = fragment?.render(knows) ?? ["", []];
         return kind.kind === "text"

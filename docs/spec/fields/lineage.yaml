@@ -74,7 +74,8 @@ Unhosted:
     digests of the lineage form, names them before its verdict, once a call for the field, by a
     stale query that also takes the pairs of the minted lineages `B` holds. Either way, where the
     row's value is `B` rendered (its digest the field's), an id it places is the lineage `B` holds
-    at that `v.id` position, never a string another position holds; only another id costs its
+    at that `v.id` position, never a string another position holds; `B` is rendered for its ids
+    alone, reading none of its texts, for no text is typed `v.id`; only another id costs its
     insertion's index range, which the stale query reads; finding none stands only where its
     snapshot is the transaction's, and is read again in the transaction otherwise, for an older
     snapshot may predate the insertion (runtime/meta.yaml, Stale), while a pair or a position `B`

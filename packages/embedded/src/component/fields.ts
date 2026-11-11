@@ -901,7 +901,7 @@ export const pairs = query({
   handler: async (ctx, { field, kind, rows, digest, heads }) => {
     const stands = (await new Stamp(ctx.db).read()) === "current";
     const held = stands ? await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs()) : null;
-    const value = held === null || held.root === null ? undefined : await Render.value(held);
+    const value = held === null || held.root === null ? undefined : await Render.ids(held);
     const lineage = new Lineage(ctx.db);
     const named = value === undefined ? [] : await lineage.pairs([value]);
     const paired = new Map(named.map(({ table, id, lineage: of }) => [`${table}\u0000${id}`, of]));
