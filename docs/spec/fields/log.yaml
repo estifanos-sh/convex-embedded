@@ -95,9 +95,17 @@ Shown:
     the root the last digest they name, for past the cursor no row names it, and writes
     `fieldRendered` only when they show a row it did not yet show. A
     push reads the flagged rows once, on its first view of the field, and its tail carries them,
-    what they show and their digest (Tail), the rows a writer's counters reach contiguously from the
-    state being covered, so a view reads none of them again.
-  from: [Cursor, Rendered, Deferred]
+    what they show, their digest and the snapshot it read them at (Tail), the rows a writer's
+    counters reach contiguously from the state being covered, so a view reads none of them again. A
+    view on a later snapshot, its transaction's after a stale view on an older one
+    (runtime/meta.yaml, Stale), reads only the flagged rows past the snapshot its tail was read at,
+    and the digest the last of them names stands over the tail's, the root's where the root was
+    stamped past that snapshot and none names one, so a tail brought forward answers what one read
+    fresh there does: what it shows is always its view's snapshot's, every writer's, and an adoption
+    renders each row a device rendered since and counts its dot past the deployment's last. A push
+    opens so every tail it is handed from an older snapshot before it logs a row, so no tail holding
+    a row its own transaction logged is ever brought forward.
+  from: [Cursor, Rendered, Deferred, runtime/meta.Stale]
 
 Reads:
   rule: >-
@@ -126,7 +134,12 @@ Snapshot:
     stale query answers the transaction's own snapshot (Fence); a view adopts only on its
     transaction's snapshot (Adopted); and `pairs`' finding no insertion stands only at the transaction's
     snapshot, a lineage it finds on any, for an insertion never changes once written
-    (fields/lineage.yaml, Unhosted). Nothing reads its own
+    (fields/lineage.yaml, Unhosted). A view on an older snapshot that does not differ stands, for the
+    row its run read on the transaction's snapshot holds what the field rendered on the view's, and a
+    row its record states past the view's snapshot answers it unstated, viewed again in the
+    transaction (Stated); the tail it hands is brought to the transaction's snapshot where it is next
+    handed there (Shown), and a render stands only on the transaction's snapshot, rendered
+    again in the transaction on an older one. Nothing reads its own
     transaction through a bound at its snapshot, and a nested write hands its rows, what it showed
     and its digest up, as a record's view hands its push the adoption it compiled (Adopted). What an
     answer carries (fields/merge.yaml, Carried) is measured from the state on the stale snapshot too: a state only rises, so an older
@@ -506,8 +519,8 @@ Adopted:
     nothing. Handed the value in its transaction, a view that differs
     compiles the row at the count past
     what is shown, answers the handler from the field with that row logged, and hands it up; the
-    push's transaction logs it before the record's rows. As a hosted run's write, it reads its dot and the log past its
-    snapshot, never the root: a fold since moves only how the rows are held, not what they render,
+    push's transaction logs it before the record's rows. As a hosted run's write, it reads its dot, refusing the run as a hosted
+    one does where the log holds it, and the log past its snapshot, never the root: a fold since moves only how the rows are held, not what they render,
     and a digest moved since is the next read's to adopt again, so no write is lost. A record whose
     run throws logs none. An adopt that authors no ops shows the digest at its snapshot, so a row its
     own commit logs still names the digest it rendered. A settle that compiles such a row hands a
@@ -580,7 +593,10 @@ Hosted:
     compile, where a fold committing over what it read conflicts it. What an adopt needs is
     compiled there first, at the count before it, and the run's transaction logs both rows, or with
     no ops shows the digest alone (Adopted). Besides what it compiles from, its transaction reads its
-    dot, so two compiled at one count conflict, and the log past its snapshot, so it commits over no
+    dot, so two compiled at one count conflict; a dot the log already holds there, which no compile
+    reaches, for each counts past what its snapshot shows (Shown), and only a call naming one field
+    twice would, refuses the run `EMBEDDED_INVARIANT` and logs nothing (fields/ids.yaml, Deployed);
+    and it reads the log past its snapshot, so it commits over no
     row it did not compile from. Its stamp is
     its snapshot's, so a row stamped past it was pushed past that snapshot: the row commits before
     this one and meets the log read, or this one logs first. A settle past the first of those

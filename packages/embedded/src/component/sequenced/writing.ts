@@ -1,5 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
+import { hostedError } from "../../lib/error";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 import { LIMITS } from "../../lib/limits";
@@ -15,7 +16,7 @@ import { Lineage, type Named as Pair, type Positions } from "./lineage";
 import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
-import { Tail } from "./tail";
+import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
 import type {
   Born,
@@ -138,6 +139,26 @@ export class Writing {
     return !started && (await Field.start(this.db, field, owner));
   }
 
+  /** {@link Shown}, {@link Snapshot} */
+  static async handed(
+    this: void,
+    db: QueryCtx["db"],
+    snapshot: bigint,
+    tails: readonly { field: string; tail: Tailed }[],
+  ): Promise<Map<string, Tail>> {
+    return new Map(
+      await Promise.all(
+        tails.map(async ({ field, tail }) => {
+          const decoded = Tail.decode(tail);
+          const { opened } = decoded;
+          if (opened !== undefined && opened < snapshot)
+            await Field.caught(db, field, snapshot, decoded);
+          return [field, decoded] as const;
+        }),
+      ),
+    );
+  }
+
   /** {@link Fence} */
   async defer(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
     await this.#started(named);
@@ -191,8 +212,14 @@ export class Writing {
   async #counter(field: Field): Promise<number> {
     const { hex } = Writer.deployment();
     const counter = field.shown.get(hex) + 1;
-    await Log.has(this.db, field.ref, hex, counter);
+    await this.#unlogged(field.ref, hex, counter);
     return counter;
+  }
+
+  /** {@link Hosted} */
+  async #unlogged(ref: string, writer: string, counter: number): Promise<void> {
+    if (await Log.has(this.db, ref, writer, counter))
+      throw hostedError("EMBEDDED_INVARIANT", "a deployment dot is logged twice");
   }
 
   /** {@link Adopted}, {@link Seeded}, {@link Snapshot} */
@@ -415,8 +442,7 @@ export class Writing {
 
   /** {@link Hosted}, {@link Root} */
   async hosted(ref: string, row: Row, digest: string): Promise<Id<"fieldLog">> {
-    const { hex } = row.writer;
-    await Log.has(this.db, ref, hex, row.counter);
+    await this.#unlogged(ref, row.writer.hex, row.counter);
     await this.db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", ref).gt("ts", this.snapshot))

@@ -16,6 +16,7 @@ import type {
   Delta,
   Highest,
   Shown,
+  Snapshot,
   Tail as TailLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -27,7 +28,7 @@ export const tailValidator = v.object({
   fixed: v.bytes(),
   shown: v.bytes(),
   digest: v.optional(v.string()),
-  opened: v.optional(v.literal(true)),
+  opened: v.optional(v.int64()),
   rows: v.array(
     v.object({
       row: v.bytes(),
@@ -69,7 +70,7 @@ export class Tail {
   readonly #fixed: View;
   readonly #shown: View;
   #digest: string | undefined;
-  #opened: boolean;
+  #opened: bigint | undefined;
 
   constructor(
     covered = new View(),
@@ -78,7 +79,7 @@ export class Tail {
     shown = new View(),
     digest?: string,
     lists: Iterable<readonly [string, readonly Listed[]]> = [],
-    opened = false,
+    opened?: bigint,
     keys: Iterable<readonly [string, string | undefined]> = [],
     absorbed: Iterable<Absorbed> = [],
   ) {
@@ -150,16 +151,16 @@ export class Tail {
       View.decode(wire.shown),
       wire.digest,
       (wire.lists ?? []).map(({ slot, rows }) => [slot, rows] as const),
-      wire.opened === true,
+      wire.opened,
       (wire.ids ?? []).map(({ id, key }) => [id, key] as const),
       (wire.absorbed ?? []).map(Absorbed.decode),
     );
   }
 
-  get #stated(): { digest?: string; opened?: true } {
+  get #stated(): { digest?: string; opened?: bigint } {
     return {
       ...(this.#digest === undefined ? {} : { digest: this.#digest }),
-      ...(this.#opened ? { opened: true as const } : {}),
+      ...(this.#opened === undefined ? {} : { opened: this.#opened }),
     };
   }
 
@@ -251,6 +252,10 @@ export class Tail {
     return this.#shown;
   }
 
+  get opened(): bigint | undefined {
+    return this.#opened;
+  }
+
   /** {@link Adopted} */
   get digest(): string | undefined {
     return this.#digest;
@@ -261,18 +266,27 @@ export class Tail {
     this.#digest = digest;
   }
 
-  /** {@link Shown} */
+  /** {@link Shown}, {@link Snapshot} */
   async open(
     state: View,
     fold: View,
     at: bigint | undefined,
-    read: () => Promise<Logged[]>,
+    snapshot: bigint,
+    read: (after: bigint | undefined) => Promise<Logged[]>,
   ): Promise<void> {
-    if (this.#opened) return;
-    this.#opened = true;
-    const held = state.copy;
+    const after = this.#opened;
+    if (after !== undefined && after >= snapshot) return;
+    this.#opened = snapshot;
+    const held = after === undefined ? state.copy : state.union(this.#covered);
+    const digest = this.#shows(await read(after), held, at);
+    for (const [writer, counter] of state.union(fold).held) this.#shown.raise(writer, counter);
+    this.#digest =
+      digest ?? (at !== undefined && after !== undefined && at > after ? undefined : this.#digest);
+  }
+
+  #shows(rows: readonly Logged[], held: View, at: bigint | undefined): string | undefined {
     let digest: string | undefined;
-    for (const logged of await read()) {
+    for (const logged of rows) {
       const { hex } = logged.row.writer;
       const { counter } = logged.row;
       this.#hold(logged);
@@ -283,8 +297,7 @@ export class Tail {
       this.#covered.raise(hex, counter);
       this.#fixed.raise(hex, counter);
     }
-    for (const [writer, counter] of state.union(fold).held) this.#shown.raise(writer, counter);
-    this.#digest ??= digest;
+    return digest;
   }
 
   async take(

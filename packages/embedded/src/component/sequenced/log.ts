@@ -113,20 +113,23 @@ export class Log {
     this: void,
     db: QueryCtx["db"],
     field: string,
-    past: Past,
+    past: Past | bigint,
     snapshot: bigint,
   ): Promise<Logged[]> {
+    const ts = typeof past === "bigint" ? past : past.ts;
     const [same, later] = await Promise.all([
+      typeof past === "bigint"
+        ? []
+        : db
+            .query("fieldLog")
+            .withIndex("by_rendered", (q) =>
+              q.eq("field", field).eq("rendered", true).eq("ts", past.ts).gt("seq", past.seq),
+            )
+            .collect(),
       db
         .query("fieldLog")
         .withIndex("by_rendered", (q) =>
-          q.eq("field", field).eq("rendered", true).eq("ts", past.ts).gt("seq", past.seq),
-        )
-        .collect(),
-      db
-        .query("fieldLog")
-        .withIndex("by_rendered", (q) =>
-          q.eq("field", field).eq("rendered", true).gt("ts", past.ts).lte("ts", snapshot),
+          q.eq("field", field).eq("rendered", true).gt("ts", ts).lte("ts", snapshot),
         )
         .collect(),
     ]);

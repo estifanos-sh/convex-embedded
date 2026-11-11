@@ -279,16 +279,23 @@ export class Bases {
     if (named?.row === undefined) return [];
     const { ref, after, row } = named;
     const tail = this.#tails.get(ref)?.wire;
-    const view = this.#kept(
-      await this.#read({
-        field: ref,
-        kind: this.installation.kinds.get(table)?.get(field),
-        after,
-        row,
-        render: true,
-        ...(tail === undefined ? {} : { tail }),
-      }),
-    );
+    const args = {
+      field: ref,
+      kind: this.installation.kinds.get(table)?.get(field),
+      after,
+      row,
+      render: true as const,
+      ...(tail === undefined ? {} : { tail }),
+    };
+    const stale = this.#kept(await this.#read({ ...args, at: this.ctx.meta.getSnapshotTs() }));
+    this.#take(ref, stale.tail);
+    if (stale.differs !== true) return stale.rendered ?? [];
+    const handed = this.#tails.get(ref)?.wire;
+    const view = await this.ctx.runQuery(this.installation.component.fields.view, {
+      ...args,
+      ...(handed === undefined ? {} : { tail: handed }),
+      entered: true,
+    });
     this.#take(ref, view.tail);
     return view.rendered ?? [];
   }

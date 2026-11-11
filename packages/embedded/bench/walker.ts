@@ -27,6 +27,8 @@
  *   wholly replaced records, as `walker/runs.ts` does;
  * - `hosted` counts the runs, writers and bytes a text's pages hold after `n` and `10n` hosted
  *   single-character writes, as `walker/hosted.ts` does;
+ * - `dots` counts the deployment dots and ids minted twice over a stale tail and a field written
+ *   twice in one hosted call, and an adoption's reads, as `walker/dots.ts` does;
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
  *   watched queries, as `walker/shells.ts` does;
  * - `known` counts the fingerprint bytes a re-run's pieces take and the rows its answer carries
@@ -59,6 +61,7 @@ import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
 import { HostedCost } from "./walker/hosted";
+import { DotReuse } from "./walker/dots";
 import { CloneCost } from "./walker/clones";
 import { AuthSwitchCost } from "./walker/authswitch";
 import { CarryCost } from "./walker/carry";
@@ -123,6 +126,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "hosted") {
   const { lines, flat } = await HostedCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "dots") {
+  const { lines, flat } = await DotReuse.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "known") {

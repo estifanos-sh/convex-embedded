@@ -25,9 +25,11 @@ Deployed:
     adopt's or a seed's, mints under the deployment's writer from one past the highest clock it
     minted in the field, which the root holds of the rows it folded and the rows past the root name,
     so the deployment's typed run is id-consecutive as a replica's is; its rows are serialized by
-    their dot, so no two mint one id. A Head mints under its record's Head writer from clock 0
+    their dot, so no two mint one id: each dot is one past what the field shows on the snapshot it
+    compiles at (fields/log.yaml, Shown), and a commit whose dot the log already holds, a hosted
+    write's or an adopt's, refuses its run (fields/log.yaml, Hosted, Adopted). A Head mints under its record's Head writer from clock 0
     (fields/merge.yaml, Head), for the record's own clocks are its replica's.
-  from: [Writer, Counter, fields/log.Hosted, fields/log.Runs]
+  from: [Writer, Counter, fields/log.Hosted, fields/log.Runs, fields/log.Shown]
 
 Root:
   rule: >-

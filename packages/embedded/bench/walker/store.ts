@@ -4,6 +4,7 @@
  * ends, and each call runs at a snapshot past the last.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { DocumentSize } from "../../src/lib/size";
 import schema from "../../src/component/schema";
 
 type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
@@ -47,6 +48,7 @@ const compare = (a: unknown, b: unknown): number => {
 export class Counted {
   ranges = 0;
   documents = 0;
+  bytes = 0;
 }
 
 class Scan implements AsyncIterable<Doc> {
@@ -104,6 +106,7 @@ class Scan implements AsyncIterable<Doc> {
     });
     for (const doc of held) {
       this.store.counted.documents += 1;
+      this.store.counted.bytes += DocumentSize.value(doc);
       yield { ...doc };
     }
   }
@@ -148,6 +151,7 @@ export class Store {
       const held = this.table(name ?? "").get(id ?? table);
       if (held === undefined) return null;
       this.counted.documents += 1;
+      this.counted.bytes += DocumentSize.value(held);
       return { ...held };
     },
     normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),

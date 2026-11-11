@@ -98,6 +98,7 @@ const viewArgs = v.object({
   entered: v.boolean(),
   row: v.optional(v.bytes()),
   render: v.optional(v.literal(true)),
+  at: v.optional(v.int64()),
   holds: v.optional(
     v.object({
       digest: v.string(),
@@ -125,12 +126,14 @@ const viewReturns = v.object({
 
 const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
-  { field, kind, after, tail, entered, row, render, holds }: Infer<typeof viewArgs>,
+  { field, kind, after, tail, entered, row, render, at, holds }: Infer<typeof viewArgs>,
 ): Promise<Infer<typeof viewReturns>> => {
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
-  const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
-  if (differs && (holds.carried === undefined || (!entered && holds.at !== snapshot)))
+  const differs =
+    (render === true && !entered && at !== snapshot) ||
+    (holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest);
+  if (differs && (holds?.carried === undefined || (!entered && holds.at !== snapshot)))
     return {
       tail: opened.tail.delta,
       started: opened.root !== null,
@@ -142,9 +145,10 @@ const viewed = async (
       differs,
       ...(entered ? {} : { read: await Meter.read(ctx.meta) }),
     };
-  const adopted = differs
-    ? await Writing.adoption(opened, holds.carried?.value, holds.digest, stamp(snapshot))
-    : undefined;
+  const adopted =
+    differs && holds !== undefined
+      ? await Writing.adoption(opened, holds.carried?.value, holds.digest, stamp(snapshot))
+      : undefined;
   const held =
     adopted === undefined
       ? opened
@@ -278,7 +282,7 @@ export const push = mutation({
       rendered.push({ field, cuts, log, passed, digest });
     };
     const unlogged: string[] = [];
-    const tails = new Map(args.tails.map(({ field, tail }) => [field, Tail.decode(tail)]));
+    const tails = await Writing.handed(ctx.db, snapshot, args.tails);
     const tailed = (field: string): Tail => {
       const held = tails.get(field) ?? new Tail();
       tails.set(field, held);
@@ -418,7 +422,7 @@ export const born = mutation({
     const left: string[] = [];
     for (const { field, kind } of fields) {
       const { slice, shown, more } = await Log.born(ctx.db, field);
-      const tail = new Tail(new View(), new View(), [], shown, undefined, [], true);
+      const tail = new Tail(new View(), new View(), [], shown, undefined, [], snapshot);
       await (await Field.open(ctx.db, field, kind, snapshot, tail)).fold(ctx.db, slice, false);
       if (more) left.push(field);
     }

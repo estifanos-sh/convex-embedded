@@ -105,6 +105,18 @@ export class Field {
     tail = new Tail(),
     entered = true,
   ): Promise<Field> {
+    const { root, rendered } = await Field.caught(db, ref, snapshot, tail);
+    return new Field(db, ref, kind, root, rendered, tail, entered);
+  }
+
+  /** {@link Shown}, {@link Snapshot} */
+  static async caught(
+    this: void,
+    db: QueryCtx["db"],
+    ref: string,
+    snapshot: bigint,
+    tail: Tail,
+  ): Promise<{ root: Doc<"fieldRoots"> | null; rendered: Doc<"fieldRendered"> | null }> {
     const [root, rendered] = await Promise.all([
       db
         .query("fieldRoots")
@@ -115,17 +127,24 @@ export class Field {
         .withIndex("by_field", (q) => q.eq("field", ref))
         .unique(),
     ]);
-    const field = new Field(db, ref, kind, root, rendered, tail, entered);
     if (root !== null && rendered !== null) {
       const { at } = root;
+      const cursor = Log.past(root.upTo);
       await tail.open(
-        field.state,
+        View.decode(root.state),
         View.decode(rendered.shown),
         typeof at === "bigint" ? at : undefined,
-        async () => await Log.shown(db, ref, Log.past(root.upTo), snapshot),
+        snapshot,
+        async (after) =>
+          await Log.shown(
+            db,
+            ref,
+            after === undefined || after < cursor.ts ? cursor : after,
+            snapshot,
+          ),
       );
     }
-    return field;
+    return { root, rendered };
   }
 
   /** {@link Started} */

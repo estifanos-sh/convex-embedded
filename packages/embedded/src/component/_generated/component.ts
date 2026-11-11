@@ -77,7 +77,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
             }>;
-            opened?: true;
+            opened?: bigint;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
@@ -116,7 +116,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
             slot: string;
           }>;
-          opened?: true;
+          opened?: bigint;
           rows: Array<{
             refused?: true;
             row: ArrayBuffer;
@@ -203,7 +203,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
             }>;
-            opened?: true;
+            opened?: bigint;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
@@ -489,7 +489,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
               }>;
-              opened?: true;
+              opened?: bigint;
               rows: Array<{
                 refused?: true;
                 row: ArrayBuffer;
@@ -603,7 +603,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
               }>;
-              opened?: true;
+              opened?: bigint;
               rows: Array<{
                 refused?: true;
                 row: ArrayBuffer;
@@ -670,6 +670,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           after: ArrayBuffer;
+          at?: bigint;
           entered: boolean;
           field: string;
           holds?: { at?: bigint; carried?: { value?: any }; digest: string };
@@ -704,7 +705,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
             }>;
-            opened?: true;
+            opened?: bigint;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
@@ -817,7 +818,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
               slot: string;
             }>;
-            opened?: true;
+            opened?: bigint;
             rows: Array<{
               refused?: true;
               row: ArrayBuffer;
