@@ -345,13 +345,25 @@ Closing:
     (fields/log.yaml, Followed). Followed on through those, it stops once they
     end; its feed rides its pages' watches (fields/feeds.yaml, Tail), so a page of such a field
     keeps its watch, and a dormant page holding a row whose field a write follows anew is watched
-    again, each until a push answer leaves no record of the field unanswered. A row a page in use drops while only dormant pages list it stops its fields being followed
-    the same way, the page write that dropped it reading those fields' disclosers. A read on the
-    wire that lands a left page follows nothing. It follows on from the
+    again, each until a push answer leaves no record of the field unanswered; a lingering page
+    keeps the fields it names that are still unanswered, exactly: a field moving (a settled
+    record's, a local write's, a landed or let-go one, each reported by the store while any page
+    names it, a refused capability included) is read once and joins or leaves the set of every
+    lingering page naming it and the fields a page owes (so a page left with a written field
+    lingers), and a page whose watch names other
+    fields (a row left it or joined it, a field was let go) or that began to linger is read whole
+    once. A page sleeps once its set is empty; a page that began to linger before it was watched waits
+    for its watch, or sleeps if it has none to keep. So a turn reads each moved field once and each renamed page's
+    fields once, never every field of every lingering page; the watch of a lingering page names
+    every field it holds, as a page in use's does, and costs what that does. A page left by its
+    scope drops the pieces of a split (Held); only a page restored dormant and woken keeps them,
+    lingering with it. A row a page in use drops while only dormant pages list it stops its fields
+    being followed the same way, the page write that dropped it reading those fields' disclosers. A
+    read on the wire that lands a left page follows nothing. It follows on from the
     cursor the store holds once a page disclosing it is subscribed
     again; the leave reads its own pages' fields and their disclosers and what ended a wait reads
     that field's, never every field followed. A closing watch keeps its result.
-  from: [Held, CatchUp, fields/log.Followed]
+  from: [Held, CatchUp, fields/log.Followed, principles.Cost]
   checked: [converge, failover]
 
 Release:

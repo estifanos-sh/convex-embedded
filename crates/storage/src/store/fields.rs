@@ -37,6 +37,7 @@ pub(crate) struct Residents {
     left: FxHashSet<FieldPlace>,
     /// docs/spec/storage/fields/cost.md, Resident
     reading: FxHashSet<Vec<u8>>,
+    named: FxHashSet<Vec<u8>>,
     shadows: FxHashMap<Vec<u8>, Shadow>,
 }
 
@@ -80,6 +81,9 @@ impl Residents {
     fn moved(&mut self, old: &[u8], new: Vec<u8>) {
         if self.reading.remove(old) {
             self.reading.insert(new.clone());
+        }
+        if self.named.remove(old) {
+            self.named.insert(new.clone());
         }
         self.shadows.remove(old);
         let Some(fold) = self.folds.remove(old) else {
@@ -465,12 +469,29 @@ impl Txn<'_> {
     pub(crate) fn fields_reading(&self, places: &[FieldPlace]) -> Result<(), StorageError> {
         for place in places {
             let key = self.fields_key(place)?;
-            self.store().fields.lock().reading.insert(key);
+            let mut residents = self.store().fields.lock();
+            residents.reading.insert(key.clone());
+            residents.named.insert(key);
+        }
+        Ok(())
+    }
+
+    fn fields_flipped(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        let key = self.fields_key(place)?;
+        let mut residents = self.store().fields.lock();
+        if residents.named.contains(&key) {
+            residents.changed.insert(place.clone());
         }
         Ok(())
     }
 
     pub(crate) fn fields_unfollowed(&self, place: &FieldPlace) -> Result<(), StorageError> {
+        let key = self.fields_key(place)?;
+        self.store().fields.lock().named.remove(&key);
+        self.fields_released(place)
+    }
+
+    fn fields_released(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let key = self.fields_key(place)?;
         let mut residents = self.store().fields.lock();
         residents.reading.remove(&key);
@@ -481,7 +502,9 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_unfollowed_all(&self) {
-        self.store().fields.lock().reading.clear();
+        let mut residents = self.store().fields.lock();
+        residents.reading.clear();
+        residents.named.clear();
     }
 
     /// The record of a pushed mutation: every field it wrote is one row under its dot, authored
@@ -567,6 +590,7 @@ impl Txn<'_> {
                 keys.field_own_write(at, &writer, dot, ordinal)?;
                 keys.field_meta_write(at, &meta)
             })?;
+            self.fields_flipped(&place)?;
             rendered.extend(self.fields_landed_render(&place, &kind, &value)?);
             let (table, row_id, field) = place;
             let digest = digest_of(&value);
@@ -935,6 +959,7 @@ impl Txn<'_> {
                 keys.field_row_write(at, number, &Logged::Held(authored.clone()))?;
                 keys.field_own_write(at, &writer, dot, number)
             })?;
+            self.fields_flipped(place)?;
             push.fields.push(crate::push::FieldRow {
                 table: place.0.clone(),
                 row_id: place.1.clone(),
@@ -1500,7 +1525,7 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         self.driver
             .keys(&mut |keys| keys.field_grant_delete(at_place(&identity, place)))?;
-        self.fields_unfollowed(place)
+        self.fields_released(place)
     }
 
     /// The capability and bound the device holds of a field, which a record's row carries.
@@ -1699,12 +1724,9 @@ impl Txn<'_> {
             let Some(writer) = &writer else {
                 return Ok(false);
             };
-            for (counter, _) in keys.field_own_after(at, writer, 0, usize::MAX)? {
-                if keys.field_deferred_read(at, writer, counter)?.is_none() {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            // docs/spec/sync/push.yaml, Ordered
+            let answered = keys.field_deferred_last(at, writer)?.unwrap_or(0);
+            Ok(!keys.field_own_after(at, writer, answered, 1)?.is_empty())
         })
     }
 
@@ -2093,6 +2115,9 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
+        if matches!(logged, Logged::Held(_)) {
+            self.fields_flipped(place)?;
+        }
         if self.fields_resident(at)? {
             let (_, reader) = self.fields_writer()?;
             self.fields_fold(place, kind, &mut |fold| {
@@ -3646,6 +3671,7 @@ impl Txn<'_> {
                         keys.field_own_write(at, &to, new, ordinal)?;
                         keys.field_row_write(at, ordinal, &Logged::Held(moved.clone()))
                     })?;
+                    self.fields_flipped(&place)?;
                 }
                 meta.known.raise(to, new);
                 self.driver

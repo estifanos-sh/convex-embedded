@@ -1446,6 +1446,40 @@ impl RemoteDriver {
         }
     }
 
+    /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closing).
+    fn fields_turn(&mut self) -> RemoteResult<()> {
+        self.pulls.feeds.forward(&self.session)?;
+        let rows = &self.rows;
+        let followed = self
+            .pulls
+            .feeds
+            .follow(&mut self.session, &|page| rows.awake(page))?;
+        for at in &followed.reopened {
+            self.rows.tails.stalled(at);
+        }
+        self.rows.followed(&mut self.session, &followed.pages)?;
+        self.rows.unlinger(&mut self.session, &followed.moved)?;
+        for at in followed.owing {
+            self.rows.owed_field(&mut self.session, &at)?;
+        }
+        let mut relisted = self.rows.tails.relisted();
+        for place in self.rows.tails.dropped() {
+            self.session
+                .store
+                .read(|store| Ok(store.fields().unfollowed(&place)?))?;
+            relisted.push(place);
+        }
+        let rows = &self.rows;
+        self.pulls
+            .feeds
+            .relist(&self.session, &relisted, &|page| rows.awake(page))?;
+        for (at, shown, more) in self.rows.tails.shown() {
+            self.pulls.feeds.shown(&self.session, &at, shown, more)?;
+        }
+        self.reread()?;
+        Ok(())
+    }
+
     /// The turn every input ends with: settle what arrived, take up the feeds' answers, dispatch,
     /// bring the pages in line, land the page writes they staged, and release what settled.
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
@@ -1459,37 +1493,7 @@ impl RemoteDriver {
         }
         self.unreachable();
         if !mismatched {
-            self.pulls.feeds.forward(&self.session)?;
-            let rows = &self.rows;
-            let followed = self
-                .pulls
-                .feeds
-                .follow(&mut self.session, &|page| rows.awake(page))?;
-            for at in &followed.reopened {
-                self.rows.tails.stalled(at);
-            }
-            self.rows.followed(&mut self.session, &followed.pages)?;
-            for at in followed.owing {
-                self.rows.owed_field(&mut self.session, &at)?;
-            }
-            if self.rows.lingered {
-                self.rows.unlinger(&self.session)?;
-            }
-            let mut relisted = self.rows.tails.relisted();
-            for place in self.rows.tails.dropped() {
-                self.session
-                    .store
-                    .read(|store| Ok(store.fields().unfollowed(&place)?))?;
-                relisted.push(place);
-            }
-            let rows = &self.rows;
-            self.pulls
-                .feeds
-                .relist(&self.session, &relisted, &|page| rows.awake(page))?;
-            for (at, shown, more) in self.rows.tails.shown() {
-                self.pulls.feeds.shown(&self.session, &at, shown, more)?;
-            }
-            self.reread()?;
+            self.fields_turn()?;
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)
@@ -1513,6 +1517,9 @@ impl RemoteDriver {
     /// The lanes' part of a turn, which an in-place authentication pauses.
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.settle_and_dispatch(tick)?;
+        if !self.scopes.is_empty() {
+            self.fields_turn()?;
+        }
         // The reconcile a pull asked for waits behind the scope writes made before it, as the host
         // made them.
         while let Some(scope) = self.scopes.pop_front() {
@@ -1747,7 +1754,6 @@ impl RemoteDriver {
         tick.merge(pushed);
         if self.pushes.answered != answered {
             self.rows.unpark(&mut self.session)?;
-            self.rows.unlinger(&self.session)?;
         }
         if !self.fenced {
             tick.merge(self.pushes.dispatch(&mut self.session)?);

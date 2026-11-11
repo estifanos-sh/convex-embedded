@@ -82,14 +82,15 @@ impl Feeds {
         awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<Followed> {
         let changed = session.store.read(|store| Ok(store.fields().changed()?))?;
-        let mut pages = self.left(session)?;
+        let (mut pages, mut moved) = self.left(session)?;
         if changed.is_empty() {
             return Ok(Followed {
                 pages,
+                moved,
                 ..Followed::default()
             });
         }
-        let (owed, moved) = session.store.read(|store| {
+        let (owed, disclosing) = session.store.read(|store| {
             let fields = store.fields();
             let mut pages = Vec::new();
             for follow in changed.iter().filter(|follow| self.moves(follow)) {
@@ -125,8 +126,9 @@ impl Feeds {
             let bare = follow.cap.is_none();
             let at = place(&follow);
             if self.track(follow) {
-                reopened.push(at);
+                reopened.push(at.clone());
             }
+            moved.push(at);
             if let Some(held) = self.held.get_mut(&name) {
                 if bare && !held.opened {
                     held.opened = true;
@@ -135,32 +137,34 @@ impl Feeds {
             }
         }
         self.unreached(session, capless.iter())?;
-        pages.extend(moved);
+        pages.extend(disclosing);
         Ok(Followed {
             pages,
             owing,
             reopened,
+            moved,
         })
     }
 
     /// docs/spec/fields/feeds.yaml, Walked: the held pages of each field the store let go.
-    fn left(&mut self, session: &Session) -> RemoteResult<Vec<String>> {
+    fn left(&mut self, session: &Session) -> RemoteResult<(Vec<String>, Vec<Place>)> {
         let gone = session.store.read(|store| Ok(store.fields().ended()?))?;
         let left = gone
             .iter()
             .filter_map(|name| self.gone(name))
             .collect::<Vec<_>>();
         if left.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
-        session.store.read(|store| {
+        let pages = session.store.read(|store| {
             let fields = store.fields();
             let mut pages = Vec::new();
             for follow in &left {
                 pages.extend(fields.disclosers(&follow.table, &follow.row)?);
             }
             Ok(pages)
-        })
+        })?;
+        Ok((pages, left.iter().map(place).collect()))
     }
 
     /// docs/spec/sync/pages.yaml, Closing
@@ -539,6 +543,7 @@ pub(crate) struct Followed {
     pub pages: Vec<String>,
     pub owing: Vec<Place>,
     pub reopened: Vec<Place>,
+    pub moved: Vec<Place>,
 }
 
 fn place(follow: &Follow) -> Place {

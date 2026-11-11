@@ -1,6 +1,6 @@
 //! The field rows of the driver entry: docs/spec/fields/log.yaml, `Followed`, `Feed`, `Seeded`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -129,6 +129,10 @@ struct Played {
     unbounded: std::cell::Cell<bool>,
     /// A rerun's tail reads every row from the cursor its watch names to the log's end.
     whole: bool,
+    held: VecDeque<(u64, serde_json::Value)>,
+    room: usize,
+    opens: usize,
+    quiet: bool,
 }
 
 #[derive(Default)]
@@ -410,7 +414,7 @@ impl Played {
                 self.sealed.push(frame.to_string());
                 return Ok(());
             }
-            if self.seeds > OPENS {
+            if self.seeds > self.opens {
                 return Ok(());
             }
             if self.answers == Answers::Refused {
@@ -423,6 +427,7 @@ impl Played {
         }
         if request["kind"] == "batch" && self.pushes == Pushes::Unanswered {
             self.pushed += 1;
+            self.held.push_back((id, request.clone()));
             return Ok(());
         }
         if request["kind"] == "batch" {
@@ -799,16 +804,33 @@ impl Played {
                 let mut row = Row::decode(&bytes).map_err(|error| error.to_string())?;
                 row.stamp = 2;
                 self.authored = row.counter;
-                self.log.push(super::driver::base64(&row.encode()));
+                if !self.quiet {
+                    self.log.push(super::driver::base64(&row.encode()));
+                }
             }
             answers.push(
                 r#"{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
             );
         }
         Ok(format!(
-            r#"{{"answers":[{}],"room":8192}}"#,
-            answers.join(",")
+            r#"{{"answers":[{}],"room":{}}}"#,
+            answers.join(","),
+            self.room
         ))
+    }
+
+    fn answer_held(&mut self, store: &EmbeddedStore) -> Result<u64, String> {
+        let (id, request) = self.held.pop_front().ok_or("no push waits")?;
+        let result = self.merge(&request)?;
+        let answer = format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
+        );
+        let operations = || store.maintenance().counters().operations;
+        let before = operations();
+        self.feed(&answer);
+        let spent = operations() - before;
+        self.drain()?;
+        Ok(spent)
     }
 
     /// docs/spec/fields/log.yaml, Seeded: a started field's `open` keeps naming its bound.
@@ -1021,6 +1043,10 @@ impl Played {
             under: None,
             unbounded: std::cell::Cell::new(false),
             whole: false,
+            held: VecDeque::new(),
+            room: 8192,
+            opens: OPENS,
+            quiet: false,
         };
         played.drain()?;
         Ok((played, reader))
@@ -1335,6 +1361,354 @@ fn written(
         },
     );
     played.drain()
+}
+
+/// docs/spec/sync/pages.yaml, Closing
+fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u64), String> {
+    let mut order = (0..n).collect::<Vec<_>>();
+    let answers = if wide { n } else { 8 };
+    if wide {
+        order.sort_by_key(|at| storage::reference("notes", &format!("r{at}"), "body"));
+    }
+    let names = if wide {
+        vec!["notes:get".to_owned()]
+    } else {
+        (0..n).map(|at| format!("notes:at{at}")).collect()
+    };
+    let functions = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let setup = Setup {
+        pages: 3,
+        count: if wide { n } else { 1 },
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(
+        dir,
+        &format!("lingered-{n}-{wide}-{left}"),
+        setup,
+        &functions,
+    )?;
+    let value = format!("{}y", played.body());
+    played.room = 0;
+    played.quiet = true;
+    played.opens = usize::MAX;
+    let first = order[0];
+    super::lacked::put(&reader, &format!("m{first}"), &format!("r{first}"), &value)?;
+    played.call(
+        9,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    for at in order.into_iter().skip(1) {
+        super::lacked::put(&reader, &format!("m{at}"), &format!("r{at}"), &value)?;
+    }
+    played.call(
+        10,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    if left {
+        played.scoped(
+            11,
+            Command::Scope(RemoteScope {
+                leave: functions
+                    .iter()
+                    .map(|function| subscription(function))
+                    .collect(),
+                ..RemoteScope::default()
+            }),
+        )?;
+    }
+    let mut spent = 0;
+    for _ in 0..answers {
+        spent += played.answer_held(&reader)?;
+    }
+    Ok((spent / answers as u64, played.pushed as u64))
+}
+
+/// docs/spec/sync/pages.yaml, Closing: the pages still lingering and asleep once `moved` has
+/// happened to a page left while a record of its field waits.
+fn left_by(
+    dir: &Path,
+    name: &str,
+    moved: fn(&mut Played) -> Result<(), String>,
+) -> Result<(usize, usize), String> {
+    let sealing = name.ends_with("forgotten");
+    let setup = Setup {
+        sealing,
+        pages: if sealing { 0 } else { 3 },
+        pushes: if sealing {
+            Pushes::Merged
+        } else {
+            Pushes::Unanswered
+        },
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, name, setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.scoped(5, leave("notes:get"))?;
+    moved(&mut played)?;
+    let stall = played.driver.stall();
+    Ok((
+        stall.matches("lingering=true").count(),
+        stall.matches("dormant=true").count(),
+    ))
+}
+
+/// docs/spec/sync/pages.yaml, Closing: a page left with one record unanswered, then a second
+/// field of it going unanswered (`landed`: a write to a landed field; `grown`: a watch that adds
+/// a row), then the first answered.
+fn kept_by(dir: &Path, name: &str) -> Result<(usize, usize), String> {
+    let grown = name.ends_with("grown");
+    let setup = Setup {
+        pages: 3,
+        pushes: Pushes::Unanswered,
+        count: 1 + usize::from(!grown),
+        ..Setup::default()
+    };
+    let functions = if grown {
+        vec!["notes:get", "notes:at1"]
+    } else {
+        vec!["notes:get"]
+    };
+    let (mut played, reader) = Played::open(dir, name, setup, &functions)?;
+    played.room = 0;
+    played.quiet = true;
+    let value = format!("{}y", played.body());
+    let write = |played: &mut Played, id: &str, row: &str| -> Result<(), String> {
+        super::lacked::put(&reader, id, row, &value)?;
+        played.call(
+            9,
+            Command::Pull {
+                local_progress: true,
+            },
+        );
+        played.drain()
+    };
+    if name.ends_with("-landed") {
+        write(&mut played, "m1", "r1")?;
+        played.answer_held(&reader)?;
+    }
+    write(&mut played, "m2", ROW)?;
+    played.scoped(5, leave("notes:get"))?;
+    if grown {
+        write(&mut played, "m3", "r1")?;
+        played.count = 2;
+        played.handed()?;
+    } else {
+        write(&mut played, "m3", "r1")?;
+    }
+    played.answer_held(&reader)?;
+    let stall = played.driver.stall();
+    Ok((
+        stall.matches("lingering=true").count(),
+        stall.matches("dormant=true").count(),
+    ))
+}
+
+/// docs/spec/sync/pages.yaml, Closing: a page in use whose landed field is answered, written, then
+/// left.
+fn written_then_left(dir: &Path, same_turn: bool) -> Result<(usize, usize), String> {
+    let setup = Setup {
+        pages: 3,
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(
+        dir,
+        &format!("kept-written-{same_turn}"),
+        setup,
+        &["notes:get"],
+    )?;
+    played.room = 0;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.answer_held(&reader)?;
+    played.tails()?;
+    if same_turn {
+        super::lacked::put(&reader, "m2", ROW, &format!("{value}z"))?;
+    } else {
+        written(&mut played, &reader, "m2", &format!("{value}z"))?;
+    }
+    played.scoped(5, leave("notes:get"))?;
+    let stall = played.driver.stall();
+    Ok((
+        stall.matches("lingering=true").count(),
+        stall.matches("dormant=true").count(),
+    ))
+}
+
+fn emptied(played: &mut Played) -> Result<(), String> {
+    let empty = serde_json::json!({
+        "members": [],
+        "changes": [],
+        "files": [],
+        "result": {"page": [], "isDone": true, "continueCursor": "c"},
+        "resultRows": [],
+        "resultHash": "empty"
+    });
+    let mut updates = Vec::new();
+    let requests = played
+        .feeds
+        .iter()
+        .map(|(query, (request, _))| (*query, request.clone()))
+        .collect::<Vec<_>>();
+    for (query, request) in requests {
+        played.served.repage(&request, empty.clone());
+        if let Some(answer) = played.served.answer(query, &request) {
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                answer?
+            ));
+        }
+    }
+    played.transition(&updates);
+    played.drain()
+}
+
+fn let_go(played: &mut Played) -> Result<(), String> {
+    played.answers = Answers::Walked;
+    let updates = played
+        .feeds
+        .keys()
+        .map(|query| played.tail(*query, true))
+        .collect::<Vec<_>>();
+    played.transition(&updates);
+    played.drain()
+}
+
+fn lagged_ops(dir: &Path, n: usize) -> Result<u64, String> {
+    let setup = Setup {
+        pages: 3,
+        pushes: Pushes::Unanswered,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("lagged-{n}"), setup, &["notes:get"])?;
+    played.room = 0;
+    played.quiet = true;
+    let value = format!("{}y", played.body());
+    for at in 0..n {
+        super::lacked::put(&reader, &format!("m{at}"), ROW, &value)?;
+        played.call(
+            9,
+            Command::Pull {
+                local_progress: true,
+            },
+        );
+        played.drain()?;
+    }
+    for _ in 0..n {
+        played.answer_held(&reader)?;
+    }
+    let place = ("notes".to_owned(), ROW.to_owned(), "body".to_owned());
+    let before = reader.maintenance().counters().operations;
+    reader
+        .fields()
+        .unanswered(&place)
+        .map_err(|error| error.to_string())?;
+    Ok(reader.maintenance().counters().operations - before)
+}
+
+fn lingered_gate(dir: &Path) -> Result<bool, String> {
+    const N: usize = 100;
+    let mut held = true;
+    for (wide, n, unit, name) in [
+        (
+            false,
+            N,
+            "store operations a push answer",
+            "lingered: a push answer, pages left with records unanswered",
+        ),
+        (
+            true,
+            N / 5,
+            "store operations a push answer",
+            "lingered: a push answer, one wide page left, beyond the watch a page in use holds",
+        ),
+    ] {
+        let beyond = |n: usize| -> Result<(u64, u64), String> {
+            let (left, kept) = (
+                lingered(dir, n, wide, true)?,
+                lingered(dir, n, wide, false)?,
+            );
+            Ok((left.0.saturating_sub(if wide { kept.0 } else { 0 }), left.1))
+        };
+        let (small, large) = (beyond(n)?, beyond(10 * n)?);
+        println!(
+            "H8 lingered, wide {wide}: {n} rows, {} {unit}, {} pushes sent; {} rows, {} {unit}, {} pushes sent",
+            small.0,
+            small.1,
+            10 * n,
+            large.0,
+            large.1
+        );
+        held &= super::flat("H8", name, unit, n as u64, small.0, large.0);
+    }
+    let (small, large) = (lagged_ops(dir, N)?, lagged_ops(dir, 10 * N)?);
+    held &= super::flat(
+        "H8",
+        "unanswered: a field whose answered records its feed has not carried",
+        "store operations a check",
+        N as u64,
+        small,
+        large,
+    );
+    for (name, moved, expected) in [
+        (
+            "dropped",
+            emptied as fn(&mut Played) -> Result<(), String>,
+            (0, 1),
+        ),
+        ("forgotten", let_go, (0, 1)),
+    ] {
+        let (lingering, asleep) = left_by(dir, &format!("left-{name}"), moved)?;
+        let pass = (lingering, asleep) == expected;
+        println!(
+            "{}",
+            super::gate(
+                "H8",
+                &format!("lingered: a page whose field is {name}"),
+                "pages lingering",
+                (1, 1),
+                (lingering, lingering),
+                &format!("= {}, {} asleep", expected.0, expected.1),
+                pass
+            )
+        );
+        held &= pass;
+    }
+    for name in [
+        "kept-landed",
+        "kept-grown",
+        "kept-written",
+        "kept-same-turn",
+    ] {
+        let (lingering, asleep) = if name == "kept-written" || name == "kept-same-turn" {
+            written_then_left(dir, name == "kept-same-turn")?
+        } else {
+            kept_by(dir, name)?
+        };
+        let pass = (lingering, asleep) == (1, 0);
+        println!(
+            "{}",
+            super::gate(
+                "H8",
+                &format!("lingered: a page keeps lingering, a field going unanswered ({name})"),
+                "pages lingering",
+                (1, 1),
+                (lingering, lingering),
+                "= 1, 0 asleep",
+                pass
+            )
+        );
+        held &= pass;
+    }
+    Ok(held)
 }
 
 /// docs/spec/fields/log.yaml, Unrendered.
@@ -2716,7 +3090,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;
     held &= unanswered_gate(dir)? & past_gate(dir)?;
-    held &= resubscribed_gate(dir)? & crowded_gate(dir)?;
+    held &= resubscribed_gate(dir)? & crowded_gate(dir)? & lingered_gate(dir)?;
     held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(

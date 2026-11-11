@@ -16,6 +16,7 @@ pub(crate) struct Tails {
     references: BTreeMap<Place, String>,
     pages: BTreeMap<String, BTreeSet<Arc<str>>>,
     named: BTreeMap<Arc<str>, BTreeSet<String>>,
+    renamed: BTreeSet<Arc<str>>,
     parked: BTreeSet<String>,
     dropped: Vec<Place>,
     relisted: Vec<Place>,
@@ -55,7 +56,7 @@ impl Tails {
             Ok((followed, own))
         })?;
         let mut follows = Vec::with_capacity(followed.len());
-        let named = self.named.entry(Arc::clone(page_id)).or_default();
+        let mut named = BTreeSet::new();
         for field in followed {
             named.insert(field.reference.clone());
             if field.unanswered || field.owed {
@@ -80,6 +81,14 @@ impl Tails {
                 up_to: field.bound,
             });
         }
+        let before = self.named.remove(page_id).unwrap_or_default();
+        for reference in before.difference(&named) {
+            self.unname(page_id, reference);
+        }
+        if before != named {
+            self.renamed.insert(Arc::clone(page_id));
+        }
+        self.named.insert(Arc::clone(page_id), named);
         if !follows.is_empty() {
             let at = self.turn % follows.len();
             follows.rotate_left(at);
@@ -195,23 +204,40 @@ impl Tails {
             return;
         };
         for reference in named {
-            let Some(pages) = self.pages.get_mut(&reference) else {
-                continue;
-            };
-            pages.remove(page_id);
-            if !pages.is_empty() {
-                continue;
-            }
-            self.pages.remove(&reference);
-            self.read.remove(&reference);
-            self.behind.remove(&reference);
-            self.parked.remove(&reference);
-            self.owed.remove(&reference);
-            if let Some(place) = self.places.remove(&reference) {
-                self.references.remove(&place);
-                self.dropped.push(place);
-            }
+            self.unname(page_id, &reference);
         }
+    }
+
+    fn unname(&mut self, page_id: &str, reference: &str) {
+        let Some(pages) = self.pages.get_mut(reference) else {
+            return;
+        };
+        pages.remove(page_id);
+        if !pages.is_empty() {
+            return;
+        }
+        self.pages.remove(reference);
+        self.read.remove(reference);
+        self.behind.remove(reference);
+        self.parked.remove(reference);
+        self.owed.remove(reference);
+        if let Some(place) = self.places.remove(reference) {
+            self.references.remove(&place);
+            self.dropped.push(place);
+        }
+    }
+
+    pub(crate) fn renamed(&mut self) -> BTreeSet<Arc<str>> {
+        std::mem::take(&mut self.renamed)
+    }
+
+    pub(crate) fn knows(&self, page_id: &str) -> bool {
+        self.named.contains_key(page_id)
+    }
+
+    pub(crate) fn naming_place(&self, place: &Place) -> Option<(&str, &BTreeSet<Arc<str>>)> {
+        let reference = self.references.get(place)?;
+        Some((reference, self.pages.get(reference)?))
     }
 
     /// docs/spec/sync/pages.yaml, Closing
@@ -229,13 +255,19 @@ impl Tails {
             .is_some_and(|named| named.iter().any(|reference| self.owed.contains(reference)))
     }
 
-    pub(crate) fn places_of(&self, page_id: &str) -> Vec<Place> {
+    pub(crate) fn places_of(&self, page_id: &str) -> Vec<(String, Place)> {
         self.named
             .get(page_id)
             .into_iter()
             .flatten()
-            .filter_map(|reference| self.places.get(reference).cloned())
+            .filter_map(|reference| Some((reference.clone(), self.places.get(reference)?.clone())))
             .collect()
+    }
+
+    pub(crate) fn owe(&mut self, place: &Place) {
+        if let Some(reference) = self.references.get(place) {
+            self.owed.insert(reference.clone());
+        }
     }
 
     pub(crate) fn settle(&mut self, place: &Place) {

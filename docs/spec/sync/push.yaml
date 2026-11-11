@@ -20,6 +20,13 @@ Batch:
     durably (Durable).
   from: [principles.Convex, principles.OnePath]
 
+Ordered:
+  rule: >-
+    A call's answers settle its records in counter order, only its front record at a time, so the
+    answered own rows of a writer's field (those holding a deferred answer) are a prefix of its own
+    rows: one past the last answered counter is the first unanswered row.
+  from: [Batch, principles.Cost]
+
 Carried:
   rule: >-
     After its first, a call carries at most as many records as the last call answered and its room:

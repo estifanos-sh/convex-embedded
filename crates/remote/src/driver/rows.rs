@@ -615,10 +615,13 @@ pub(crate) struct RowsLane {
     /// docs/spec/fields/feeds.yaml, Tail: held pages whose follows moved while their watch was on
     /// the wire unanswered, watched again once that watch's answer is taken up or it is let go of.
     refollow: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Closing
-    lingering: BTreeSet<Arc<str>>,
+    /// docs/spec/sync/pages.yaml, Closing: each lingering page's fields still unanswered, by
+    /// reference.
+    lingering: BTreeMap<Arc<str>, BTreeSet<String>>,
+    /// docs/spec/sync/pages.yaml, Closing: the lingering pages to read whole: new, or naming other
+    /// fields.
+    unsettled: BTreeSet<Arc<str>>,
     tailing: BTreeMap<String, Vec<storage::PageTail>>,
-    pub lingered: bool,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<(Arc<str>, String), Arc<str>>,
     /// How many times the lane let go of every page it held: a request asked before the last
@@ -885,7 +888,8 @@ impl RowsLane {
         if page.fresh.is_some() {
             self.fresh.insert(Arc::clone(&page_id));
         }
-        let dormant = !self.subscribed.contains(&page.scope) && !self.lingering.contains(&page_id);
+        let dormant =
+            !self.subscribed.contains(&page.scope) && !self.lingering.contains_key(&page_id);
         let woke = !dormant && self.dormant.remove(&page_id);
         if dormant {
             self.dormant.insert(Arc::clone(&page_id));
@@ -970,6 +974,8 @@ impl RowsLane {
     /// Drops a held page; an entry in the scope left with no page opens one again.
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
+        self.lingering.remove(page_id);
+        self.unsettled.remove(page_id);
         self.unprinted.remove(page_id);
         self.landed.remove(page_id);
         self.resetting.remove(page_id);
@@ -1025,8 +1031,8 @@ impl RowsLane {
 
     fn sleep(&mut self, page_id: &Arc<str>) {
         if self.tails.owes(page_id) {
-            self.lingering.insert(Arc::clone(page_id));
-            self.lingered = true;
+            self.lingering.entry(Arc::clone(page_id)).or_default();
+            self.unsettled.insert(Arc::clone(page_id));
             return;
         }
         if let Some(page) = self.forget(page_id) {
@@ -2790,6 +2796,11 @@ impl RowsLane {
             if answer.page_id() != page_id && !self.standings.contains_key(&page.scope) {
                 continue;
             }
+            if answer.page_id() != page_id && self.lingering.contains_key(page_id) {
+                let piece = Arc::<str>::from(answer.page_id());
+                self.lingering.entry(Arc::clone(&piece)).or_default();
+                self.unsettled.insert(piece);
+            }
             owned.push((answer, page));
         }
         self.apply(session, pulls, owned, Some(page_id))
@@ -3029,7 +3040,7 @@ impl RowsLane {
                     watch.is_some_and(|watch| watch.names(held)),
                     self.hands(page),
                     self.handing.values().any(|(id, _)| id == page),
-                    self.lingering.contains(page),
+                    self.lingering.contains_key(page),
                     self.unwatched.contains(page),
                     self.unheld.contains(page),
                     self.tails.named(page),
@@ -3067,8 +3078,8 @@ impl RowsLane {
                     continue;
                 }
                 self.dormant.remove(&page_id);
-                self.lingering.insert(Arc::clone(&page_id));
-                self.lingered = true;
+                self.lingering.entry(Arc::clone(&page_id)).or_default();
+                self.unsettled.insert(Arc::clone(&page_id));
             } else if !self.watches.contains_key(&page_id) {
                 continue;
             }
@@ -3085,41 +3096,125 @@ impl RowsLane {
     pub(crate) fn untail(&mut self) {
         self.tails.clear();
         self.lingering.clear();
+        self.unsettled.clear();
         self.retail.clear();
     }
 
-    /// docs/spec/sync/pages.yaml, Closing
-    pub(crate) fn unlinger(&mut self, session: &Session) -> RemoteResult<()> {
-        self.lingered = false;
-        if self.lingering.is_empty() {
-            return Ok(());
+    fn read_whole(
+        &mut self,
+        session: &Session,
+        ready: &mut BTreeSet<Arc<str>>,
+    ) -> RemoteResult<()> {
+        for page_id in std::mem::take(&mut self.unsettled) {
+            if self
+                .pages
+                .get(&page_id)
+                .is_some_and(|page| self.subscribed.contains(page.scope.as_ref()))
+            {
+                self.lingering.remove(&page_id);
+                continue;
+            }
+            if !self.tails.knows(&page_id) {
+                let seamed = self
+                    .pages
+                    .get(&page_id)
+                    .is_some_and(|page| matches!(page.seam, Some(Value::Object(_))));
+                if seamed {
+                    self.unsettled.insert(page_id);
+                    continue;
+                }
+            }
+            let places = self.tails.places_of(&page_id);
+            let pending = session.store.read(|store| {
+                let fields = store.fields();
+                let mut pending = BTreeSet::new();
+                for (reference, place) in &places {
+                    if fields.unanswered(place)? {
+                        pending.insert(reference.clone());
+                    }
+                }
+                Ok(pending)
+            })?;
+            if pending.is_empty() {
+                ready.insert(page_id);
+            } else {
+                self.lingering.insert(page_id, pending);
+            }
         }
-        let lingering = std::mem::take(&mut self.lingering);
-        for page_id in lingering {
+        Ok(())
+    }
+
+    /// docs/spec/sync/pages.yaml, Closing
+    pub(crate) fn unlinger(
+        &mut self,
+        session: &mut Session,
+        moved: &[(String, String, String)],
+    ) -> RemoteResult<()> {
+        for page in self.tails.renamed() {
+            if self.lingering.contains_key(&page) {
+                self.unsettled.insert(page);
+            }
+        }
+        let asked = moved
+            .iter()
+            .filter(|place| self.tails.naming_place(place).is_some())
+            .collect::<Vec<_>>();
+        let mut ready = BTreeSet::new();
+        if !asked.is_empty() {
+            let unanswered = session.store.read(|store| {
+                let fields = store.fields();
+                let mut unanswered = Vec::with_capacity(asked.len());
+                for place in &asked {
+                    unanswered.push(fields.unanswered(place)?);
+                }
+                Ok(unanswered)
+            })?;
+            for (place, unanswered) in asked.into_iter().zip(unanswered) {
+                if unanswered {
+                    self.tails.owe(place);
+                } else {
+                    self.tails.settle(place);
+                }
+                let Some((reference, pages)) = self.tails.naming_place(place) else {
+                    continue;
+                };
+                for page in pages {
+                    if self.unsettled.contains(page) {
+                        continue;
+                    }
+                    let Some(pending) = self.lingering.get_mut(page) else {
+                        continue;
+                    };
+                    if unanswered {
+                        pending.insert(reference.to_owned());
+                    } else if pending.remove(reference) && pending.is_empty() {
+                        ready.insert(Arc::clone(page));
+                    }
+                }
+            }
+        }
+        self.read_whole(session, &mut ready)?;
+        let mut slept = false;
+        for page_id in ready {
             let Some(page) = self.pages.get(&page_id) else {
+                self.lingering.remove(&page_id);
                 continue;
             };
             if self.subscribed.contains(page.scope.as_ref()) {
+                self.lingering.remove(&page_id);
                 continue;
             }
-            let places = self.tails.places_of(&page_id);
-            let answered = session.store.read(|store| {
-                let fields = store.fields();
-                for place in &places {
-                    if fields.unanswered(place)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            })?;
-            for place in places.iter().filter(|_| answered) {
-                self.tails.settle(place);
+            if self.lingering.remove(&page_id).is_none() {
+                continue;
             }
-            if answered {
-                self.sleep(&page_id);
-            } else {
-                self.lingering.insert(page_id);
+            for (_, place) in self.tails.places_of(&page_id) {
+                self.tails.settle(&place);
             }
+            self.sleep(&page_id);
+            slept = true;
+        }
+        if slept {
+            self.watched(session)?;
         }
         Ok(())
     }
@@ -3135,7 +3230,7 @@ impl RowsLane {
             return Ok(());
         }
         for page_id in pages {
-            if self.pages.contains_key(&page_id) {
+            if self.pages.contains_key(&page_id) && !self.dormant.contains(&page_id) {
                 self.unheld.insert(Arc::clone(&page_id));
                 self.unwatched.insert(page_id);
             }
