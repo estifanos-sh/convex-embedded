@@ -77,12 +77,14 @@ impl Session<'_, '_> {
                 ));
             }
         }
-        let mut references = Vec::new();
-        let rev_id = self.revision_address(&expected, &mut references)?;
-        self.state
-            .meter
-            .addressed(&expected.table, &expected.id, &references)
-            .map_err(typed)?;
+        let mut references = self.state.meter.replaying().then(Vec::new);
+        let (rev_id, moved) = self.revision_address(&expected, references.as_mut())?;
+        if let Some(references) = &references {
+            self.state
+                .meter
+                .addressed(&expected.id, moved, true, references)
+                .map_err(typed)?;
+        }
         let Value::Object(fields) = args else {
             return Ok(());
         };
@@ -188,49 +190,46 @@ impl Session<'_, '_> {
     }
 
     /// The revision's content address: its row and each id in its values named by lineage id, so
-    /// one state of one row has one id on the device and the deployment alike; each id its values
-    /// hold goes to `references`.
+    /// one state of one row has one id on the device and the deployment alike; with whether the
+    /// row's lineage is another id, and each id its values hold going to `references`.
     fn revision_address(
         &self,
         row: &Row,
-        references: &mut Vec<Reference>,
-    ) -> Result<String, Fault> {
+        mut references: Option<&mut Vec<Reference>>,
+    ) -> Result<(String, bool), Fault> {
         let mut value = row.value.clone();
         if let Some(value) = &mut value {
             if let Some(walk) = self.table_walk(&row.table) {
                 walk.rewrite(value, &mut |tables, id| {
-                    let mut reference = Reference {
-                        tables: tables.to_vec(),
-                        id: id.to_owned(),
-                        moved: false,
-                    };
-                    let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
-                        references.push(reference);
-                        return Ok(None);
-                    };
-                    for table in tables {
-                        let lineage = self.env.store.id().lineage(table, row)?;
-                        if lineage != id {
-                            reference.moved = true;
-                            references.push(reference);
-                            return Ok(Some(lineage));
+                    let mut lineage = None;
+                    if let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) {
+                        for table in tables {
+                            let named = self.env.store.id().lineage(table, row)?;
+                            if named != id {
+                                lineage = Some(named);
+                                break;
+                            }
                         }
                     }
-                    references.push(reference);
-                    Ok(None)
+                    if let Some(references) = references.as_deref_mut() {
+                        references.push(Reference {
+                            id: id.to_owned(),
+                            moved: lineage.is_some(),
+                        });
+                    }
+                    Ok(lineage)
                 })
                 .map_err(typed)?;
             }
         }
+        let lineage = match value::RowId::decode(&row.id) {
+            Some(id) => self.env.store.id().lineage(&row.table, id).map_err(typed)?,
+            None => row.id.clone(),
+        };
+        let moved = lineage != row.id;
         let mut hashed = Object::new();
         hashed.insert("table", Value::String(row.table.clone()));
-        hashed.insert(
-            "row",
-            Value::String(match value::RowId::decode(&row.id) {
-                Some(id) => self.env.store.id().lineage(&row.table, id).map_err(typed)?,
-                None => row.id.clone(),
-            }),
-        );
+        hashed.insert("row", Value::String(lineage));
         hashed.insert("deleted", Value::Boolean(row.deleted));
         hashed.insert(
             "value",
@@ -242,10 +241,13 @@ impl Session<'_, '_> {
         );
         let mut address = Hasher::new(Domain::REVISION);
         address.fixed(&Value::Object(hashed).encode());
-        Ok(Hex::encode(&address.finish()[..])
-            .chars()
-            .take(32)
-            .collect())
+        Ok((
+            Hex::encode(&address.finish()[..])
+                .chars()
+                .take(32)
+                .collect(),
+            moved,
+        ))
     }
 
     /// The revision with each id its table's validator types mapped to this replica's local one.

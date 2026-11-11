@@ -317,12 +317,18 @@ type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 type Rows = FxHashMap<String, FxHashSet<String>>;
 
 /// What one run of the record's, the record's own or a nested call's, holds: the rows it read or
-/// wrote, which it reads no more, and those it wrote, which its caller reads again once it answers.
+/// wrote, which it reads no more, those it wrote, which its caller reads again once it answers, and
+/// the ids whose lineage its run's lookups hold: each a lookup found another than its own, and each
+/// row a checkpoint named by the id a replica minted.
 #[derive(Default)]
 struct Frame {
     held: Rows,
     wrote: Rows,
+    named: FxHashSet<String>,
 }
+
+/// The `mints` pages a binding's ids reach, by table and prefix.
+type Pages = FxHashMap<(String, u64), FxHashSet<u64>>;
 
 /// The collaborative fields of rows, by table and row.
 type Seen = FxHashMap<String, FxHashMap<String, FxHashSet<Arc<str>>>>;
@@ -350,9 +356,10 @@ fn missing() -> StorageError {
 /// each stored row a write reads again, unless the run's frame holds it; each
 /// collaborative field written, its view, its fold and the sequencer's wake at the first; each row
 /// with collaborative fields deleted, and each of its fields detached; each lineage lookup a
-/// revision's create, retain or list makes of its row and the ids its value holds; and each nested
-/// call, its function's load once and the patch that seats each
-/// row the run wrote a collaborative field of since the last, as an application function's call
+/// revision's create, retain or list makes of its row and the ids its value holds; the binding's
+/// lookup of the ids the arguments hold and of the rows whose fields the record writes; and each
+/// nested call, its function's load once and the patch that seats each row the run wrote a
+/// collaborative field of since the last, as an application function's call
 /// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
 /// patch of the row's collaborative fields alone already charged the write a seat defers. None of
 /// it is rolled back with a nested call's writes, but the rows a caller holds, which a nested call
@@ -362,9 +369,10 @@ struct Replay {
     loaded: FxHashSet<String>,
     pages: FxHashSet<(String, u64, u64)>,
     fields: Seen,
-    minted: FxHashMap<String, FxHashSet<String>>,
-    /// The ids a lookup named by a lineage other than their own, which the deployment keeps.
-    named: FxHashSet<String>,
+    /// The pages the binding's lookup reaches.
+    bound: Pages,
+    /// The ids a lineage lookup read the range of.
+    looked: FxHashSet<String>,
     /// How many fields `fields` holds.
     placed: usize,
     /// The rows the run wrote a collaborative field of since its last seat.
@@ -375,10 +383,8 @@ struct Replay {
     answering: Option<Frame>,
 }
 
-/// An id a revision's value holds: the tables its position names, and whether its lineage is
-/// another id than its own.
+/// An id a revision's value holds, and whether its lineage is another id than its own.
 pub(crate) struct Reference {
-    pub(crate) tables: Vec<String>,
     pub(crate) id: String,
     pub(crate) moved: bool,
 }
@@ -467,19 +473,21 @@ impl Meter {
         ] {
             self.predicted[metric.at()] = held as u64;
         }
-        self.bound(args)
+        self.bound(&mut |pages| Self::mints(args, pages))
     }
 
-    /// The lookup a replay's binding of `args` makes, by the component's `fields/named`, of each
-    /// id they hold that a replica minted: its load once, and each `mints` page the ids reach, one
-    /// range apiece and, read as one range, the pages between.
-    fn bound(&mut self, args: &Value) -> Result<(), StorageError> {
+    /// The lookup a push's binding makes, by the component's `fields/named`, of each id a replica
+    /// minted that the record's arguments hold or whose row's collaborative fields it writes, as
+    /// `reach` adds them: its load once, and each `mints` page the ids reach, one range apiece and,
+    /// read as one range, the pages between.
+    fn bound(&mut self, reach: &mut dyn FnMut(&mut Pages)) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        let mut pages: FxHashMap<(String, u64), FxHashSet<u64>> = FxHashMap::default();
-        Self::mints(args, &mut pages);
-        if pages.is_empty() {
+        let before = Self::binding(&replay.bound);
+        reach(&mut replay.bound);
+        let after = Self::binding(&replay.bound);
+        if after == before {
             return Ok(());
         }
         let load = if replay.loaded.insert(NAMED.to_owned()) {
@@ -487,20 +495,28 @@ impl Meter {
         } else {
             0
         };
-        let (mut ranges, mut documents, mut bytes) = (load, 0, 0);
-        for ((table, _), held) in &pages {
-            ranges += held.len();
-            documents += 2 * held.len() + 2;
-            bytes += (2 * held.len() + 2) * (Limits::MINT_BYTES + 2 * table.len());
-        }
         self.predict(&[
-            (Metric::DatabaseQueries, ranges),
-            (Metric::DocumentsRead, documents),
-            (Metric::BytesRead, bytes),
+            (Metric::DatabaseQueries, load + after[0] - before[0]),
+            (Metric::DocumentsRead, after[1] - before[1]),
+            (Metric::BytesRead, after[2] - before[2]),
         ])
     }
 
-    fn mints(value: &Value, pages: &mut FxHashMap<(String, u64), FxHashSet<u64>>) {
+    /// The index ranges, documents and bytes the binding's lookup of `pages` reads.
+    fn binding(pages: &Pages) -> [usize; 3] {
+        pages
+            .iter()
+            .fold([0; 3], |[ranges, documents, bytes], ((table, _), held)| {
+                let read = 2 * held.len() + 2;
+                [
+                    ranges + held.len(),
+                    documents + read,
+                    bytes + read * (Limits::MINT_BYTES + 2 * table.len()),
+                ]
+            })
+    }
+
+    fn mints(value: &Value, pages: &mut Pages) {
         match value {
             Value::String(text) => Self::minted(text, pages),
             Value::Array(items) => {
@@ -523,7 +539,7 @@ impl Meter {
         }
     }
 
-    fn minted(text: &str, pages: &mut FxHashMap<(String, u64), FxHashSet<u64>>) {
+    fn minted(text: &str, pages: &mut Pages) {
         let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
             return;
         };
@@ -565,7 +581,6 @@ impl Meter {
         if table.starts_with('_') {
             return Ok(());
         }
-        slot(&mut replay.minted, table)?.insert(id.to_owned());
         let frame = Self::frame(replay)?;
         slot(&mut frame.held, table)?.insert(id.to_owned());
         slot(&mut frame.wrote, table)?.insert(id.to_owned());
@@ -637,9 +652,9 @@ impl Meter {
     }
 
     /// The collaborative fields of `merged` set, each to a value of its JSON's length, in a row
-    /// `size` bytes long: its record and queue rows, its `B` and its view once a record, what the
-    /// push holds back to fold it, each by the lists and trees its kind declares, and the row's
-    /// next seat.
+    /// `size` bytes long: the binding's lookup of the row, its record and queue rows, its `B` and
+    /// its view once a record, what the push holds back to fold it, each by the lists and trees its
+    /// kind declares, and the row's next seat.
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -648,6 +663,9 @@ impl Meter {
         merged: &[RunMerged],
         deferred: bool,
     ) -> Result<(), StorageError> {
+        if !merged.is_empty() {
+            self.bound(&mut |pages| Self::minted(id, pages))?;
+        }
         for RunMerged {
             field,
             json: _,
@@ -762,41 +780,52 @@ impl Meter {
         Ok(())
     }
 
-    /// The lineage lookup that names row `id` as every replica does: a call of the component's
-    /// `fields/lineages`, its load once, reading each of `references` too.
+    /// The lineage lookup that names row `id` as every replica does, `moved` when its lineage is
+    /// another id: a call of the component's `fields/lineages`, its load once, reading each of
+    /// `references` too, but each id the run's frame holds the lineage of, and the row when a
+    /// `checkpointed` revision named it by the id a replica minted; each id its range the first
+    /// time the record looks it up, which a later lookup's read merges with.
     pub(crate) fn addressed(
         &mut self,
-        table: &str,
         id: &str,
+        moved: bool,
+        checkpointed: bool,
         references: &[Reference],
     ) -> Result<(), StorageError> {
         let Some(replay) = &mut self.replay else {
             return Ok(());
         };
-        let minted = |tables: &[String], id: &str| {
-            tables
-                .iter()
-                .any(|table| replay.minted.get(table).is_some_and(|ids| ids.contains(id)))
-        };
+        let frame = Self::frame(replay)?;
+        let named =
+            checkpointed && matches!(value::RowId::decode(id), Some(value::RowId::Minted { .. }));
         let mut asked = FxHashSet::default();
-        if !replay.minted.get(table).is_some_and(|ids| ids.contains(id)) {
+        if !named && !frame.named.contains(id) {
             asked.insert(id);
         }
         for reference in references {
-            if !minted(&reference.tables, &reference.id) && !replay.named.contains(&reference.id) {
+            if !frame.named.contains(&reference.id) {
                 asked.insert(reference.id.as_str());
             }
         }
-        if asked.is_empty() {
-            return Ok(());
-        }
         let rows = asked.len();
-        replay.named.extend(
+        if moved || named {
+            frame.named.insert(id.to_owned());
+        }
+        frame.named.extend(
             references
                 .iter()
                 .filter(|reference| reference.moved)
                 .map(|reference| reference.id.clone()),
         );
+        if rows == 0 {
+            return Ok(());
+        }
+        let ranges = asked
+            .into_iter()
+            .filter(|asked| {
+                !replay.looked.contains(*asked) && replay.looked.insert((*asked).to_owned())
+            })
+            .count();
         let load = if replay.loaded.insert(LINEAGES.to_owned()) {
             Limits::LOAD_INDEX_RANGES
         } else {
@@ -805,7 +834,7 @@ impl Meter {
         self.predict(&[
             (
                 Metric::DatabaseQueries,
-                load + rows * Limits::ADDRESS_INDEX_RANGES,
+                load + ranges * Limits::ADDRESS_INDEX_RANGES,
             ),
             (Metric::DocumentsRead, rows),
             (Metric::BytesRead, rows * Limits::LINEAGE_BYTES_READ),
