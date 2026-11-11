@@ -136,6 +136,7 @@ const CHECKS = [
   "logs",
   "signin",
   "refs",
+  "owners",
   "spread",
   "blocks",
   "callsize",

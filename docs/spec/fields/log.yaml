@@ -566,7 +566,14 @@ Adopted:
     and a digest moved since is the next read's to adopt again, so no write is lost. A record whose
     run throws logs none. An adopt that authors no ops shows the digest at its snapshot, so a row its
     own commit logs still names the digest it rendered. A settle that compiles such a row hands a
-    successor, for the row's commit timestamp places it in no read of its own transaction.
+    successor, for the row's commit timestamp places it in no read of its own transaction. A
+    settle's fold is handed the row's value as the settle read it, with the paths its validator
+    types `v.id` (fields/lineage.yaml, Unhosted), and names, adopts and folds in its one component
+    call, answering the pairs of the minted ids its cuts place, so the settle renders and adopts
+    with no call more; it reads the row in its transaction once its fold adopted. Every step hands
+    the value, for only the field's root, rendered row and log tail, which the fold reads, tell a
+    moved row: a step carries bytes the settle already read with the row, and unhosts nothing
+    unless the row moved.
   from: [Hosted, Whole, Rendered, Shown]
 
 Unplaced:

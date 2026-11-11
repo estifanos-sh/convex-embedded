@@ -76,6 +76,7 @@ import { SpreadCheck } from "./spread";
 import { BlocksCheck } from "./blocks";
 import { CallSizeCheck, PushCalls, PushWire, type Sent } from "./callsize";
 import { MintedCheck } from "./minted";
+import { OwnersCheck } from "./owners";
 import { EditedCheck } from "./edited";
 import { LazyCheck } from "./lazy";
 import { ListedCheck } from "./listed";
@@ -132,6 +133,7 @@ import type { Bound, Named } from "../../../docs/spec/storage/ids.md";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
 import type { Identities } from "../../../docs/spec/sync/contracts.yaml";
 import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
+import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -215,6 +217,8 @@ import type { Begin, Ended, Slices } from "../../../docs/spec/sync/reset.md";
  * - `refs`: {@link Bound}: an id a device minted offline, held in an
  *   argument validated `v.string()` and stored as a string, reaches the deployment as the row's
  *   hosted id, whether its row settled before the write naming it or queued with it (`refs.ts`).
+ * - `owners`: {@link Rendered}: a list item naming two rows a device minted offline, at keys a
+ *   deployment's objects sort another way, renders each by its own hosted id (`owners.ts`).
  * - `minted`: {@link Named}: a burst of inserts, each writing its new row's id into a parent's
  *   collaborative list, online and offline, reads on a fresh device, on the deployment and on the
  *   writer as the rows' hosted ids, with no minted id in any answer, before and after more inserts
@@ -487,6 +491,7 @@ const SPECS: Record<string, Spec> = {
   logs: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
+  owners: { devices: 1, notes: 0, into: one },
   spread: { devices: 2, notes: 0, into: one },
   blocks: { devices: 2, notes: 0, into: one },
   callsize: { devices: 1, notes: 0, into: one },
@@ -790,6 +795,8 @@ if (workload === "search") {
   ).run();
 } else if (workload === "signin") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "owners") {
+  await new OwnersCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "refs") {
   await new RefsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "spread") {

@@ -293,7 +293,12 @@ export const lagging = mutation({
     const seen = await ctx.runQuery(components.embedded.fields.digest, { field });
     const before = await ctx.runQuery(components.embedded.fields.control, { field });
     if (seen === null || before === null) throw new ConvexError({ behind: false });
-    const answer = await ctx.runMutation(components.embedded.fields.fold, { field, kind, seen });
+    const answer = await ctx.runMutation(components.embedded.fields.fold, {
+      field,
+      kind,
+      seen,
+      held: { heads: [] },
+    });
     throw new ConvexError({ behind: answer.more || answer.term !== before.term });
   },
 });

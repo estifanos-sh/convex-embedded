@@ -392,6 +392,7 @@ export class Calls {
             ...(await Calls.#spent(raw, syscalls)),
             ...Calls.#stale(result),
             ...Calls.#viewing(target, called, result),
+            ...(typeof result === "string" && result.includes('"adopted":true') ? ["adopted"] : []),
           );
           const [handed, held] = [Calls.#bounds(called), Calls.#bounds(result)];
           if (target.startsWith(Calls.COMPONENT) && handed.length + held.length > 0)

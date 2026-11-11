@@ -21,7 +21,6 @@ import {
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
-import type { Tailed } from "../component/sequenced/tail";
 import { Domain } from "../lib/domain";
 import { errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
@@ -106,7 +105,6 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   static readonly ROW = makeFunctionReference<"query", { table: string; id: string }, Snapped>(
     `${MODULE}:row`,
   );
-  readonly #installation: Installation;
 
   /** {@link Stale} */
   readonly row: RegisteredQuery<"internal", { table: string; id: string }, Promise<Snapped>> =
@@ -146,7 +144,6 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
 
   constructor(options: Omit<DefineEmbeddedOptions<Schema>, "manifest">) {
     const installation = new Installation(options);
-    this.#installation = installation;
     const { component } = installation;
     this.driving = internalQueryGeneric({
       args: drivingArgs,
@@ -217,53 +214,35 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
           });
           return { kind: "folded", more: false, term: 0 };
         }
-        let value = valueOf(row);
-        let seen = hashValue(Domain.PLAIN, value ?? null);
-        const reread = async (): Promise<GenericDocument> => {
-          const held = await ctx.db.get(table, id);
-          if (held === null)
-            throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} is gone since`);
-          return held;
-        };
-        const fold = async (tail?: Tailed) =>
-          await ctx.runMutation(component.fields.fold, {
+        const value = valueOf(row);
+        const seen = hashValue(Domain.PLAIN, value ?? null);
+        const lineages = new Lineages(ctx, installation);
+        const { cuts, more, term, shows, adopted, named } = await ctx.runMutation(
+          component.fields.fold,
+          {
             field: ref,
             kind,
             seen,
             ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
-            ...(tail === undefined ? {} : { tail }),
-          });
-        let folded = await fold();
-        if (folded.moved === true) {
-          row = await reread();
-          value = valueOf(row);
-          seen = hashValue(Domain.PLAIN, value ?? null);
-          const tail = await ctx.runMutation(component.fields.adopt, {
-            field: ref,
-            owner: { table, rowId, name: field },
-            kind,
-            ...(value === undefined
-              ? {}
-              : {
-                  value: await new Lineages(ctx, installation).lineage(
-                    table,
-                    field,
-                    value,
-                    ref,
-                    value,
-                  ),
-                }),
-            digest: seen,
-          });
-          folded = { ...(await fold(tail)), more: true };
-        }
-        const { cuts, more, term, shows } = folded;
-        if (shows === true) {
-          row = await reread();
+            held: {
+              ...(value === undefined ? {} : { value }),
+              heads: lineages.placed(table, field, value).ids,
+            },
+          },
+        );
+        lineages.answered(cuts, named);
+        if (shows === true || adopted === true) {
+          row = await ctx.db.get(table, id);
+          if (row === null)
+            throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} is gone since`);
           if (hashValue(Domain.PLAIN, valueOf(row) ?? null) !== seen)
             throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} moved since`);
         }
-        const digest = await this.#render(ctx, table, id, field, cuts, { row, value, seen });
+        const digest = await Settle.#render(ctx, lineages, table, id, field, cuts, {
+          row,
+          value,
+          seen,
+        });
         return { kind: "folded", more, term, ...(digest === undefined ? {} : { digest }) };
       },
     });
@@ -394,19 +373,24 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
       const row = id === null ? null : await ctx.db.get(table, id);
       const held = row === null ? undefined : (fieldValue(row, field) as Value | undefined);
       const ref = Lineage.ref(table, rowId, field);
-      const value =
-        held === undefined ? undefined : await lineages.lineage(table, field, held, ref, held);
       const renders = hashValue(Domain.PLAIN, held ?? null);
+      const heads = lineages.placed(table, field, held).ids;
       writes.push({
         field: ref,
         owner: { table, rowId, name: field },
         ...(cap === undefined ? {} : { cap }),
         ...(upTo === undefined ? {} : { upTo }),
         named: digest,
-        ...(row === null ||
-        (digest !== renders && digest !== hashValue(Domain.PLAIN, value ?? null))
+        ...(row === null || (digest !== renders && heads.length === 0)
           ? {}
-          : { proof: { kind, ...(value === undefined ? {} : { value }), digest: renders } }),
+          : {
+              proof: {
+                kind,
+                ...(held === undefined ? {} : { value: held }),
+                heads,
+                digest: renders,
+              },
+            }),
       });
     }
     const answers = await ctx.runMutation(installation.component.fields.seed, {
@@ -422,8 +406,10 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   }
 
   /** {@link Settled}, {@link Shown}: a fold that leaves the row's value as it is writes nothing ({@link Unmoved}). */
-  async #render(
+  static async #render(
+    this: void,
     ctx: Ctx,
+    lineages: Lineages,
     table: string,
     id: GenericId<string>,
     field: string,
@@ -432,10 +418,7 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
   ): Promise<string | undefined> {
     if (cuts.length === 0) return undefined;
     const moved = Cuts.apply(held, cuts);
-    const value =
-      moved === undefined
-        ? undefined
-        : await new Lineages(ctx, this.#installation).hosted(table, field, moved);
+    const value = moved === undefined ? undefined : await lineages.hosted(table, field, moved);
     const digest = hashValue(Domain.PLAIN, value ?? null);
     if (digest === seen) return undefined;
     const patched: GenericDocument = { ...row };

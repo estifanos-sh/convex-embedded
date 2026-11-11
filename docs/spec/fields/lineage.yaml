@@ -31,10 +31,14 @@ Carried:
 
 Rendered:
   rule: >-
-    Each side renders through its own ids: the deployment maps lineage ids to hosted before a handler
-    reads and back before it compiles or authors, so a replay's compile matches the device's bytes.
+    Each side renders through its own ids: the deployment maps lineage ids to hosted before a
+    handler reads and back before it compiles or authors, so a replay's compile matches the device's
+    bytes. A minted id names its own table, so a component call whose answer places lineage ids
+    hands back the pairs of the minted ones it found, keyed by lineage, for a value's keys cross the
+    boundary sorted and its ids in another order, and only an id minted for the table its position
+    names is looked up: any other is hosted, its own lineage.
   from: [Row, Carried, fields/merge.Merged]
-  checked: [plain]
+  checked: [plain, owners]
 
 Pair:
   rule: >-
@@ -67,22 +71,23 @@ Unhosted:
   rule: >-
     A run writes each id it already knows the lineage of (a row the push inserted, read or paired)
     as that lineage, and names every other where the field's `B` stands on the call's snapshot. A
-    hosted run does so inside its one component call (mutations/replay.yaml, Calls): it hands the
-    value as the handler wrote it and the row's value it writes over, each with the paths where
-    its validator types `v.id` and the run knows no lineage, and the stale query compiling the
-    field names them, so a field with no log root names nothing. A replay, whose verdict compares
-    digests of the lineage form, names them before its verdict, once a call for the field, by a
-    stale query that also takes the pairs of the minted lineages `B` holds. Either way, where the
-    row's value is `B` rendered (its digest the field's), an id it places is the lineage `B` holds
-    at that `v.id` position, never a string another position holds; `B` is rendered for its ids
-    alone, reading none of its texts, for no text is typed `v.id`; only another id costs its
-    insertion's index range, which the stale query reads; finding none stands only where its
-    snapshot is the transaction's, and is read again in the transaction otherwise, for an older
-    snapshot may predate the insertion (runtime/meta.yaml, Stale), while a pair or a position `B`
-    holds, found on any snapshot, stands: a row's insertion is written once, by the transaction
-    that inserts the row, and never changed or deleted. A row the transaction inserted is a hosted row, its own lineage,
-    or a pair the run knows (Shared). So an append to a list of hosted ids reads no insertion, and
-    its call carries the list once each way it writes.
+    hosted run, a settle's fold and a seed do so inside their one component call
+    (mutations/replay.yaml, Calls): a hosted run hands the value as the handler wrote it and the
+    row's value it writes over, each with the paths where its validator types `v.id` and the run
+    knows no lineage, and the stale query compiling the field names them, so a field with no log
+    root names nothing. A replay, whose verdict compares digests of the lineage form, names them
+    before its verdict, once a call for the field, by a stale query that also takes the pairs of the
+    minted lineages `B` holds. Either way, where the row's value is `B` rendered (its digest the
+    field's), an id it places is the lineage `B` holds at that `v.id` position, never a string
+    another position holds; `B` is rendered for its ids alone, reading none of its texts, for no
+    text is typed `v.id`; only another id costs its insertion's index range, which the stale query
+    reads; finding none stands only where its snapshot is the transaction's, and is read again in
+    the transaction otherwise, for an older snapshot may predate the insertion (runtime/meta.yaml,
+    Stale), while a pair or a position `B` holds, found on any snapshot, stands: a row's insertion
+    is written once, by the transaction that inserts the row, and never changed or deleted. A row
+    the transaction inserted is a hosted row, its own lineage, or a pair the run knows (Shared). So
+    an append to a list of hosted ids reads no insertion, and its call carries the list once each
+    way it writes.
   from: [Rendered, Shared, principles.Cost, runtime/meta.Stale]
 
 Lookup:

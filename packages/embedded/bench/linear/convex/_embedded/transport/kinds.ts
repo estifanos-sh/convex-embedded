@@ -20,6 +20,7 @@ const $transports = Transport.of($app, "kinds", [
   "nested",
   "nestedAppend",
   "notes",
+  "own",
   "paged",
   "presence",
   "put",
@@ -28,6 +29,7 @@ const $transports = Transport.of($app, "kinds", [
   "slots",
   "spoil",
   "spread",
+  "staff",
   "write",
 ]);
 
@@ -46,6 +48,7 @@ export const {
   nested,
   nestedAppend,
   notes,
+  own,
   paged,
   presence,
   put,
@@ -54,5 +57,6 @@ export const {
   slots,
   spoil,
   spread,
+  staff,
   write,
 } = $transports;

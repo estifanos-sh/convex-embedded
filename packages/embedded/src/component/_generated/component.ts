@@ -41,92 +41,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       reset: FunctionReference<"mutation", "internal", {}, null, Name>;
     };
     fields: {
-      adopt: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          digest: string;
-          field: string;
-          kind: any;
-          owner: { name: string; rowId: string; table: string };
-          tail?: {
-            absorbed?: Array<{
-              after: ArrayBuffer;
-              body: string;
-              origins: Array<{
-                first: string;
-                left?: string;
-                right?: string;
-                seq: number;
-                ts: bigint;
-              }>;
-              slot: string;
-              through: ArrayBuffer;
-              units: Array<{
-                index: number;
-                row: ArrayBuffer;
-                seq: number;
-                ts: bigint;
-              }>;
-            }>;
-            covered: ArrayBuffer;
-            digest?: string;
-            fixed: ArrayBuffer;
-            ids?: Array<{ id: string; key?: string }>;
-            lists?: Array<{
-              rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-              slot: string;
-            }>;
-            opened?: bigint;
-            rows: Array<{
-              refused?: true;
-              row: ArrayBuffer;
-              seq: number;
-              ts: bigint;
-            }>;
-            shown: ArrayBuffer;
-          };
-          value?: any;
-        },
-        {
-          absorbed?: Array<{
-            after: ArrayBuffer;
-            body: string;
-            origins: Array<{
-              first: string;
-              left?: string;
-              right?: string;
-              seq: number;
-              ts: bigint;
-            }>;
-            slot: string;
-            through: ArrayBuffer;
-            units: Array<{
-              index: number;
-              row: ArrayBuffer;
-              seq: number;
-              ts: bigint;
-            }>;
-          }>;
-          covered: ArrayBuffer;
-          digest?: string;
-          fixed: ArrayBuffer;
-          ids?: Array<{ id: string; key?: string }>;
-          lists?: Array<{
-            rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-            slot: string;
-          }>;
-          opened?: bigint;
-          rows: Array<{
-            refused?: true;
-            row: ArrayBuffer;
-            seq: number;
-            ts: bigint;
-          }>;
-          shown: ArrayBuffer;
-        },
-        Name
-      >;
       born: FunctionReference<
         "mutation",
         "internal",
@@ -172,48 +86,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           field: string;
+          held: {
+            heads: Array<{
+              count?: number;
+              from?: number;
+              path: string;
+              table: string;
+            }>;
+            value?: any;
+          };
           kind: any;
           limit?: number;
           seen: string;
-          tail?: {
-            absorbed?: Array<{
-              after: ArrayBuffer;
-              body: string;
-              origins: Array<{
-                first: string;
-                left?: string;
-                right?: string;
-                seq: number;
-                ts: bigint;
-              }>;
-              slot: string;
-              through: ArrayBuffer;
-              units: Array<{
-                index: number;
-                row: ArrayBuffer;
-                seq: number;
-                ts: bigint;
-              }>;
-            }>;
-            covered: ArrayBuffer;
-            digest?: string;
-            fixed: ArrayBuffer;
-            ids?: Array<{ id: string; key?: string }>;
-            lists?: Array<{
-              rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-              slot: string;
-            }>;
-            opened?: bigint;
-            rows: Array<{
-              refused?: true;
-              row: ArrayBuffer;
-              seq: number;
-              ts: bigint;
-            }>;
-            shown: ArrayBuffer;
-          };
         },
         {
+          adopted?: true;
           cuts: Array<
             | {
                 after: string;
@@ -246,7 +133,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
           >;
           more: boolean;
-          moved?: true;
+          named: Array<{ id: string; lineage: string; table: string }>;
           shows?: true;
           term: number;
         },
@@ -634,7 +521,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             named: string;
             owner: { name: string; rowId: string; table: string };
-            proof?: { digest: string; kind: any; value?: any };
+            proof?: {
+              digest: string;
+              heads: Array<{
+                count?: number;
+                from?: number;
+                path: string;
+                table: string;
+              }>;
+              kind: any;
+              value?: any;
+            };
             upTo?: bigint;
           }>;
         },

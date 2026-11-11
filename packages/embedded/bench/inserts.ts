@@ -350,7 +350,7 @@ export class InsertsCheck {
       held.ms += Number(event.executionTime ?? 0) * 1000;
       held.adopts += (Array.isArray(event.logLines) ? event.logLines : []).filter((line) => {
         const logged = JSON.stringify(line);
-        return logged.includes("embedded-bench-call") && logged.includes("fields/adopt");
+        return logged.includes("embedded-bench-call") && logged.includes("adopted");
       }).length;
       calls[name] = held;
     }

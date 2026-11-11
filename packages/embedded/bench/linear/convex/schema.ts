@@ -228,6 +228,9 @@ export default defineEmbeddedSchema({
         cell: e.cell(v.union(v.string(), v.number())).optional(),
         ids: e.list(v.id("notes")).optional(),
         members: e.set(v.id("notes")).optional(),
+        staffed: v.optional(
+          e.list(v.object({ owner: v.id("notes"), editors: e.set(v.id("notes")) })),
+        ),
         title: v.optional(e.text()),
         tally: v.optional(e.count()),
       }),

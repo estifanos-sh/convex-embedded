@@ -7,7 +7,8 @@ import { Minted } from "../../lib/minted";
 import { Pointer } from "../../lib/pointer";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, QueryCtx } from "../server";
-import type { Row, Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Cut } from "./cut";
+import type { Rendered, Row, Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Calls } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
@@ -227,6 +228,21 @@ export class Lineage {
         }),
     );
     return rows.map((row) => found.get(key(row)) ?? null);
+  }
+
+  /** {@link Rendered}: the values `cuts` place, where a lineage id can sit; a text or presence cut places none. */
+  static values(this: void, cuts: readonly Cut[]): unknown[] {
+    return cuts.flatMap((cut) => {
+      switch (cut.kind) {
+        case "text":
+        case "presence":
+          return [];
+        case "member":
+          return [cut.member];
+        default:
+          return cut.value === undefined ? [] : [cut.value];
+      }
+    });
   }
 
   /** The minted ids `values` hold anywhere, each with the table that minted it. */

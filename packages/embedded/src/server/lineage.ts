@@ -8,7 +8,8 @@ import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
 import type { IdReference } from "../schema/id";
-import type { Named, Positions } from "../component/sequenced/lineage";
+import type { Cut } from "../component/sequenced/cut";
+import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Numbers } from "./numbers";
 import { Value } from "../client/value";
@@ -225,6 +226,7 @@ export class Lineages {
       const lineage = lineages[index];
       if (lineage === undefined || (lineage === id && !stands)) return;
       this.#lineaged.set(`${owner}\u0000${id}`, lineage === id ? null : lineage);
+      if (lineage !== id) this.#found.set(`${owner}\u0000${lineage}`, id);
     });
   }
 
@@ -279,6 +281,7 @@ export class Lineages {
         `${owner}\u0000${id}`,
         lineage === undefined || lineage === id ? null : lineage,
       );
+      if (lineage !== undefined && lineage !== id) this.#found.set(`${owner}\u0000${lineage}`, id);
     });
     return ({ table: owner, id }) => {
       const key = `${owner}\u0000${id}`;
@@ -314,9 +317,7 @@ export class Lineages {
         .flat()
         .filter(
           ({ table: owner, id }) =>
-            !local.has(id) &&
-            !this.#found.has(`${owner}\u0000${id}`) &&
-            (owner.startsWith("_") || this.ctx.db.normalizeId(owner, id) === null),
+            !local.has(id) && !this.#found.has(`${owner}\u0000${id}`) && Minted.owner(id) === owner,
         )
         .map(({ table: owner, id }) => ({ table: owner, lineage: id })),
     );
@@ -370,6 +371,16 @@ export class Lineages {
     return [...this.#numbers].flatMap(([table, number]) =>
       number === undefined ? [] : [{ table, number }],
     );
+  }
+
+  /** {@link Rendered}: each minted id `cuts` place is hosted as the component call's `named` pairs it, or not yet. */
+  answered(cuts: readonly Cut[], named: readonly Named[]): void {
+    const pairs = new Map(named.map(({ table, id, lineage }) => [`${table}\u0000${lineage}`, id]));
+    for (const { table, lineage } of Minting.minting(Minting.values(cuts)).values()) {
+      const id = pairs.get(`${table}\u0000${lineage}`) ?? null;
+      this.#found.set(`${table}\u0000${lineage}`, id);
+      if (id !== null) this.#lineaged.set(`${table}\u0000${id}`, lineage);
+    }
   }
 
   /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */

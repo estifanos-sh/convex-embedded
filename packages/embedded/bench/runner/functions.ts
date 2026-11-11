@@ -29,6 +29,13 @@ interface Stats {
   databaseWriteBytes: number;
 }
 
+interface Crossings {
+  runs: number;
+  calls: number;
+  /** Each target's calls and the argument bytes they carried. */
+  targets: Record<string, [number, number]>;
+}
+
 interface Conflict {
   writer: string;
   reader: string;
@@ -128,9 +135,40 @@ export class Functions {
           unchanged: this.unchanged.get(window.name) ?? null,
           conflicts: this.conflicts(window),
           limits: this.limits(window),
+          crossings: Object.fromEntries(this.crossings(window)),
         },
       ]),
     );
+  }
+
+  /**
+   * {@link Seated}: each function's runs within `window` that called the component, the calls they
+   * made by target and the argument bytes those carried, as `linear/convex/calls.ts` logs them.
+   */
+  crossings(window: Window): Map<string, Crossings> {
+    const out = new Map<string, Crossings>();
+    for (const event of this.within(window)) {
+      const marked = records(event.logLines).flatMap((line) => {
+        const messages = (Array.isArray(line.messages) ? line.messages : []).map((message) =>
+          text(message).replaceAll("'", ""),
+        );
+        const at = messages.indexOf("embedded-bench-call");
+        return at < 0
+          ? []
+          : [{ target: messages[at + 2] ?? "", bytes: Number(messages[at + 3] ?? 0) }];
+      });
+      if (marked.length === 0) continue;
+      const held = out.get(named(event)) ?? { runs: 0, calls: 0, targets: {} };
+      held.runs += 1;
+      held.calls += marked.length;
+      for (const { target, bytes } of marked) {
+        const name = target.replace(/^.*childComponent\//, "");
+        const [calls, carried] = held.targets[name] ?? [0, 0];
+        held.targets[name] = [calls + 1, carried + bytes];
+      }
+      out.set(named(event), held);
+    }
+    return out;
   }
 
   within(window: Window): Json[] {

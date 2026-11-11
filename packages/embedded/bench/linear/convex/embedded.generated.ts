@@ -179,6 +179,7 @@ export const embeddedManifest = {
     nested: { kind: "query", placement: "replicated", visibility: "public" },
     nestedAppend: { kind: "mutation", placement: "replicated", visibility: "public" },
     notes: { kind: "query", placement: "replicated", visibility: "public" },
+    own: { kind: "mutation", placement: "replicated", visibility: "public" },
     paged: { kind: "query", placement: "replicated", visibility: "public" },
     presence: { kind: "mutation", placement: "replicated", visibility: "public" },
     put: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -187,6 +188,7 @@ export const embeddedManifest = {
     slots: { kind: "query", placement: "replicated", visibility: "public" },
     spoil: { kind: "mutation", placement: "replicated", visibility: "internal" },
     spread: { kind: "mutation", placement: "replicated", visibility: "public" },
+    staff: { kind: "mutation", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   lates: {
@@ -487,9 +489,9 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "85bd474b68485c94c7c5758e6d36d1471a98d6b02415fddb401b790a6c7b9acd";
+export const moduleGraphHash = "296b1eca56475348f016946f6af182a96fe5a3312bbaa4663866dd8743ca6d29";
 
-export const schemaHash = "4c531ba9e199396c87d2e7b0d9add28c44906b21a06bb34132345e0994b570be";
+export const schemaHash = "6318864e1c93c14b2289a33d0474e69c2ee7663117e7ccead37f0af732a7d8d9";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

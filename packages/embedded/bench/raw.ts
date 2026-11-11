@@ -21,6 +21,7 @@ const get = makeFunctionReference<"query">("history:get");
 const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kept = makeFunctionReference<"query">("sequencer:kept");
+const kick = makeFunctionReference<"mutation">("fieldlog:kick");
 
 const FIELDS = ["body", "plain", "doc"];
 
@@ -90,6 +91,12 @@ export class RawCheck {
       JSON.stringify({ id, run, body: "raw" }),
     ]);
     if (!patched.ok) failures.push(`patch: the rich text column was refused: ${patched.out}`);
+    await hosted.mutation(kick, {
+      table: "notes",
+      rowId: id,
+      field: "body",
+      ref: Lineage.ref("notes", id, "body"),
+    });
     const text = ((await hosted.query(get, { id })) as Shape | null)?.text;
     if (text !== "raw") failures.push(`patch: the note reads ${JSON.stringify(text)}`);
     await hosted.mutation(edit, { id, pos: 3, remove: 0, text: " after" });

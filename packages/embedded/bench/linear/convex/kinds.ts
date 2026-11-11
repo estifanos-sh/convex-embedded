@@ -192,6 +192,38 @@ export const fill = replicated.mutation({
   },
 });
 
+/** Two notes and an empty row of every kind: `staff`'s base (`owners` check). */
+export const own = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const note = async (plain: string) =>
+      await ctx.db.insert("notes", { body: { text: "", marks: [] }, plain, doc: {}, run });
+    const first = await note("first");
+    const second = await note("second");
+    const row = await ctx.db.insert("kinds", {
+      run,
+      text: "",
+      rich: { text: "", marks: [] },
+      count: 0,
+      set: [],
+      map: {},
+      nested: {},
+      page: {},
+    });
+    return { row, first, second };
+  },
+});
+
+/** A list item naming both notes, under keys a deployment's objects sort another way. */
+export const staff = replicated.mutation({
+  args: { id: v.id("kinds"), first: v.id("notes"), second: v.id("notes") },
+  handler: async (ctx, { id, first, second }) => {
+    await ctx.db.patch(id, {
+      nested: { staffed: [{ owner: first, editors: [second] }] },
+    });
+  },
+});
+
 /** The run's row, whole: what a device holds and what its checks compare. */
 export const get = replicated.query({
   args: { run: v.string() },
