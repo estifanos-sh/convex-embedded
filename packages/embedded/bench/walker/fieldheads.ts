@@ -23,11 +23,13 @@ import type {
   Settled,
   Shown,
   Snapshot,
+  Stamped,
   Tail,
   Unplaced,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Omitted } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Keyed } from "../../../../docs/spec/fields/conflicts.yaml";
 
 const kindRow = makeFunctionReference<"query">("fieldlog:kind");
 const row = makeFunctionReference<"query">("fieldlog:row");
@@ -87,6 +89,7 @@ export class FieldHeads {
       ["heads spelled: an open naming a value by either spelling", () => heads.spelled()],
       ["heads waiting: a shown row a settle has not passed", () => heads.waiting()],
       ["heads adopting: a hosted run over a row a plain write moved", () => heads.adopting()],
+      ["heads tied: a record over a key a plain write set", () => heads.tied()],
       ["heads deferred: a Head over its writer's own deferred rows", () => heads.deferred()],
       ["heads emptied: a nested key a write omits", () => heads.emptied()],
       ["heads omitted: a nested key one writer omits, another empties", () => heads.omitted()],
@@ -713,6 +716,72 @@ export class FieldHeads {
     ];
     for (const [label, field, logged, plain, hosted] of cases)
       await this.#adopting(label, field, logged, plain, hosted);
+  }
+
+  /** {@link Keyed}, {@link Stamped}, {@link Adopted} */
+  async tied(): Promise<void> {
+    const tree =
+      (v: number) =>
+      (held: Value | undefined): Value => {
+        const [node] = (held as { tree?: Record<string, Value>[] } | undefined)?.tree ?? [];
+        return { tree: [{ ...node, v }] };
+      };
+    const cases: readonly (readonly [
+      string,
+      string,
+      Value,
+      (held: Value | undefined) => Value,
+      (held: Value | undefined) => Value,
+    ])[] = [
+      ["doc key", "map", { a: 1, b: 2 }, () => ({ a: 2, b: 2 }), () => ({ a: 3, b: 2 })],
+      ["cell", "nested", { cell: "logged" }, () => ({ cell: "plain" }), () => ({ cell: "record" })],
+      ["tree node key", "nested", { tree: [{ v: 1, children: [] }] }, tree(2), tree(3)],
+    ];
+    for (const adoptedFirst of [false, true])
+      for (const [label, field, logged, plain, written] of cases)
+        await this.#tied(label, field, logged, plain, written, adoptedFirst);
+  }
+
+  async #tied(
+    label: string,
+    field: string,
+    logged: Value,
+    plain: (held: Value | undefined) => Value,
+    written: (held: Value | undefined) => Value,
+    adoptedFirst: boolean,
+  ): Promise<void> {
+    const { gate } = this;
+    const { id, make } = await this.#kinds(`tied-${label}`, field);
+    const a = await make();
+    await a.send([a.put(logged)]);
+    await gate.idle();
+    await a.catchUp();
+    const base = a.fold.value(undefined);
+    const outside = plain(base);
+    await gate.hosted.mutation(outsideKind, { id, fields: { [field]: outside } });
+    if (adoptedFirst) await gate.hosted.mutation(putKind, { id, field, value: outside });
+    const wrote = written(base);
+    const answers = await a.send([a.put(wrote)]);
+    await gate.idle();
+    const want = unminted(wrote);
+    const held = unminted(
+      ((await gate.hosted.query(kindRow, { id })) as Record<string, Value>)[field],
+    );
+    await a.catchUp();
+    const d = await make();
+    const name = `tied ${label}, the plain write adopted ${adoptedFirst ? "before the push" : "by the push"}`;
+    print(
+      `  ${name}: ${answers.map(({ outcome }) => outcome).join(", ")}; the record wrote ${want} over ${unminted(outside)}, the row holds ${held}, a ${unminted(a.fold.value(undefined))}, d ${unminted(d.fold.value(undefined))}`,
+    );
+    gate.check(held === want, `${name}: the row holds ${held}`);
+    for (const [who, author] of [
+      ["a", a],
+      ["d", d],
+    ] as const)
+      gate.check(
+        unminted(author.fold.value(undefined)) === want,
+        `${name}: ${who} holds ${unminted(author.fold.value(undefined))}`,
+      );
   }
 
   async #adopting(

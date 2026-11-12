@@ -6,10 +6,17 @@
  */
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import type { Counter, Deployed, Owner } from "../../../../docs/spec/fields/ids.yaml";
+import type {
+  Counter,
+  Deployed,
+  Owner,
+  Writer as WriterLaw,
+} from "../../../../docs/spec/fields/ids.yaml";
 
 export const WRITER = 17;
 export const ID = 25;
+/** {@link WriterLaw} */
+export const REPLICA = 0x03;
 
 const URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 /** Each base64url digit's value by its character code, −1 for any other character. */
@@ -24,13 +31,13 @@ export class Writer {
   }
 
   /**
-   * A replica's writer: `0x01 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
+   * A replica's writer: `0x03 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
    * store authors before it learns which one it replicates with.
    */
   static replica(replica: string): Writer {
     const digest = new Hasher(Domain.AUTHOR).text(replica).finish();
     const bytes = new Uint8Array(WRITER);
-    bytes[0] = 0x01;
+    bytes[0] = REPLICA;
     bytes.set(digest.subarray(0, 16), 1);
     return new Writer(bytes);
   }

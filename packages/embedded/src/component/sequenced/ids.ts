@@ -1,9 +1,7 @@
 import { hostedError } from "../../lib/error";
 import type { Doc, Id as DocId, MutationCtx, QueryCtx } from "../server";
-import type { Id } from "../../sequence/id";
+import { type Id, REPLICA } from "../../sequence/id";
 import type { Filed, Highest, Split } from "../../../../../docs/spec/fields/log.yaml";
-
-const REPLICA = 0x01;
 
 const unfiled = (writer: string, from: string) =>
   hostedError("EMBEDDED_INVARIANT", `a split moves ids of ${writer} not filed at page ${from}`);

@@ -1,6 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
-import { type Id, Writer } from "../../sequence/id";
+import { type Id, REPLICA, Writer } from "../../sequence/id";
 import { Ops, Row } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
@@ -880,7 +880,7 @@ export class Field {
         else pinners.add(row.writer.hex);
       }
       for (const op of row.ops)
-        if (op.form.kind === "insert" && op.form.first.writer.bytes[0] === 0x01)
+        if (op.form.kind === "insert" && op.form.first.writer.bytes[0] === REPLICA)
           clocks.raise(
             op.form.first.writer.hex,
             op.form.first.clock + Array.from(op.form.text).length - 1,

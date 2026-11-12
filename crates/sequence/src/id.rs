@@ -7,6 +7,8 @@ use value::{Domain, Hasher};
 
 pub const WRITER: usize = 17;
 pub const ID: usize = 25;
+/// docs/spec/fields/ids.yaml, Writer
+const REPLICA: u8 = 0x03;
 /// The most a counter, clock or seq reaches: the deployment holds them as JavaScript numbers,
 /// exact through 2^53 − 1, so the wire carries none past it and both ports refuse one.
 pub(crate) const SAFE: u64 = (1 << 53) - 1;
@@ -19,7 +21,7 @@ const TEXT: usize = 34;
 pub struct Writer(pub [u8; WRITER]);
 
 impl Writer {
-    /// A replica's writer: `0x01 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
+    /// A replica's writer: `0x03 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
     /// store authors before it learns which one it replicates with.
     #[must_use]
     pub fn replica(replica: &str) -> Self {
@@ -27,7 +29,7 @@ impl Writer {
         hasher.bytes(replica.as_bytes());
         let digest = hasher.finish();
         let mut bytes = [0u8; WRITER];
-        bytes[0] = 0x01;
+        bytes[0] = REPLICA;
         bytes[1..].copy_from_slice(&digest[..16]);
         Self(bytes)
     }

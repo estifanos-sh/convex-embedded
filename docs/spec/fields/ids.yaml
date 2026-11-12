@@ -2,13 +2,15 @@
 
 Writer:
   rule: >-
-    A writer is a namespace byte and a 16-byte author: `0x01` a replica's; `0x02` the deployment's,
-    naming Head outcomes, hosted writes, drops and cycle reverts, which no replica writes as.
-  from: []
+    A writer is a namespace byte and a 16-byte author: `0x02` the deployment's, naming Head
+    outcomes, hosted writes, drops and cycle reverts, which no replica writes as; `0x03` a
+    replica's, ordered past every deployment writer, so where one transaction logs both, a push's
+    adopt before its record's rows (fields/log.yaml, Adopted), a stamp tie orders them as logged.
+  from: [fields/log.Stamped]
 
 Owner:
   rule: >-
-    A replica writes every field as one writer, `0x01 ‖ H(author, lp(replicaId))` cut to 16 bytes,
+    A replica writes every field as one writer, `0x03 ‖ H(author, lp(replicaId))` cut to 16 bytes,
     which names no deployment, so a store authors before it learns one.
   from: [Writer]
 
