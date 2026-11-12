@@ -266,13 +266,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                 ),
                 Failing::Alternate | Failing::Every => {
                     let f = |k: usize| match failing {
-                        Failing::Record => 1,
                         Failing::Alternate => k.div_ceil(2),
-                        Failing::Untyped
-                        | Failing::Closed
-                        | Failing::Nothing
-                        | Failing::Every
-                        | Failing::Always => k,
+                        _ => k,
                     };
                     let (k, large) = (times * n, times * 10 * n);
                     (

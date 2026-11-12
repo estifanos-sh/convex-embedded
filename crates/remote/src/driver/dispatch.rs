@@ -494,11 +494,11 @@ impl PushLane {
             self.answers.settled(fences, wire);
             call.sent.pop_front();
         }
-        // A call that answered fewer records than it carried ran those its transaction held: a
-        // split at a record boundary.
         if halved && !first {
             self.failure.answered();
         }
+        // A call that answered fewer records than it carried ran those its transaction held: a
+        // split at a record boundary.
         stopped |= !call.sent.is_empty();
         self.remainder |= stopped;
         match self.ended(session, reclaimed) {
