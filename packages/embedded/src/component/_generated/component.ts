@@ -113,22 +113,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   value: any;
                 }>;
                 offset: number;
-                path: Array<string>;
+                path: Array<string | number>;
                 removed: number;
                 rich: boolean;
               }
-            | { key: string; kind: "key"; path: Array<string>; value?: any }
+            | {
+                key: string;
+                kind: "key";
+                path: Array<string | number>;
+                value?: any;
+              }
             | {
                 kind: "member";
                 member: any;
-                path: Array<string>;
+                path: Array<string | number>;
                 present: boolean;
               }
-            | { kind: "value"; path: Array<string>; value?: any }
+            | { kind: "value"; path: Array<string | number>; value?: any }
+            | {
+                at: number;
+                kind: "splice";
+                path: Array<string | number>;
+                placed: Array<any>;
+                removed: number;
+              }
             | {
                 field: any;
                 kind: "presence";
-                path: Array<string>;
+                path: Array<string | number>;
                 present: boolean;
               }
           >;
@@ -188,22 +200,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     value: any;
                   }>;
                   offset: number;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   removed: number;
                   rich: boolean;
                 }
-              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  key: string;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
               | {
                   kind: "member";
                   member: any;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
-              | { kind: "value"; path: Array<string>; value?: any }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
               | {
                   field: any;
                   kind: "presence";
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
             >;
@@ -326,22 +350,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     value: any;
                   }>;
                   offset: number;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   removed: number;
                   rich: boolean;
                 }
-              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  key: string;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
               | {
                   kind: "member";
                   member: any;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
-              | { kind: "value"; path: Array<string>; value?: any }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
               | {
                   field: any;
                   kind: "presence";
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
             >;
@@ -450,22 +486,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     value: any;
                   }>;
                   offset: number;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   removed: number;
                   rich: boolean;
                 }
-              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  key: string;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
               | {
                   kind: "member";
                   member: any;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
-              | { kind: "value"; path: Array<string>; value?: any }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
               | {
                   field: any;
                   kind: "presence";
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
             >;
@@ -656,22 +704,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     value: any;
                   }>;
                   offset: number;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   removed: number;
                   rich: boolean;
                 }
-              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  key: string;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
               | {
                   kind: "member";
                   member: any;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
-              | { kind: "value"; path: Array<string>; value?: any }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
               | {
                   field: any;
                   kind: "presence";
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
             >;
@@ -697,22 +757,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     value: any;
                   }>;
                   offset: number;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   removed: number;
                   rich: boolean;
                 }
-              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  key: string;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
               | {
                   kind: "member";
                   member: any;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
-              | { kind: "value"; path: Array<string>; value?: any }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
               | {
                   field: any;
                   kind: "presence";
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
             >;
@@ -766,22 +838,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     value: any;
                   }>;
                   offset: number;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   removed: number;
                   rich: boolean;
                 }
-              | { key: string; kind: "key"; path: Array<string>; value?: any }
+              | {
+                  key: string;
+                  kind: "key";
+                  path: Array<string | number>;
+                  value?: any;
+                }
               | {
                   kind: "member";
                   member: any;
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
-              | { kind: "value"; path: Array<string>; value?: any }
+              | { kind: "value"; path: Array<string | number>; value?: any }
+              | {
+                  at: number;
+                  kind: "splice";
+                  path: Array<string | number>;
+                  placed: Array<any>;
+                  removed: number;
+                }
               | {
                   field: any;
                   kind: "presence";
-                  path: Array<string>;
+                  path: Array<string | number>;
                   present: boolean;
                 }
             >;

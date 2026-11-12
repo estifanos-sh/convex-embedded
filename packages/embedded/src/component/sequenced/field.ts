@@ -450,11 +450,13 @@ export class Field {
             this.lists,
             stood,
           ).catch(Field.#unheld);
-          out.push({
-            kind: "value",
-            path: Cuts.steps(route.path),
-            value: Lists.value(fold, after.frontier),
-          });
+          out.push(
+            ...Cuts.spliced(
+              Cuts.steps(route.path),
+              Lists.value(fold, before.frontier),
+              Lists.value(fold, after.frontier),
+            ),
+          );
           break;
         }
         default:

@@ -7,9 +7,9 @@ import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Scalars } from "./fragment";
 import { Same } from "./same";
-import type { Removed, Rendered } from "../../../../../docs/spec/fields/log.yaml";
+import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
 
-const stepValidator = v.string();
+const stepValidator = v.union(v.string(), v.number());
 
 const stretchValidator = v.object({
   from: v.number(),
@@ -43,6 +43,13 @@ export const cutValidator = v.union(
   }),
   v.object({ kind: v.literal("value"), path: v.array(stepValidator), value: v.optional(v.any()) }),
   v.object({
+    kind: v.literal("splice"),
+    path: v.array(stepValidator),
+    at: v.number(),
+    removed: v.number(),
+    placed: v.array(v.any()),
+  }),
+  v.object({
     kind: v.literal("presence"),
     path: v.array(stepValidator),
     present: v.boolean(),
@@ -58,8 +65,90 @@ const object = (value: Value | undefined): Record<string, Value | undefined> =>
 
 const memberKey = (value: Value): string => Key.text(value);
 
+const own = (item: Value | undefined): string => {
+  const fields = Values.object(item ?? null);
+  if (fields === undefined) return Key.text(item ?? null);
+  const { children: _, ...rest } = fields;
+  return Key.text(rest);
+};
+
+const children = (item: Value | undefined): Value[] | undefined => {
+  const held = Values.object(item ?? null)?.children;
+  return Array.isArray(held) ? held : undefined;
+};
+
 /** {@link Rendered} */
 export class Cuts {
+  /** {@link Spliced}: a kept node's own cuts first, at its index before, then each splice, last first. */
+  static spliced(
+    this: void,
+    path: readonly (string | number)[],
+    before: Value | undefined,
+    after: Value | undefined,
+  ): Cut[] {
+    const from = Array.isArray(before) ? before : [];
+    const to = Array.isArray(after) ? after : [];
+    const kept = Cuts.#kept(from.map(own), to.map(own));
+    const out: Cut[] = [];
+    for (const [i, j] of kept) {
+      const [held, next] = [children(from[i]), children(to[j])];
+      if (held !== undefined || next !== undefined)
+        out.push(...Cuts.spliced([...path, i, "children"], held, next));
+    }
+    const hunks: Cut[] = [];
+    let [i0, j0] = [-1, -1];
+    for (const [i1, j1] of [...kept, [from.length, to.length] as const]) {
+      if (i1 - i0 > 1 || j1 - j0 > 1)
+        hunks.push({
+          kind: "splice",
+          path: [...path],
+          at: i0 + 1,
+          removed: i1 - i0 - 1,
+          placed: to.slice(j0 + 1, j1),
+        });
+      [i0, j0] = [i1, j1];
+    }
+    return [...out, ...hunks.reverse()];
+  }
+
+  /** {@link Spliced} */
+  static #kept(this: void, a: readonly string[], b: readonly string[]): [number, number][] {
+    const [n, m] = [a.length, b.length];
+    const max = n + m;
+    const v = new Int32Array(2 * max + 2);
+    const trace: Int32Array[] = [];
+    const back = (held: Int32Array, d: number, k: number): number =>
+      k === -d || (k !== d && (held[max + k - 1] ?? 0) < (held[max + k + 1] ?? 0)) ? k + 1 : k - 1;
+    let end = -1;
+    for (let d = 0; d <= max && end < 0; d += 1) {
+      trace.push(v.slice());
+      for (let k = -d; k <= d; k += 2) {
+        let x = (v[max + back(v, d, k)] ?? 0) + (back(v, d, k) === k + 1 ? 0 : 1);
+        let y = x - k;
+        while (x < n && y < m && a[x] === b[y]) [x, y] = [x + 1, y + 1];
+        v[max + k] = x;
+        if (x >= n && y >= m) {
+          end = d;
+          break;
+        }
+      }
+    }
+    const kept: [number, number][] = [];
+    let [x, y] = [n, m];
+    for (let d = end; d >= 0; d -= 1) {
+      const k = x - y;
+      const step = d === 0 ? 0 : back(trace[d] ?? v, d, k);
+      const px = d === 0 ? 0 : (trace[d]?.[max + step] ?? 0);
+      const py = px - step;
+      while (x > px && y > py) {
+        kept.push([x - 1, y - 1]);
+        [x, y] = [x - 1, y - 1];
+      }
+      [x, y] = [px, py];
+    }
+    return kept.reverse();
+  }
+
   static steps(this: void, path: Path): string[] {
     return path.flatMap((step) => ("key" in step ? [step.key] : []));
   }
@@ -96,6 +185,11 @@ export class Cuts {
           }
           case "value":
             return cut.value;
+          case "splice": {
+            const items = Array.isArray(held) ? [...held] : [];
+            items.splice(cut.at, cut.removed, ...cut.placed);
+            return items;
+          }
         }
       });
     }
@@ -120,11 +214,16 @@ export class Cuts {
 
   static #at(
     value: Value | undefined,
-    path: readonly string[],
+    path: readonly (string | number)[],
     change: (held: Value | undefined) => Value | undefined,
   ): Value | undefined {
     const [step, ...rest] = path;
     if (step === undefined) return change(value);
+    if (typeof step === "number") {
+      const items = Array.isArray(value) ? [...value] : [];
+      items[step] = Cuts.#at(items[step], rest, change) ?? null;
+      return items;
+    }
     const fields = { ...object(value) };
     const next = Cuts.#at(fields[step], rest, change);
     if (next === undefined) delete fields[step];

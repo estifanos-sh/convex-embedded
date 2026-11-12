@@ -28,6 +28,21 @@ Rendered:
     row-writing records is one prefix.
   from: [principles.Convex, Deferred]
 
+Spliced:
+  rule: >-
+    A list's or tree's cut is the splices between its renderings at the two frontiers, never the
+    whole list: items keyed by their own value without their children (a map item's carries its
+    `_id`), the items the shortest edit script keeps stay, each run of the rest is one splice by
+    index, and a kept node's children are cut the same way at its index path, so a cut places the
+    items that changed. Applied to a row holding the rendering at the first frontier it gives the
+    rendering at the second whichever of two equal items it kept, for equal items host to equal
+    ids; its bytes and the ids it places are what changed, its CPU `O((N + M) D)`.
+  from: [Rendered, principles.Cost]
+  source:
+    - name: Myers diff
+      what: the shortest edit script between two sequences in O((N + M) D), by its greedy furthest-reaching paths
+      url: https://doi.org/10.1007/BF01840446
+
 Deferred:
   rule: >-
     A record defers the rows its collaborative fields name unless it writes at head, makes a nested

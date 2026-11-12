@@ -239,6 +239,8 @@ export class Lineage {
           return [];
         case "member":
           return [cut.member];
+        case "splice":
+          return cut.placed;
         default:
           return cut.value === undefined ? [] : [cut.value];
       }
