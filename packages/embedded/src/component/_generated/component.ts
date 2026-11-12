@@ -586,7 +586,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             after: ArrayBuffer;
             at?: bigint;
             field: string;
-            holds?: { at?: bigint; carried?: { value?: any }; digest: string };
+            holds?: {
+              at?: bigint;
+              carried?: {
+                ids?: Array<{
+                  count?: number;
+                  from?: number;
+                  path: string;
+                  table: string;
+                }>;
+                value?: any;
+              };
+              digest: string;
+            };
             kind: any;
             row?: ArrayBuffer;
             tail?: {
@@ -667,6 +679,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             digest?: string;
             full: boolean;
             lagged: boolean;
+            named?: Array<{ id: string; lineage: string; table: string }>;
             read?: {
               bytesRead: number;
               databaseQueries: number;

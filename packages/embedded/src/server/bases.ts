@@ -15,7 +15,7 @@ import { DocumentSize } from "../lib/size";
 import { type Cut, Cuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
-import { Lineage } from "../component/sequenced/lineage";
+import { Lineage, type Named, type Positions } from "../component/sequenced/lineage";
 import { Log } from "../component/sequenced/log";
 import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
@@ -84,8 +84,7 @@ export class Bases {
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
-  readonly #rows = new Map<string, GenericDocument>();
-  #asked: Promise<void> = Promise.resolve();
+  #asked: Promise<void> | undefined;
   #entered = false;
   #seated = false;
   #unmetered = Meter.UNREAD;
@@ -96,13 +95,13 @@ export class Bases {
     fields: readonly RecordField[],
     written: readonly { table: string; rowId: string }[],
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
-    private readonly lineage: (
+    private readonly placed: (
       table: string,
       field: string,
       value: Value,
-      ref: string,
-    ) => Promise<Value>,
-    private readonly lineaged: (table: string, field: string, value: Value) => Value | undefined,
+    ) => { value: Value; ids: Positions[] },
+    private readonly named: (pairs: readonly Named[]) => void,
+    private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
     tails: readonly { field: string; tail: Tailed }[],
   ) {
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
@@ -148,14 +147,24 @@ export class Bases {
     return this.#adopted;
   }
 
-  /** {@link TailLaw} */
-  get tails(): { field: string; tail: Tailed }[] {
-    return [...this.#tails].map(([field, tail]) => ({ field, tail: tail.wire }));
+  /** {@link TailLaw}: each by the ref `names` spells its row. */
+  tails(names: (table: string, rowId: string) => string): { field: string; tail: Tailed }[] {
+    return [...this.#tails].map(([ref, tail]) => ({
+      field: this.#spelled(ref, names),
+      tail: tail.wire,
+    }));
   }
 
   /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
-  get fresh(): ReadonlyMap<string, Handed> {
-    return this.#fresh;
+  fresh(names: (table: string, rowId: string) => string): Map<string, Handed> {
+    return new Map([...this.#fresh].map(([ref, held]) => [this.#spelled(ref, names), held]));
+  }
+
+  #spelled(ref: string, names: (table: string, rowId: string) => string): string {
+    const named = this.fields.find((field) => field.ref === ref);
+    return named === undefined
+      ? ref
+      : Lineage.ref(named.table, names(named.table, named.rowId), named.field);
   }
 
   /**
@@ -225,22 +234,11 @@ export class Bases {
           documentsRead: 1,
           bytesRead: DocumentSize.value(row),
         });
-        this.hold(table, [row]);
         return row;
       }
     }
     const id = this.ctx.db.normalizeId(table, rowId);
-    const row = id === null ? null : await this.ctx.db.get(table, id);
-    if (row !== null) this.hold(table, [row]);
-    return row;
-  }
-
-  /** {@link Calls}: rows a read handed the run, which its next view asks for without reading. */
-  hold(table: string, rows: readonly GenericDocument[]): void {
-    for (const row of rows) {
-      const at = key(table, typeof row._id === "string" ? row._id : "");
-      if (this.#fields.has(at) && !this.#rows.has(at)) this.#rows.set(at, row);
-    }
+    return id === null ? null : await this.ctx.db.get(table, id);
   }
 
   /** {@link Snapshot} */
@@ -260,15 +258,9 @@ export class Bases {
 
   async based(table: string, rowId: string, field: string, row: GenericDocument): Promise<Based> {
     const ref = Lineage.ref(table, rowId, field);
+    if (this.#named(table, rowId, field) !== undefined) await (this.#asked ??= this.#ask());
     const held = this.#based.get(ref);
     if (held !== undefined) return await held;
-    if (this.#named(table, rowId, field) !== undefined) {
-      this.hold(table, [row]);
-      this.#asked = this.#asked.then(async () => await this.#ask());
-      await this.#asked;
-      const asked = this.#based.get(ref);
-      if (asked !== undefined) return await asked;
-    }
     const value = Bases.#value(row, field);
     const based = this.#base(table, rowId, field, value);
     this.#based.set(ref, based);
@@ -281,16 +273,18 @@ export class Bases {
 
   /** {@link Calls} */
   async #ask(): Promise<void> {
-    const asked = this.fields.flatMap((named) => {
-      const row = this.#rows.get(key(named.table, named.rowId));
-      return this.#based.has(named.ref) || row === undefined
-        ? []
-        : [{ named, value: Bases.#value(row, named.field) }];
-    });
-    if (asked.length === 0) return;
-    const based = await this.#views(asked, false);
-    asked.forEach(({ named }, at) => {
-      this.#based.set(named.ref, Promise.resolve(based[at] ?? Bases.#missing()));
+    const asked: { named: RecordField; value: Value | undefined; row: boolean }[] = [];
+    for (const named of this.fields) {
+      const row = await this.row(named.table, named.rowId);
+      asked.push({
+        named,
+        value: row === null ? undefined : Bases.#value(row, named.field),
+        row: row !== null,
+      });
+    }
+    const based = await this.#views(asked);
+    asked.forEach(({ named, row }, at) => {
+      if (row) this.#based.set(named.ref, Promise.resolve(based[at] ?? Bases.#missing()));
     });
   }
 
@@ -360,38 +354,33 @@ export class Bases {
     const named = this.#named(table, pushed.rowId, field);
     if (kind === undefined || named === undefined) return false;
     const { through: lineaged, below } =
-      row === null
-        ? await this.#absent({ ...named, rowId, ref: Lineage.ref(table, rowId, field) })
-        : await this.based(table, rowId, field, row);
+      row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
     return below !== true && Same.value(kind, through, expected);
   }
 
   async #view(named: RecordField, value: Value | undefined): Promise<Based> {
-    const seen = this.#viewed.get(named.ref);
-    if (seen !== undefined) return await this.#moved(named.table, named.field, value, seen);
-    const [based] = await this.#views([{ named, value }], false);
-    return based ?? Bases.#missing();
+    const seen = this.#viewed.get(named.ref) ?? Bases.#missing();
+    return await this.#moved(named.table, named.field, value, seen);
   }
 
   async #absent(named: RecordField): Promise<Based> {
-    const seen = this.#viewed.get(named.ref);
-    if (seen !== undefined) return await this.#moved(named.table, named.field, undefined, seen);
-    const [based] = await this.#views([{ named, value: undefined }], true);
-    return based ?? Bases.#missing();
+    await (this.#asked ??= this.#ask());
+    const seen = this.#viewed.get(named.ref) ?? Bases.#missing();
+    return await this.#moved(named.table, named.field, undefined, seen);
   }
 
   /** {@link Stated}, {@link Adopted}, {@link Unplaced}, {@link Calls} */
   async #views(
     asked: readonly { named: RecordField; value: Value | undefined }[],
-    absent: boolean,
   ): Promise<Based[]> {
     const held = asked.map(({ named, value }) => {
-      const known =
-        value === undefined ? undefined : this.lineaged(named.table, named.field, value);
-      const carried: { value?: Value } | undefined =
-        value === undefined ? {} : known === undefined ? undefined : { value: known };
-      return { named, value, carried, adopting: false };
+      const placed = value === undefined ? undefined : this.placed(named.table, named.field, value);
+      const carried: { value?: Value; ids?: Positions[] } =
+        placed === undefined
+          ? {}
+          : { value: placed.value, ...(placed.ids.length === 0 ? {} : { ids: placed.ids }) };
+      return { named, value, carried };
     });
     const ask = (entered: boolean, of: typeof held) =>
       of.map(({ named, value, carried }) => {
@@ -420,17 +409,9 @@ export class Bases {
       const again: typeof held = [];
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
-        const { table, rowId, field, ref } = entry.named;
-        if (view.differs === true && !entry.adopting) {
-          this.#take(ref, this.#kept(view).tail);
-          entry.value = absent ? undefined : await this.#current(table, rowId, field);
-          entry.carried =
-            entry.value === undefined
-              ? {}
-              : { value: await this.lineage(table, field, entry.value, ref) };
-          entry.adopting = true;
-          again.push(entry);
-        } else if (!entered && (view.unstated || view.lagged)) again.push(entry);
+        this.named(view.named ?? []);
+        if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
+        if (!entered && (view.differs === true || view.unstated || view.lagged)) again.push(entry);
         else answered.set(entry, entered ? view : this.#kept(view));
       }
       pending = again;
@@ -465,13 +446,6 @@ export class Bases {
     };
     this.#viewed.set(ref, answered);
     return await this.#moved(table, field, value, answered);
-  }
-
-  /** {@link Adopted} */
-  async #current(table: string, rowId: string, field: string): Promise<Value | undefined> {
-    const id = this.ctx.db.normalizeId(table, rowId);
-    const row = id === null ? null : await this.ctx.db.get(table, id);
-    return row === null ? undefined : Bases.#value(row, field);
   }
 
   static #value(this: void, row: GenericDocument, field: string): Value | undefined {

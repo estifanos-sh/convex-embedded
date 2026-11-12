@@ -59,30 +59,27 @@ Calls:
     (fields/lineage.yaml, Unhosted), and logs them under the digest their rows render to, the pairs
     it named hosting the lineages its cuts place, and hands those pairs back, so the run renders
     its rows with no call more. A pushed record makes three nested calls: `_settle:row`
-    reads on the snapshot each row it names that no query of its handler handed it, once, an
-    application query, for a component reads no application table; `fields/view` answers its
-    handler's reads before the handler uses them, and the cuts each pushed row renders to beside
-    them, and `fields/push` logs its writes after, for the handler is the application's code and
-    runs in the application's context between them, its view adopting a row that differs on the
-    transaction's snapshot. A record's first read of a field it names asks one `fields/view` of
-    every field it names whose row a read already handed the run, and reads no row for it; a
-    field of a row read later is asked as it is read, and a field of a row the record inserted is
-    viewed by a call of its own once the row is hosted. The fields whose stale answer cannot stand
-    are asked once more, together, in one `fields/view` in its transaction: a view whose stale snapshot is older, or that was handed no
-    value for an id the run has no lineage of, finds the row differs (fields/log.yaml, Adopted),
-    and a pushed row whose own writer's earlier rows the stale snapshot does not show is lagged,
-    or names rows it does not hold unstated, which stand only once the transaction reads them, for
-    only a read in the transaction enters the read set Convex checks at commit (fields/log.yaml,
-    Stated, Tail); a field whose answer there differs is asked once more there, and a render on an
-    older snapshot is rendered again there (fields/log.yaml, Snapshot). The ids a run's writes
-    name that it holds no lineage of are named by `fields/pairs` before its push, once a field,
-    for they exist only once the handler ran; an id `fields/pairs`
-    finds no insertion for on an older snapshot is looked up by `fields/lineages` there
-    (fields/lineage.yaml, Unhosted), for a stale snapshot may be older than the transaction's
-    (runtime/meta.yaml, Stale). A batch reads no admission before its records, each
+    reads on the snapshot each row it names, once, an application query, for a component reads no
+    application table; `fields/view` answers, in one call at the first read or verdict that needs a
+    field it names, every field it names, each with its row's value and the positions of the ids
+    the run knows no lineage of, which the view names from the field and its insertions and hands
+    back as pairs, adopting a row that differs on the transaction's snapshot; and `fields/push` logs
+    its writes after, for the handler is the application's code and runs in the application's
+    context between them. A field of a row the run finds none of, the record's own insert among
+    them, is viewed holding nothing: an id the record inserts names no hosted row before it runs,
+    so it is not looked up. A stale answer stands only on the transaction's snapshot, and a pushed
+    row lagged or unstated stands only once the transaction reads it, for only a read in the
+    transaction enters the read set Convex checks at commit (fields/log.yaml, Stated, Tail); those
+    fields alone are asked once more, together, in one `fields/view` in its transaction, and a
+    render on an older snapshot is rendered again there (fields/log.yaml, Snapshot). An id a write
+    names that no view placed (one moved in from another field) is named by `fields/pairs` before
+    the push, once a field; an id `fields/pairs` finds no insertion for on an older snapshot is
+    looked up by `fields/lineages` there (fields/lineage.yaml, Unhosted), for a stale snapshot may
+    be older than the transaction's (runtime/meta.yaml, Stale). A batch reads no admission before its records, each
     record's push reading its own, as Admitted designs it. Handed what each row holds, the mutation
-    that logs a rendered row names the digest the row renders to and raises what it leaves unmoved,
-    so the run stamps a digest again only where hosting the ids its cuts placed moves it; a row
+    that logs a rendered row hosts the minted ids its cuts place by their insertions, this record's
+    filed first, names the digest the row renders to and raises what it leaves unmoved, so the run
+    stamps a digest again only for a minted id its cuts place that no replay inserted; a row
     holding an id whose hosting moves is handed nothing, and its run stamps it. A record whose
     handler calls another replicated function seats its values in its rows for the call to read
     (mutations/nested.yaml, Seated), so a nested call makes no call of the component's.

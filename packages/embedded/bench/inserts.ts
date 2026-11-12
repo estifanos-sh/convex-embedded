@@ -68,7 +68,7 @@ interface Measured {
   readonly grown: Grown | undefined;
 }
 
-/** The last longest push's component argument bytes, and their tails' part, at its second record and at {@link RECORD}. */
+/** The last longest push's argument bytes at its second record and at {@link RECORD}: the run's largest K, where a list's own ids weigh least. */
 interface Grown {
   readonly shown: number;
   readonly record: number;

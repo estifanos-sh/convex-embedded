@@ -169,14 +169,14 @@ Tail:
   rule: >-
     A push reads a field's unsettled rows once. The rows past the root a record's view reads, and
     the rows the push logged, are the push's tail: `fields.view` returns, for each field a record
-    names, what it read and what it adopted, and `fields.push` what it logged, each row keyed by its cursor (Cursor): a row the push
-    logged by its transaction's commit, and a row it read, its head write's among them, by the one it was
-    committed at, for a `seq` alone repeats across pushes and a key holds one row, and a row the
-    push logged keeps its own key when a later record reads it back, so a row holds one key and
-    the push hands each record the tails of the fields it names and of every field a record before
-    it wrote without naming it, a record naming the fields of a row it inserted by the id its run
-    hosted the row at; a nested call views nothing (mutations/nested.yaml, Seated), so no
-    call adopts under a dot another spent. A view reads from the log only the dots the tail lacks: off the
+    names, what it read and what it adopted, and `fields.push` what it logged, each row keyed by
+    its cursor (Cursor): a row the push logged by its transaction's commit, and a row it read, its
+    head write's among them, by the one it was committed at, for a `seq` alone repeats across
+    pushes and a key holds one row, and a row the push logged keeps its own key when a later
+    record reads it back. A record is handed the tails of the fields it names, a row an earlier
+    record inserted named by its hosted id, and of the fields an earlier record wrote unnamed; a
+    nested call views nothing (mutations/nested.yaml, Seated), so no call adopts under a dot
+    another spent. A view reads from the log only the dots the tail lacks: off the
     transaction, those past what it covers; in it, those past what it holds as the transaction reads
     them, which is every row read in it, every row it logged, and a row read off it that its
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites

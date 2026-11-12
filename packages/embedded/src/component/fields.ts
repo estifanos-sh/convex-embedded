@@ -117,7 +117,9 @@ const askValidator = v.object({
   holds: v.optional(
     v.object({
       digest: v.string(),
-      carried: v.optional(v.object({ value: v.optional(v.any()) })),
+      carried: v.optional(
+        v.object({ value: v.optional(v.any()), ids: v.optional(v.array(positionsValidator)) }),
+      ),
       at: v.optional(v.int64()),
     }),
   ),
@@ -137,6 +139,7 @@ const seenValidator = v.object({
   read: v.optional(readValidator),
   adopted: v.optional(stepValidator),
   differs: v.optional(v.literal(true)),
+  named: v.optional(v.array(namedValidator)),
 });
 
 const viewed = async (
@@ -158,9 +161,36 @@ const viewed = async (
       below: false,
       differs,
     };
+  const placed =
+    holds?.carried === undefined
+      ? []
+      : Lineage.placed(holds.carried.value, holds.carried.ids ?? []);
+  const unhosted =
+    placed.length === 0
+      ? undefined
+      : await unhosting(ctx.db, opened, placed, placed, holds?.digest);
+  const pairs = placed.map(({ table, id }, at) => ({
+    table,
+    id,
+    lineage: unhosted?.lineages[at] ?? id,
+  }));
+  const of = new Map(pairs.map(({ table, id, lineage }) => [`${table}\u0000${id}`, lineage]));
+  const stands = entered || at === snapshot;
+  const named =
+    unhosted === undefined
+      ? undefined
+      : [...unhosted.named, ...pairs.filter(({ id, lineage }) => stands || id !== lineage)];
+  const carried =
+    unhosted === undefined
+      ? holds?.carried?.value
+      : Lineage.rewrite(
+          holds?.carried?.value,
+          placed,
+          (table, id) => of.get(`${table}\u0000${id}`) ?? id,
+        );
   const adopted =
     differs && holds !== undefined
-      ? await Writing.adoption(opened, holds.carried?.value, holds.digest, stamp(snapshot))
+      ? await Writing.adoption(opened, carried, holds.digest, stamp(snapshot))
       : undefined;
   const held =
     adopted === undefined
@@ -176,6 +206,7 @@ const viewed = async (
     View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
     lagged,
+    ...(named === undefined ? {} : { named }),
     started: held.root !== null || adopted !== undefined,
     ...(adopted === undefined ? {} : { adopted }),
     full: held.scalars > STATE_SCALARS,
@@ -311,7 +342,16 @@ export const push = mutation({
         rendered.push({ field, cuts, log, passed });
         return;
       }
-      const digest = hashValue(Domain.PLAIN, Cuts.apply(held.value, cuts) ?? null);
+      const hosted = new Map(
+        (await new Lineage(ctx.db).pairs(Lineage.values(cuts))).map(({ id, lineage }) => [
+          lineage,
+          id,
+        ]),
+      );
+      const digest = hashValue(
+        Domain.PLAIN,
+        Lineage.hosting(Cuts.apply(held.value, cuts), hosted) ?? null,
+      );
       await ctx.db.patch("fieldLog", log, { digest });
       if (passed && digest === hashValue(Domain.PLAIN, held.value ?? null))
         await writing.unmoved(log);

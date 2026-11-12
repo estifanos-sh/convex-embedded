@@ -548,7 +548,6 @@ export class Capture implements HostedWriter {
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return values;
-    if (declared !== undefined) this.source?.hold(table, values);
     const out: GenericDocument[] = [];
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";

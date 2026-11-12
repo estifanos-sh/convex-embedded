@@ -255,7 +255,10 @@ export class Push {
       const { args, ...rest } = pushed;
       lineages.clear();
       const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
-      const looked = lineages.asked(ids);
+      const inserting = pushed.inserts.flatMap(({ localId }) =>
+        localId === undefined ? [] : [localId],
+      );
+      const looked = lineages.asked(ids, inserting);
       lookedMost = Math.max(lookedMost, looked);
       const need = Meter.plus(reserve, Meter.record(looked));
       const short = Meter.short(await meter.metrics(), need);
@@ -282,7 +285,7 @@ export class Push {
         });
         continue;
       }
-      await lineages.find(ids);
+      await lineages.find(ids, inserting);
       const authored = await lineages.bind(recordOf(args) ?? {});
       const fields = await lineages.bindFields(pushed.fields);
       const limits = await meter.residual(reserve);

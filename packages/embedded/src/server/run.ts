@@ -87,10 +87,10 @@ export class Run {
             replay.written,
             async (table: string, field: string, value: Value) =>
               await this.capture.lineages.hosted(table, field, value),
-            async (table: string, field: string, value: Value, ref: string) =>
-              await this.capture.lineages.lineage(table, field, value, ref, value),
             (table: string, field: string, value: Value) =>
-              this.capture.lineages.held(table, field, value),
+              this.capture.lineages.placed(table, field, value),
+            (pairs) => this.capture.lineages.hand(pairs, []),
+            async (table: string, rowId: string) => await this.capture.base(table, rowId),
             replay.tails,
           );
     this.capture = new Capture(ctx, installation, this.source, ctx.db);

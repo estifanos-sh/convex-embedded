@@ -21,6 +21,7 @@ import type {
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Calls } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
@@ -120,12 +121,6 @@ export class Lineages {
     if (ref !== undefined) await this.#grouped(table, field, ref, references, base);
     const named = await this.#named(references);
     return Lineages.#rewrite(field, value, references, named);
-  }
-
-  /** `lineage`, when every id `value` holds has its lineage held without a call. */
-  held<T>(table: string, field: string, value: T): T | undefined {
-    const { value: named, ids } = this.placed(table, field, value);
-    return ids.length === 0 ? named : undefined;
   }
 
   /** {@link Unhosted} */
@@ -331,15 +326,21 @@ export class Lineages {
     );
   }
 
-  /** Looks up at once each minted id `values` hold that no lookup answered yet ({@link Shared}). */
-  async find(values: unknown): Promise<void> {
+  /** {@link Shared}, {@link Calls} */
+  async find(values: unknown, inserting: readonly string[]): Promise<void> {
+    for (const id of inserting) {
+      const table = Minted.owner(id);
+      if (table !== undefined && !this.#found.has(`${table}\u0000${id}`))
+        this.#found.set(`${table}\u0000${id}`, null);
+    }
     await this.#look([...this.#mints(values).values()]);
   }
 
   /** How many minted ids {@link find} of `values` would look up. */
-  asked(values: unknown): number {
+  asked(values: unknown, inserting: readonly string[]): number {
+    const own = new Set(inserting);
     return [...this.#mints(values).values()].filter(
-      ({ table, lineage }) => !this.#found.has(`${table}\u0000${lineage}`),
+      ({ table, lineage }) => !own.has(lineage) && !this.#found.has(`${table}\u0000${lineage}`),
     ).length;
   }
 
@@ -349,7 +350,7 @@ export class Lineages {
     const add = (key: string, lineage: string | null | undefined): void => {
       const [table, id] = key.split("\u0000");
       if (table === undefined || id === undefined || typeof lineage !== "string") return;
-      if (id !== lineage) out.set(key, { table, id, lineage });
+      out.set(key, { table, id, lineage });
     };
     for (const held of [this.#inserted, this.#read, this.#lineaged])
       for (const [key, lineage] of held) add(key, lineage);

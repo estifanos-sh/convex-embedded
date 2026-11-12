@@ -286,10 +286,9 @@ export class Mutation {
     for (const { table, id, localId } of inserts.taken)
       if (localId !== undefined) capture.lineages.inserted(table, id, localId);
     const author = new Writes(capture, this.installation);
-    const verdicts = await author.verdicts(
-      pushed.fields,
-      (table, rowId) => hosted.get(`${table}\u0000${rowId}`) ?? rowId,
-    );
+    const names = (table: string, rowId: string): string =>
+      hosted.get(`${table}\u0000${rowId}`) ?? rowId;
+    const verdicts = await author.verdicts(pushed.fields, names);
     const joined = run.joined;
     await run.close();
     const rendering = this.#rendering(capture, verdicts, run, joined);
@@ -345,7 +344,7 @@ export class Mutation {
         rendering,
         fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
         bump: capture.fenced(),
-        tails: Mutation.#handed(run.source?.tails ?? [], verdicts, replay.replicaId),
+        tails: Mutation.#handed(run.source?.tails(names) ?? [], verdicts, replay.replicaId),
         adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
           field: ref,
           owner: { table, rowId, name: field },
@@ -374,7 +373,7 @@ export class Mutation {
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         rendering || plain ? [{ table, rowId: id }] : [],
       ),
-      tails: Mutation.#fresh(run.source?.fresh, tails).map(({ field, tail }) => {
+      tails: Mutation.#fresh(run.source?.fresh(names), tails).map(({ field, tail }) => {
         const digest = digests.get(field);
         return { field, tail: digest === undefined ? tail : { ...tail, digest } };
       }),
