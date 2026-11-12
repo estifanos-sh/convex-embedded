@@ -23,19 +23,22 @@ interface Counts {
 
 type Case = (n: number, draw: () => number) => readonly [Value[], Value[]];
 
-const row = (id: string): Value => ({ _id: id, text: `text of ${id}` });
-const rows = (n: number, tag: string): Value[] =>
-  Array.from({ length: n }, (_, at) => row(`${tag}${at}`));
+const row = (id: string, children?: Value): Value =>
+  children === undefined
+    ? { _id: id, text: `text of ${id}` }
+    : { _id: id, text: `text of ${id}`, children };
+const rows = (n: number, tag: string, children?: Value): Value[] =>
+  Array.from({ length: n }, (_, at) => row(`${tag}${at}`, children));
 const letters = (n: number, draw: () => number): Value[] =>
   Array.from({ length: n }, () => `k${Math.floor(draw() * 16)}`);
 
-const tree = (n: number, tag: string): Value[] => {
-  const nodes = Array.from({ length: n }, (_, at) => ({
-    _id: `${tag}${at}`,
-    text: "node",
-    children: [] as Value[],
-  }));
-  const roots: Value[] = [];
+type Node = { _id: string; text: string; children: Node[] };
+
+const leaf = (id: string): Node => ({ _id: id, text: "node", children: [] });
+
+const tree = (n: number, tag: string): Node[] => {
+  const nodes = Array.from({ length: n }, (_, at) => leaf(`${tag}${at}`));
+  const roots: Node[] = [];
   nodes.forEach((node, at) =>
     (at < 4 ? roots : (nodes[(at >> 2) - 1]?.children ?? roots)).push(node),
   );
@@ -50,6 +53,8 @@ const cases: readonly (readonly [string, Case])[] = [
       return [before, before.map((item, at) => (at === n >> 1 ? row("new") : item))];
     },
   ],
+  ["children gained", (n) => [rows(n, "a"), rows(n, "a", [])]],
+  ["children changed", (n) => [rows(n, "a", 1), rows(n, "a", [1])]],
   ["all replaced", (n) => [rows(n, "a"), rows(n, "b")]],
   ["reversed", (n) => [rows(n, "a"), rows(n, "a").reverse()]],
   [
@@ -74,12 +79,15 @@ const cases: readonly (readonly [string, Case])[] = [
   [
     "nested children",
     (n) => {
-      const after = structuredClone(tree(n, "a")) as { text: string; children: Value[] }[];
+      const after = tree(n, "a");
       let node = after[0];
-      while (node !== undefined && node.children.length > 0) node = node.children[0] as typeof node;
+      for (let next = node?.children[0]; node !== undefined && next !== undefined;) {
+        node = next;
+        next = node.children[0];
+      }
       if (node !== undefined) node.text = "rewritten";
       const held = after[1]?.children ?? [];
-      held.push(...held.splice(0, 1), row("added"));
+      held.push(...held.splice(0, 1), leaf("added"));
       return [tree(n, "a"), after];
     },
   ],
@@ -88,8 +96,9 @@ const cases: readonly (readonly [string, Case])[] = [
 export class CutCost {
   static #bytes = 0;
 
-  static {
+  static #measure<T>(run: () => T): T {
     const plain = globalThis.Int32Array;
+    const slice = plain.prototype.slice;
     globalThis.Int32Array = new Proxy(plain, {
       construct(target, args, made) {
         const array: Int32Array = Reflect.construct(target, args, made);
@@ -97,12 +106,17 @@ export class CutCost {
         return array;
       },
     });
-    const slice = plain.prototype.slice;
     plain.prototype.slice = function (this: Int32Array, ...args) {
       const array = slice.apply(this, args);
       CutCost.#bytes += array.byteLength;
       return array;
     };
+    try {
+      return run();
+    } finally {
+      globalThis.Int32Array = plain;
+      plain.prototype.slice = slice;
+    }
   }
 
   static #items(this: void, value: Value): number {
@@ -119,7 +133,7 @@ export class CutCost {
     const draw = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000;
     const [before, after] = build(n, draw);
     CutCost.#bytes = 0;
-    const cuts: Cut[] = Cuts.spliced([], before, after);
+    const cuts: Cut[] = CutCost.#measure(() => Cuts.spliced([], before, after));
     const bytes = CutCost.#bytes;
     if (JSON.stringify(Cuts.apply(before, cuts)) !== JSON.stringify(after))
       throw new EmbeddedInvariantError("cuts: a cut applied to the first rendering differs");

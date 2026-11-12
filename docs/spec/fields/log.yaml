@@ -31,8 +31,8 @@ Rendered:
 Spliced:
   rule: >-
     A list's or tree's cut is the splices between its renderings at the two frontiers, never the
-    whole list: items keyed by their own value without their children (a map item's carries its
-    `_id`), the items whose key occurs once in each rendering anchor it, the longest run of them in
+    whole list: items keyed by their own value without the items of their `children` array, whether they hold
+    one and any other `children` value being part of the key (a map item's carries its `_id`), the items whose key occurs once in each rendering anchor it, the longest run of them in
     one order staying, between two anchors the items whose keys both sides hold stay as the shortest
     edit script between them keeps, each run of the rest is one splice by index, and a kept node's
     children are cut the same way at its index path, so a cut places the items that changed. Applied

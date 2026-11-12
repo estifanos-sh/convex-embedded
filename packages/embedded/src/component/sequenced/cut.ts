@@ -68,9 +68,10 @@ const memberKey = (value: Value): string => Key.text(value);
 
 const own = (item: Value | undefined): string => {
   const fields = Values.object(item ?? null);
-  if (fields === undefined) return Key.text(item ?? null);
-  const { children: _, ...rest } = fields;
-  return Key.text(rest);
+  if (fields === undefined) return Key.text(["plain", item ?? null]);
+  const { children: held, ...rest } = fields;
+  const shape = Array.isArray(held) ? [] : held === undefined ? [0] : [1, held];
+  return Key.text(["object", rest, shape]);
 };
 
 const children = (item: Value | undefined): Value[] | undefined => {
@@ -93,7 +94,7 @@ export class Cuts {
     const out: Cut[] = [];
     for (const [i, j] of kept) {
       const [held, next] = [children(from[i]), children(to[j])];
-      if (held !== undefined || next !== undefined)
+      if (held !== undefined && next !== undefined)
         out.push(...Cuts.spliced([...path, i, "children"], held, next));
     }
     const hunks: Cut[] = [];
