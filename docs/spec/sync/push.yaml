@@ -98,19 +98,22 @@ Untyped:
   rule: >-
     A call the deployment failed untyped, or with a `ConvexError` no contract mismatch names, is never
     resent as it was. Its records, none past its last, go on the reconnect clock in calls of at most
-    half as many as it carried; a call among them failing so halves that size again and an answered
-    one or a stub's refusal keeps it, until the last of them is answered, and calls then carry
-    batches again. A record that fails alone goes as its stub naming the failure, which the
-    deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a `rejected` revision. A
-    failure answering the stub, typed or not (Convex answers a mutation untyped only for a
-    deterministic error, closing the socket on any other), or a call of no record, blames
-    none, and ends replication with its code (sync/replication.yaml, Terminal). The stub names the failure by the code and
-    message its error carries, never the rest of its data. A failed call of k records, f of whose
-    runs fail, so costs at most k + f + ⌈log2 k⌉ calls more and resends at most 2k + f records,
-    whichever calls fail again, each failing record one call alone and its stub's, never the
-    halving again; a deployment failing every call ends replication after at most ⌈log2 k⌉ + 2,
-    each on the reconnect clock; and none failing again costs 2, the records past where the failed
-    transaction cut (Carried) going in batches, never one a call.
+    half as many as it carried; a call among them failing so halves that size again, an answered
+    one doubles it, at most a full call, and a stub's refusal keeps it, until the last of them is
+    answered, and calls then carry batches again. A record that fails alone goes as its stub
+    naming the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping
+    a `rejected` revision. A failure answering the stub, typed or not (Convex answers a mutation
+    untyped only for a deterministic error, closing the socket on any other), or a call of no
+    record, blames none, and ends replication with its code (sync/replication.yaml, Terminal). The
+    stub names the failure by the code and message its error carries, never the rest of its data.
+    As a failure follows at most a halving or an answer's doubling, a failed call of k records, f
+    of whose runs fail, so costs at most 2k + 2f + ⌈log2 k⌉ calls more and resends at most 6k + f
+    records, whichever calls fail again, each failing record one call alone and its stub's; one
+    failing record costs at most 4⌈log2 k⌉ + 3, three calls a halving the doubling sends back
+    into its half and ⌈log2 k⌉ + 1 doublings past its stub; a deployment failing every call ends
+    replication after at most ⌈log2 k⌉ + 2, each on the reconnect clock; and none failing again
+    costs 2, the records past where the failed transaction cut (Carried) going in batches, never
+    one a call.
   from: [Stub, Carried, sync/replication.Terminal, principles.NoLoss, principles.Typed]
   checked: [untyped, thrown]
   source:
@@ -126,8 +129,8 @@ Closed:
     again as it was: Convex fails a mutation past its retries, a conflict on every one among them,
     by closing the socket, and its client sends each mutation it holds again on the next, so a
     batch would run again whole, longer than before, against what failed it. Its records go as
-    an untyped failure's do, in halving calls, in order, until the last of them is answered
-    (Untyped), from its receipt if the call ran (Lost). A call of one record goes again as it was,
+    an untyped failure's do, in calls a failure halves and an answer doubles, in order, until the
+    last of them is answered (Untyped), from its receipt if the call ran (Lost). A call of one record goes again as it was,
     as Convex's client sends its own, and a close refuses no record.
   from: [Batch, Serial, Lost, Untyped, principles.Convex, principles.OnePath, principles.NoLoss]
   source:

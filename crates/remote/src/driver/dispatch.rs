@@ -131,7 +131,8 @@ enum Next {
 enum Failed {
     #[default]
     None,
-    /// The records through `through` go in calls of at most `carries`.
+    /// The records through `through` go in calls of at most `carries`, halved by a failure and
+    /// doubled by an answer.
     Halved { through: u64, carries: usize },
     /// The record at `counter`, whose call alone failed with `reason`, goes as its stub, and the
     /// records past it through `through` then in calls of at most `carries`.
@@ -214,6 +215,12 @@ impl Failed {
             through,
             carries: sent.len().div_ceil(2),
         };
+    }
+
+    fn answered(&mut self) {
+        if let Self::Halved { carries, .. } = self {
+            *carries = carries.saturating_mul(2).min(Limits::ARRAY_ITEMS);
+        }
     }
 
     fn settled(&mut self, counter: u64) {
@@ -419,6 +426,7 @@ impl PushLane {
         let mut reclaimed = None;
         let mut stopped = false;
         let mut first = true;
+        let halved = matches!(self.failure, Failed::Halved { .. });
         while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
             let Some(sent) = call.sent.front() else {
                 break;
@@ -488,6 +496,9 @@ impl PushLane {
         }
         // A call that answered fewer records than it carried ran those its transaction held: a
         // split at a record boundary.
+        if halved && !first {
+            self.failure.answered();
+        }
         stopped |= !call.sent.is_empty();
         self.remainder |= stopped;
         match self.ended(session, reclaimed) {

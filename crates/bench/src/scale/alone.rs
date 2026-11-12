@@ -244,8 +244,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                 shown(&plain_large)
             );
             let within = |failed: &[usize], plain: &[usize], k: usize, f: usize| {
-                failed.len() <= plain.len() + k + f + log(k)
-                    && sent(failed) <= sent(plain) + 2 * k + f
+                failed.len() <= plain.len() + 2 * k + 2 * f + log(k)
+                    && sent(failed) <= sent(plain) + 6 * k + f
             };
             let (bound, holds) = match failing {
                 Failing::Always => (
@@ -257,7 +257,14 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                     "= plain + 1".to_owned(),
                     failed.len() == plain.len() + 1 && failed_large.len() == plain_large.len() + 1,
                 ),
-                Failing::Record | Failing::Alternate | Failing::Every => {
+                Failing::Record => (
+                    "<= plain + 4 log2 k + 3, one stub".to_owned(),
+                    failed.len() <= plain.len() + 4 * log(times * n) + 3
+                        && failed_large.len() <= plain_large.len() + 4 * log(times * 10 * n) + 3
+                        && stubs == 1
+                        && stubs_large == 1,
+                ),
+                Failing::Alternate | Failing::Every => {
                     let f = |k: usize| match failing {
                         Failing::Record => 1,
                         Failing::Alternate => k.div_ceil(2),
@@ -269,7 +276,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                     };
                     let (k, large) = (times * n, times * 10 * n);
                     (
-                        "<= plain + k + f + log2 k, records <= plain + 2k + f, f stubs".to_owned(),
+                        "<= plain + 2k + 2f + log2 k, records <= plain + 6k + f, f stubs"
+                            .to_owned(),
                         within(&failed, &plain, k, f(k))
                             && within(&failed_large, &plain_large, large, f(large))
                             && stubs == f(k)
