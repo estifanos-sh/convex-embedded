@@ -139,6 +139,7 @@ struct Played {
     gone: bool,
     /// The query answers two pages, the rows on the one this names and none on the other.
     split: Option<u64>,
+    identity: Option<u64>,
 }
 
 #[derive(Default)]
@@ -450,6 +451,16 @@ impl Played {
         )
     }
 
+    /// Notes the identity read `request` subscribed as `query`, if it is one, and answers it a
+    /// rotated epoch under `Answers::Refused`.
+    fn asked(&mut self, query: u64, request: &serde_json::Value) -> Option<String> {
+        if request["kind"] != "identity" {
+            return None;
+        }
+        self.identity = Some(query);
+        (self.answers == Answers::Refused).then(|| Self::rotated(query))
+    }
+
     fn mutated(&mut self, frame: &serde_json::Value) -> Result<(), String> {
         let request = &frame["args"][0]["request"];
         let id = frame["requestId"].as_u64().unwrap_or(0);
@@ -516,8 +527,8 @@ impl Played {
                     if add["type"] != "Add" {
                         continue;
                     }
-                    if request["kind"] == "identity" && self.answers == Answers::Refused {
-                        updates.push(Self::rotated(query));
+                    if let Some(update) = self.asked(query, request) {
+                        updates.push(update);
                     }
                     if request["kind"] == "rows" && request.get("since").is_some() {
                         self.rereads += 1;
@@ -1093,9 +1104,22 @@ impl Played {
             quiet: false,
             gone: false,
             split: setup.split,
+            identity: None,
         };
         played.drain()?;
         Ok((played, reader))
+    }
+
+    fn accepted(&mut self) -> Result<(), String> {
+        let query = self.identity.ok_or("the session read no identity")?;
+        let value = format!(
+            r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            storage::CURRENT_WIRE_CONTRACT_ID
+        );
+        self.transition(&[format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
+        )]);
+        self.drain()
     }
 
     fn scoped(&mut self, call: u64, scope: Command) -> Result<(), String> {
@@ -1173,7 +1197,9 @@ fn fresh(
         }
         *table = Arc::new(def);
     }
-    super::driver::prepare(&store, &schema).map_err(|error| error.to_string())?;
+    super::driver::prepare(&store, &schema)
+        .and_then(|()| store.identity().write("unauthenticated", None))
+        .map_err(|error| error.to_string())?;
     Ok((store, entropy))
 }
 
@@ -2113,6 +2139,73 @@ fn unlisted_gate(dir: &Path) -> Result<bool, String> {
             pass
         )
     );
+    Ok(pass)
+}
+
+/// docs/spec/sync/auth/switch.yaml, `InPlace`, `Ends`: an identity the deployment accepts in the
+/// store's partition while a write of a held page's field waits unlanded.
+fn identified(dir: &Path, command: Command) -> Result<(usize, usize, usize, usize), String> {
+    let setup = Setup {
+        answers: Answers::Withheld,
+        pushes: Pushes::Merged,
+        pages: 1,
+        ..Setup::default()
+    };
+    let name = match command {
+        Command::Authenticate { .. } => "identified-authenticate",
+        _ => "identified-identity",
+    };
+    let (mut played, reader) = Played::open(dir, name, setup, &["notes:get"])?;
+    let logged = played.log.len();
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    played.call(20, command);
+    played.drain()?;
+    played.accepted()?;
+    played.release()?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok((
+        waiting,
+        played.pushed,
+        played.log.len() - logged,
+        played.followed(),
+    ))
+}
+
+fn identified_gate(dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (command, name) in [
+        (
+            Command::Identity,
+            "identified: the identity read again in the partition, a write of a held page waiting",
+        ),
+        (
+            Command::Authenticate { provider: None },
+            "identified: authenticated in place in the partition, a write of a held page waiting",
+        ),
+    ] {
+        let (waiting, pushed, fielded, followed) = identified(dir, command)?;
+        let held = waiting == 0 && pushed == 1 && fielded == 1 && followed == 1;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "field rows pushed",
+                (1, 1),
+                (fielded, fielded),
+                &format!("= 1, {pushed} pushed, {waiting} waiting, {followed} watches following"),
+                held
+            )
+        );
+        pass &= held;
+    }
     Ok(pass)
 }
 
@@ -3274,7 +3367,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= opens_gate(dir)?;
     held &= unanswered_gate(dir)? & past_gate(dir)?;
     held &= resubscribed_gate(dir)? & crowded_gate(dir)? & lingered_gate(dir)?;
-    held &= unlisted_gate(dir)? & crossed_gate(dir)?;
+    held &= unlisted_gate(dir)? & crossed_gate(dir)? & identified_gate(dir)?;
     held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(

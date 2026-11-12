@@ -1395,25 +1395,27 @@ impl RemoteDriver {
                     self.uploads.abandon(&mut self.session)?;
                 }
                 let answer = answer.and_then(|(accepted, deployment)| {
+                    let kept = self.session.store.stands(&accepted.identity_key);
                     let moved = self
                         .session
                         .identity_adopt(&accepted, deployment, !leaving)?;
-                    Ok((accepted, moved))
+                    Ok((accepted, moved, kept))
                 });
                 self.session.ops.mismatched &= answer.is_err();
                 if leaving {
                     self.held.clear();
                     self.answer(
                         call,
-                        answer.map(|(accepted, _)| Answered::Identity(accepted)),
+                        answer.map(|(accepted, ..)| Answered::Identity(accepted)),
                     );
                     self.finish(Ok(()));
                     return Ok(());
                 }
-                if matches!(answer, Ok((_, true))) {
+                if matches!(answer, Ok((_, true, _))) {
                     self.downloads.abandon(&mut self.session);
                 }
-                let answer = answer.map(|(accepted, _)| accepted);
+                let kept = matches!(answer, Ok((.., true)));
+                let answer = answer.map(|(accepted, ..)| accepted);
                 if answer.is_ok() {
                     self.session.resend()?;
                 }
@@ -1422,7 +1424,8 @@ impl RemoteDriver {
                 } else {
                     Retry::Waiting
                 };
-                if answer.is_ok() {
+                // docs/spec/sync/auth/switch.yaml, InPlace
+                if answer.is_ok() && !kept {
                     self.pulls.feeds.reset();
                     self.rows.untail();
                 }

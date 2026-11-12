@@ -4,8 +4,10 @@ InPlace:
   rule: >-
     The running session sends `Authenticate` with the new token on its socket and reads the identity
     the deployment accepts; connection, queries and reconnect state carry on, counting no connection
-    or failure, and a socket still opening reopens under the new token.
-  from: [principles.Convex]
+    or failure, and a socket still opening reopens under the new token. An identity that keeps the
+    store's partition keeps what each page's watch follows, so a field's tail that watch answers
+    lands the writes waiting on it (fields/feeds.yaml, Tail).
+  from: [principles.Convex, fields/feeds.Tail, principles.NoLoss]
 
 Paused:
   rule: >-
