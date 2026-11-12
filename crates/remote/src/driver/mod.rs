@@ -1491,11 +1491,14 @@ impl RemoteDriver {
     /// bring the pages in line, land the page writes they staged, and release what settled.
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.require_attempts_resolved()?;
+        let fenced = self.fenced;
         let mismatched = self.session.ops.mismatched;
         if !self.authenticating && !mismatched {
             self.lanes(tick)?;
         }
-        if std::mem::take(&mut self.landed) && !self.authenticating && !mismatched {
+        // docs/spec/sync/push.yaml, Serial
+        let lifted = fenced && !self.fenced;
+        if (std::mem::take(&mut self.landed) || lifted) && !self.authenticating && !mismatched {
             self.settle_and_dispatch(tick)?;
         }
         self.unreachable();

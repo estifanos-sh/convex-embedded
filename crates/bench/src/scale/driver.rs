@@ -952,6 +952,8 @@ pub(super) struct Deployment {
     pub(super) knowns: Vec<usize>,
     /// The pushes on the wire, answered only by `commit`.
     pub(super) pushes: Vec<u64>,
+    /// The records each push the driver sent carried, in order.
+    pub(super) carried: Vec<usize>,
     /// The driver's last pending counts.
     pub(super) pending: Option<remote::RemotePending>,
     /// The pages whose open or re-run was answered, in order.
@@ -1013,6 +1015,7 @@ impl Deployment {
             tampered: None,
             knowns: Vec::new(),
             pushes: Vec::new(),
+            carried: Vec::new(),
             pending: None,
             answered: Vec::new(),
             reasked: std::collections::BTreeSet::new(),
@@ -1058,7 +1061,7 @@ impl Deployment {
         self.allocated += usage.allocated;
     }
 
-    fn feed(&mut self, text: &str) {
+    pub(super) fn feed(&mut self, text: &str) {
         let (usage, ()) = HEAP.measure(|| {
             self.driver.input(
                 value::Time::ZERO,
@@ -1510,6 +1513,8 @@ impl Deployment {
                         .push(request["fields"].as_array().map_or(0, Vec::len));
                 }
                 self.pushes.push(frame["requestId"].as_u64().unwrap_or(0));
+                self.carried
+                    .push(request["records"].as_array().map_or(0, Vec::len));
             }
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];
@@ -3084,6 +3089,7 @@ pub(crate) fn run() -> ExitCode {
         let kept = super::remoteloss::run(&dir)?;
         let blind = super::blind::run(&dir)?;
         let adopted = super::adopted::run(&dir)?;
+        let batched = super::batching::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3098,7 +3104,8 @@ pub(crate) fn run() -> ExitCode {
             && committed
             && kept
             && blind
-            && adopted)
+            && adopted
+            && batched)
     });
     std::fs::remove_dir_all(&dir).ok();
     match ran {

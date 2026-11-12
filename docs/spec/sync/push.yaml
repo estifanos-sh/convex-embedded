@@ -44,11 +44,15 @@ Carried:
 
 Serial:
   rule: >-
-    One call is on the replica's session at a time: the next goes once the last is answered. A
+    One call is on the replica's session at a time: the next goes once the last is answered, or
+    once a record is queued while none is on the wire, carrying every record queued then, as a
+    Convex client sends a mutation when it is made. It goes in the turn of the event that frees the
+    lane (that answer, that commit, or the end of what held the lane: a fence, an upload, a
+    landing), so no other input decides when a call goes or what it carries. A
     merged record whose entries are yet to come through the feed holds no call: its rows are logged,
     so a later record naming one stands or falls with it (fields/log.yaml, Flipped), and a field no
     page watches brings its entry only once followed again (Settles).
-  from: [Judged]
+  from: [Judged, principles.Events, principles.Cost]
 
 Waiting:
   rule: >-

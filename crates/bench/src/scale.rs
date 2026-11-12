@@ -23,8 +23,9 @@
 //!   reopened store's held pages watched again (`rewatch.rs`), a reopened store's first turns
 //!   (`launch.rs`), a write applied beside a page the store refused (`refusal.rs`), a write
 //!   committed nanoseconds after the time every page answered at (`commits.rs`), a write its
-//!   answer does not carry (`blind.rs`, alone as `blind`), and a record's insert a page carries
-//!   before its answer (`adopted.rs`, alone as `adopted`);
+//!   answer does not carry (`blind.rs`, alone as `blind`), a record's insert a page carries
+//!   before its answer (`adopted.rs`, alone as `adopted`), and the push calls a record stream
+//!   makes beside unrelated turns (`batching.rs`, alone as `batching`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -57,6 +58,8 @@
 mod adopted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
+#[cfg(not(target_arch = "wasm32"))]
+mod batching;
 #[cfg(not(target_arch = "wasm32"))]
 mod blind;
 #[cfg(not(target_arch = "wasm32"))]
@@ -418,6 +421,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(
                 adopted::run(dir).map_err(storage::StorageError::Invariant),
                 "a record's insert a page carries is held beside the device's",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("batching") => stores(args, &|dir| {
+            verdict(
+                batching::run(dir).map_err(storage::StorageError::Invariant),
+                "a push's batch depends on turns that are not its lane's",
             )
         }),
         #[cfg(not(target_arch = "wasm32"))]
