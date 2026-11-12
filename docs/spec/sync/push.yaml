@@ -97,15 +97,19 @@ Durable:
 Untyped:
   rule: >-
     A call the deployment failed untyped, or with a `ConvexError` no contract mismatch names, is never
-    resent as it was: its records go on the reconnect clock in calls of at most half as many as it
-    carried, none past its last, in order, until the last of them is answered. A failure of no
-    record's run (a conflict past Convex's retries) costs the two calls of its halves, and one
-    record's is found in a failed call a halving, never by a call a record, which would send alone
-    even the records past where the failed transaction cut (Carried). A record that fails alone
-    goes as its stub naming the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun,
-    the device keeping a `rejected` revision. A `ConvexError` answering the stub, or a call of no
-    record, blames none, and ends replication with its code (sync/replication.yaml, Terminal). The
-    stub names the failure by the code and message its error carries, never the rest of its data.
+    resent as it was. Its records, none past its last, go on the reconnect clock in calls of at most
+    half as many as it carried; a call among them failing so halves that size again and an answered
+    one keeps it, until the last of them is answered or a stub's refusal ends it, and calls then
+    carry batches again. A record that fails alone goes as its stub naming the failure, which the
+    deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a `rejected` revision. A
+    `ConvexError` answering the stub, or a call of no record, blames none, and ends replication
+    with its code (sync/replication.yaml, Terminal). The stub names the failure by the code and
+    message its error carries, never the rest of its data. A failed call of k records so costs at
+    most k + ⌈log2 k⌉ + 1 calls more, resending at most 2k records, whichever calls fail again; one
+    record whose run fails costs at most 2⌈log2 k⌉ + 1, its stub's among them; a deployment failing
+    every call ends replication after at most ⌈log2 k⌉ + 2, each on the reconnect clock; and none
+    failing again costs 2, the records past where the failed transaction cut (Carried) going in
+    batches, never one a call.
   from: [Stub, Carried, sync/replication.Terminal, principles.NoLoss, principles.Typed]
   checked: [untyped, thrown]
 
@@ -114,11 +118,18 @@ Closed:
     A call of more than one record handed to a socket that closed before its answer is never sent
     again as it was: Convex fails a mutation past its retries, a conflict on every one among them,
     by closing the socket, and its client sends each mutation it holds again on the next, so a
-    batch would run again whole, longer than before, against what failed it. Its records go in
-    calls of at most half as many as it carried, in order, until the last of them is answered
+    batch would run again whole, longer than before, against what failed it. Its records go as
+    an untyped failure's do, in halving calls, in order, until the last of them is answered
     (Untyped), from its receipt if the call ran (Lost). A call of one record goes again as it was,
     as Convex's client sends its own, and a close refuses no record.
   from: [Batch, Serial, Lost, Untyped, principles.Convex, principles.OnePath, principles.NoLoss]
+  source:
+    - name: Convex function runner and sync worker
+      what: >-
+        a mutation whose commit conflicts past `UDF_EXECUTOR_OCC_MAX_RETRIES` returns its error
+        as a system error (`retry_mutation`), which `mutation_udf` rethrows rather than answer,
+        and the sync worker's mutation stream propagates it (`m?`), ending the socket
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/application/src/application_function_runner/mod.rs
 
 Forward:
   rule: >-

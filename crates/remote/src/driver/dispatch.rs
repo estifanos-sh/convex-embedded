@@ -128,36 +128,38 @@ enum Next {
 
 /// docs/spec/sync/push.yaml, Untyped, Closed
 #[derive(Clone, Default)]
-struct Failed {
-    /// Each failed call's last counter and the records a call of its records carries, the
-    /// innermost last.
-    halves: Vec<(u64, usize)>,
-    /// The record whose call alone failed, and the failure its stub names.
-    refused: Option<(u64, String)>,
+enum Failed {
+    #[default]
+    None,
+    /// The records through `through` go in calls of at most `carries`.
+    Halved { through: u64, carries: usize },
+    /// The record at `counter`, whose call alone failed with `reason`, goes as its stub.
+    Refuse { counter: u64, reason: String },
 }
 
 impl Failed {
-    fn carries(&self) -> usize {
-        if self.refused.is_some() {
-            return 1;
-        }
-        match self.halves.last() {
-            Some((_, carries)) => *carries,
-            None => Limits::ARRAY_ITEMS,
+    const fn carries(&self) -> usize {
+        match self {
+            Self::None => Limits::ARRAY_ITEMS,
+            Self::Halved { carries, .. } => *carries,
+            Self::Refuse { .. } => 1,
         }
     }
 
-    fn through(&self) -> Option<u64> {
-        self.refused
-            .as_ref()
-            .map(|(counter, _)| *counter)
-            .or_else(|| self.halves.last().map(|(through, _)| *through))
+    const fn through(&self) -> Option<u64> {
+        match self {
+            Self::None => None,
+            Self::Halved { through, .. } => Some(*through),
+            Self::Refuse { counter, .. } => Some(*counter),
+        }
     }
 
     fn entry<'a>(&'a self, envelope: &'a PushEnvelope) -> Json<'a> {
-        match &self.refused {
-            Some((refused, reason)) if *refused == envelope.counter => envelope.failed(reason),
-            _ => envelope.pushed(),
+        match self {
+            Self::Refuse { counter, reason } if *counter == envelope.counter => {
+                envelope.failed(reason)
+            }
+            Self::None | Self::Halved { .. } | Self::Refuse { .. } => envelope.pushed(),
         }
     }
 
@@ -166,29 +168,45 @@ impl Failed {
         let Some(front) = sent.front() else {
             return true;
         };
-        self.refused
-            .as_ref()
-            .is_some_and(|(counter, _)| *counter == front.counter)
+        matches!(self, Self::Refuse { counter, .. } if *counter == front.counter)
     }
 
     /// docs/spec/sync/push.yaml, Untyped
     fn failed(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String) {
         match sent.front() {
-            Some(front) if sent.len() == 1 => self.refused = Some((front.counter, reason)),
+            Some(front) if sent.len() == 1 => {
+                *self = Self::Refuse {
+                    counter: front.counter,
+                    reason,
+                };
+            }
             _ => self.halve(sent),
         }
     }
 
     /// docs/spec/sync/push.yaml, Closed
     fn halve(&mut self, sent: &VecDeque<Arc<PushEnvelope>>) {
-        if let Some(back) = sent.back() {
-            self.halves.push((back.counter, sent.len().div_ceil(2)));
-        }
+        let Some(back) = sent.back() else {
+            return;
+        };
+        let through = match self {
+            Self::Halved { through, .. } => back.counter.max(*through),
+            Self::None | Self::Refuse { .. } => back.counter,
+        };
+        *self = Self::Halved {
+            through,
+            carries: sent.len().div_ceil(2),
+        };
     }
 
     fn settled(&mut self, counter: u64) {
-        self.refused.take_if(|(refused, _)| *refused == counter);
-        self.halves.retain(|(through, _)| *through > counter);
+        match self {
+            Self::Halved { through, .. } if counter >= *through => *self = Self::None,
+            Self::Refuse {
+                counter: refused, ..
+            } if *refused == counter => *self = Self::None,
+            Self::None | Self::Halved { .. } | Self::Refuse { .. } => {}
+        }
     }
 }
 
@@ -573,7 +591,7 @@ impl PushLane {
             Ok(true)
         })?;
         if rotated {
-            self.failure = Failed::default();
+            self.failure = Failed::None;
             self.crossed = None;
             self.window = None;
             self.reclaimed = None;
@@ -591,7 +609,7 @@ impl PushLane {
         if self.replica.as_ref() == Some(&replica) {
             return Ok(());
         }
-        self.failure = Failed::default();
+        self.failure = Failed::None;
         self.crossed = None;
         self.window = None;
         let (reclaimed, answered, fences) = session.store.read(|store| {
@@ -699,7 +717,7 @@ impl PushLane {
             Next::Hold => return Ok(tick),
             Next::Drained => {
                 self.remainder = false;
-                self.failure = Failed::default();
+                self.failure = Failed::None;
                 self.crossed = None;
                 return Ok(tick);
             }

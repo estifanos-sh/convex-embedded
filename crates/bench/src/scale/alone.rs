@@ -119,11 +119,16 @@ fn queued(
     played.drain(deployment)
 }
 
-/// The records each push call carried and the stubs the deployment refused: `2n` queued and sent
-/// in one call, which fails as `failing` says, `n` more queued while the lane waits for the clock,
-/// then every call answered.
-fn calls(dir: &Path, n: usize, failing: Failing) -> Result<(Vec<usize>, usize), String> {
-    let (store, entropy) = store(dir, &format!("alone-{}-{n}", failing.name()))?;
+/// The records each push call carried and the stubs the deployment refused: `carried` queued and
+/// sent in one call, which fails as `failing` says, `n` more queued while the lane waits for the
+/// clock, then every call answered.
+fn calls(
+    dir: &Path,
+    n: usize,
+    carried: usize,
+    failing: Failing,
+) -> Result<(Vec<usize>, usize), String> {
+    let (store, entropy) = store(dir, &format!("alone-{}-{n}-{carried}", failing.name()))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let mut deployment = entered(store, entropy, 1)?;
     deployment.drain()?;
@@ -136,7 +141,7 @@ fn calls(dir: &Path, n: usize, failing: Failing) -> Result<(Vec<usize>, usize), 
         calls: Vec::new(),
         stubs: 0,
     };
-    for at in 0..2 * n {
+    for at in 0..carried {
         queue(&deployment.store, &format!("a{at}"), None).map_err(|error| error.to_string())?;
     }
     deployment.input(Input::Call {
@@ -180,7 +185,7 @@ fn calls(dir: &Path, n: usize, failing: Failing) -> Result<(Vec<usize>, usize), 
         if played.calls.len() == calls {
             return Ok((played.calls, played.stubs));
         }
-        if played.calls.len() > 4 * n + 2 {
+        if played.calls.len() > 2 * (carried + n) + 2 {
             return Err(format!(
                 "alone ({}): the stream did not drain in {} calls",
                 failing.name(),
@@ -200,47 +205,50 @@ fn shown(carried: &[usize]) -> String {
 
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 8;
-    let (plain, _) = calls(dir, n, Failing::Nothing)?;
-    let (plain_large, _) = calls(dir, 10 * n, Failing::Nothing)?;
     let mut held = true;
-    for failing in [Failing::Untyped, Failing::Closed, Failing::Record] {
-        let (failed, stubs) = calls(dir, n, failing)?;
-        let (failed_large, stubs_large) = calls(dir, 10 * n, failing)?;
-        println!(
-            "alone ({}): records per call, n={n} [{}] against [{}]; n={} [{}] against [{}]; stubs {stubs}/{stubs_large}",
-            failing.name(),
-            shown(&failed),
-            shown(&plain),
-            10 * n,
-            shown(&failed_large),
-            shown(&plain_large)
-        );
-        let halvings = |n: usize| usize::try_from((2 * n).ilog2()).unwrap_or(usize::MAX) + 1;
-        let (bound, holds) = match failing {
-            Failing::Record => (
-                "<= plain + 2 log2(2n) + 2, one stub",
-                failed.len() <= plain.len() + 2 * halvings(n) + 2
-                    && failed_large.len() <= plain_large.len() + 2 * halvings(10 * n) + 2
-                    && stubs == 1
-                    && stubs_large == 1,
-            ),
-            Failing::Nothing | Failing::Untyped | Failing::Closed => (
-                "= plain + 1",
-                failed.len() == plain.len() + 1 && failed_large.len() == plain_large.len() + 1,
-            ),
-        };
-        held &= report(
-            &format!(
-                "alone: push calls once a call of 2n records, n of them run, failed by {}",
-                failing.name()
-            ),
-            "push calls",
-            n,
-            i64::try_from(failed.len()).unwrap_or(i64::MAX),
-            i64::try_from(failed_large.len()).unwrap_or(i64::MAX),
-            bound,
-            holds,
-        );
+    for times in [2, 4] {
+        let (plain, _) = calls(dir, n, times * n, Failing::Nothing)?;
+        let (plain_large, _) = calls(dir, 10 * n, times * 10 * n, Failing::Nothing)?;
+        for failing in [Failing::Untyped, Failing::Closed, Failing::Record] {
+            let (failed, stubs) = calls(dir, n, times * n, failing)?;
+            let (failed_large, stubs_large) = calls(dir, 10 * n, times * 10 * n, failing)?;
+            println!(
+                "alone ({}, {times}n carried): records per call, n={n} [{}] against [{}]; n={} [{}] against [{}]; stubs {stubs}/{stubs_large}",
+                failing.name(),
+                shown(&failed),
+                shown(&plain),
+                10 * n,
+                shown(&failed_large),
+                shown(&plain_large)
+            );
+            let log =
+                |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
+            let (bound, holds) = match failing {
+                Failing::Record => (
+                    "<= plain + 2 log2 k + 1, one stub",
+                    failed.len() <= plain.len() + 2 * log(times * n) + 1
+                        && failed_large.len() <= plain_large.len() + 2 * log(times * 10 * n) + 1
+                        && stubs == 1
+                        && stubs_large == 1,
+                ),
+                Failing::Nothing | Failing::Untyped | Failing::Closed => (
+                    "= plain + 1",
+                    failed.len() == plain.len() + 1 && failed_large.len() == plain_large.len() + 1,
+                ),
+            };
+            held &= report(
+                &format!(
+                    "alone: push calls once a call of k = {times}n records, n of them run, failed by {}",
+                    failing.name()
+                ),
+                "push calls",
+                n,
+                i64::try_from(failed.len()).unwrap_or(i64::MAX),
+                i64::try_from(failed_large.len()).unwrap_or(i64::MAX),
+                bound,
+                holds,
+            );
+        }
     }
     Ok(held)
 }

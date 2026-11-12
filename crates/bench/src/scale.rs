@@ -431,7 +431,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("alone") => stores(args, &|dir| {
             verdict(
                 alone::run(dir).map_err(storage::StorageError::Invariant),
-                "a failed call's records cost a call each",
+                "a failed call's records cost more calls than its halvings bound",
             )
         }),
         #[cfg(not(target_arch = "wasm32"))]
