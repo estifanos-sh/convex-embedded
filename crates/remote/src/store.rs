@@ -56,11 +56,6 @@ impl Store {
         before.is_some_and(|before| before != partition)
     }
 
-    /// Whether the store stands in `partition` now.
-    pub(crate) fn stands(&self, partition: &str) -> bool {
-        self.held.identity().key() == partition
-    }
-
     /// Whether binding the session to `partition` would leave the one it is bound to.
     pub(crate) fn leaves(&self, partition: &str) -> bool {
         self.partition

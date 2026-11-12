@@ -22,8 +22,11 @@ Ends:
     An identity in the same partition takes the held answers up and continues; one in another
     partition drops them and ends the session, with no backoff or failure, its unanswered writes
     queued in their partition for the session that replaces it; a session whose store moved under it
-    ends alike, closed, at its next store job.
-  from: [Paused, sync/auth/partitions.Session, principles.NoLoss]
+    ends alike, closed, at its next store job. An identity read not authenticating in place that
+    moves the store goes on in the new partition: it lets go of what the pages followed, and every
+    page held is superseded, each watch let go and each scope entry opened again there, so no watch
+    names a field the session no longer follows.
+  from: [Paused, sync/auth/partitions.Session, sync/pages.Stateless, principles.NoLoss]
 
 Dropped:
   rule: >-

@@ -105,6 +105,8 @@ struct Played {
     reads: usize,
     /// Every rows read the driver added.
     watches: usize,
+    /// Every `open` the driver added.
+    opened: usize,
     /// Leaves every query set change unanswered.
     deaf: bool,
     granted: BTreeSet<String>,
@@ -451,9 +453,10 @@ impl Played {
         )
     }
 
-    /// Notes the identity read `request` subscribed as `query`, if it is one, and answers it a
-    /// rotated epoch under `Answers::Refused`.
+    /// Counts an `open`, and notes the identity read `request` subscribed as `query`, if it is
+    /// one, answering it a rotated epoch under `Answers::Refused`.
     fn asked(&mut self, query: u64, request: &serde_json::Value) -> Option<String> {
+        self.opened += usize::from(request["kind"] == "open");
         if request["kind"] != "identity" {
             return None;
         }
@@ -1074,6 +1077,7 @@ impl Played {
             seeds: 0,
             reads: 0,
             watches: 0,
+            opened: 0,
             deaf: false,
             granted: BTreeSet::new(),
             pushes: setup.pushes,
@@ -1110,10 +1114,15 @@ impl Played {
         Ok((played, reader))
     }
 
-    fn accepted(&mut self) -> Result<(), String> {
+    /// Answers the identity read: the partition `key` names, signed out when empty.
+    fn accepted(&mut self, key: &str) -> Result<(), String> {
         let query = self.identity.ok_or("the session read no identity")?;
+        let named = key.strip_prefix("user|").map_or_else(
+            || "null".to_owned(),
+            |user| format!(r#"{{"tokenIdentifier":"{user}"}}"#),
+        );
         let value = format!(
-            r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            r#"{{"contractId":"{}","identityKey":"{key}","identity":{named},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
             storage::CURRENT_WIRE_CONTRACT_ID
         );
         self.transition(&[format!(
@@ -2161,7 +2170,7 @@ fn identified(dir: &Path, command: Command) -> Result<(usize, usize, usize, usiz
     written(&mut played, &reader, "m1", &value)?;
     played.call(20, command);
     played.drain()?;
-    played.accepted()?;
+    played.accepted("")?;
     played.release()?;
     let waiting = reader
         .fields()
@@ -2175,6 +2184,31 @@ fn identified(dir: &Path, command: Command) -> Result<(usize, usize, usize, usiz
         played.pushed,
         played.log.len() - logged,
         played.followed(),
+    ))
+}
+
+/// docs/spec/sync/auth/switch.yaml, `Ends`: an identity read that moves the store to another
+/// partition while the session goes on, a write of a held page's field waiting: the page's watch
+/// following it, the opens the move asks, the records pushed, and whether the driver ended.
+fn identified_away(dir: &Path) -> Result<(usize, usize, usize, bool), String> {
+    let setup = Setup {
+        answers: Answers::Withheld,
+        pushes: Pushes::Merged,
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "identified-away", setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    written(&mut played, &reader, "m1", &value)?;
+    let opened = played.opened;
+    played.call(20, Command::Identity);
+    played.drain()?;
+    played.accepted("user|moved")?;
+    Ok((
+        played.followed(),
+        played.opened - opened,
+        played.pushed,
+        played.ended.is_some(),
     ))
 }
 
@@ -2206,7 +2240,21 @@ fn identified_gate(dir: &Path) -> Result<bool, String> {
         );
         pass &= held;
     }
-    Ok(pass)
+    let (following, opened, pushed, ended) = identified_away(dir)?;
+    let held = following == 0 && opened == 1 && pushed == 0 && !ended;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "identified: moved to another partition, the session going on, a write waiting",
+            "watches following the partition left",
+            (1, 1),
+            (following, following),
+            &format!("= 0, {opened} opened again, {pushed} pushed, ended {ended}"),
+            held
+        )
+    );
+    Ok(pass & held)
 }
 
 /// docs/spec/fields/log.yaml, Unlisted: the row moves to the query's other page while a write of
