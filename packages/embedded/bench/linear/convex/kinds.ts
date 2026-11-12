@@ -378,3 +378,20 @@ export const archive = replicated.query({
     return images;
   },
 });
+
+/** A note inserted and its id appended to the row's `nested.ids` (`bench/walker/fieldcut.ts`). */
+export const adopt = replicated.mutation({
+  args: { id: v.id("kinds"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) throw new Error(`kinds row ${id} not found`);
+    const note = await ctx.db.insert("notes", {
+      body: { text: "", marks: [] },
+      plain: "",
+      doc: {},
+      run,
+    });
+    await ctx.db.patch(id, { nested: { ...row.nested, ids: [...(row.nested.ids ?? []), note] } });
+    return null;
+  },
+});

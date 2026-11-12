@@ -167,6 +167,7 @@ export const embeddedManifest = {
     unread: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   kinds: {
+    adopt: { kind: "mutation", placement: "replicated", visibility: "public" },
     append: { kind: "mutation", placement: "replicated", visibility: "internal" },
     archive: { kind: "query", placement: "replicated", visibility: "public" },
     bound: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -249,7 +250,9 @@ export const embeddedManifest = {
   notes: {
     append: { kind: "mutation", placement: "replicated", visibility: "public" },
     archive: { kind: "query", placement: "replicated", visibility: "public" },
+    beside: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    dropBeside: { kind: "mutation", placement: "replicated", visibility: "public" },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     flag: { kind: "mutation", placement: "replicated", visibility: "public" },
     flagged: { kind: "query", placement: "replicated", visibility: "public" },
@@ -264,6 +267,7 @@ export const embeddedManifest = {
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
     setRun: { kind: "mutation", placement: "replicated", visibility: "public" },
+    suffix: { kind: "mutation", placement: "replicated", visibility: "public" },
     text: { kind: "query", placement: "replicated", visibility: "public" },
     titled: { kind: "query", placement: "replicated", visibility: "public" },
     type: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -492,7 +496,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "0586bdf859f6d6567b2c14998c77eac9b0bda74636b221930a35df56bcbb4027";
+export const moduleGraphHash = "a58afe9861cc01b68837acff6e7d26e05c536a4b2bc2924654a5b43815da9732";
 
 export const schemaHash = "5e707e5cce4d1f89b5b169e9d1cf95f16b93658ec60a370ed2253ad1747f9507";
 

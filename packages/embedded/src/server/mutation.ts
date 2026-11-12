@@ -46,7 +46,7 @@ import {
   replayedValidator,
   type Replay,
 } from "./batch";
-import type { Capture } from "./capture";
+import { type Capture, memberKey } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
@@ -370,10 +370,10 @@ export class Mutation {
     for (const { ref } of fresh) if (!births.has(ref)) await Settle.wake(ctx, ref);
     return {
       ...answered,
-      rows: rendering ? await capture.changes() : [],
-      written: rendering
-        ? [...capture.ledger.rows()].map(({ table, id }) => ({ table, rowId: id }))
-        : [],
+      rows: await capture.changes(),
+      written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
+        rendering || plain ? [{ table, rowId: id }] : [],
+      ),
       tails: Mutation.#fresh(run.source?.fresh, tails).map(({ field, tail }) => {
         const digest = digests.get(field);
         return { field, tail: digest === undefined ? tail : { ...tail, digest } };
@@ -417,21 +417,14 @@ export class Mutation {
 
   /** {@link Deferred} */
   #rendering(capture: Capture, verdicts: readonly Verdict[], run: Run, joined: boolean): boolean {
-    const touched = [...capture.ledger.rows()];
-    const rows = new Set(verdicts.map(({ table, rowId }) => `${table}\u0000${rowId}`));
-    return !(
-      verdicts.length > 0 &&
-      rows.size === 1 &&
-      verdicts.every(({ verdict }) => verdict !== "head") &&
-      touched.length <= 1 &&
-      touched.every(
-        ({ table, id, plain, inserted }) => !plain && !inserted && !capture.queried(table, id),
-      ) &&
-      !joined &&
-      run.schedules.count === 0 &&
-      run.uploads.count === 0 &&
-      run.files.count === 0 &&
-      run.revisions.named().length === 0
+    const named = new Set(verdicts.map(({ table, rowId }) => memberKey(table, rowId)));
+    return (
+      joined ||
+      run.revisions.named().length > 0 ||
+      verdicts.some(({ verdict }) => verdict === "head") ||
+      [...capture.ledger.rows()].some(
+        ({ table, id, plain }) => plain && named.has(memberKey(table, id)),
+      )
     );
   }
 

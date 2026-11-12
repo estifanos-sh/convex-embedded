@@ -351,3 +351,34 @@ export const remove = replicated.mutation({
     return null;
   },
 });
+
+/** The note's plain text written, and `other`'s run moved: a plain write of another row (`bench/walker/fieldcut.ts`). */
+export const beside = replicated.mutation({
+  args: { id: v.id("notes"), plain: v.string(), other: v.id("notes"), run: v.string() },
+  handler: async (ctx, { id, plain, other, run }) => {
+    await ctx.db.patch(id, { plain });
+    await ctx.db.patch(other, { run });
+    return null;
+  },
+});
+
+/** The note's run appended to its plain text, which only a read of its run's latest write gives. */
+export const suffix = replicated.mutation({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note === null) throw new ConvexError({ refused: "gone" });
+    await ctx.db.patch(id, { plain: `${note.plain}${note.run ?? ""}` });
+    return null;
+  },
+});
+
+/** The note's plain text written, and `drop`, another note, deleted. */
+export const dropBeside = replicated.mutation({
+  args: { id: v.id("notes"), plain: v.string(), drop: v.id("notes") },
+  handler: async (ctx, { id, plain, drop }) => {
+    await ctx.db.patch(id, { plain });
+    await ctx.db.delete(drop);
+    return null;
+  },
+});

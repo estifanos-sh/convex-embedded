@@ -32,7 +32,6 @@ import { Turn } from "./turn";
 import { Budget } from "./budget";
 import type {
   Collected,
-  Deferred,
   Faithful,
   Fence,
   Inserted,
@@ -76,8 +75,6 @@ export class Capture implements HostedWriter {
   readonly #handed = new Set<string>();
   /** Every row `captured` and `nested` hold, in the order the query first read it. */
   readonly #members: string[] = [];
-  /** {@link Deferred} */
-  readonly #queried = new Set<string>();
   /** The rows a mutation's handler read, by row ({@link Written}). */
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
@@ -446,11 +443,6 @@ export class Capture implements HostedWriter {
     return this.#handed.has(memberKey(table, rowId));
   }
 
-  /** {@link Deferred} */
-  queried(table: string, rowId: string): boolean {
-    return this.#queried.has(memberKey(table, rowId));
-  }
-
   fenced(): { table: string; rowId: string }[] {
     return [...this.ledger.rows()].flatMap(({ table, id, plain, inserted }) =>
       plain && !inserted && this.installation.mergeFields.has(table) ? [{ table, rowId: id }] : [],
@@ -544,8 +536,6 @@ export class Capture implements HostedWriter {
   }
 
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
-    for (const { _id } of values)
-      if (typeof _id === "string") this.#queried.add(memberKey(table, _id));
     return await this.#projected(table, values, true);
   }
 

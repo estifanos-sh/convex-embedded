@@ -202,7 +202,23 @@ settle (Unshown), replaces past 2 MiB of history and a silent writer holding the
 each cost at n and 10n, from `bench/walker/fieldheads.ts` a fold on a snapshot under a record that left its row as it found it (Shown), three Heads in one push whose first reads its writer's rows a quiet fold passed, at the `seq` the next two log at, beside another writer's shown row: each answers `head` and the row and its log agree (Tail), a Head re-reading the row its push deferred and a nested call after it, the row, a fresh feed and the writer agreeing with no two rows under one dot (Tail), the documents and queries a Head's push and a rendering record's push read over their writer's rows a quiet fold passed, each answering as it was written (Tail), a Head behind a list's seed at two sizes, with a text and a range beside it (Unplaced, Listed), an adopt and then a write naming nothing, of a text and a list (Tail), Convex's real timeout text through a settle's narrowing (Settled), a first write's digest (Shown), an open naming a replica's insert by either spelling (Seeded), and what the row and a feed show while a settle has not passed a shown row (Wedged), from `bench/walker/fieldseed.ts` a device silent past 10 and 100 rewrites of a list and one racing 100 and 1,000 hosted appends, each behind the list's seed, what a live write and a racing push read at both sizes, and the row and every device agreed once they return (Listed), and a deferred row whose push spans hosted rows and the seed moving past them, which retries above the seed and merges (Stamped), and from `bench/walker/fieldload.ts` loads 17 to 20 beside plain Convex on
 the same backend: settles per write and an application's job delay, a hot row's retried settles by
 table and writer, push exhaustions at 1, 2, 3 and 10 writers, and the job documents a keystroke
-leaves. At rest every field's cursor is at its last row (a rolled-back fold of it finds nothing) and
+leaves. From `bench/walker/fieldborn.ts` a write after an insert and a nested one, hosted and
+replayed, an insert alone adding no patch, a removed field's parity with plain Convex, and a born
+fold beside a deferred row, a forged row and the hold (docs/spec/fields/log.yaml, Born, Inserted);
+from `bench/walker/fieldgates.ts` lane dcomp3's gates: a record built on its own Head, one settle
+folding two pushes, a deferred row past a slice, a fabricated row, a writer's 32 and 256 records in
+one push, tail rows per record, an adoption, a forged frontier, records at head in one push, lists
+and carries past stored rows, a cell's ceiling, and replica-minted ids reordered and appended
+(docs/spec/fields/log.yaml, Unplaced,
+Tail, Adopted; docs/spec/fields/lineage.yaml, Unhosted); and from `bench/walker/fieldcut.ts` gate `cut`: three writers
+of one note pushing 600 keystrokes, every fifth a backspace that inserts a removal, at 1, 8 and 64
+records a call, with no push lost to a settle, no call failing its retries and attempts per
+successful call at the largest cut within 1.5 times one record's; a held settle under a push of
+removals, whose row keeps its collaborative value while the removals commit, and the first settle
+after an unheld push folding it; and a plain write of another row read by the next record of its
+call, a deferred delete of another collaborative row, and an insert whose id a value holds, placed
+by the record after it and by the same record (docs/spec/fields/log.yaml,
+Deferred; docs/spec/fields/sequencer.yaml, Lag). At rest every field's cursor is at its last row (a rolled-back fold of it finds nothing) and
 its row holds the fold of the whole log, as a fresh reader folds it (Cursor, Rendered); in the
 `fieldlog` sections that rest is every comparison of a row with its state. A retried attempt that
 handed a successor was a working fold, whatever the empty fold read: one retried on a push's log

@@ -23,6 +23,7 @@ import schema from "../linear/convex/schema";
 import { Marks } from "../marks";
 import { FieldAuth } from "./fieldauth";
 import { FieldBorn } from "./fieldborn";
+import { FieldCut } from "./fieldcut";
 import { FieldFinish } from "./fieldfinish";
 import { FieldGates } from "./fieldgates";
 import { FieldHeads } from "./fieldheads";
@@ -155,8 +156,8 @@ export interface Tailed {
 const number = (value: unknown): number => (typeof value === "number" ? value : 0);
 
 export class Author {
-  readonly replicaId = randomBytes(16).toString("hex");
-  readonly writer = Writer.replica(this.replicaId);
+  readonly replicaId: string;
+  readonly writer: Writer;
   fold: Fold;
   readonly flipped = new Set<string>();
   readonly dots: string[] = [];
@@ -180,7 +181,10 @@ export class Author {
       cap?: string | undefined;
       upTo?: bigint | undefined;
     }>,
+    replicaId = randomBytes(16).toString("hex"),
   ) {
+    this.replicaId = replicaId;
+    this.writer = Writer.replica(replicaId);
     this.fold = new Fold(kind, Fold.TOP);
   }
 
@@ -389,6 +393,7 @@ export class FieldLog {
   readonly known: string[] = [];
   readonly #marks: Marks;
   #runs = 0;
+  readonly #tag = randomBytes(4).toString("hex");
 
   constructor(
     readonly url: string,
@@ -429,6 +434,7 @@ export class FieldLog {
       ...FieldHeads.sections(gate),
       ...FieldBorn.sections(gate),
       ...FieldSeed.sections(gate),
+      ...FieldCut.sections(gate),
     ] as const) {
       if (!(process.env.FIELDLOG_ONLY ?? "").split("|").some((only) => label.includes(only)))
         continue;
@@ -500,7 +506,7 @@ export class FieldLog {
 
   #run(label: string): string {
     this.#runs += 1;
-    return `${label}-${this.#runs}`;
+    return `${label}-${this.#tag}-${this.#runs}`;
   }
 
   async idle(): Promise<void> {

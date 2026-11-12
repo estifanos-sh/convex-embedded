@@ -13,7 +13,9 @@ export const { replicated, revisions } = new Module({
     notes: {
       append: "mutation",
       archive: "query",
+      beside: "mutation",
       create: "mutation",
+      dropBeside: "mutation",
       edit: "mutation",
       flag: "mutation",
       flagged: "query",
@@ -28,6 +30,7 @@ export const { replicated, revisions } = new Module({
       seed: "mutation",
       set: "mutation",
       setRun: "mutation",
+      suffix: "mutation",
       text: "query",
       titled: "query",
       type: "mutation",

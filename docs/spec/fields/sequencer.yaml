@@ -11,7 +11,9 @@ Lag:
   rule: >-
     A deferred record's rows are in the row after the push that inserted them commits and its settle
     runs, so between them every client reading the row, a hosted Convex client's query included, reads
-    it without them; a device that pushed the record reads `queued` until the feed brings the record's
+    it without them, and a hosted reader may see the record's other effects, which its push
+    committed, before its collaborative value, until the settle renders it (fields/log.yaml,
+    Deferred); a device that pushed the record reads `queued` until the feed brings the record's
     row, which needs the bound of a page the row's change reruns or of one read again for it
     (fields/log.yaml, Reread), and until then shows its own write, never the field without it. A
     row no watched page lists has no such page coming, so it holds no `idle` from the moment it
