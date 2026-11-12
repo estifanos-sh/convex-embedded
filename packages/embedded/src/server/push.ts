@@ -40,7 +40,7 @@ import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
-import type { Born, Collected, Delta, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/spec/fields/log.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
@@ -286,10 +286,7 @@ export class Push {
       const authored = await lineages.bind(recordOf(args) ?? {});
       const fields = await lineages.bindFields(pushed.fields);
       const limits = await meter.residual(reserve);
-      const named = new Set(
-        fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
-      );
-      const refs = new Set([...named, ...unnamed]);
+      const refs = new Set([...Push.#refs(fields), ...unnamed]);
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         if (Object.hasOwn(authored, Transport.FIELD))
@@ -339,6 +336,7 @@ export class Push {
         } = replayed;
         unmetered = Meter.more(unmetered, snapshot);
         lineages.hand(known, numbers);
+        const named = Push.#refs(await lineages.bindFields(pushed.fields));
         for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
         for (const { field, tail } of read) {
           tails.set(field, (tails.get(field) ?? new Handed()).merge(tail));
@@ -427,6 +425,14 @@ export class Push {
         ),
       });
     }
+  }
+
+  /** {@link Tail} */
+  static #refs(
+    this: void,
+    fields: readonly { table: string; rowId: string; field: string }[],
+  ): Set<string> {
+    return new Set(fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)));
   }
 
   /** {@link Partitioned} */

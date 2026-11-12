@@ -5,13 +5,14 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record, text } from "../src/lib/record";
+import { Calls } from "./linear/convex/calls";
 import { Footprint } from "./linear/footprint";
 import { Marks } from "./marks";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Born } from "../../../docs/spec/fields/log.yaml";
+import type { Born, Tail } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
@@ -26,6 +27,9 @@ const plainInsert = makeFunctionReference<"mutation">("plain:insert");
 const LINEAR = 1.5;
 /** The settle jobs per insert past which a born field woke one: a call's own wake is far below it. */
 const BORN = 1;
+/** At 10N, the record whose component argument bytes are held to the second record's, within {@link GROWN} ({@link Tail}). */
+const RECORD = 40;
+const GROWN = 1.2;
 /** The settle function, as the deployment's log names it. */
 const SETTLE = "/_embedded/transport/_settle:run";
 /** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */
@@ -61,6 +65,15 @@ interface Measured {
   };
   /** The push's documents read and execution for each record it was sent ({@link Ahead}). */
   readonly perRecord: { pushMs: number; pushRead: number };
+  readonly grown: Grown | undefined;
+}
+
+/** The last longest push's component argument bytes, and their tails' part, at its second record and at {@link RECORD}. */
+interface Grown {
+  readonly shown: number;
+  readonly record: number;
+  readonly second: { readonly bytes: number; readonly tails: number };
+  readonly at: { readonly bytes: number; readonly tails: number };
 }
 
 /**
@@ -181,6 +194,7 @@ export class InsertsCheck {
         );
       const plainMs = performance.now() - plainStarted;
       const calls = await InsertsCheck.calls(marks, since, hosted, probed);
+      const grown = InsertsCheck.grown(marks, since, probed);
       const probe = await InsertsCheck.calls(marks, probed, hosted, controlled);
       const plain = { ms: plainMs, calls: await InsertsCheck.calls(marks, controlled, hosted) };
       const read = Object.values(calls).reduce((total, call) => total + call.read, 0);
@@ -214,7 +228,13 @@ export class InsertsCheck {
           plainRead: (plain.calls["/plain:insert"]?.read ?? 0) / inserts,
         },
         perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
+        grown,
       });
+      if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
+      else if (inserts > scale && !(grown.at.bytes <= GROWN * grown.second.bytes))
+        failures.push(
+          `${stage}: record ${grown.record} of a push of ${grown.shown} logged records hands its component calls ${grown.at.bytes} bytes to the second record's ${grown.second.bytes} (tails ${grown.at.tails} to ${grown.second.tails}), past ${GROWN}x`,
+        );
       if ((calls[SETTLE]?.count ?? 0) >= BORN * inserts)
         failures.push(`${stage}: ${calls[SETTLE]?.count} settle jobs for ${inserts} inserts`);
       await at.destroy();
@@ -324,6 +344,36 @@ export class InsertsCheck {
     mkdirSync(dirname(written), { recursive: true });
     writeFileSync(written, JSON.stringify(report, null, 2));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** {@link Grown}, a record ending at its transport's line, of the 256 a Convex run's log keeps. */
+  static grown(marks: Marks, since: number, until: number): Grown | undefined {
+    let longest: { bytes: number; tails: number }[] = [];
+    for (const event of marks.lines(since)) {
+      if (Number(event.timestamp) >= until || event.identifier !== "embedded:push") continue;
+      const records: { bytes: number; tails: number }[] = [];
+      let open = { bytes: 0, tails: 0 };
+      for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
+        const messages = record(line)?.messages;
+        if (!Array.isArray(messages)) continue;
+        const parts = messages.map((part) => String(part).replace(/^'|'$/g, ""));
+        const at = parts.findIndex((part) => part === Calls.RUN || part === Calls.MARK);
+        if (at < 0) continue;
+        const [mark, , target = "", args = "0", , tails = "0"] = parts.slice(at);
+        if (mark === Calls.MARK)
+          open = { bytes: open.bytes + Number(args), tails: open.tails + Number(tails) };
+        else if (target.endsWith("/papers:insert")) {
+          records.push(open);
+          open = { bytes: 0, tails: 0 };
+        }
+      }
+      if (records.length >= longest.length) longest = records;
+    }
+    const index = Math.min(RECORD, longest.length);
+    const [second, at] = [longest[1], longest[index - 1]];
+    return second === undefined || at === undefined
+      ? undefined
+      : { shown: longest.length, record: index, second, at };
   }
 
   /**
