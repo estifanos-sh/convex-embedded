@@ -41,7 +41,7 @@ pub(crate) struct Feeds {
 }
 
 impl Feeds {
-    /// The fields a store followed before this driver stood up, or before a `reset`.
+    /// The fields a store followed before this driver stood up.
     /// docs/spec/sync/pages.yaml, `CatchUp`
     pub(crate) fn restore(&mut self, session: &Session) -> RemoteResult<()> {
         if self.restored {

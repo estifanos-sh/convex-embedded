@@ -643,8 +643,7 @@ impl PushLane {
         Ok(rotated)
     }
 
-    /// The store's replica, taken up afresh when a cleared store or a partition move stands on
-    /// another.
+    /// The store's replica, taken up afresh when a cleared store stands on another.
     fn load(&mut self, session: &Session) -> RemoteResult<()> {
         let replica = session.replica()?;
         if self.replica.as_ref() == Some(&replica) {

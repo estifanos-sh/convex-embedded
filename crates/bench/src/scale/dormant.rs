@@ -274,7 +274,8 @@ impl Device {
     ) -> Result<Self, String> {
         deployment.version.0 = 0;
         deployment.seen = 0;
-        let core = Core::open(db, "", "", entropy(), now(1)).map_err(|error| error.to_string())?;
+        let core = Core::open(db, "", "unauthenticated", entropy(), now(1))
+            .map_err(|error| error.to_string())?;
         let mut device = Self {
             core,
             step: 1,

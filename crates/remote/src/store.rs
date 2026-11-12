@@ -19,6 +19,8 @@ pub(crate) struct Store {
     /// The root of the partition it was read in, which every rotation and clear of that
     /// partition keeps.
     root: RefCell<Option<(String, [u8; 16])>>,
+    #[cfg(feature = "bench")]
+    refusing: Cell<bool>,
 }
 
 #[cold]
@@ -33,6 +35,13 @@ fn left() -> StorageError {
     StorageError::Closed
 }
 
+#[cfg(feature = "bench")]
+#[cold]
+#[inline(never)]
+fn busy() -> StorageError {
+    StorageError::Owner(std::io::ErrorKind::WouldBlock.into())
+}
+
 impl Store {
     pub(crate) const fn new(store: Arc<EmbeddedStore>) -> Self {
         Self {
@@ -40,6 +49,8 @@ impl Store {
             jobs: Cell::new(0),
             partition: RefCell::new(None),
             root: RefCell::new(None),
+            #[cfg(feature = "bench")]
+            refusing: Cell::new(false),
         }
     }
 
@@ -173,6 +184,20 @@ impl Store {
         work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
     ) -> RemoteResult<T> {
         self.exec(false, work)
+    }
+
+    /// The next identity adoption fails as a store another owner holds busy does.
+    #[cfg(feature = "bench")]
+    pub(crate) fn refuse(&self) {
+        self.refusing.set(true);
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn refused(&self) -> RemoteResult<()> {
+        if self.refusing.take() {
+            return Err(busy().into());
+        }
+        Ok(())
     }
 
     /// A durable write whose failure is the store's own, as a page write's is.

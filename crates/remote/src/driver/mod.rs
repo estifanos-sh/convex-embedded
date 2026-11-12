@@ -460,6 +460,12 @@ impl RemoteDriver {
         std::mem::take(&mut self.session.effects)
     }
 
+    /// The driver's next identity adoption fails transiently.
+    #[cfg(feature = "bench")]
+    pub fn refuse_write(&self) {
+        self.session.store.refuse();
+    }
+
     /// Operations outstanding in the driver's table.
     #[cfg(feature = "bench")]
     #[must_use]
@@ -1387,8 +1393,15 @@ impl RemoteDriver {
             Waiter::Identity { call } => {
                 let answer = Session::identity_answer(&result);
                 let leaving = match &answer {
-                    Ok((accepted, _)) => self.session.store.leaves(&accepted.identity_key)?,
-                    Err(_) => false,
+                    Ok((accepted, _)) => self.session.store.leaves(&accepted.identity_key),
+                    Err(_) => Ok(false),
+                };
+                let leaving = match leaving {
+                    Ok(leaving) => leaving,
+                    Err(error) => {
+                        self.answer(call, Err(RemoteError::Exited(RemoteExit::from(&error))));
+                        return Err(error);
+                    }
                 };
                 if leaving {
                     // The claims go back in the partition they were taken in, before the move.
@@ -1402,8 +1415,9 @@ impl RemoteDriver {
                 // docs/spec/sync/auth/switch.yaml, Ends
                 if leaving {
                     self.held.clear();
+                    let ended = answer.as_ref().map(|_| ()).map_err(RemoteExit::from);
                     self.answer(call, answer.map(Answered::Identity));
-                    self.finish(Ok(()));
+                    self.finish(ended);
                     return Ok(());
                 }
                 if answer.is_ok() {

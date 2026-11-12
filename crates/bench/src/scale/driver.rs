@@ -1990,6 +1990,45 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
     Ok((early, after == [true, false]))
 }
 
+/// docs/spec/sync/auth/switch.yaml, Ends: an identity read, in place or not, answering another
+/// partition while the store's write of it fails transiently: whether the driver ended with the
+/// failure, the store stayed in its partition, and the next session waits on the reconnect clock.
+fn unadopted(dir: &Path, in_place: bool) -> Result<(bool, bool, bool), String> {
+    let (store, entropy) = store(dir, &format!("unadopted-{in_place}"))?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, socket) = linked(Arc::clone(&store), entropy)?;
+    let mut effects = driver.effects();
+    let now = value::Time::ZERO;
+    let command = if in_place {
+        Command::Authenticate { provider: None }
+    } else {
+        Command::Identity
+    };
+    driver.input(now, Input::Call { call: 3, command });
+    effects.append(&mut driver.effects());
+    let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
+    driver.refuse_write();
+    let text = moved_identity(query, version, true);
+    driver.input(
+        now,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let effects = driver.effects();
+    let failed = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Ended(Err(exit)) if exit.ending == remote::Ending::Transient));
+    let stayed = store.identity().key() == "unauthenticated";
+    let waits = !driver.retire().startable(now);
+    Ok((failed, stayed, waits))
+}
+
 /// A driver whose scope holds `n` pages, every one watched, its store standing in `partition`
 /// when one is named.
 pub(super) fn watching(
@@ -2765,6 +2804,18 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         "none (then after Authenticate)",
         early == 0 && after,
     );
+    for in_place in [false, true] {
+        let (failed, stayed, waits) = unadopted(dir, in_place)?;
+        held &= report(
+            &format!("identity: a move whose store write fails, in place {in_place}"),
+            "sessions started without the reconnect clock",
+            1,
+            i64::from(!waits),
+            i64::from(!waits),
+            &format!("none, ended transient {failed}, store stayed {stayed}"),
+            failed && stayed && waits,
+        );
+    }
     Ok(held)
 }
 
