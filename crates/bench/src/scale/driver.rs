@@ -908,7 +908,7 @@ pub(super) struct Deployment {
     reads: BTreeMap<u64, serde_json::Value>,
     pages: Pages,
     /// The session's `embedded:pull identity` read, once it asks.
-    identity: Option<u64>,
+    pub(super) identity: Option<u64>,
     /// The `rows` answers that carried a row.
     pub(super) fetches: usize,
     /// The `rows` reads the driver subscribed, each a page it watches anew.
@@ -973,7 +973,11 @@ pub(super) struct Deployment {
     /// carries beside its own.
     pub(super) born: Option<(String, String)>,
     pub(super) mints: BTreeMap<String, String>,
+    /// The `resolve` answers held back while some.
+    pub(super) resolves: Option<Vec<(u64, String)>>,
     pub(super) feeds: Vec<String>,
+    /// The ends the driver reported.
+    pub(super) ended: usize,
 }
 
 impl Deployment {
@@ -1029,7 +1033,9 @@ impl Deployment {
             results: 0,
             born: None,
             mints: BTreeMap::new(),
+            resolves: None,
             feeds: Vec::new(),
+            ended: 0,
         }
     }
 
@@ -1270,6 +1276,7 @@ impl Deployment {
                     self.pending = tick.pending;
                 }
                 Effect::Log { logged, .. } => self.printed += logged.lines.len(),
+                Effect::Ended(_) => self.ended += 1,
                 Effect::Tick(tick) => {
                     self.refusals += Self::refusals(&tick);
                     self.results += Self::results(&tick);
@@ -1507,7 +1514,13 @@ impl Deployment {
                             self.asked += 1;
                         }
                         Some("identity") => self.identity = Some(query),
-                        Some("resolve") => updates.push((query, self.resolve(request))),
+                        Some("resolve") => {
+                            let answer = self.resolve(request);
+                            match &mut self.resolves {
+                                Some(held) => held.push((query, answer)),
+                                None => updates.push((query, answer)),
+                            }
+                        }
                         Some("rerun") => {
                             if self.reasked.contains(&query) {
                                 continue;

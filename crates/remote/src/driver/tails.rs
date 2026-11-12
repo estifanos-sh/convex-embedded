@@ -251,8 +251,4 @@ impl Tails {
     pub(crate) fn shown(&mut self) -> Vec<(Place, u64, bool)> {
         std::mem::take(&mut self.shown)
     }
-
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
-    }
 }

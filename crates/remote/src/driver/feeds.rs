@@ -318,14 +318,6 @@ impl Feeds {
         reopened
     }
 
-    /// A partition move or a cleared store: the next turn reads what the store follows anew.
-    pub(crate) fn reset(&mut self) {
-        self.held.clear();
-        self.landing.clear();
-        self.passed.clear();
-        self.restored = false;
-    }
-
     #[cfg(feature = "bench")]
     pub(crate) fn stall(&self) -> String {
         let shown = self

@@ -1386,37 +1386,26 @@ impl RemoteDriver {
             Waiter::Stamp | Waiter::Epoch => self.session.resend()?,
             Waiter::Identity { call } => {
                 let answer = Session::identity_answer(&result);
-                let leaving = self.authenticating
-                    && answer.as_ref().is_ok_and(|(accepted, _)| {
-                        self.session.store.leaves(&accepted.identity_key)
-                    });
+                let leaving = match &answer {
+                    Ok((accepted, _)) => self.session.store.leaves(&accepted.identity_key)?,
+                    Err(_) => false,
+                };
                 if leaving {
                     // The claims go back in the partition they were taken in, before the move.
                     self.uploads.abandon(&mut self.session)?;
                 }
                 let answer = answer.and_then(|(accepted, deployment)| {
-                    let moved = self
-                        .session
-                        .identity_adopt(&accepted, deployment, !leaving)?;
-                    Ok((accepted, moved))
+                    self.session.identity_adopt(&accepted, deployment)?;
+                    Ok(accepted)
                 });
                 self.session.ops.mismatched &= answer.is_err();
+                // docs/spec/sync/auth/switch.yaml, Ends
                 if leaving {
                     self.held.clear();
-                    self.answer(
-                        call,
-                        answer.map(|(accepted, _)| Answered::Identity(accepted)),
-                    );
+                    self.answer(call, answer.map(Answered::Identity));
                     self.finish(Ok(()));
                     return Ok(());
                 }
-                // docs/spec/sync/auth/switch.yaml, InPlace, Ends
-                if matches!(answer, Ok((_, true))) {
-                    self.downloads.abandon(&mut self.session);
-                    self.pulls.feeds.reset();
-                    self.rows.untail();
-                }
-                let answer = answer.map(|(accepted, _)| accepted);
                 if answer.is_ok() {
                     self.session.resend()?;
                 }

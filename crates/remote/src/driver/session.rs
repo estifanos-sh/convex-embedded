@@ -950,14 +950,12 @@ impl Session {
         Ok((accepted, parse_deployment(value)?))
     }
 
-    /// The store takes the partition and deployment `embedded:pull identity` answered, and, with
-    /// `bind`, the session is bound to that partition. Whether it left another one.
+    /// The store takes the partition and deployment `embedded:pull identity` answered.
     pub(crate) fn identity_adopt(
         &mut self,
         accepted: &AcceptedIdentity,
         deployment: Value,
-        bind: bool,
-    ) -> RemoteResult<bool> {
+    ) -> RemoteResult<()> {
         self.config
             .runtime
             .contract_id
@@ -967,8 +965,7 @@ impl Session {
         self.store.write(move |store| {
             store.deployment().write(&deployment)?;
             Ok(store.identity().write(&key, identity.as_ref())?)
-        })?;
-        Ok(bind && self.store.bind(&accepted.identity_key))
+        })
     }
 }
 

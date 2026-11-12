@@ -519,8 +519,7 @@ impl Core {
                     replication.failures = 0;
                     replication.owe();
                 }
-                // The read binds the session to the partition it moved the store to; a session
-                // authenticated in place ends itself on an identity that moves it.
+                // A session ends itself on an identity that moves the store.
                 replication.moves = None;
                 return;
             }

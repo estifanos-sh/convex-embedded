@@ -3182,12 +3182,6 @@ impl RowsLane {
         Ok(())
     }
 
-    pub(crate) fn untail(&mut self) {
-        self.tails.clear();
-        self.unsettled.extend(self.lingering.keys().cloned());
-        self.retail.clear();
-    }
-
     /// docs/spec/sync/pages.yaml, Closing: reads each unsettled page whole, the pages left with
     /// nothing unanswered or owed ready to be let go.
     fn unkept(&mut self, session: &Session, ready: &mut BTreeSet<Arc<str>>) -> RemoteResult<()> {

@@ -43,8 +43,8 @@ Fenced:
 
 Session:
   rule: >-
-    A replication session is bound to its first store job's partition, or the one its own
-    negotiation moved to; none of its jobs runs once anything else moved the store.
+    A replication session is bound to its first store job's partition and never to another: a move
+    its own negotiation makes ends it, and none of its jobs runs once anything else moved the store.
   from: [Fenced]
 
 Post:

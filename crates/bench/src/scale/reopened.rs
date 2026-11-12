@@ -11,7 +11,7 @@ use sequence::{Kind, Writer};
 use storage::{EmbeddedStore, Value};
 use value::Object;
 
-use super::driver::Served;
+use super::driver::{Deployment, Served};
 use crate::fixture::device::schema;
 
 const ROW: &str = "r0";
@@ -2228,29 +2228,44 @@ fn identified(dir: &Path, command: Command) -> Result<(usize, usize, usize, usiz
     ))
 }
 
-/// docs/spec/sync/auth/switch.yaml, `Ends`: an identity read that moves the store to another
-/// partition while the session goes on, a write of a held page's field waiting: the page's watch
-/// following it, the opens the move asks, the records pushed, and whether the driver ended.
-fn identified_away(dir: &Path) -> Result<(usize, usize, usize, bool), String> {
+/// docs/spec/sync/auth/switch.yaml, `Ends`: an identity read moves the store while a held page's
+/// write waits.
+fn identified_away(dir: &Path) -> Result<(usize, Ended, usize, u64), String> {
     let setup = Setup {
         answers: Answers::Withheld,
         pushes: Pushes::Merged,
         pages: 1,
         ..Setup::default()
     };
-    let (mut played, reader) = Played::open(dir, "identified-away", setup, &["notes:get"])?;
+    let (store, mut entropy) = fresh(dir, "identified-away", setup)?;
+    let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
     let value = format!("{}y", played.body());
     written(&mut played, &reader, "m1", &value)?;
     let opened = played.opened;
     played.call(20, Command::Identity);
     played.drain()?;
-    played.accepted("user|moved")?;
-    Ok((
-        played.followed(),
-        played.opened - opened,
-        played.pushed,
-        played.ended.is_some(),
-    ))
+    played.accepted(MOVED)?;
+    let (opened, ended) = (played.opened - opened, played.ended.clone());
+    let (pushed, queued) = replaced(played, &reader, &mut entropy, setup)?;
+    Ok((opened, ended, pushed, queued))
+}
+
+/// The records pushed once a session replaced `played`, and those the left partition queues.
+fn replaced(
+    played: Played,
+    reader: &Arc<EmbeddedStore>,
+    entropy: &mut value::Entropy,
+    setup: Setup,
+) -> Result<(usize, u64), String> {
+    let mut next = Played::restarted(played, reader, entropy, setup, false)?;
+    next.drain()?;
+    let failed = |error: storage::StorageError| error.to_string();
+    reader
+        .identity()
+        .write("unauthenticated", None)
+        .map_err(failed)?;
+    let queued = reader.remote().pending().queued().map_err(failed)?.count;
+    Ok((next.pushed, u64::try_from(queued).unwrap_or(u64::MAX)))
 }
 
 fn identified_gate(dir: &Path) -> Result<bool, String> {
@@ -2281,17 +2296,18 @@ fn identified_gate(dir: &Path) -> Result<bool, String> {
         );
         pass &= held;
     }
-    let (following, opened, pushed, ended) = identified_away(dir)?;
-    let held = following == 0 && opened == 1 && pushed == 0 && !ended;
+    let (opened, ended, pushed, queued) = identified_away(dir)?;
+    let closed = matches!(ended, Some(Ok(())));
+    let held = opened == 0 && closed && pushed == 0 && queued == 1;
     println!(
         "{}",
         super::gate(
             "H1",
-            "identified: moved to another partition, the session going on, a write waiting",
-            "watches following the partition left",
+            "identified: moved to another partition, a write waiting, the session ends and restarts",
+            "records pushed",
             (1, 1),
-            (following, following),
-            &format!("= 0, {opened} opened again, {pushed} pushed, ended {ended}"),
+            (pushed, pushed),
+            &format!("= 0, {opened} opened again, ended closed {closed}, 1 restart, {queued} queued in the left (= 1)"),
             held
         )
     );
@@ -2453,11 +2469,9 @@ fn plain(dir: &Path, case: Plain) -> Result<Planed, String> {
     })
 }
 
-/// docs/spec/sync/auth/switch.yaml, `Ends`; docs/spec/sync/pages.yaml, Held: an identity that moves
-/// the store to another partition while a dropped query's page lingers on an unanswered write:
-/// the watch following the partition left, the opens asked, the records pushed, whether the
-/// driver ended.
-fn plain_moved(dir: &Path) -> Result<(usize, usize, usize, usize, bool), String> {
+/// docs/spec/sync/auth/switch.yaml, `Ends`; docs/spec/sync/pages.yaml, Held: an identity moves the
+/// store while a dropped query's page lingers on an unanswered write.
+fn plain_moved(dir: &Path) -> Result<(usize, usize, Ended, usize, u64), String> {
     let setup = Setup {
         answers: Answers::Withheld,
         pushes: Pushes::Merged,
@@ -2474,29 +2488,26 @@ fn plain_moved(dir: &Path) -> Result<(usize, usize, usize, usize, bool), String>
     let opened = played.opened;
     played.call(20, Command::Identity);
     played.drain()?;
-    played.accepted("user|moved")?;
-    Ok((
-        lingering,
-        played.followed(),
-        played.opened - opened,
-        played.pushed,
-        played.ended.is_some(),
-    ))
+    played.accepted(MOVED)?;
+    let (opened, ended) = (played.opened - opened, played.ended.clone());
+    let (pushed, queued) = replaced(played, &reader, &mut entropy, setup)?;
+    Ok((lingering, opened, ended, pushed, queued))
 }
 
 fn moved_gate(dir: &Path) -> Result<bool, String> {
-    let (lingering, following, opened, pushed, ended) = plain_moved(dir)?;
-    let held = lingering == 1 && following == 0 && pushed == 0 && !ended;
+    let (lingering, opened, ended, pushed, queued) = plain_moved(dir)?;
+    let closed = matches!(ended, Some(Ok(())));
+    let held = lingering == 1 && opened == 0 && closed && pushed == 0 && queued == 1;
     println!(
         "{}",
         super::gate(
             "H1",
-            "plain: moved to another partition with a dropped page lingering, the write waits there",
-            "watches following the partition left",
+            "plain: moved to another partition with a dropped page lingering, the session ends and restarts",
+            "records pushed",
             (1, 1),
-            (following, following),
+            (pushed, pushed),
             &format!(
-                "= 0, {lingering} lingering before, {opened} opened, {pushed} pushed, ended {ended}"
+                "= 0, {lingering} lingering before, {opened} opened, ended closed {closed}, 1 restart, {queued} queued in the left (= 1)"
             ),
             held
         )
@@ -2529,7 +2540,7 @@ fn plain_away(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
     Ok((waiting, played.watches, played.pushed, played.fielded))
 }
 
-fn away_gate(dir: &Path) -> Result<bool, String> {
+fn plain_away_gate(dir: &Path) -> Result<bool, String> {
     let (waiting, watches, pushed, fielded) = plain_away(dir)?;
     let held = waiting == 0 && watches > 0 && pushed == 1 && fielded == 1;
     println!(
@@ -2545,6 +2556,172 @@ fn away_gate(dir: &Path) -> Result<bool, String> {
         )
     );
     Ok(held)
+}
+
+/// What the partition moved to holds of the left one's answers, and what the left one queues.
+struct Away {
+    rows: i64,
+    pages: usize,
+    mapped: bool,
+    queued: u64,
+    ended: usize,
+}
+
+const MOVED: &str = "user|moved";
+
+fn away(deployment: &Deployment, hosted: Option<&str>) -> Result<Away, String> {
+    let store = &deployment.store;
+    if store.identity().key() != MOVED {
+        return Err("the identity read did not move the store".to_owned());
+    }
+    let failed = |error: storage::StorageError| error.to_string();
+    let rows = store.doc().count().read("notes").map_err(failed)?;
+    let pages = store.remote().held().list().map_err(failed)?.len();
+    let mapped = match hosted.and_then(value::RowId::decode) {
+        Some(id) => store.id().mapping("notes", id).map_err(failed)?.is_some(),
+        None => false,
+    };
+    store
+        .identity()
+        .write("unauthenticated", None)
+        .map_err(failed)?;
+    let queued = store.remote().pending().queued().map_err(failed)?.count;
+    Ok(Away {
+        rows,
+        pages,
+        mapped,
+        queued: u64::try_from(queued).unwrap_or(u64::MAX),
+        ended: deployment.ended,
+    })
+}
+
+fn partitioned(
+    dir: &Path,
+    name: &str,
+) -> Result<(Deployment, Arc<EmbeddedStore>, value::Entropy), String> {
+    let (store, mut entropy) = super::driver::store(dir, name)?;
+    super::driver::prepare(&store, &schema())
+        .and_then(|()| store.identity().write("unauthenticated", None))
+        .map_err(|error| error.to_string())?;
+    let mut deployment =
+        super::driver::entered(Arc::clone(&store), value::Entropy::new(entropy.read()), 1)?;
+    deployment.drain()?;
+    deployment.moved()?;
+    Ok((deployment, store, entropy))
+}
+
+/// The identity read again and answered in [`MOVED`], nothing after it answered.
+fn moved_away(deployment: &mut Deployment) -> Result<(), String> {
+    deployment.input(Input::Call {
+        call: 40,
+        command: Command::Identity,
+    });
+    deployment.drain()?;
+    let identity = deployment.identity.ok_or("the session read no identity")?;
+    let answer = format!(
+        r#"{{"contractId":"{}","identityKey":"{MOVED}","identity":{{"tokenIdentifier":"moved"}},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+        storage::CURRENT_WIRE_CONTRACT_ID
+    );
+    deployment.transition(deployment.version.0, &[(identity, answer)]);
+    deployment.sent();
+    Ok(())
+}
+
+/// docs/spec/sync/auth/switch.yaml, Ends; docs/spec/sync/pages.yaml, Echo
+fn staged_away(dir: &Path) -> Result<Away, String> {
+    let (mut deployment, store, _) = partitioned(dir, "staged-away")?;
+    super::driver::queue(&store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    if deployment.pushes.is_empty() {
+        return Err("the driver sent no push".to_owned());
+    }
+    let hosted = super::store::convex_id(900_003);
+    deployment
+        .mints
+        .insert(crate::fixture::minted("notes", 0), hosted.clone());
+    deployment.resolves = Some(Vec::new());
+    let watch = deployment.watch("pg0").ok_or("no watch of the page")?;
+    let changed = format!(
+        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"files":[]}}"#
+    );
+    deployment.transition(deployment.version.0, &[(watch, changed)]);
+    deployment.drain()?;
+    let resolves = deployment
+        .resolves
+        .take()
+        .filter(|held| !held.is_empty())
+        .ok_or("the staged page write asked no resolve")?;
+    moved_away(&mut deployment)?;
+    deployment.transition(deployment.version.0, &resolves);
+    deployment.sent();
+    away(&deployment, Some(&hosted))
+}
+
+/// docs/spec/sync/auth/switch.yaml, Ends: restored pages answered after the move.
+fn restored_away(dir: &Path) -> Result<Away, String> {
+    let (deployment, _, mut entropy) = partitioned(dir, "restored-away")?;
+    let (store, pages) = deployment.close();
+    let mut deployment =
+        super::driver::entered(store, value::Entropy::new(entropy.read()), 1)?.holding(pages);
+    deployment.silent = true;
+    deployment.drain()?;
+    let watch = deployment
+        .watch("pg0")
+        .ok_or("the restored page is not watched")?;
+    moved_away(&mut deployment)?;
+    deployment.transition(
+        deployment.version.0,
+        &[(watch, Deployment::page(Some("pg0"), 0, "c", "changed"))],
+    );
+    deployment.sent();
+    away(&deployment, None)
+}
+
+fn away_gate(dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (name, played, queued) in [
+        (
+            "moved away: a page write staged on its resolve, answered after the move",
+            staged_away(dir)?,
+            1,
+        ),
+        (
+            "moved away: the pages restored at open, their watches answered after the move",
+            restored_away(dir)?,
+            0,
+        ),
+    ] {
+        let Away {
+            rows,
+            pages,
+            mapped,
+            queued: kept,
+            ended,
+        } = played;
+        let held = rows == 0 && pages == 0 && !mapped && kept == queued && ended == 1;
+        println!(
+            "{}",
+            super::gate(
+                "H1",
+                name,
+                "rows and page records of the left partition in the one moved to",
+                (1, 1),
+                (rows, rows),
+                &format!(
+                    "= 0, {pages} page records, mapped {mapped}, {kept} records queued in the left (= {queued}), {ended} ends (= 1)"
+                ),
+                held
+            )
+        );
+        pass &= held;
+    }
+    Ok(pass)
 }
 
 fn plain_gate(dir: &Path) -> Result<bool, String> {
@@ -3773,7 +3950,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         & identified_gate(dir)?
         & plain_gate(dir)?
         & moved_gate(dir)?
-        & away_gate(dir)?;
+        & away_gate(dir)?
+        & plain_away_gate(dir)?;
     held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(
