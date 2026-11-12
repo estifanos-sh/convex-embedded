@@ -295,7 +295,6 @@ impl Core {
                 for input in self.posted.drain(..) {
                     client.give(input);
                 }
-                client.authenticate(holder);
                 self.client = ClientState::Active(client);
                 self.replication.attach = Attach::Reading;
                 #[cfg(feature = "bench")]

@@ -53,6 +53,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Reply, S
 use kernel::{Core, Time};
 use value::{Object, Value};
 
+use super::driver::SIGNED_OUT;
 use crate::HEAP;
 
 /// The package's ICU data, which a pack names but no pack's directory holds: the host places it
@@ -94,9 +95,6 @@ pub(super) fn schema(placed: &kernel::Placed) -> Result<storage::StoreSchema, St
                 .map_err(|failure: binding::Failure| failure.message)
         })
 }
-
-/// The partition a deployment's signed-out identity answer names, which the harness stores open in.
-pub(super) const SIGNED_OUT: &str = "unauthenticated";
 
 pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 

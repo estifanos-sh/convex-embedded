@@ -128,6 +128,17 @@ impl Played {
     }
 
     fn answer(&mut self, frame: &Json) -> Option<Reply> {
+        if frame["type"] == "ModifyQuerySet" {
+            let read = frame["modifications"]
+                .as_array()?
+                .iter()
+                .find(|add| add["args"][0]["request"]["kind"] == "identity")?;
+            return Some(Reply::Frame(super::driver::moved_identity(
+                read["queryId"].as_u64()?,
+                frame["newVersion"].as_u64()?,
+                false,
+            )));
+        }
         if frame["type"] != "Mutation" {
             return None;
         }
@@ -376,20 +387,11 @@ struct Device {
 
 impl Device {
     fn open(store: Arc<EmbeddedStore>, entropy: [u8; 32]) -> Result<Self, String> {
-        let mut driver = open(
+        let driver = open(
             Arc::clone(&store),
             value::Entropy::new(entropy),
             Operations::default(),
         )?;
-        driver.input(
-            value::Time::ZERO,
-            Input::Call {
-                call: 1,
-                command: remote::Command::Pull {
-                    local_progress: false,
-                },
-            },
-        );
         let fences = store.wal().fences().map_err(|error| error.to_string())?;
         Ok(Self {
             driver,
@@ -632,8 +634,14 @@ fn durable(dir: &Path, n: usize) -> Result<Durable, String> {
     let inputs = crate::fixture::inputs::Inputs::open(&copy).map_err(|error| error.to_string())?;
     let mut entropy = value::Entropy::new(inputs.entropy);
     let reopened = Arc::new(
-        EmbeddedStore::open(&copy, "", "", entropy.read(), value::Time::ZERO)
-            .map_err(|error| error.to_string())?,
+        EmbeddedStore::open(
+            &copy,
+            "",
+            super::driver::SIGNED_OUT,
+            entropy.read(),
+            value::Time::ZERO,
+        )
+        .map_err(|error| error.to_string())?,
     );
     prepare(&reopened, &schema()).map_err(|error| error.to_string())?;
     let mut device = Device::open(Arc::clone(&reopened), entropy.read())?;
@@ -722,6 +730,7 @@ fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uplo
     let mut played = Played::new();
     played.failing = failing;
     let mut device = Device::open(Arc::clone(&held), entropy.read())?;
+    device.turn(&mut played)?;
     device.driver.input(
         device.time(),
         Input::Call {
@@ -827,6 +836,7 @@ fn conflicted(dir: &Path, n: usize) -> Result<Conflicted, String> {
     let mut played = Played::new();
     played.throwing = Throwing::Conflicted;
     let mut device = Device::open(Arc::clone(&held), entropy.read())?;
+    device.turn(&mut played)?;
     for wave in 0..2 {
         for at in wave * n..(wave + 1) * n {
             put(&held, at, None).map_err(|error| error.to_string())?;

@@ -150,8 +150,15 @@ impl Client {
         let mut config = RemoteConfig::try_from(options)?;
         config.provider = provider.map(|(provider, _)| provider);
         Ok(Self {
-            driver: RemoteDriver::open(config, store, entropy, now, std::mem::take(operations))
-                .map_err(Failure::from)?,
+            driver: RemoteDriver::open(
+                config,
+                store,
+                entropy,
+                now,
+                std::mem::take(operations),
+                IDENTITY,
+            )
+            .map_err(Failure::from)?,
             arrived: 0,
             waiting: VecDeque::new(),
             frames: VecDeque::new(),

@@ -150,6 +150,9 @@ struct Played {
     /// The query answers two pages, the rows on the one this names and none on the other.
     split: Option<u64>,
     identity: Option<u64>,
+    /// Whether an identity read is answered signed out as it is asked: the one a driver opens
+    /// with, and none a gate's own `Authenticate` reads.
+    identifies: bool,
     /// The query returns its rows as an array, as a query that collects them does.
     plain: bool,
     /// The field rows the pushed records carried.
@@ -282,6 +285,7 @@ impl Played {
     }
 
     fn call(&mut self, call: u64, command: Command) {
+        self.identifies &= !matches!(command, Command::Authenticate { .. });
         self.driver
             .input(value::Time::ZERO, Input::Call { call, command });
     }
@@ -477,13 +481,19 @@ impl Played {
     }
 
     /// Counts an `open`, and notes the identity read `request` subscribed as `query`, if it is
-    /// one, answering it a rotated epoch under `Answers::Refused`.
+    /// one, answering a gate's own a rotated epoch under `Answers::Refused`.
     fn asked(&mut self, query: u64, request: &serde_json::Value) -> Option<String> {
         self.opened += usize::from(request["kind"] == "open");
         if request["kind"] != "identity" {
             return None;
         }
         self.identity = Some(query);
+        if self.identifies {
+            return Some(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                super::driver::signed_out()
+            ));
+        }
         (self.answers == Answers::Refused).then(|| Self::rotated(query))
     }
 
@@ -1147,6 +1157,7 @@ impl Played {
             gone: false,
             split: setup.split,
             identity: None,
+            identifies: true,
             plain: setup.plain,
             fielded: 0,
             sent: 0,

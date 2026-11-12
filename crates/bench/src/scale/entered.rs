@@ -405,7 +405,7 @@ struct Held {
 fn held(db: &str, schema: &storage::StoreSchema) -> Result<Held, String> {
     let failed = |error: storage::StorageError| error.to_string();
     let store =
-        EmbeddedStore::open(db, "", super::device::SIGNED_OUT, [9; 32], now(1)).map_err(failed)?;
+        EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1)).map_err(failed)?;
     store.migration().prepare(schema).map_err(failed)?;
     let key = store.identity().key();
     store

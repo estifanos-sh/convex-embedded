@@ -21,7 +21,7 @@ fn queued(db: &Path) -> Result<Vec<Push>, String> {
     let store = EmbeddedStore::open(
         &db.to_string_lossy(),
         "",
-        super::device::SIGNED_OUT,
+        super::driver::SIGNED_OUT,
         [9; 32],
         now(1),
     )

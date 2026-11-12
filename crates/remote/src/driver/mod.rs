@@ -405,15 +405,19 @@ pub struct RemoteDriver {
 }
 
 impl RemoteDriver {
-    /// Opens a driver on the core's one session; refused when the store cannot answer.
+    /// Opens a driver on the core's one session, authenticating under its provider for the
+    /// host's call `reader` (docs/spec/sync/auth/switch.yaml, `InPlace`); refused when the store
+    /// cannot answer.
     pub fn open(
         config: RemoteConfig,
         store: Arc<EmbeddedStore>,
         entropy: value::Entropy,
         now: value::Time,
         operations: Operations,
+        reader: u64,
     ) -> RemoteResult<Self> {
-        Ok(Self {
+        let provider = config.provider;
+        let mut driver = Self {
             session: Session::new(config, Store::new(store), entropy, now, operations)?,
             pushes: PushLane::default(),
             pulls: PullLane::default(),
@@ -431,16 +435,18 @@ impl RemoteDriver {
             attempts_checked: false,
             landed: false,
             fenced: false,
-            authenticating: false,
+            authenticating: true,
             held: Vec::new(),
-            reader: 0,
+            reader,
             reset_refused: false,
             reset_answered: false,
             settled_waiting: true,
             scope_written: false,
             ended: None,
             closing: Vec::new(),
-        })
+        };
+        driver.authenticate(reader, provider)?;
+        Ok(driver)
     }
 
     /// The effects the inputs so far asked for, in order.
@@ -961,14 +967,7 @@ impl RemoteDriver {
                 // commit: this turn reports it, unchanged or not.
                 self.last_observed_pending = None;
             }
-            Command::Authenticate { provider } => {
-                self.pause();
-                self.session.base.pause();
-                self.reader = call;
-                for replaced in self.session.authenticate(call, provider)? {
-                    self.answer(replaced, Err(RemoteError::Closed));
-                }
-            }
+            Command::Authenticate { provider } => self.authenticate(call, provider)?,
             Command::Scope(scope) => {
                 self.scopes.push_back(scope);
                 self.answer(call, Ok(Answered::Done));
@@ -1026,6 +1025,16 @@ impl RemoteDriver {
                 self.closing.push(call);
                 self.finish(Ok(()));
             }
+        }
+        Ok(())
+    }
+
+    fn authenticate(&mut self, call: u64, provider: Option<u32>) -> RemoteResult<()> {
+        self.pause();
+        self.session.base.pause();
+        self.reader = call;
+        for replaced in self.session.authenticate(call, provider)? {
+            self.answer(replaced, Err(RemoteError::Closed));
         }
         Ok(())
     }

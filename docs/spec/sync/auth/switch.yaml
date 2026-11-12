@@ -13,13 +13,18 @@ InPlace:
 
 Paused:
   rule: >-
-    Until that identity answers, the session asks and takes nothing up: it writes its scope and
-    subscribes its pages at once, beside the identity read, so a start costs the one round trip, but
-    it sends no push, walks no transfer, files no page, watch, push or upload answer and writes no
-    row, and mutations and actions asked meanwhile go after the new `Authenticate`, in order. A
-    page's answer is read only once the identity has answered, as the newest transition holds it, so
-    as the identity that transition names. The pause ends only on the identity's answer, the
-    provider failing to give a token, `stop` or another change.
+    Until that identity answers, the session files nothing the deployment answered under its token:
+    a page's or a watch's answer stays unread, read once the identity has answered as the newest
+    transition holds it, so as the identity that transition names; a push's, a field open's and an
+    upload's answer is held; no push is sent and no upload or download walk begins; and mutations
+    and actions asked meanwhile go after the new `Authenticate`, in order. What reads no such answer
+    goes on: the scope is written and its pages are subscribed at once, beside the identity read, so
+    a start costs the one round trip; a transfer in flight ends, a download's bytes installing only
+    for a record the partition already holds, by its digest, and the walk of those records going on;
+    the ids a `resolve` named are kept in memory for a page write, which waits; the store's own
+    followed fields are taken up; and the deployment's own queries publish to the host, never to
+    the store. The pause ends only on the identity's answer, the provider failing to give a token,
+    `stop` or another change.
   from: [InPlace, principles.Authorization, principles.Events]
 
 Refreshed:

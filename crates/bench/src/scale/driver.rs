@@ -79,6 +79,9 @@ use value::Object;
 use crate::fixture::device::schema;
 use crate::HEAP;
 
+/// The partition a deployment's signed-out identity answer names, which the gates' stores open in.
+pub(super) const SIGNED_OUT: &str = "unauthenticated";
+
 pub(super) fn store(
     dir: &Path,
     name: &str,
@@ -90,8 +93,14 @@ pub(super) fn store(
     let inputs =
         crate::fixture::inputs::Inputs::open(&store_path).map_err(|error| error.to_string())?;
     let mut entropy = value::Entropy::new(inputs.entropy);
-    let store = EmbeddedStore::open(&store_path, "", "", entropy.read(), value::Time::ZERO)
-        .map_err(|error| error.to_string())?;
+    let store = EmbeddedStore::open(
+        &store_path,
+        "",
+        SIGNED_OUT,
+        entropy.read(),
+        value::Time::ZERO,
+    )
+    .map_err(|error| error.to_string())?;
     Ok((Arc::new(store), entropy))
 }
 
@@ -121,8 +130,58 @@ pub(super) fn open(
     let config = RemoteConfig::new(
         DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
     );
-    RemoteDriver::open(config, store, entropy, value::Time::ZERO, operations)
+    RemoteDriver::open(config, store, entropy, value::Time::ZERO, operations, 0)
         .map_err(|error| error.to_string())
+}
+
+/// Connects the socket `driver` opened for: the socket, and the frame that answers its opening
+/// identity read signed out.
+fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String), String> {
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let (query, version) =
+        identity_read(&driver.effects()).ok_or("the session read no identity")?;
+    Ok((socket, moved_identity(query, version, false)))
+}
+
+/// [`connecting`], the identity answered: the session attached, as a core's start leaves it.
+fn attached(driver: &mut RemoteDriver) -> Result<u32, String> {
+    let (socket, identity) = connecting(driver)?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: &identity,
+        },
+    );
+    Ok(socket)
+}
+
+/// [`attached`], its socket then lost: the socket the driver opens next, not yet connected, on
+/// which it sends again what the lost one left unanswered.
+fn reconnecting(driver: &mut RemoteDriver) -> Result<u32, String> {
+    let socket = attached(driver)?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Closed {
+            socket,
+            reason: "lost".to_owned(),
+            code: None,
+        },
+    );
+    if let Some(now) = driver
+        .wake()
+        .and_then(|wake| value::Time::decode(wake.at, wake.at))
+    {
+        driver.due(now);
+    }
+    connected(&driver.effects()).ok_or_else(|| "the driver did not connect again".to_owned())
 }
 
 /// The socket the driver's last `Connect` named.
@@ -142,15 +201,6 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
     let mut socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
     let before = HEAP.thread().live;
     let mut last = 0;
@@ -337,23 +387,7 @@ pub(super) fn scoped(
             },
         );
     }
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Connected {
-            socket,
-            result: Ok(()),
-        },
-    );
+    let socket = attached(&mut driver)?;
     Ok((driver, socket))
 }
 
@@ -444,16 +478,7 @@ fn bound(dir: &Path, k: usize) -> Result<u64, String> {
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let socket = reconnecting(&mut driver)?;
     let before = held.maintenance().counters().operations;
     driver.input(
         value::Time::ZERO,
@@ -533,16 +558,7 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let socket = reconnecting(&mut driver)?;
     let (usage, ()) = HEAP.measure(|| {
         driver.input(
             value::Time::ZERO,
@@ -917,6 +933,9 @@ pub(super) struct Deployment {
     pages: Pages,
     /// The session's `embedded:pull identity` read, once it asks.
     pub(super) identity: Option<u64>,
+    /// The gate's own `Authenticate` calls, whose identity reads it answers itself: the read a
+    /// driver opens with is answered as it is asked, keeping the store's partition.
+    authenticates: usize,
     /// The `rows` answers that carried a row.
     pub(super) fetches: usize,
     /// The `rows` reads the driver subscribed, each a page it watches anew.
@@ -1005,6 +1024,7 @@ impl Deployment {
             reads: BTreeMap::new(),
             pages: BTreeMap::new(),
             identity: None,
+            authenticates: 0,
             fetches: 0,
             asked: 0,
             opened: Vec::new(),
@@ -1068,8 +1088,35 @@ impl Deployment {
         self
     }
 
+    /// Notes the identity read `query`, and answers the one the driver opened with for the
+    /// partition the store stands in.
+    fn identified(&mut self, query: u64) -> Option<(u64, String)> {
+        self.identity = Some(query);
+        if self.authenticates > 0 {
+            return None;
+        }
+        let key = self.store.identity().key();
+        if key == SIGNED_OUT {
+            return Some((query, signed_out()));
+        }
+        Some((
+            query,
+            format!(
+                r#"{{"contractId":"{}","identityKey":"{key}","identity":{{"tokenIdentifier":"{key}"}},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+                storage::CURRENT_WIRE_CONTRACT_ID
+            ),
+        ))
+    }
+
     /// `input` given to the driver, its allocations counted as a frame's are.
     pub(super) fn input(&mut self, input: Input<'_>) {
+        self.authenticates += usize::from(matches!(
+            input,
+            Input::Call {
+                command: Command::Authenticate { .. },
+                ..
+            }
+        ));
         let (usage, ()) = HEAP.measure(|| self.driver.input(value::Time::ZERO, input));
         self.blocks += usage.blocks;
         self.allocated += usage.allocated;
@@ -1521,7 +1568,7 @@ impl Deployment {
                             self.reads.insert(query, request.clone());
                             self.asked += 1;
                         }
-                        Some("identity") => self.identity = Some(query),
+                        Some("identity") => updates.extend(self.identified(query)),
                         Some("resolve") => {
                             let answer = self.resolve(request);
                             match &mut self.resolves {
@@ -1738,13 +1785,10 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     for (moves, key) in [(false, ""), (true, "user|moved")] {
         let name = format!("authenticate-{n}-{moves}");
         let mut deployment = watching(dir, &name, n, Some("unauthenticated"))?;
-        deployment.driver.input(
-            value::Time::ZERO,
-            Input::Call {
-                call: 3,
-                command: Command::Authenticate { provider: None },
-            },
-        );
+        deployment.input(Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: None },
+        });
         deployment.drain()?;
         let identity = deployment
             .identity
@@ -1793,7 +1837,6 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
 }
 
 /// What `embedded:pull identity` answers a session that names no one.
-#[cfg(feature = "device")]
 pub(super) fn signed_out() -> String {
     format!(
         r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
@@ -1802,7 +1845,7 @@ pub(super) fn signed_out() -> String {
 }
 
 /// The mutation frames among `effects`.
-fn moved_identity(query: u64, version: u64, moves: bool) -> String {
+pub(super) fn moved_identity(query: u64, version: u64, moves: bool) -> String {
     let (key, named) = if moves {
         ("user|moved", r#"{"tokenIdentifier":"moved"}"#)
     } else {
@@ -2017,13 +2060,23 @@ fn unadopted(dir: &Path) -> Result<(bool, bool, bool), String> {
         store.identity().write("unauthenticated", None)
     })()
     .map_err(|error| error.to_string())?;
-    let (mut driver, socket) = linked(Arc::clone(&store), entropy)?;
-    let mut effects = driver.effects();
+    let mut entropy = entropy;
+    let mut driver = open(
+        Arc::clone(&store),
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
     let now = value::Time::ZERO;
-    let command = Command::Authenticate { provider: None };
-    driver.input(now, Input::Call { call: 3, command });
-    effects.append(&mut driver.effects());
-    let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
+    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    driver.input(
+        now,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    let (query, version) =
+        identity_read(&driver.effects()).ok_or("the session read no identity")?;
     driver.refuse_write();
     let text = moved_identity(query, version, true);
     driver.input(
@@ -2177,15 +2230,6 @@ fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
             value::Entropy::new(entropy.read()),
             operations,
         )?;
-        driver.input(
-            value::Time::ZERO,
-            Input::Call {
-                call: 1,
-                command: Command::Pull {
-                    local_progress: false,
-                },
-            },
-        );
         let socket =
             connected(&driver.effects()).ok_or("the replacement driver asked for no socket")?;
         if socket <= previous {
@@ -2509,16 +2553,7 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
+    let socket = reconnecting(&mut driver)?;
     let (usage, ()) = HEAP.measure(|| {
         driver.input(
             value::Time::ZERO,
@@ -2580,23 +2615,7 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Call {
-            call: 1,
-            command: Command::Pull {
-                local_progress: false,
-            },
-        },
-    );
-    let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    driver.input(
-        value::Time::ZERO,
-        Input::Connected {
-            socket,
-            result: Ok(()),
-        },
-    );
+    attached(&mut driver)?;
     driver.effects();
     let pull = |call| Input::Call {
         call,
@@ -2920,8 +2939,8 @@ fn held(dir: &Path) -> Result<bool, String> {
         1_000,
         as_i64(small),
         as_i64(large),
-        "one read an entry",
-        small == 1_001 && large == 10_001,
+        "one read an entry, the socket and the identity read",
+        small == 1_002 && large == 10_002,
     );
     held &= followed(dir)?;
     let ((received, taken), (received_m, taken_m)) = (answer(1_000)?, answer(10_000)?);
