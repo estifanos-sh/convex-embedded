@@ -17,6 +17,8 @@ export const WRITER = 17;
 export const ID = 25;
 /** {@link WriterLaw} */
 export const REPLICA = 0x03;
+/** {@link WriterLaw} */
+const DEPLOYMENT = 0x02;
 
 const URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 /** Each base64url digit's value by its character code, −1 for any other character. */
@@ -45,7 +47,7 @@ export class Writer {
   /** The deployment's writer, under which Head entries are named and its own rows mint ({@link Deployed}). */
   static deployment(): Writer {
     const bytes = new Uint8Array(WRITER);
-    bytes[0] = 0x02;
+    bytes[0] = DEPLOYMENT;
     return new Writer(bytes);
   }
 
@@ -59,7 +61,7 @@ export class Writer {
     new DataView(at.buffer).setBigUint64(0, BigInt(counter));
     const digest = new Hasher(Domain.AUTHOR).text("head").bytes(writer.bytes).fixed(at).finish();
     const bytes = new Uint8Array(WRITER);
-    bytes[0] = 0x02;
+    bytes[0] = DEPLOYMENT;
     bytes.set(digest.subarray(0, 16), 1);
     return new Writer(bytes);
   }
@@ -72,7 +74,7 @@ export class Writer {
   static revert(key: Id): Writer {
     const digest = new Hasher(Domain.AUTHOR).text("revert").bytes(key.bytes).finish();
     const bytes = new Uint8Array(WRITER);
-    bytes[0] = 0x02;
+    bytes[0] = DEPLOYMENT;
     bytes.set(digest.subarray(0, 16), 1);
     return new Writer(bytes);
   }

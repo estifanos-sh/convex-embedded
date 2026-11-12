@@ -9,6 +9,8 @@ pub const WRITER: usize = 17;
 pub const ID: usize = 25;
 /// docs/spec/fields/ids.yaml, Writer
 const REPLICA: u8 = 0x03;
+/// docs/spec/fields/ids.yaml, Writer
+const DEPLOYMENT: u8 = 0x02;
 /// The most a counter, clock or seq reaches: the deployment holds them as JavaScript numbers,
 /// exact through 2^53 − 1, so the wire carries none past it and both ports refuse one.
 pub(crate) const SAFE: u64 = (1 << 53) - 1;
@@ -39,7 +41,7 @@ impl Writer {
     #[must_use]
     pub const fn deployment() -> Self {
         let mut bytes = [0u8; WRITER];
-        bytes[0] = 0x02;
+        bytes[0] = DEPLOYMENT;
         Self(bytes)
     }
 
@@ -55,7 +57,7 @@ impl Writer {
             .fixed(&counter.to_be_bytes());
         let digest = hasher.finish();
         let mut bytes = [0u8; WRITER];
-        bytes[0] = 0x02;
+        bytes[0] = DEPLOYMENT;
         bytes[1..].copy_from_slice(&digest[..16]);
         Self(bytes)
     }
@@ -69,7 +71,7 @@ impl Writer {
         hasher.bytes(b"revert").bytes(&key.bytes());
         let digest = hasher.finish();
         let mut bytes = [0u8; WRITER];
-        bytes[0] = 0x02;
+        bytes[0] = DEPLOYMENT;
         bytes[1..].copy_from_slice(&digest[..16]);
         Self(bytes)
     }

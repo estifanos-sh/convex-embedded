@@ -678,11 +678,14 @@ Dot:
 Stamped:
   rule: >-
     A row is stamped `floor(snapshot / 1000)` of its push's snapshot, so a stamp is past every stamp on
-    its snapshot and ties fall to `(writer, counter, index)`, which orders the rows one transaction
-    logs as it logs them (fields/ids.yaml, Writer); no device's clock orders a write. So a
+    its snapshot and ties fall to `(writer, counter, index)`. A transaction logs a field's deployment
+    rows before any replica row of it (Adopted), so the replica's writer ordering past the
+    deployment's (fields/ids.yaml, Writer) orders one transaction's rows as it logs them. Across
+    transactions a tie stands where it falls: a hosted run and a deferred push on one snapshot
+    order the push's row last whichever commits first. No device's clock orders a write. So a
     row can commit behind rows stamped past it, a seed among them, and a push reads nothing a fold
     writes to rule that out: which seed a fold starts from is the fold's to decide (Listed).
-  from: [fields/conflicts.Keyed, mutations/commit/timestamps.Snapshot]
+  from: [fields/conflicts.Keyed, mutations/commit/timestamps.Snapshot, Adopted]
 
 Bounded:
   rule: >-

@@ -4,8 +4,9 @@ Writer:
   rule: >-
     A writer is a namespace byte and a 16-byte author: `0x02` the deployment's, naming Head
     outcomes, hosted writes, drops and cycle reverts, which no replica writes as; `0x03` a
-    replica's, ordered past every deployment writer, so where one transaction logs both, a push's
-    adopt before its record's rows (fields/log.yaml, Adopted), a stamp tie orders them as logged.
+    replica's, ordered past every deployment writer, for a transaction logs a field's deployment
+    rows before any replica row of it, a push's adopt before its record's rows (fields/log.yaml,
+    Adopted), so a stamp tie orders them as logged (fields/log.yaml, Stamped).
   from: [fields/log.Stamped]
 
 Owner:

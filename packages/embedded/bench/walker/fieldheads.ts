@@ -12,6 +12,7 @@ import { Minted } from "../../src/lib/minted";
 import { Kinds } from "../../src/server/kinds";
 import { Settle } from "../../src/server/settle";
 import type { Kind } from "../../src/sequence/schema";
+import { Values } from "../../src/sequence/values";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
 import type {
@@ -723,8 +724,8 @@ export class FieldHeads {
     const tree =
       (v: number) =>
       (held: Value | undefined): Value => {
-        const [node] = (held as { tree?: Record<string, Value>[] } | undefined)?.tree ?? [];
-        return { tree: [{ ...node, v }] };
+        const [node] = Values.items(Values.get(held, "tree"));
+        return { tree: [{ ...Values.object(node), v }] };
       };
     const cases: readonly (readonly [
       string,
@@ -764,9 +765,7 @@ export class FieldHeads {
     const answers = await a.send([a.put(wrote)]);
     await gate.idle();
     const want = unminted(wrote);
-    const held = unminted(
-      ((await gate.hosted.query(kindRow, { id })) as Record<string, Value>)[field],
-    );
+    const held = unminted(Values.get(await gate.hosted.query(kindRow, { id }), field));
     await a.catchUp();
     const d = await make();
     const name = `tied ${label}, the plain write adopted ${adoptedFirst ? "before the push" : "by the push"}`;
@@ -774,10 +773,10 @@ export class FieldHeads {
       `  ${name}: ${answers.map(({ outcome }) => outcome).join(", ")}; the record wrote ${want} over ${unminted(outside)}, the row holds ${held}, a ${unminted(a.fold.value(undefined))}, d ${unminted(d.fold.value(undefined))}`,
     );
     gate.check(held === want, `${name}: the row holds ${held}`);
-    for (const [who, author] of [
+    for (const [who, author] of new Map([
       ["a", a],
       ["d", d],
-    ] as const)
+    ]))
       gate.check(
         unminted(author.fold.value(undefined)) === want,
         `${name}: ${who} holds ${unminted(author.fold.value(undefined))}`,
