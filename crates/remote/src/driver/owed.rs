@@ -9,10 +9,10 @@ use crate::RemoteResult;
 
 use super::session::{failure_parts, Session};
 
-/// The rows one watch names: each costs `embedded:pull` `owed` four index ranges (its log row,
-/// the field's live mark, a shown mark and a flagged row), and the first still owed one more, its
-/// control, within Convex's ranges a query reads; the deployment answers owed the rows its byte
-/// budget leaves unread.
+/// The rows one watch names: Convex's index ranges a query reads, less one, over the four a row
+/// costs `embedded:pull` `owed` (its log row, the field's live mark, a shown mark, a flagged row);
+/// the deployment's `Meter.OWED` reserves five a row, a control among them, short of Convex's
+/// warning line, and answers owed the rows it leaves unread (docs/spec/fields/log.yaml, Owed).
 const NAMED: usize = (Limits::INDEX_RANGES - 1) / 4;
 
 #[derive(Default)]

@@ -6,12 +6,19 @@ import { makeFunctionReference } from "convex/server";
 import { Id, Writer } from "../../src/sequence/id";
 import { type Op, Row, Frontier } from "../../src/sequence/fold/row";
 import { canonicalJson } from "../../src/lib/hash";
+import { record } from "../../src/lib/record";
 import { Kinds } from "../../src/server/kinds";
 import type { Kind } from "../../src/sequence/schema";
 import schema from "../linear/convex/schema";
 import { Author, FieldLog } from "./fieldlog";
 import type { Carried, Frontier as FrontierLaw } from "../../../../docs/spec/fields/merge.yaml";
-import type { Collected, Dead, Released, Unshown } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Collected,
+  Dead,
+  Owed,
+  Released,
+  Unshown,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 
 const KICKS = 8;
@@ -26,6 +33,7 @@ const remove = makeFunctionReference<"mutation">("notes:remove");
 const outsideDelete = makeFunctionReference<"mutation">("fieldlog:outsideDelete");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const collected = makeFunctionReference<"query">("fieldlog:collected");
+const pull = makeFunctionReference<"query">("embedded:pull");
 const create = makeFunctionReference<"mutation">("notes:create");
 const LIFETIME_TEXT = 64_000;
 const RELEASE_TEXT = 400_000;
@@ -56,7 +64,7 @@ const random = (length: number): string => {
   return text.slice(0, length);
 };
 
-/** {@link Carried}, {@link FrontierLaw}, {@link Unwritten}, {@link Collected}, {@link Unshown}, {@link Dead}, {@link Released} */
+/** {@link Carried}, {@link FrontierLaw}, {@link Unwritten}, {@link Collected}, {@link Owed}, {@link Unshown}, {@link Dead}, {@link Released} */
 export class FieldFinish {
   constructor(private readonly gate: FieldLog) {}
 
@@ -67,6 +75,7 @@ export class FieldFinish {
       ["carried: an answer carries what its row names", () => finish.carried()],
       ["declared: an empty, an omission, own rows over them", () => finish.declared()],
       ["collect: a deleted row's documents", () => finish.collect()],
+      ["owed: a deferred row's plain delete before the show", () => finish.owed()],
       ["overflow: concurrent growth past a document", () => finish.overflow()],
       ["narrowed: an answer carries the rows a narrowing settle holds", () => finish.narrowed()],
       ["unshown: a row a feed delivered never flips", () => finish.unshown()],
@@ -395,6 +404,46 @@ export class FieldFinish {
     await gate.idle();
     await gate.hosted.mutation(remove, { id: large.id });
     await this.#gone(large.ref, "1,500 log rows over more than one step");
+  }
+
+  async owed(): Promise<void> {
+    const { gate } = this;
+    const a = await gate.note();
+    await a.send([a.whole("to go")]);
+    await gate.idle();
+    await a.catchUp();
+    const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
+    const answers = await a.send([
+      a.edits([{ path: [], change: { kind: "insert", rank: 0, text: "q" } }]),
+    ]);
+    const named = { field: a.ref, replica: a.replicaId, counter: a.counter };
+    const asked = async (): Promise<{ owed: number; wedged: boolean }> => {
+      const answer = record(
+        await gate.hosted.query(pull, { request: { kind: "owed", rows: [named] } }),
+      );
+      return {
+        owed: Array.isArray(answer?.owed) ? answer.owed.length : -1,
+        wedged: answer?.wedged !== undefined,
+      };
+    };
+    const before = await asked();
+    await gate.hosted.mutation(outsideDelete, { id: a.id });
+    await gate.hosted.mutation(release, {
+      job,
+      table: a.table,
+      rowId: a.id,
+      field: a.field,
+      ref: a.ref,
+    });
+    await this.#gone(a.ref, "a plain delete before the show");
+    const after = await asked();
+    FieldLog.print(
+      `  owed: pushed ${answers[0]?.outcome}; owed before ${before.owed}, after the pass ${after.owed}, wedged ${after.wedged}`,
+    );
+    gate.check(answers[0]?.outcome === "merge", `owed: the push answered ${answers[0]?.outcome}`);
+    gate.check(before.owed === 1, "owed: the deferred row was not owed while held");
+    gate.check(after.owed === 0, "owed: the collected row is still owed");
+    gate.check(!after.wedged, "owed: the collected field answers wedged");
   }
 
   async overflow(): Promise<void> {
