@@ -330,6 +330,7 @@ fn meter() -> ExitCode {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn verdict(
     held: Result<bool, storage::StorageError>,
     what: &str,
