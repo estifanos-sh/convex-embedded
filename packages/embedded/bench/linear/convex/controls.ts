@@ -104,6 +104,22 @@ export const keyed = mutation({
   },
 });
 
+/** `notes:edit` with `run`, on a plain row: the `found` check's control (`bench/found.ts`). */
+export const revise = mutation({
+  args: { run: v.string(), pos: v.number(), text: v.string() },
+  handler: async (ctx, { run, pos, text }) => {
+    const row = await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no control row for ${run}`);
+    const chars = Array.from(row.body);
+    chars.splice(Math.min(pos, chars.length), 0, ...Array.from(text));
+    await ctx.db.patch(row._id, { body: chars.join("") });
+    return null;
+  },
+});
+
 export const noop = mutation({
   args: { nonce: v.number() },
   handler: () => null,

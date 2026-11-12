@@ -46,6 +46,7 @@ import { LargeCheck } from "./large";
 import { HostedListCheck } from "./hostedlist";
 import { UnionsCheck } from "./unions";
 import { PlainCheck } from "./plain";
+import { FoundControl } from "./found";
 import { StructuredCheck } from "./structured";
 import { LandedCheck } from "./landed";
 import { linearSizes } from "./linear/sizes";
@@ -143,6 +144,9 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * holding as many characters as the scale names.
  *
  * - `converge`: three devices type at random places in one note.
+ * - `found`, `found-1`: `converge` with each keystroke's handler finding its note by the run's
+ *   index; three devices, or one typing beside one that watches; plain Convex's beside (`found.ts`).
+ * - `converge-1`: `converge` with one device typing beside one that watches, `found-1`'s control.
  * - `head`: two devices; every fourth of the first's keystrokes through a handler the deployment
  *   runs another way (`shout`), so exactly those settle as Heads.
  * - `refuse`: three devices in bursts of five; every fifth of the first's through a handler that
@@ -436,6 +440,10 @@ interface Spec {
   /** The one device opens with no deployment, inserts the note and types before it replicates. */
   readonly late?: boolean;
   readonly kinds?: boolean;
+  /** Each keystroke's handler finds its note by the run's index, not by its id. */
+  readonly found?: boolean;
+  /** The devices that type, the first ones; the rest only watch. */
+  readonly typists?: number;
   /** The deployment types beside the devices, as writer `devices`. */
   readonly hosted?: boolean;
   /** The deployment reads the note right after each of its own writes. */
@@ -452,6 +460,9 @@ const one = () => [0];
 const spread = /^typists-([1-9]\d*)(?:-fields-([1-9]\d*))?$/.exec(workload);
 const SPECS: Record<string, Spec> = {
   converge: { devices: 3, notes: 1, into: one },
+  found: { devices: 3, notes: 1, into: one, found: true },
+  "found-1": { devices: 2, notes: 1, into: one, found: true, typists: 1 },
+  "converge-1": { devices: 2, notes: 1, into: one, typists: 1 },
   head: { devices: 2, notes: 1, into: one, shout: 4 },
   refuse: { devices: 3, notes: 1, into: one, bursts: true, fail: 5 },
   split: { devices: 3, notes: 1, into: one, bursts: true, heavy: true },
@@ -1154,7 +1165,8 @@ async function device(index: number): Promise<void> {
             errors.push(String(error).slice(0, 200));
         },
       );
-    for (let at = 0; at < operations; at += 1) {
+    const mine = index < (spec!.typists ?? spec!.devices) ? operations : 0;
+    for (let at = 0; at < mine; at += 1) {
       if (!spec!.bursts || at % 5 === 0) {
         due += ((spec!.bursts ? 5 : 1) * (-Math.log(1 - uniform()) * 1000)) / rate;
         await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - now())));
@@ -1229,6 +1241,7 @@ async function device(index: number): Promise<void> {
         replica
           .mutation(edit, {
             id: ids[note]!,
+            ...(spec!.found ? { run } : {}),
             pos: back ? cursor - 1 : cursor,
             remove: back ? 1 : 0,
             text: back ? "" : String.fromCodePoint(record),
@@ -1957,7 +1970,15 @@ async function parent(): Promise<void> {
       const from = born.get(typedMarker);
       if (from !== undefined) visible.push(at - from);
     }
-  const keystrokes = spec!.drain ? operations : operations * count;
+  const keystrokes = spec!.drain ? operations : operations * (spec!.typists ?? count);
+  if (spec!.found && plain !== undefined)
+    extra.plain = await new FoundControl(
+      plain,
+      spec!.typists ?? count,
+      count,
+      operations,
+      scale,
+    ).run();
   const row: Row = {
     browser: host,
     scale,

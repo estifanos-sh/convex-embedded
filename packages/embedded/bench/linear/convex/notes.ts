@@ -86,10 +86,12 @@ export const keyed = replicated.mutation({
  * deployment's: each other than `type` reads its run's flag, which only the deployment holds.
  * Where it holds it, `shout` writes each typed scalar shifted by `SHIFT` (a value the device did
  * not write, so the outcome is Head), `fail` throws, and `heavy` reads `pad` rows first.
+ * With `run` the handler finds its note by the run's index instead of its id (`found`).
  */
 export const edit = replicated.mutation({
   args: {
     id: v.id("notes"),
+    run: v.optional(v.string()),
     pos: v.number(),
     remove: v.number(),
     text: v.string(),
@@ -98,8 +100,14 @@ export const edit = replicated.mutation({
     ),
     plain: v.optional(v.boolean()),
   },
-  handler: async (ctx, { id, pos, remove, text, mode, plain }) => {
-    const note = await ctx.db.get(id);
+  handler: async (ctx, { id, run, pos, remove, text, mode, plain }) => {
+    const note =
+      run === undefined
+        ? await ctx.db.get(id)
+        : await ctx.db
+            .query("notes")
+            .withIndex("by_run", (q) => q.eq("run", run))
+            .first();
     if (note === null) throw new Error(`note ${id} not found`);
     // Convex's law for a snapshot: every row a run reads was committed at or before it.
     if (typeof note.at === "bigint" && note.at > ctx.meta.getSnapshotTs())
@@ -139,7 +147,7 @@ export const edit = replicated.mutation({
     const removed = chars.splice(Math.min(pos, chars.length), remove, ...Array.from(written));
     const after = chars.join("");
     await ctx.db.patch(
-      id,
+      note._id,
       plain === true ? { plain: after } : { body: { text: after, marks: note.body.marks } },
     );
     if (removed.length > 0 && note.run !== undefined)

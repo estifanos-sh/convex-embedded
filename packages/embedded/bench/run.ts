@@ -95,6 +95,9 @@ const FEATURES = new Set(["text", "items", "page", "files"]);
 // The product checks (bench/checks.ts), and beside them any `typists-N` or `typists-N-fields-F`.
 const CHECKS = [
   "converge",
+  "found",
+  "found-1",
+  "converge-1",
   "head",
   "refuse",
   "split",
